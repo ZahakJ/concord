@@ -57,9 +57,20 @@ func replyDeadline(ctx context.Context, ceiling, floor time.Duration) time.Time 
 // readFrameProgress reads one frame whose first byte must arrive by firstByte
 // and whose body may then take as long as it keeps moving.
 func readFrameProgress(s network.Stream, max int, firstByte time.Time) ([]byte, error) {
+	return readFrameWatched(s, max, firstByte, nil)
+}
+
+// readFrameWatched is readFrameProgress that calls progress (when not nil)
+// with the count every time bytes of the reply arrive, header included, so a caller can tell
+// a transfer that is moving from one that has not started or has stalled.
+func readFrameWatched(s network.Stream, max int, firstByte time.Time, progress func(int)) ([]byte, error) {
+	var r io.Reader = s
+	if progress != nil {
+		r = progressReader{s, progress}
+	}
 	_ = s.SetReadDeadline(firstByte)
 	var hdr [4]byte
-	if _, err := io.ReadFull(s, hdr[:]); err != nil {
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
 	n := int(binary.BigEndian.Uint32(hdr[:]))
@@ -70,12 +81,26 @@ func readFrameProgress(s network.Stream, max int, firstByte time.Time) ([]byte, 
 	for off := 0; off < n; {
 		end := min(off+chunk, n)
 		_ = s.SetReadDeadline(time.Now().Add(streamIdle))
-		if _, err := io.ReadFull(s, buf[off:end]); err != nil {
+		if _, err := io.ReadFull(r, buf[off:end]); err != nil {
 			return nil, err
 		}
 		off = end
 	}
 	return buf, nil
+}
+
+// progressReader reports every read that brought bytes.
+type progressReader struct {
+	r        io.Reader
+	progress func(int)
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.progress(n)
+	}
+	return n, err
 }
 
 // writeFrameProgress writes one frame, failing only if the far end stops
@@ -93,6 +118,36 @@ func writeFrameProgress(s network.Stream, data []byte, max int) error {
 	for off := 0; off < len(data); {
 		end := min(off+chunk, len(data))
 		_ = s.SetWriteDeadline(time.Now().Add(streamIdle))
+		if _, err := s.Write(data[off:end]); err != nil {
+			return err
+		}
+		off = end
+	}
+	return nil
+}
+
+// writeFrameBy is writeFrameProgress that also has the whole frame through
+// by deadline (none when zero): a reader slower than that loses the stream.
+func writeFrameBy(s network.Stream, data []byte, max int, deadline time.Time) error {
+	if len(data) > max {
+		return fmt.Errorf("net: frame too large: %d bytes (max %d)", len(data), max)
+	}
+	next := func() time.Time {
+		d := time.Now().Add(streamIdle)
+		if !deadline.IsZero() && deadline.Before(d) {
+			return deadline
+		}
+		return d
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(data)))
+	_ = s.SetWriteDeadline(next())
+	if _, err := s.Write(hdr[:]); err != nil {
+		return err
+	}
+	for off := 0; off < len(data); {
+		end := min(off+chunk, len(data))
+		_ = s.SetWriteDeadline(next())
 		if _, err := s.Write(data[off:end]); err != nil {
 			return err
 		}

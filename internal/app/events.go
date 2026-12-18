@@ -217,6 +217,9 @@ func (s *Service) locationChannelInGuild(guildID, channelID string) bool {
 // locationChannelID ties the event to one of THIS guild's channels ("" = the
 // free-text location stands alone).
 func (s *Service) CreateEvent(guildID, title, details string, startUnix, endUnix int64, location, locationChannelID, repeat string, repeatUntil int64) (domain.Event, error) {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return domain.Event{}, err
+	}
 	groupID, ok := s.eventGroup(guildID)
 	if !ok {
 		return domain.Event{}, fmt.Errorf("app: unknown guild %s", guildID)
@@ -260,6 +263,9 @@ func (s *Service) CreateEvent(guildID, title, details string, startUnix, endUnix
 // back to unanswered because the start moved an hour would throw away more
 // signal than it protects.
 func (s *Service) UpdateEvent(guildID, eventID, title, details string, startUnix, endUnix int64, location, locationChannelID, repeat string, repeatUntil int64) (domain.Event, error) {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return domain.Event{}, err
+	}
 	groupID, ok := s.eventGroup(guildID)
 	if !ok {
 		return domain.Event{}, fmt.Errorf("app: unknown guild %s", guildID)
@@ -310,6 +316,9 @@ func (s *Service) UpdateEvent(guildID, eventID, title, details string, startUnix
 // DeleteEvent removes an event (author or Manage Messages) and announces the
 // removal.
 func (s *Service) DeleteEvent(guildID, eventID string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	groupID, ok := s.eventGroup(guildID)
 	if !ok {
 		return fmt.Errorf("app: unknown guild %s", guildID)
@@ -343,6 +352,9 @@ func (s *Service) Events(guildID string) ([]domain.Event, error) {
 // RSVP records this account's answer to an event: going|maybe|no, or "" to
 // clear it. Any member; one answer per account.
 func (s *Service) RSVP(guildID, eventID, state string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if !validRSVPState(state) {
 		return fmt.Errorf("app: an RSVP must be going, maybe, no, or empty to clear it")
 	}
@@ -669,6 +681,13 @@ func (s *Service) announceEventStart(ev domain.Event) {
 	if !inGuild || chName == "" || guildName == "" {
 		return
 	}
+	// A gate that refuses this author here for good (the send side holds the
+	// receivers' gates) is not a transient failure: mark it, or the reminder
+	// would be retried every tick for the whole window.
+	if s.eventPostRefused(ev.GuildID, ev.LocationChannelID) {
+		_ = s.store.MarkEventAnnounced(ev.ID)
+		return
+	}
 	content := eventAnnounceText(ev.Title, chName, chType)
 	// Cross-device dedup: if the identical announcement already sits in the
 	// channel (posted by our other device, or by us before a lost marker),
@@ -682,10 +701,10 @@ func (s *Service) announceEventStart(ev domain.Event) {
 		}
 	}
 	// Spoken by the guild, not by a member: the user-facing rule is "the GUILD
-	// reminds people". Name is the same self-asserted, decorative display field
-	// every message carries — this changes who the line READS as, not any
-	// authenticated fact (the signature is still this node's).
-	if _, err := s.sendAs(ev.LocationChannelID, content, "system", "", guildName, ""); err != nil {
+	// reminds people". Clients show the reminder under the guild's own name
+	// (frontend lib/systemnote.js); the row carries no name of its own, since
+	// a system row's Name is never shown and would only be learned as ours.
+	if _, err := s.sendAs(ev.LocationChannelID, content, "system", "", "", ""); err != nil {
 		return // transient send failure: leave unmarked so the next tick retries
 	}
 	_ = s.store.MarkEventAnnounced(ev.ID)
@@ -699,4 +718,17 @@ func eventAnnounceText(title, chName, chType string) string {
 		return fmt.Sprintf("⏰ %s is starting — join the call in 🔊 %s", title, chName)
 	}
 	return fmt.Sprintf("⏰ %s is starting here in #%s — come on in", title, chName)
+}
+
+// eventPostRefused reports whether sendCore would refuse a "system" row from
+// us in channelID for a reason that a retry does not change: an announcement
+// channel without the right, a mute, or a closed post.
+func (s *Service) eventPostRefused(guildID, channelID string) bool {
+	self := s.id.Fingerprint()
+	if s.isMuted(guildID, self) || s.postIsLocked(channelID) || s.mirrorOnlyRefuses(guildID, channelID, self, time.Now()) || s.dashboardLocked(channelID, "system", "", "") {
+		return true
+	}
+	return s.channelIsAnnouncement(channelID) &&
+		!s.memberHasPerm(guildID, self, PermManageMessages) &&
+		!s.memberHasPerm(guildID, self, PermManageChannels)
 }

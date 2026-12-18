@@ -83,9 +83,38 @@ func (s *Service) sweepRetention(now time.Time) {
 		}
 		pruned += n
 	}
+	_ = s.store.PruneRefusedEnvelopes(time.Now())               // mailbox records past 30 days
+	_, _ = s.store.SweepHidden(time.Now())                      // hides whose message is gone
+	_, _ = s.store.SweepChatPrefs(s.havePrefTarget, time.Now()) // pins of chats long gone
 	// Something vanished underneath whatever is on screen, so tell the UI to
 	// re-read rather than leave it showing messages that are no longer there.
 	if pruned > 0 {
+		// Pruning drops blob references without releasing (a small blob
+		// is a cache entry); a large file is not, and goes with them.
+		s.reapOrphanFiles()
 		s.emitGuildUpdate()
 	}
+}
+
+// retentionCutoff is the retention cutoff for channelID of guildID at now, in
+// UnixNano, or 0 when the channel keeps everything. Only guilds carry a
+// policy: DMs and meeting rooms have no governance log (see sweepRetention).
+// History sync and archive import do not take back a row this sweep would
+// prune, so a pruned row does not return from a member who kept it.
+func (s *Service) retentionCutoff(guildID, channelID string, now time.Time) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Kind != "" {
+		return 0
+	}
+	st, ok := s.govState[guildID]
+	if !ok {
+		return 0
+	}
+	secs := s.retentionFor(st, channelID)
+	if secs <= 0 {
+		return 0
+	}
+	return now.Add(-time.Duration(secs) * time.Second).UnixNano()
 }

@@ -39,9 +39,17 @@ func SeedFromMnemonic(phrase string) ([]byte, error) {
 }
 
 // RestoreKeystore reconstructs an identity from a recovery phrase and writes it
-// to a new keystore sealed under passphrase. The rest of the account (guilds,
-// history, mailbox) is then recovered by logging in and syncing from peers.
-func RestoreKeystore(path, phrase, passphrase string) error {
+// sealed under passphrase, over expected: the keystore snapshot the caller
+// decided to replace, or nil when there must be none (see ReplaceKeystore).
+// The rest of the account (guilds, history, mailbox) is then recovered by
+// logging in and syncing from peers.
+func RestoreKeystore(path, phrase, passphrase string, expected []byte) error {
+	return RestoreKeystoreWith(path, phrase, passphrase, expected, nil)
+}
+
+// RestoreKeystoreWith is RestoreKeystore through ReplaceKeystoreWith: eraseOld
+// runs once the restored keystore is safely beside the old one.
+func RestoreKeystoreWith(path, phrase, passphrase string, expected []byte, eraseOld func() error) error {
 	seed, err := SeedFromMnemonic(phrase)
 	if err != nil {
 		return err
@@ -50,5 +58,5 @@ func RestoreKeystore(path, phrase, passphrase string) error {
 	if err != nil {
 		return err
 	}
-	return SaveKeystore(path, passphrase, id)
+	return ReplaceKeystoreWith(path, passphrase, id, expected, eraseOld)
 }

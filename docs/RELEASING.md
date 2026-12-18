@@ -5,7 +5,7 @@ source, running a handful of peers side by side, standing up your own rendezvous
 node, and cutting a signed release.
 
 Day-to-day contribution flow, code style and pull-request expectations live in
-[CONTRIBUTING.md](../CONTRIBUTING.md). How any of this works lives in
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md). How any of this works lives in
 [DESIGN.md](DESIGN.md).
 
 ## Prerequisites
@@ -39,7 +39,7 @@ the UI is embedded in the Go binary, so a bare `go build` without a fresh
 `frontend/dist` silently ships the previous UI.
 
 `make gui` applies the build tags that select the native variant
-(`wails desktop production webkit2_41`). A plain `go build` or `go run .` builds
+(`wails desktop production webkit2_41`). A plain `go build` or `go run ./cmd/concord-app` builds
 the browser variant.
 
 `make release VERSION=vX.Y.Z` cross-compiles the zero-dependency web binaries
@@ -75,7 +75,7 @@ login screen.
 ## Tests
 
 ```sh
-make test    # go test ./internal/... .   (includes a multi-node E2EE integration test)
+make test    # go test ./internal/... ./cmd/concord-app   (includes a multi-node E2EE integration test)
 make race    # the same under the race detector
 ```
 
@@ -89,7 +89,7 @@ the pair was broken for weeks (the gateway forwarded lines without the trailing
 `\n`, and every guest join hung at "Connecting…"). Two guards cover it now:
 
 - `cmd/rendezvous/guest_smoke_test.go` runs in `go test ./...`, the suite CI
-  gates on (`make test` covers only `internal/` and the root package). It drives the
+  gates on (`make test` covers only `internal/` and `cmd/concord-app`). It drives the
   real gateway handler over a real libp2p stream and a real WebSocket, and
   parses the output with a literal Go transcription of the guest page's
   `ws.onmessage` buffer-and-split loop, so the test *is* the other half of the
@@ -140,8 +140,102 @@ git tag v0.9.0 && git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional
 ```
 
-The site's download buttons name the version, because asset names carry it;
-`stamp-site.sh` rewrites them, and the publish script refuses a tag the site
+**The built-in rendezvous.** Every binary and the APK are linked with the
+rendezvous list a fresh install starts from: `$RENDEZVOUS`, or when that is
+unset the repository variable `CONCORD_RENDEZVOUS` (`gh variable get
+CONCORD_RENDEZVOUS`). The script refuses an empty list unless `--no-rendezvous`
+is given, and after building checks that every asset carries each address
+(`scripts/release-rendezvous.sh`). Build the APK with the same list:
+`make android-app VERSION=v0.9.0 RENDEZVOUS="$(gh variable get CONCORD_RENDEZVOUS)"`.
+A build that names no node finds nobody on a fresh install; until 0.69.14 every
+locally published release was one, and only installs with a saved connection
+setting reached the rendezvous.
+
+**Dev builds** go to devices on the Dev update channel (Settings › Account ›
+About & updates). Tag `vX.Y.Z-dev.N`, where `vX.Y.Z` is the release it leads
+up to, and publish with `--dev`:
+
+```sh
+git tag v0.9.0-dev.1 && git push origin v0.9.0-dev.1
+scripts/publish-release.sh --dev v0.9.0-dev.1
+```
+
+It is built, checksummed and signed like a release, with the same key, and
+published as a prerelease that never becomes "latest", so Stable devices never
+see it. The site is not stamped. Asset names carry the version without the
+`v` (`concord-linux-amd64-0.9.0-dev.1`), which older builds cannot mistake for
+a release. Its APK's versionCode is computed so that it sits below the release's
+(see below).
+
+The release notes live in `frontend/src/releases/vX.Y.Z.md`, and that file is
+the notes file to give `publish-release.sh`
+(`scripts/publish-release.sh v0.9.0 frontend/src/releases/v0.9.0.md`). The
+in-app "What's new" deck is built from the same file, so the splash and the
+GitHub release say the same thing. Commit the notes before you build: the deck
+is bundled into the frontend. Its shape: a lead paragraph that says the release
+in one sentence, then one `## ` section per feature with its bullets, then the
+fine print (`## Security`, `## Also`, `## Known limits`,
+`## Before you downgrade`), which the deck shows word for word under Full notes
+and never as a slide. A feature may name its drawing on the line under its
+heading (`<!-- hero: attach -->`; the list is `HEROES` in
+`frontend/src/lib/releasenotes.js`); GitHub does not render the comment. A
+slide shows only a headline and one sentence, so give each feature its own
+under the heading: `<!-- headline: Recent photos, one tap away -->` (about six
+words, the benefit) and `<!-- tagline: … -->` (one sentence, twenty words at
+most). The bullets appear only under Full notes. Without the fields the slide
+falls back to the heading and a short first sentence, and `npm test` fails on
+any shipped notes that lack them. A
+patch release without notes of its own shows nothing new on devices that
+already saw the previous notes.
+
+**Every feature section needs a real picture of the feature.** The deck shows
+a screenshot of the thing itself, in the theme the app is wearing, not a
+drawing. Name it on the line under the heading, `<!-- shot: settings-search -->`,
+or `<!-- shot: settings-search +phone -->` when the feature looks different on
+a narrow screen. The files are
+`frontend/public/releases/<version>/<name>-{light,dark}.webp`, plus
+`<name>-phone-{light,dark}.webp` for `+phone`, and they are made, not drawn
+by hand:
+
+```sh
+npm --prefix frontend run build            # the scenes drive this build
+node scripts/release-shots.mjs 0.9.0       # every scene for 0.9.0
+node scripts/release-shots.mjs 0.9.0 --only settings-search
+```
+
+Each shot is a scene in `scripts/release-shots/scenes.mjs`: it starts real
+peers through the e2e harness (so `PLAYWRIGHT_CORE` and `E2E_BASE_PORT` apply,
+as in `scripts/e2e/README.md`), gives them the invented cast in
+`scripts/release-shots/kit.mjs` (names, portraits drawn by `avatars.mjs`,
+believable conversations, never anyone's real data), drives the real UI to
+the feature in the light and dark themes at twice the pixels, and crops to it.
+The script encodes each capture to WebP at quality 80 and steps the quality,
+then the size, down until the file is at most 120 KB; every shot ships inside
+every build, so keep scenes tight on the feature. Add the release's scenes to
+the registry in the same commit as the notes, and look at every picture before
+committing it: a shot is only worth having if it shows the feature plainly.
+
+`npm test` fails when a feature section in notes from 0.69.8 on has only a
+`hero:` drawing, or names a shot whose files are missing, too large or not
+WebP. `<!-- hero: … -->` stays as the fallback the deck draws if a shot fails
+to load.
+
+The project's own releases build its rendezvous in. Export it before publishing
+(and pass the same value to `make android-app`):
+
+```sh
+export RENDEZVOUS=/dns4/concord-rdv-zahak.fly.dev/tcp/4001/p2p/12D3KooWCzonwxmETSLwgDY9JAe9WczUHssnYTrSpCqkp6UXZg1q
+```
+
+The id at the end is the node's peer id. It is fixed by the node's
+`CONCORD_RELAY_SEED`, so it stays the same across deploys; the node prints it at
+startup (`fly logs -a concord-rdv-zahak`, the `/dns/…/p2p/…` line). The CI
+desktop build takes the same value from the `CONCORD_RENDEZVOUS` repository
+variable. The source itself names no node. The script prints the built-in rendezvous before building and again at
+the end; `none` means the release names no node.
+
+The site's download buttons and the README's download links name the version,
+because asset names carry it; `stamp-site.sh` rewrites both, and the publish script refuses a tag the site
 was not stamped for.
 
 The tag has to be plain semver `vX.Y.Z`. The update check recognises no other
@@ -173,7 +267,7 @@ transient TLS reset.
 Build the APK before running the publish script, for the same tag:
 
 ```sh
-make android-app VERSION=v0.9.0 MOBILE_VERSION_CODE=900
+make android-app VERSION=v0.9.0
 ```
 
 This produces both the Play bundle (`app-release.aab`, all ABIs) and an
@@ -181,10 +275,13 @@ arm64-only sideload APK named `concord-0.9.0-android.apk`, which is what the
 publish script picks up. arm64-only covers every phone since roughly 2017 and
 halves the download.
 
-`MOBILE_VERSION_CODE` is a plain integer that must never decrease across
-releases; Play rejects an upload whose code is not higher than the last one.
-Deriving it from the tag keeps that automatic: minor × 100 + patch, so v0.55.0
-is 5500 and v0.55.1 is 5501.
+The versionCode must never decrease: Play rejects an upload whose code is
+not higher than the last one, and Android installs a sideloaded APK only over
+a lower code. `scripts/version-code.mjs` computes it from the tag, and the
+build and the publish script refuse any other: major × 10000000 + minor × 10000
++ patch × 100, plus N for `-dev.N` and 99 for the release, so v0.70.0-dev.2 is
+700002 and v0.70.0 is 700099. Every dev build sits below its release, and every
+code is above the old minor × 100 + patch scheme.
 
 The x86 ABIs need a patched `modernc.org/libc`, because Android's seccomp filter
 denies the legacy x86_64 path syscalls it uses and the process dies with SIGSYS
@@ -246,7 +343,7 @@ release, submit `concord-desktop-windows-vX.Y.Z.exe` to
 <https://www.microsoft.com/en-us/wdsi/filesubmission> as an incorrectly detected
 file, which whitelists that build's hash in Defender. It has to be redone every
 release, because every release is a new hash. The durable fix is code signing,
-deferred on cost. [WINDOWS.md](../WINDOWS.md) has the user-facing bypass and the
+deferred on cost. [WINDOWS.md](WINDOWS.md) has the user-facing bypass and the
 web-binary fallback.
 
 ### Rules that are easy to break once
@@ -257,4 +354,4 @@ web-binary fallback.
   update" to every installed client.
 - **`make release` alone publishes nothing.** It builds the web binaries only.
 - **The rendezvous is deployed separately and rarely** (`fly deploy -c
-  fly.rendezvous.toml`), and its seed never changes.
+  infra/rendezvous/fly.rendezvous.toml`), and its seed never changes.

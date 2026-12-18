@@ -27,4 +27,4 @@
 - [ ] Changes what an attacker can do? The threat model in `docs/DESIGN.md` is
       updated in this pull request.
 
-`CONTRIBUTING.md` in the repository root covers all of the above.
+`.github/CONTRIBUTING.md` covers all of the above.

@@ -17,63 +17,71 @@
 // `sub` is the phone list's second line and the rail's tooltip: one honest
 // sentence about what is behind the door, never a restatement of the title.
 
+// A new page (Agents, say) is one more entry here: the rail, the phone list
+// and settings search (lib/settingsearch.js, which wants its row titles too)
+// all read this table. docs/SETTINGS-DESIGN.md has the checklist.
 export const SETTINGS_GROUPS = [
   {
-    label: "You",
+    // Not "You": on a phone this list sits under a page already titled You.
+    label: "Personal",
     items: [
       {
-        // The landing page, and the reason the desktop dialog opens on
-        // something useful rather than on a menu of eight doors.
-        kind: "settings",
+        // Who you are on this machine and how the account survives it. On the
+        // overview it is the line with your name on it, not a row in a group.
+        kind: "account",
         title: "Account",
         icon: "shield",
+        hue: "#5b6ef5",
         sub: "Recovery phrase, backup, updates & signing out",
       },
       {
         kind: "profile",
         title: "Your profile",
         icon: "user",
+        hue: "#a35cf0",
         sub: "Name, avatar, colour, status & bio",
       },
       {
         kind: "appearance",
         title: "Appearance",
         icon: "palette",
-        sub: "Theme, colour, shape & font",
-      },
-    ],
-  },
-  {
-    label: "Alerts",
-    items: [
-      {
-        kind: "notifications",
-        title: "Notifications & sounds",
-        icon: "bell",
-        sub: "What pings you, and how loud",
-      },
-      {
-        kind: "devices",
-        title: "Voice & video",
-        icon: "mic",
-        sub: "Microphone, speaker & camera",
-      },
-    ],
-  },
-  {
-    label: "Privacy",
-    items: [
-      {
-        kind: "privacy",
-        title: "Privacy & safety",
-        icon: "lock",
-        sub: "What leaves this device, and who can reach you",
+        hue: "#e2508f",
+        sub: "Theme, colour, type, layout & effects",
       },
       {
         kind: "bookings",
         title: "Bookings",
         icon: "clock",
+        hue: "#e6951e",
         sub: "Office hours & your public booking page",
+      },
+      {
+        kind: "agents",
+        title: "Agents",
+        icon: "spark",
+        // A colour of its own like every other page: it was the one grey
+        // glyph among nine coloured ones.
+        hue: "#c44fd6",
+        sub: "AI bots with their own account",
+      },
+    ],
+  },
+  {
+    label: "Privacy & alerts",
+    items: [
+      {
+        kind: "privacy",
+        title: "Privacy & safety",
+        icon: "lock",
+        hue: "#2f86eb",
+        sub: "What leaves this device, and who can reach you",
+      },
+      {
+        kind: "notifications",
+        title: "Notifications & sounds",
+        icon: "bell",
+        hue: "#ef5a45",
+        sub: "What pings you, and how loud",
       },
     ],
   },
@@ -81,9 +89,17 @@ export const SETTINGS_GROUPS = [
     label: "This device",
     items: [
       {
+        kind: "devices",
+        title: "Voice & video",
+        icon: "mic",
+        hue: "#2fa866",
+        sub: "Microphone, speaker & camera",
+      },
+      {
         kind: "connection",
         title: "Connection",
         icon: "link",
+        hue: "#17a3a8",
         sub: "Rendezvous address & diagnostics",
       },
       {
@@ -94,13 +110,19 @@ export const SETTINGS_GROUPS = [
       },
       {
         kind: "linkDevice",
-        title: "Link a device",
+        title: "Your devices",
         icon: "devices",
-        sub: "Add your phone or another computer",
+        hue: "#6e74e8",
+        sub: "Every device on this account, unlinking, and adding a new one",
       },
     ],
   },
 ];
+
+// The overview: what Settings opens on. A search box and a row per page, so
+// the first thing anybody sees is every place a setting can live, each with a
+// sentence saying what is in it. It is the door to the table, not a row in it.
+export const SETTINGS_HOME = { kind: "settings", title: "Settings", icon: "gear" };
 
 // Flat, in rail order. Used to tell "did I move up or down the rail" and by the
 // test that keeps this table honest.
@@ -110,10 +132,10 @@ export function settingsItem(kind) {
   return SETTINGS_ITEMS.find((i) => i.kind === kind) || null;
 }
 
-// Whether a modal kind belongs to the settings surface. `settings` itself is
-// the Account entry, so it is in the table rather than a special case.
+// Whether a modal kind belongs to the settings surface. The overview
+// (`settings`) does, though it is not a page in the table.
 export function inSettings(kind) {
-  return !!settingsItem(kind);
+  return kind === SETTINGS_HOME.kind || !!settingsItem(kind);
 }
 
 // railFor answers "should this dialog wear the settings rail, and which entry

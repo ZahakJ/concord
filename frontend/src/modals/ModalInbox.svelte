@@ -1,27 +1,58 @@
 <script>
-  // The activity inbox: everything that concerns you, in one list.
+  // The activity inbox: everything that concerns you, in one calm list.
   //
   // Three kinds of thing land here — someone named you, someone replied to
-  // something you wrote, and someone said one of your own alert words — and the
-  // row says which, because they are different claims about intent. Grouped by
-  // conversation, newest first, and clicking one lands on the message.
+  // something you wrote, and someone said one of your own alert words — and
+  // the row says which in words. What still wants you is on top, grouped by
+  // guild (or direct conversation) under the guild's name; what you have dealt
+  // with is "Earlier", below. There are no filters: the list is short, what
+  // matters leads it, and a row already says what kind of thing it is.
   //
-  // The whole list is a query over messages already on this device. Nothing was
-  // recorded when they arrived, nothing is transmitted to build it, and the only
-  // thing written down is one "I have looked at this" timestamp, here.
+  // "Since you were away" is part of that list. A guild you were away from
+  // says so beside its name ("away 9h · 6 new · 1 mention"), what was aimed at
+  // you there is the group's rows, and the channels with something new and
+  // nothing aimed at you are one line of text under them. Nothing is shown
+  // twice. Going somewhere from an away group ticks that item and keeps it;
+  // the summary goes once everything on it has been visited, or when cleared.
+  //
+  // It is meant to be worked through. A row can be cleared without opening it
+  // (swipe it aside on a phone; `e`, or the tick, on a desktop), answered in
+  // place with a real reply (swipe the other way; `r`), or opened in its
+  // conversation, and Back from there returns here, to the same row. j and k
+  // walk the list.
+  //
+  // The look is type and alignment, no containers: no tabs, no chips, no
+  // cards. The one colour is the accent, on what is unread.
+  //
+  // The whole list is a query over messages already on this device. Nothing
+  // was recorded when they arrived, nothing is transmitted to build it, and
+  // what is written down (the "I have looked" mark, the ids cleared one by
+  // one) stays here. It runs again whenever a message arrives or a read mark
+  // moves (refreshInbox), so there is nothing to refresh by hand.
+  import { onMount, tick, untrack } from "svelte";
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
-  import EmptyState from "../EmptyState.svelte";
   import {
     S,
-    refreshInbox,
     markInboxRead,
     jumpToInboxEntry,
     faceFor,
     clockOpts,
     selectGuild,
+    clearCatchUp,
+    openCatchUpChannel,
+    openCatchUpEntry,
+    appLocale,
+    clearInboxEntry,
+    replyToInboxEntry,
+    rememberInboxPlace,
+    takeInboxPlace,
+    toastError,
   } from "../lib/state.svelte.js";
+  import { groupInbox, chipChannels, shortAway, humanAway, splitInbox, stepSelection, afterClear } from "../lib/digest.js";
+  import { rowswipe } from "../lib/rowswipe.js";
+  import { reducedMotion } from "../lib/motion.js";
   import { plural } from "../lib/plural.js";
   import { tooltip } from "../lib/tooltip.js";
   import { shortWhen } from "../lib/timestamp.js";
@@ -31,17 +62,20 @@
 
   let { onClose } = $props();
 
-  let filter = $state("all");
+  // "inbox", or "moderation": the signed record, one quiet link away.
+  let mode = $state("inbox");
 
   // Everything an organizer can act on already exists as a signed op — the
   // moderation log holds it. It was reachable only by remembering to open that
   // log, so "somebody was kicked", "a role changed", "a channel was deleted"
   // never reached the one place the app promises will tell you what concerns
-  // you. Events made the cut and governance did not.
+  // you.
   //
   // Offered only to somebody who could have done it themselves: to everybody
   // else it is a list of decisions they cannot question and cannot undo, and
-  // the log is already gated the same way.
+  // the log is already gated the same way. It is a link under the list and not
+  // rows in it: a busy guild signs dozens of these a day, and they would bury
+  // the three things that were actually said to you.
   const canModerate = (g) =>
     !!g &&
     g.kind !== "dm" &&
@@ -52,24 +86,15 @@
       has(g.myPerms || 0, PERM.MUTE_MEMBERS));
   const modGuilds = $derived(S.guilds.filter(canModerate));
 
-  const FILTERS = $derived([
-    { id: "all", label: "Everything" },
-    { id: "mention", label: "Mentions" },
-    { id: "reply", label: "Replies" },
-    { id: "keyword", label: "Alert words" },
-    { id: "event", label: "Events" },
-    ...(modGuilds.length ? [{ id: "moderation", label: "Moderation" }] : []),
-  ]);
-
   // The governance pass is its own query over its own store, so it runs only
-  // when the filter asks for it — and bounded on both axes, because it is one
-  // round trip per guild.
+  // when asked for — and bounded on both axes, because it is one round trip
+  // per guild.
   const MOD_GUILDS = 8;
   const MOD_PER_GUILD = 25;
   let modEntries = $state([]);
   let modLoading = $state(false);
   $effect(() => {
-    if (filter !== "moderation") return;
+    if (mode !== "moderation") return;
     const guilds = modGuilds.slice(0, MOD_GUILDS);
     let live = true;
     modLoading = true;
@@ -79,7 +104,7 @@
           const page = await api.governanceLog(g.id, 0, MOD_PER_GUILD);
           return (page?.entries || []).map((e) => ({ ...e, guildId: g.id, guildName: g.name }));
         } catch {
-          // One guild that will not answer must not empty the whole filter.
+          // One guild that will not answer must not empty the whole list.
           return [];
         }
       }),
@@ -96,53 +121,37 @@
     };
   });
 
-  const REASON = {
-    mention: { icon: "megaphone", label: "Mentioned you" },
-    reply: { icon: "reply", label: "Replied to you" },
-    keyword: { icon: "bell", label: "Your alert word" },
-    event: { icon: "calendar", label: "New event" },
-  };
+  // What still wants you, and what is history (lib/digest.js).
+  const parts = $derived(splitInbox(S.inbox.entries));
 
-  const entries = $derived(
-    filter === "moderation"
-      ? []
-      : filter === "all"
-        ? S.inbox.entries
-        : S.inbox.entries.filter((e) => e.reason === filter),
+  // One group per guild or direct conversation, each entry in exactly one.
+  // A guild with an away summary and nothing aimed at you still has a group:
+  // its header and its line of channels.
+  const groups = $derived(
+    groupInbox(parts.fresh, S.catchUps).map((g) => {
+      const guild = S.guilds.find((x) => x.id === g.guildId) || null;
+      const first = g.entries[0];
+      const dm = first ? !!first.isDm : guild?.kind === "dm" || guild?.kind === "group";
+      const c = g.catchUp;
+      // A channel whose message is a row here, above or in Earlier, is not
+      // also listed as a channel.
+      const listed = new Set(S.inbox.entries.map((e) => e.messageId));
+      return {
+        ...g,
+        guild,
+        dm,
+        name: dm ? dmTitle(guild, first) : guild?.name || first?.guildName || c?.guildName || "A conversation",
+        seen: new Set(c?.seen || []),
+        chans: c ? chipChannels(c.digest, listed) : [],
+      };
+    }),
   );
-
-  // One header per RUN of the same conversation, not per conversation. The
-  // difference matters: collecting every entry of a channel into one group
-  // would lift a Tuesday message above a Wednesday one from somewhere else, and
-  // the whole list claims to be newest-first. A run breaks when the channel
-  // changes, so the order is untouched and the header only repeats when the
-  // conversation genuinely came back round.
-  const groups = $derived.by(() => {
-    const out = [];
-    for (const e of entries) {
-      const last = out[out.length - 1];
-      if (last && last.channelId === e.channelId) {
-        last.entries.push(e);
-        continue;
-      }
-      out.push({ key: e.messageId, channelId: e.channelId, title: placeOf(e), entries: [e] });
-    }
-    return out;
-  });
 
   // A DM's header has to name the person. The backend calls every DM guild
   // "Direct message" — that is the stored name, and it is the same for all of
-  // them — so three different conversations printed three identical headers and
-  // the grouping looked broken when it was not. The resolved name is already in
-  // S.guilds (the sidebar shows it), so take it from there.
-  function placeOf(e) {
-    if (e.isDm) {
-      const g = S.guilds.find((x) => x.id === e.guildId);
-      const who = dmName(g?.name) || dmName(e.guildName) || e.senderName || e.sender.slice(0, 12);
-      return who ? `Direct message · ${who}` : "Direct message";
-    }
-    if (e.channelName && e.guildName) return `#${e.channelName} · ${e.guildName}`;
-    return e.channelName ? `#${e.channelName}` : e.guildName || "A conversation";
+  // them — so the resolved name comes from S.guilds (the sidebar shows it).
+  function dmTitle(guild, e) {
+    return dmName(guild?.name) || dmName(e?.guildName) || e?.senderName || e?.sender?.slice(0, 12) || "Direct message";
   }
 
   // The stored defaults are not names of anybody.
@@ -150,7 +159,233 @@
     return n && n !== "Direct message" && n !== "Group message" && n !== "New conversation" ? n : "";
   }
 
+  // What the sender did, as the words between their name and the channel. A
+  // glyph in front of the name had to be learned; a verb does not.
+  function did(e) {
+    const place = !e.isDm && e.channelName;
+    if (e.reason === "reply") return place ? "replied to you in" : "replied to you";
+    if (e.reason === "keyword") {
+      const said = e.term ? `said “${e.term}”` : "said one of your alert words";
+      return place ? `${said} in` : said;
+    }
+    if (e.reason === "event") return place ? "posted an event in" : "posted an event";
+    const whom = e.term ? `@${e.term}` : "you";
+    return place ? `mentioned ${whom} in` : `mentioned ${whom}`;
+  }
+
+  // An Earlier row has no group over it, so it names its guild itself.
+  function whereOf(e) {
+    if (e.isDm) return "";
+    const g = S.guilds.find((x) => x.id === e.guildId);
+    return g?.name || e.guildName || "";
+  }
+
+  // An event's snippet comes from the core as "Event: <title>" ("📅 <title>"
+  // in entries stored by older builds); the row already says it is an event.
+  const snippetOf = (e) => (e.snippet || "").replace(/^(?:Event: |📅 )/u, "");
+
   const fmtTime = (ms) => shortWhen(ms, clockOpts());
+  const count = (n) => (n > 99 ? `${(99).toLocaleString(appLocale())}+` : n.toLocaleString(appLocale()));
+
+  // ---- the place in the list -------------------------------------------------
+
+  let listEl = $state(null);
+  let sel = $state(""); // the selected row's message id (keyboard)
+
+  // Every row in the order it is drawn: the groups', then Earlier's.
+  const freshIds = $derived(groups.flatMap((g) => g.entries.map((e) => e.messageId)));
+  const order = $derived([...freshIds, ...parts.earlier.map((e) => e.messageId)]);
+  const byId = (id) => S.inbox.entries.find((e) => e.messageId === id) || null;
+  const groupOf = (e) => groups.find((g) => g.entries.some((x) => x.messageId === e.messageId)) || null;
+
+  // The element that scrolls: the list on a desktop, the page on a phone.
+  function scroller() {
+    for (let n = listEl; n && n !== document.body; n = n.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 1) return n;
+    }
+    return listEl;
+  }
+
+  // Opening a row goes to the message; where the list was is remembered, so
+  // Back returns to it (lib/state.svelte.js rememberInboxPlace).
+  function open(e) {
+    rememberInboxPlace(e.channelId, { scroll: scroller()?.scrollTop || 0, sel: e.messageId });
+    const g = groupOf(e);
+    if (g?.catchUp) openCatchUpEntry(g.guildId, e);
+    else jumpToInboxEntry(e);
+  }
+
+  function openChannel(g, ch) {
+    rememberInboxPlace(ch.id, { scroll: scroller()?.scrollTop || 0, sel });
+    openCatchUpChannel(g.guildId, ch.id);
+  }
+
+  // Coming back: the row that was selected, and the scroll position. The
+  // list is drawn at once from what was here before, and the query that runs
+  // on opening lands a moment later and moves rows (what was just read goes
+  // under Earlier), so the position is put back once more when it does,
+  // unless the person has moved the list themselves by then.
+  let returning = null; // { scroll }
+  function restoreScroll() {
+    if (!returning) return;
+    const box = scroller();
+    if (box) box.scrollTop = returning.scroll || 0;
+  }
+  onMount(() => {
+    const place = takeInboxPlace();
+    if (!place) return;
+    sel = S.isMobile ? "" : place.sel || "";
+    returning = { scroll: place.scroll || 0 };
+    tick().then(() => requestAnimationFrame(restoreScroll));
+    const stop = () => (returning = null);
+    const t = setTimeout(stop, 4000);
+    window.addEventListener("wheel", stop, { passive: true, once: true });
+    window.addEventListener("touchstart", stop, { passive: true, once: true });
+    window.addEventListener("keydown", stop, { once: true });
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("wheel", stop);
+      window.removeEventListener("touchstart", stop);
+      window.removeEventListener("keydown", stop);
+    };
+  });
+  $effect(() => {
+    S.inbox.entries;
+    if (untrack(() => returning)) tick().then(() => requestAnimationFrame(restoreScroll));
+  });
+
+  function select(id) {
+    sel = id;
+    if (!id) return;
+    tick().then(() => listEl?.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" }));
+  }
+
+  // Clearing the selected row hands the selection to the row that was next,
+  // so e, e, e works down the list.
+  function clear(e) {
+    if (!e?.unread) return;
+    const next = sel === e.messageId ? afterClear(freshIds, e.messageId) : sel;
+    if (reply?.id === e.messageId) reply = null;
+    clearInboxEntry(e);
+    if (sel === e.messageId) select(next);
+  }
+
+  // ---- reply in place ----------------------------------------------------------
+
+  let reply = $state(null); // { id, text, busy }
+  const canReply = (e) => e.reason !== "event";
+
+  function startReply(e) {
+    if (!canReply(e)) return;
+    reply = { id: e.messageId, text: "", busy: false };
+  }
+  function focusOn(node) {
+    node.focus({ preventScroll: true });
+  }
+  async function sendReply(ev, e) {
+    ev?.preventDefault();
+    if (!reply || reply.busy || !reply.text.trim()) return;
+    reply.busy = true;
+    try {
+      await replyToInboxEntry(e, reply.text);
+      reply = null;
+    } catch (err) {
+      if (reply) reply.busy = false;
+      toastError(String(err?.message || err));
+    }
+  }
+  function replyKey(ev) {
+    if (ev.key === "Escape") {
+      // The field's own Escape: it closes the reply and not the Inbox.
+      ev.stopPropagation();
+      ev.preventDefault();
+      reply = null;
+    }
+  }
+
+  // ---- keys ----------------------------------------------------------------------
+  //
+  // j / k move, Enter opens, e clears, r replies. Desktop only, only with the
+  // list on screen, and never while typing.
+  function onKey(ev) {
+    if (S.isMobile || mode !== "inbox" || ev.defaultPrevented) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const t = ev.target;
+    if (t?.closest?.("input, textarea, select, [contenteditable]")) return;
+    if (S.modal?.kind !== "inbox" || S.modalStack?.length) return;
+    const k = ev.key.toLowerCase();
+    const cur = byId(sel);
+    if (k === "j" || k === "k") {
+      ev.preventDefault();
+      // The selection is the cursor now: a control that was holding focus
+      // (the dialog focuses its first one) would wear a focus ring beside it.
+      const held = document.activeElement;
+      if (held instanceof HTMLElement && held.closest("[role='dialog']") && held.matches("button")) held.blur();
+      select(stepSelection(order, sel, k === "j" ? 1 : -1));
+    } else if (k === "enter") {
+      // Enter on a control (Mark all read, a channel's name) is that control's.
+      if (!cur || (t?.closest?.("button, a") && !t.closest(".row-main"))) return;
+      ev.preventDefault();
+      open(cur);
+    } else if (k === "e") {
+      if (!cur) return;
+      ev.preventDefault();
+      clear(cur);
+    } else if (k === "r") {
+      if (!cur) return;
+      ev.preventDefault();
+      startReply(cur);
+    }
+  }
+
+  // ---- reaching zero ---------------------------------------------------------------
+  //
+  // A guild's group that empties leaves a tick and its name for a moment, then
+  // closes; the whole list emptying draws the caught-up tick. Only for what
+  // happens while you are looking, and not at all with reduced motion.
+  const ZERO_MS = 400;
+  let ghosts = $state([]); // { key, name, index }
+  let arrive = $state(false);
+  let before = null; // the groups last drawn: [{ key, name }]
+  $effect(() => {
+    const now = groups.map((g) => ({ key: g.key, name: g.name }));
+    untrack(() => {
+      if (before && !reducedMotion()) {
+        before.forEach((p, i) => {
+          if (now.some((n) => n.key === p.key) || ghosts.some((x) => x.key === p.key)) return;
+          ghosts = [...ghosts, { key: p.key, name: p.name, index: i }];
+          setTimeout(() => (ghosts = ghosts.filter((x) => x.key !== p.key)), ZERO_MS);
+        });
+        if (before.length && !now.length) {
+          arrive = true;
+          setTimeout(() => (arrive = false), ZERO_MS + 100);
+        }
+      }
+      before = now;
+    });
+  });
+  // The groups with a finished one's ghost standing where it was.
+  const shown = $derived.by(() => {
+    const out = groups.map((g) => ({ ...g, ghost: false }));
+    for (const x of ghosts) {
+      if (out.some((g) => g.key === x.key)) continue;
+      out.splice(Math.min(x.index, out.length), 0, { key: x.key, name: x.name, ghost: true });
+    }
+    return out;
+  });
+
+  const caughtUp = $derived(!groups.length && S.inbox.entries.length > 0);
+
+  // Moderation, a group per guild, newest first.
+  const modGroups = $derived.by(() => {
+    const by = new Map();
+    for (const e of modEntries) {
+      let g = by.get(e.guildId);
+      if (!g) by.set(e.guildId, (g = { key: e.guildId, name: e.guildName || "A guild", entries: [] }));
+      g.entries.push(e);
+    }
+    return [...by.values()];
+  });
 
   // A governance row lands where it happened: the guild, and its own log, which
   // is where the signature and the verdict are.
@@ -160,262 +395,421 @@
   }
 </script>
 
-<Modal title="Inbox" {onClose} wide>
-  <div class="head" role="group" aria-label="Filter the inbox">
-    {#each FILTERS as f (f.id)}
-      <button
-        class="quiet chip"
-        class:on={filter === f.id}
-        aria-pressed={filter === f.id}
-        onclick={() => (filter = f.id)}
-      >
-        {f.label}
-      </button>
-    {/each}
-  </div>
+<svelte:window onkeydown={onKey} />
 
-  {#if filter === "moderation"}
-    {#if modLoading && !modEntries.length}
-      <p class="note">Reading the signed record…</p>
-    {:else if !modEntries.length}
-      <p class="note">Nothing has been moderated in the guilds you can act in.</p>
-    {:else}
-      <div class="groups scroll-fade">
-        <section>
-          <h3 class="place">Moderation</h3>
-          {#each modEntries as e, i (e.guildId + ":" + i)}
-            {@const face = faceFor(e.signer, e.signerName)}
-            <button class="entry" onclick={() => openModEntry(e)}>
-              <Avatar name={face.name} emoji={face.emoji} color={face.color} image={face.image} size={30} />
-              <span class="col">
-                <span class="top">
-                  <strong>{face.name}</strong>
-                  <span class="why moderation" use:tooltip={"From the guild's signed moderation log"}>
-                    <Icon name="lock" size={10} />
-                    {e.guildName || "Moderation"}
-                  </span>
-                  <span class="when">{fmtTime(e.at)}</span>
-                </span>
-                <span class="text">{govSentenceText(e)}</span>
-              </span>
-            </button>
+<Modal title="Inbox" {onClose} size="l" action={mode === "inbox" && S.inbox.entries.length ? markAll : undefined}>
+  <div class="inboxbody">
+    {#if mode === "moderation"}
+      <button class="textbtn back" onclick={() => (mode = "inbox")}><Icon name="back" size={12} /> Inbox</button>
+      {#if modLoading && !modEntries.length}
+        <p class="note">Reading the signed record…</p>
+      {:else if !modEntries.length}
+        <div class="empty">
+          <h4>No moderation yet</h4>
+          <p>Nothing has been moderated in the guilds you can act in.</p>
+        </div>
+      {:else}
+        <div class="list scroll-fade" data-list="moderation">
+          {#each modGroups as g (g.key)}
+            <section class="group" aria-label={g.name}>
+              <header class="ghead"><strong class="gname">{g.name}</strong><span class="gmeta">signed moderation record</span></header>
+              {#each g.entries as e, i (i)}
+                {@const face = faceFor(e.signer, e.signerName)}
+                <div class="item">
+                  <div class="row-in">
+                    <button class="row-main" onclick={() => openModEntry(e)}>
+                      <Avatar name={face.name} emoji={face.emoji} color={face.color} image={face.image} size={32} />
+                      <span class="col">
+                        <span class="line"><strong class="who">{face.name}</strong></span>
+                        <span class="text">{govSentenceText(e)}</span>
+                      </span>
+                      <span class="side"><span class="when">{fmtTime(e.at)}</span></span>
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </section>
           {/each}
-        </section>
+        </div>
+      {/if}
+    {:else if S.inbox.loading && !S.inbox.entries.length && !groups.length}
+      <p class="note">Looking through what you missed…</p>
+    {:else if !S.inbox.entries.length && !groups.length}
+      <div class="empty">
+        <h4>Nothing is waiting for you</h4>
+        <p>When someone names you, replies to something you wrote, or says one of your alert words, it lands here, from every guild and direct message.</p>
+        <button class="textbtn link" onclick={() => (S.modal = { kind: "notifications" })}>Set up alert words</button>
+        {#if modGuilds.length}<button class="textbtn link" onclick={() => (mode = "moderation")}>Recent moderation</button>{/if}
+      </div>
+    {:else}
+      <div class="list scroll-fade" data-list="inbox" bind:this={listEl}>
+        {#if S.catchUps.length > 1}
+          <div class="awaybar">
+            <span>Since you were away, in {plural(S.catchUps.length, "guild")}</span>
+            <button class="textbtn" onclick={() => clearCatchUp()}>Clear all</button>
+          </div>
+        {/if}
+        {#each shown as g (g.key)}
+          {#if g.ghost}
+            <div class="gone" aria-hidden="true">
+              <svg class="tick" viewBox="0 0 16 16" width="14" height="14"><path d="M3 8.5 6.5 12 13 4.5" /></svg>
+              <span>{g.name}</span>
+            </div>
+          {:else}
+            <section class="group" class:away={!!g.catchUp} aria-label={g.name} data-guild={g.guildId || undefined}>
+              {@render ghead(g)}
+              {#each g.entries as e (e.messageId)}{@render row(e, false)}{/each}
+              {#if g.chans.length}
+                <p class="also" class:alone={!g.entries.length}>
+                  <span class="also-lead">{g.entries.length ? "Also new in" : "New in"}</span>
+                  {#each g.chans as ch, i (ch.id)}
+                    {@const done = g.seen.has(`c:${ch.id}`)}
+                    <button class="ch" class:done onclick={() => openChannel(g, ch)} title={ch.name}>
+                      {#if done}<Icon name="check" size={10} />{/if}<span class="cname">#{ch.name}</span>
+                      <span class="cnum">({count(ch.count)})</span>{#if done}<span class="sr-only">(visited)</span>{/if}</button
+                    >{#if i < g.chans.length - 1}<span class="sep" aria-hidden="true">,</span>{/if}
+                  {/each}
+                </p>
+              {/if}
+            </section>
+          {/if}
+        {/each}
+        {#if caughtUp}
+          <p class="caught" class:arrive role="status">
+            <svg class="tick" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" /></svg>
+            <span>You're all caught up</span>
+          </p>
+        {/if}
+        {#if parts.earlier.length}
+          <section class="earlier" aria-label="Earlier">
+            <h4 class="label">Earlier</h4>
+            {#each parts.earlier as e (e.messageId)}{@render row(e, true)}{/each}
+          </section>
+        {/if}
+        {#if modGuilds.length}
+          <button class="textbtn link foot" onclick={() => (mode = "moderation")}>Recent moderation</button>
+        {/if}
+        <!-- How to work through it, said once, quietly, while there is
+             something to work through. -->
+        {#if freshIds.length}
+          <p class="hint">
+            {#if S.isMobile}Swipe a row left to clear it, right to reply.{:else}<kbd>j</kbd> <kbd>k</kbd> move · <kbd>Enter</kbd> opens · <kbd>e</kbd> clears · <kbd>r</kbd> replies{/if}
+          </p>
+        {/if}
       </div>
     {/if}
-  {:else if S.inbox.loading && !S.inbox.entries.length}
-    <p class="note">Looking through what you missed…</p>
-  {:else if !S.inbox.entries.length}
-    <EmptyState
-      icon="bell"
-      headline="Nothing is waiting for you"
-      sub="When someone names you, replies to something you wrote, or says one of your alert words, it lands here — across every guild and DM."
-      {actions}
-    />
-  {:else if !entries.length}
-    <p class="note">Nothing of that kind. Try another filter.</p>
-  {:else}
-    <div class="groups scroll-fade">
-      {#each groups as g (g.key)}
-        <section>
-          <h3 class="place">{g.title}</h3>
-          {#each g.entries as e (e.messageId)}
-            {@const face = faceFor(e.sender, e.senderName)}
-            {@const r = REASON[e.reason] || REASON.mention}
-            <button class="entry" class:unread={e.unread} onclick={() => jumpToInboxEntry(e)}>
-              <!-- faceFor, not memberByFpr: this dialog is cross-guild by
-                   definition and the roster it was reaching for is the one guild
-                   you happen to be standing in, so half the people in it drew as
-                   grey initials with their real avatar on screen behind the
-                   dialog. -->
-              <Avatar
-                name={face.name}
-                emoji={face.emoji}
-                color={face.color}
-                image={face.image}
-                size={30}
-              />
-              <span class="col">
-                <span class="top">
-                  {#if e.unread}<span class="dot" aria-hidden="true"></span>{/if}
-                  <strong>{face.name}</strong>
-                  <span class="why {e.reason}" use:tooltip={r.label}>
-                    <Icon name={r.icon} size={10} />
-                    {e.reason === "keyword" && e.term ? e.term : r.label}
-                  </span>
-                  <span class="when">{fmtTime(e.at)}</span>
-                </span>
-                <span class="text">{e.snippet}</span>
-              </span>
-            </button>
-          {/each}
-        </section>
-      {/each}
-    </div>
-    <div class="foot">
-      <span>{plural(entries.length, "item")}{S.inbox.unread ? ` · ${S.inbox.unread} unread` : ""}</span>
-      <!-- Both actions live down here. They used to share the top row with the
-           four filter chips, in a dialog narrow enough that the chips wrapped
-           to a second line and "Alert words" was orphaned on it. Present
-           whether or not there is anything to clear, and disabled when there is
-           not: an action that appears and disappears as the count crosses zero
-           moves the control beside it under the cursor. -->
-      <button class="quiet act" disabled={!S.inbox.unread} onclick={markInboxRead}>
-        <Icon name="check" size={13} />
-        Mark all read
-      </button>
-      <!-- "Check again" reads like polling a server, in an app whose whole
-           pitch is that there is not one. This list is a query over messages
-           already on this device. -->
-      <button
-        class="quiet act"
-        disabled={S.inbox.loading}
-        onclick={() => refreshInbox({ soon: true })}
-      >
-        {S.inbox.loading ? "Refreshing…" : "Refresh"}
-      </button>
-    </div>
-  {/if}
+  </div>
 </Modal>
 
-{#snippet actions()}
-  <button onclick={() => (S.modal = { kind: "notifications" })}>Set up alert words</button>
+<!-- A group's header: whose it is, and for a guild you were away from, what
+     you came back to. Text; the guild's own icon when it has one. -->
+{#snippet ghead(g)}
+  {@const c = g.catchUp}
+  {@const d = c?.digest}
+  <header class="ghead">
+    {#if g.guild?.icon && !g.dm}<img class="gicon" src={g.guild.icon} alt="" />{/if}
+    <strong class="gname">{g.name}</strong>
+    {#if d}
+      <span class="gmeta" title={`You were away for ${humanAway(d.awayMs)}`}>
+        away {shortAway(d.awayMs)} · {count(d.total)} new{#if d.mentions}{" "}· <b>{plural(d.mentions, "mention")}</b>{/if}
+      </span>
+    {:else if g.dm}
+      <span class="gmeta">direct message</span>
+    {/if}
+    {#if c}
+      <button class="textbtn clear" aria-label={`Clear ${g.name} from the summary`} use:tooltip={"Clear the away summary"} onclick={() => clearCatchUp(g.guildId)}>
+        Clear
+      </button>
+    {/if}
+  </header>
+{/snippet}
+
+<!-- ONE row, in both halves of the list. `earlier` rows name their guild, as
+     they have no header over them. -->
+{#snippet row(e, earlier)}
+  {@const face = faceFor(e.sender, e.senderName)}
+  {@const where = earlier ? whereOf(e) : ""}
+  <!-- faceFor, not memberByFpr: this list is cross-guild by definition and the
+       roster is the one guild you happen to be standing in. -->
+  <div
+    class="item"
+    class:unread={e.unread}
+    class:sel={sel === e.messageId}
+    data-id={e.messageId}
+    use:rowswipe={{
+      clear: S.isMobile && e.unread,
+      onClear: () => clear(e),
+      onReply: S.isMobile && canReply(e) ? () => startReply(e) : null,
+      slide: ".row-in",
+    }}
+  >
+    <span class="cue cue-clear" aria-hidden="true">Clear <Icon name="check" size={13} /></span>
+    <span class="cue cue-reply" aria-hidden="true"><Icon name="reply" size={13} /> Reply</span>
+    <div class="row-in">
+      <button class="row-main" onclick={() => open(e)}>
+        <Avatar name={face.name} emoji={face.emoji} color={face.color} image={face.image} size={32} />
+        <span class="col">
+          <span class="line">
+            <strong class="who">{face.name}</strong>
+            <span class="did">
+              {did(e)}
+              {#if !e.isDm && e.channelName}<span class="chan">#{e.channelName}</span>{/if}{#if where}{" "}<span class="where">· {where}</span>{/if}
+            </span>
+          </span>
+          <span class="text">{snippetOf(e)}</span>
+        </span>
+        <span class="side">
+          <span class="when">{fmtTime(e.at)}</span>
+          {#if e.unread}
+            <span class="dot" aria-hidden="true"></span>
+            <span class="sr-only">(unread)</span>
+          {/if}
+        </span>
+      </button>
+      {#if !S.isMobile}
+        <span class="acts">
+          {#if canReply(e)}
+            <button class="act" aria-label={`Reply to ${face.name}`} use:tooltip={"Reply · R"} onclick={() => startReply(e)}><Icon name="reply" size={14} /></button>
+          {/if}
+          {#if e.unread}
+            <button class="act" aria-label="Clear" use:tooltip={"Clear · E"} onclick={() => clear(e)}><Icon name="check" size={14} /></button>
+          {/if}
+        </span>
+      {/if}
+    </div>
+    {#if reply?.id === e.messageId}
+      <form
+        class="reply"
+        data-noswipe
+        onsubmit={(ev) => sendReply(ev, e)}
+        use:rowswipe={{ clear: S.isMobile, onClear: () => (reply = null), fields: true }}
+      >
+        <div class="reply-in">
+          <input
+            aria-label={`Reply to ${face.name}`}
+            placeholder={`Reply to ${face.name}`}
+            maxlength="4000"
+            autocomplete="off"
+            enterkeyhint="send"
+            bind:value={reply.text}
+            onkeydown={replyKey}
+            use:focusOn
+          />
+          <button type="submit" class="textbtn send" disabled={reply.busy || !reply.text.trim()}>Send</button>
+        </div>
+      </form>
+    {/if}
+  </div>
+{/snippet}
+
+<!-- The one action on the whole list, in the title row. With a list on screen
+     it is present whether or not there is anything to clear, and disabled when
+     there is not: a control that appears as the count crosses zero moves what
+     is beside it. An empty inbox has nothing to mark and does not offer it. -->
+{#snippet markAll()}
+  <button class="textbtn markall" disabled={!S.inbox.unread} onclick={markInboxRead}>Mark all read</button>
 {/snippet}
 
 <style>
-  /* The head is the four filters and nothing else, so they fit on one line at
-     the dialog's real width. Anything that ACTS rather than filters lives in
-     the footer with the count — that is where a reader looks when they have
-     finished reading the list, which is when both of those buttons are for. */
-  .head {
+  .inboxbody {
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-    min-width: 0;
-    margin-bottom: var(--sp-3);
+    flex-direction: column;
+    min-height: min(420px, calc(56 * var(--vh)));
   }
-  /* `quiet` (app.css) carries the fill AND the ink. The ink is the point: the
-     global button rule paints --accent-fg, which is chosen to survive on the
-     accent and is near-black in the dark theme, so a chip that repainted only
-     its background wrote black on charcoal. */
-  .chip {
-    padding: 5px 11px;
-    min-width: 0;
-    font-size: var(--fs-compact);
-    color: var(--text-muted);
-    border-radius: 999px;
-  }
-  .chip.on {
-    background: var(--accent);
-    color: var(--accent-fg);
-  }
-  .act {
-    padding: 5px 11px;
-    min-width: 0;
-    flex: none;
-    font-size: var(--fs-compact);
-    border-radius: var(--radius-sm);
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  /* Both states restated, because app.css's `button.quiet:hover` is specific
-     enough to outrank a bare `.chip.on` and would grey out the selected one. */
-  @media (pointer: fine) {
-    .chip:not(.on):hover {
-      background: var(--border);
-      color: var(--text);
-    }
-    .chip.on:hover {
-      background: var(--accent-hover);
-      color: var(--accent-fg);
+  @media (max-width: 768px) {
+    .inboxbody {
+      min-height: calc(60 * var(--dvh));
     }
   }
   .note {
     margin: 0;
-    padding: var(--sp-3) var(--sp-1);
+    padding: var(--sp-3) 0;
     font-size: var(--fs-ui);
     color: var(--text-muted);
   }
-  .groups {
-    max-height: calc(58 * var(--vh));
+  .list {
+    max-height: calc(60 * var(--vh));
     overflow-y: auto;
+    /* Room for the selection mark in the gutter. */
+    margin-inline: calc(-1 * var(--sp-3));
+    padding-inline: var(--sp-3);
+    padding-bottom: var(--sp-5);
   }
   /* One scroller per sheet: a list that scrolls inside a sheet that scrolls
      makes the sheet feel arbitrarily sticky under a thumb. The fade goes with
-     the scroller — a mask on a list that no longer scrolls is a gradient fading
-     out the last row for no reason. */
+     the scroller. */
   @media (pointer: coarse), (max-width: 768px) {
-    .groups {
+    .list {
       max-height: none;
-      overflow-y: visible;
+      overflow: visible;
       -webkit-mask-image: none;
       mask-image: none;
     }
   }
-  .place {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    margin: 0;
-    padding: var(--sp-2) var(--sp-1) 5px;
-    background: var(--bg-elevated);
-    font-size: var(--fs-tiny);
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+
+  /* Every action in the Inbox is text: no ground, no outline, at rest or under
+     the pointer. Hover takes the ink up a step. */
+  .textbtn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
     color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-weight: 500;
+  }
+  .textbtn:disabled {
+    opacity: 0.45;
+  }
+  @media (pointer: fine) {
+    .textbtn:hover:not(:disabled) {
+      background: none;
+      color: var(--text);
+    }
+  }
+  .textbtn.link {
+    color: var(--accent-hover);
+    font-size: var(--fs-ui);
+  }
+  .markall {
+    margin-inline-end: var(--sp-3);
+  }
+  .back {
+    align-self: flex-start;
+    margin-bottom: var(--sp-3);
+  }
+  .foot {
+    margin-top: var(--sp-5);
+  }
+  /* A finger gets the height; the text does not move. */
+  @media (pointer: coarse), (max-width: 768px) {
+    .textbtn {
+      min-height: 32px;
+    }
+    .markall {
+      margin-inline-end: var(--sp-4);
+    }
+    .empty .textbtn + .textbtn {
+      margin-top: calc(-1 * var(--sp-2));
+    }
+  }
+
+  .awaybar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-4);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+
+  /* Groups are set apart by space and by their heading's weight. */
+  .group + .group,
+  .gone + .group,
+  .group + .gone {
+    margin-top: var(--sp-5);
+  }
+  .ghead {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-bottom: var(--sp-1);
+  }
+  .gicon {
+    align-self: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    object-fit: cover;
+  }
+  .gname {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-family: var(--display-font);
+    font-size: var(--fs-body);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     unicode-bidi: plaintext;
   }
-  /* ONE row, whose emphasis changes — not two components. Read rows used to
-     lose the card entirely and sit naked on the dialog ground beside unread
-     rows drawn as tinted plates with a rule down the side, so a list of nine
-     things looked like two lists. The card, the rule and the padding are the
-     row; unread turns the rule on and warms the ground. */
-  .entry {
-    display: flex;
-    width: 100%;
-    align-items: flex-start;
-    gap: var(--sp-2);
-    /* A real inset on both ends. The row used to pad 4px and then give 2 of
-       them to the rule, so the face (and the unread dot after it) sat against
-       the card's edge — on a phone, where the card is the whole width, that
-       read as a list drawn without margins. Logical properties, so the rule
-       and the inset swap sides under dir=rtl instead of staying on the left
-       of a right-to-left row. */
-    padding: var(--sp-2) var(--sp-3);
-    padding-inline-start: calc(var(--sp-3) - 2px);
-    border-inline-start: 2px solid transparent;
+  .gmeta {
+    flex: 1 1 0;
     min-width: 0;
-    text-align: start;
-    background: color-mix(in srgb, var(--bg-3) 40%, transparent);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .gmeta b {
+    font-weight: 600;
     color: var(--text);
-    border-radius: var(--radius-sm);
   }
-  .entry:hover {
-    background: var(--bg-3);
+  .clear {
+    margin-inline-start: auto;
   }
-  /* An unread item wears the same gutter rule the channel list uses for an
-     unread channel, so the vocabulary is one thing app-wide — plus a ground
-     it can be picked out by at a glance and a dot beside the name, because the
-     rail promises a number ("Inbox — 4 unread items") and a list where every
-     row is drawn identically cannot say which four. */
-  .entry.unread {
-    border-inline-start-color: var(--accent);
-    background: var(--accent-soft);
+
+  .label {
+    margin: var(--sp-5) 0 var(--sp-1);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
   }
-  .entry.unread:hover {
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  .earlier:first-child .label {
+    margin-top: 0;
   }
-  .entry.unread strong {
-    font-weight: 700;
+
+  /* ONE row. Unread is the name and the snippet in full ink, the time in the
+     accent and a dot under it; read is the same row in quieter ink. */
+  .item {
+    position: relative;
+    touch-action: pan-y;
   }
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
+  .row-in {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    background: var(--bg-elevated);
+  }
+  .row-main {
+    flex: 1 1 auto;
+    width: 100%;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-3);
+    min-width: 0;
+    min-height: 0;
+    padding: var(--sp-2) 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--text);
+    text-align: start;
+    font-weight: 400;
+  }
+  /* The selected row: a mark at the leading edge, in the gutter. */
+  .item.sel::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset-block: var(--sp-2);
+    inset-inline-start: calc(-1 * var(--sp-3) + 2px);
+    width: 2px;
+    border-radius: 1px;
     background: var(--accent);
-    flex: none;
   }
   .col {
     min-width: 0;
@@ -424,62 +818,50 @@
     flex-direction: column;
     gap: 2px;
   }
-  .top {
+  .line {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    font-size: var(--fs-compact);
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    font-size: var(--fs-ui);
   }
-  .top strong {
+  .who {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    unicode-bidi: plaintext;
+  }
+  .item.unread .who {
+    font-weight: 650;
+  }
+  /* "mentioned you in #general": what happened and where, in one phrase that
+     gives way before the name does. */
+  .did {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chan {
+    font-weight: 500;
     color: var(--text);
     unicode-bidi: plaintext;
   }
-  .why {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    padding: 1px 7px;
-    border-radius: 999px;
-    font-size: var(--fs-tiny);
-    background: var(--bg-3);
+  .item:not(.unread) .chan {
     color: var(--text-muted);
-    /* The alert word a keyword entry names is the user's own text and can be
-       any script, so the pill isolates it like every other name in the app. */
-    unicode-bidi: plaintext;
-  }
-  /* Three reasons, three tints, matching the row highlights in the feed: amber
-     for "someone meant you", accent for "you asked to be told". */
-  .why.event {
-    color: var(--accent-hover);
-  }
-  .why.mention,
-  .why.reply {
-    background: var(--warn-soft);
-    color: var(--warn-text);
-  }
-  .why.keyword {
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-  }
-  /* Governance is neither: it is the record, not somebody addressing you. It
-     names the guild rather than a reason, in the panel's quietest ink. */
-  .why.moderation {
-    background: var(--bg-3);
-    color: var(--text-muted);
-  }
-  .when {
-    margin-left: auto;
-    font-size: var(--fs-tiny);
-    color: var(--text-faint);
-    white-space: nowrap;
   }
   /* The preview is one message's worth of somebody else's text, so it is
      clamped from three directions: two lines, hidden overflow, and a break
-     rule that applies to an unbroken run with no spaces in it. A raw
-     attachment token used to run straight past the card's right border. */
+     rule that applies to an unbroken run with no spaces in it. */
   .text {
-    font-size: var(--fs-compact);
+    font-size: var(--fs-ui);
     color: var(--text-muted);
     line-height: 1.45;
     min-width: 0;
@@ -491,17 +873,333 @@
     -webkit-box-orient: vertical;
     unicode-bidi: plaintext;
   }
-  .foot {
+  .item.unread .text {
+    color: var(--text);
+  }
+  .side {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 7px;
+    padding-top: 1px;
+  }
+  .when {
+    font-size: var(--fs-tiny);
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .item.unread .when {
+    color: var(--accent-hover);
+    font-weight: 600;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  /* Reply and clear, for a pointer: two glyphs that take the time's place on
+     the row under the pointer or the selection. No ground under them. */
+  .acts {
+    position: absolute;
+    inset-block-start: var(--sp-2);
+    inset-inline-end: 0;
+    display: none;
+    gap: var(--sp-3);
+  }
+  .act {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    min-height: 0;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--text-muted);
+  }
+  .act:hover {
+    background: none;
+    color: var(--text);
+  }
+  @media (pointer: fine) {
+    .item:hover .acts,
+    .item:focus-within .acts,
+    .item.sel .acts {
+      display: flex;
+    }
+    .item:hover .side,
+    .item:focus-within .side,
+    .item.sel .side {
+      visibility: hidden;
+    }
+  }
+
+  /* The swipe's one cue: a word that comes up behind the row as it is pulled,
+     and takes the accent once letting go would act. */
+  .cue {
+    position: absolute;
+    inset-block: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+    pointer-events: none;
+    opacity: 0;
+  }
+  .item:global([data-swiping]) .cue-clear,
+  .item:global([data-swipe]) .cue-clear {
+    inset-inline-end: 0;
+    opacity: var(--swipe, 0);
+  }
+  .item:global([data-swiping]) .cue-reply,
+  .item:global([data-swipe]) .cue-reply {
+    inset-inline-start: 0;
+    opacity: var(--swipe-reply, 0);
+  }
+  .item:global([data-swipe="armed"]) .cue-clear,
+  .item:global([data-swipe="gone"]) .cue-clear,
+  .item:global([data-swipe="reply"]) .cue-reply {
+    color: var(--accent-hover);
+  }
+
+  /* Reply in place: one line under the row, in line with its text. A rule
+     under the field, and nothing around it. */
+  .reply {
+    padding-block: 0 var(--sp-2);
+    padding-inline: calc(32px + var(--sp-3)) 0;
+    touch-action: pan-y;
+    animation: reply-in var(--dur-move) var(--ease-out);
+  }
+  @keyframes reply-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+  .reply-in {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+  .reply-in:focus-within {
+    border-bottom-color: var(--accent);
+  }
+  .reply input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    outline: none;
+    color: var(--text);
+    font-size: var(--fs-ui);
+  }
+  .send {
+    color: var(--accent-hover);
+    font-weight: 600;
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    .reply input {
+      height: 40px;
+      /* 16px keeps iOS from zooming the page on focus. */
+      font-size: 16px;
+    }
+  }
+
+  /* Where else the unread is: one line of text, in line with the rows' text. */
+  .also {
+    margin: 0;
+    padding-block: var(--sp-1) 0;
+    padding-inline: calc(32px + var(--sp-3)) 0;
+    font-size: var(--fs-small);
+    line-height: 1.7;
+    color: var(--text-muted);
+  }
+  .also.alone {
+    padding-inline: 0;
+  }
+  .ch {
+    display: inline;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--text-muted);
+    font: inherit;
+    white-space: nowrap;
+  }
+  .ch:hover {
+    background: none;
+  }
+  .cname {
+    color: var(--text);
+    font-weight: 500;
+    unicode-bidi: plaintext;
+  }
+  @media (pointer: fine) {
+    .ch:hover .cname {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  }
+  .cnum {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Visited: a tick, and the name steps back. */
+  .ch.done .cname {
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+  .ch :global(svg) {
+    display: inline;
+    vertical-align: -1px;
+    margin-inline-end: 3px;
+  }
+  .sep {
+    margin-inline-end: 0.3em;
+  }
+
+  /* Caught up: a tick and a sentence. */
+  .caught {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    margin-top: var(--sp-3);
-    font-size: var(--fs-tiny);
-    color: var(--text-faint);
+    margin: 0;
+    padding: var(--sp-1) 0;
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    color: var(--text);
   }
-  /* The count claims the slack so both buttons sit together at the right. */
-  .foot > span {
-    flex: 1;
-    min-width: 0;
+  .tick {
+    flex: none;
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .tick path {
+    stroke-dasharray: 16;
+    stroke-dashoffset: 0;
+  }
+  /* The whole list reaching zero: the tick is drawn and settles from a little
+     large, and the words follow it in. 400ms, once. */
+  .caught.arrive .tick {
+    animation: tick-settle 400ms var(--ease-spring) both;
+  }
+  .caught.arrive .tick path {
+    animation: tick-draw 300ms var(--ease-out) both;
+  }
+  .caught.arrive span {
+    animation: words-in 300ms var(--ease-out) 100ms both;
+  }
+  @keyframes tick-draw {
+    from {
+      stroke-dashoffset: 16;
+    }
+  }
+  @keyframes tick-settle {
+    from {
+      transform: scale(1.7);
+    }
+  }
+  @keyframes words-in {
+    from {
+      opacity: 0;
+      transform: translateX(-6px);
+    }
+  }
+  /* A guild's group reaching zero: its name with a tick drawn beside it, then
+     the line closes. 400ms in all. */
+  .gone {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    overflow: hidden;
+    font-family: var(--display-font);
+    font-size: var(--fs-body);
+    font-weight: 600;
+    color: var(--text-muted);
+    animation: gone-out 400ms var(--ease-out) both;
+  }
+  .gone .tick path {
+    animation: tick-draw 200ms var(--ease-out) both;
+  }
+  @keyframes gone-out {
+    0% {
+      max-height: 28px;
+      opacity: 1;
+    }
+    60% {
+      max-height: 28px;
+      opacity: 1;
+    }
+    100% {
+      max-height: 0;
+      opacity: 0;
+    }
+  }
+  :global(:root[data-motion="reduced"]) .caught.arrive .tick,
+  :global(:root[data-motion="reduced"]) .caught.arrive .tick path,
+  :global(:root[data-motion="reduced"]) .caught.arrive span,
+  :global(:root[data-motion="reduced"]) .gone,
+  :global(:root[data-motion="reduced"]) .gone .tick path,
+  :global(:root[data-motion="reduced"]) .reply {
+    animation: none;
+  }
+
+  .hint {
+    margin: var(--sp-5) 0 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .hint kbd {
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  /* Nothing at all: a sentence and what to do about it. */
+  .empty {
+    max-width: 440px;
+    padding: var(--sp-2) 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+  }
+  .empty h4 {
+    margin: 0;
+    font-family: var(--display-font);
+    font-size: var(--fs-title);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--text);
+  }
+  .empty p {
+    margin: 0 0 var(--sp-2);
+    font-size: var(--fs-ui);
+    line-height: 1.55;
+    color: var(--text-muted);
   }
 </style>

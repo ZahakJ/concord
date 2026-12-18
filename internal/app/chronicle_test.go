@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -29,11 +31,12 @@ func chronicleTestService(t *testing.T, id *identity.Identity, owner *identity.I
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return &Service{
-		store:    st,
-		id:       id,
-		guilds:   map[string]*domain.Guild{"g1": {ID: "g1", OwnerID: owner.PublicKey()}},
-		govOps:   map[string][]govOp{},
-		govState: map[string]GuildState{},
+		store:     st,
+		id:        id,
+		guilds:    map[string]*domain.Guild{"g1": {ID: "g1", OwnerID: owner.PublicKey()}},
+		govOps:    map[string][]govOp{},
+		govState:  map[string]GuildState{},
+		govHashes: map[string]map[string]bool{},
 	}
 }
 
@@ -395,6 +398,85 @@ func TestChronicleReadPagesBackwards(t *testing.T) {
 	}
 	if info, err := s.ChronicleInfo("g1"); err != nil || info.Pinned {
 		t.Fatalf("still pinned after unpinning (err %v)", err)
+	}
+}
+
+// A page nobody can serve yet is a stretch not loaded: the read stops at it
+// rather than hand back the pages behind it as if they joined the cursor
+// (walkthrough 071, where May 2021 ran straight into today).
+func TestChronicleReadStopsAtAnUnavailablePage(t *testing.T) {
+	owner := mustID(t)
+	s := chronicleTestService(t, owner, owner)
+	raw, chunks := sampleChronicle(t, s, "g1")
+	m, err := decodeChronicleManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.SaveChronicleManifest(chronicleIDOf(raw), "g1", raw); err != nil {
+		t.Fatal(err)
+	}
+	var gen []chronicleChunkRef
+	for _, c := range m.Chunks {
+		if c.Channel == "src-general" {
+			gen = append(gen, c)
+		}
+	}
+	if len(gen) < 2 {
+		t.Fatalf("the sample needs two pages of general, has %d", len(gen))
+	}
+	sort.Slice(gen, func(i, j int) bool { return gen[i].LastNano > gen[j].LastNano })
+	// Every page but general's newest.
+	for id, ct := range chunks {
+		if id == gen[0].ID {
+			continue
+		}
+		if err := s.store.SaveChronicleChunk(id, ct, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ChronicleMessages("g1", "src-general", 0, 20, true); !errors.Is(err, ErrChronicleUnavailable) {
+		t.Fatalf("the newest page is missing and the read said %v", err)
+	}
+	// From inside the held pages the read goes on as before.
+	got, err := s.ChronicleMessages("g1", "src-general", gen[1].LastNano+1, 20, true)
+	if err != nil || len(got) != 20 {
+		t.Fatalf("an older read: %d, %v", len(got), err)
+	}
+	// A read that starts in a held page and reaches the missing one stops
+	// there: the next read, from its oldest row, is the one that waits.
+	s2 := chronicleTestService(t, owner, owner)
+	if _, err := s2.store.SaveChronicleManifest(chronicleIDOf(raw), "g1", raw); err != nil {
+		t.Fatal(err)
+	}
+	for id, ct := range chunks {
+		if id == gen[1].ID {
+			continue
+		}
+		if err := s2.store.SaveChronicleChunk(id, ct, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	top, err := s2.ChronicleMessages("g1", "src-general", 0, 500, true)
+	if !errors.Is(err, ErrChronicleUnavailable) || len(top) == 0 {
+		t.Fatalf("the newest page: %d, %v", len(top), err)
+	}
+	for _, v := range top {
+		if v.Nano <= gen[1].LastNano {
+			t.Fatal("a page behind the missing one joined the read")
+		}
+	}
+	if _, err := s2.ChronicleMessages("g1", "src-general", top[0].Nano, 500, true); !errors.Is(err, ErrChronicleUnavailable) {
+		t.Fatalf("the read past the missing page said %v", err)
+	}
+	// Reading on from the oldest held page joins nothing across the gap.
+	after, err := s2.ChronicleMessagesAfter("g1", "src-general", 0, 500, true)
+	if !errors.Is(err, ErrChronicleUnavailable) || (len(gen) > 2) != (len(after) > 0) {
+		t.Fatalf("reading on: %d, %v", len(after), err)
+	}
+	for _, v := range after {
+		if v.Nano >= gen[1].FirstNano {
+			t.Fatal("a page past the missing one joined the read on")
+		}
 	}
 }
 

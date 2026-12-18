@@ -7,7 +7,9 @@
 // a notification for the eyes reading this window, so a backend copy firing
 // with no window open would alert no one.
 import { api } from "./api.js";
-import { S, flash, jumpToChannel, clockOpts } from "./state.svelte.js";
+import { redactNotification, getNotifyMode, trackNotification } from "./notifprivacy.js";
+import { S, flash, jumpToChannel, clockOpts, appLocale } from "./state.svelte.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 const SKEY = "concord.scheduled"; // legacy queue — drained into the backend once
 const RKEY = "concord.reminders";
@@ -15,11 +17,12 @@ const RKEY = "concord.reminders";
 // { id, channelId, text, at } — at = epoch ms. Mirror of the backend queue.
 export let scheduled = $state([]);
 // { id, channelId, messageId, preview, at }
-export let reminders = $state(load(RKEY));
+export let reminders = $state([]);
+onAccountOpen(() => reminders.splice(0, reminders.length, ...load(RKEY)));
 
 function load(key) {
   try {
-    const v = JSON.parse(localStorage.getItem(key) || "[]");
+    const v = JSON.parse(acct.getItem(key) || "[]");
     return Array.isArray(v) ? v : [];
   } catch {
     return [];
@@ -27,7 +30,7 @@ function load(key) {
 }
 function persist() {
   try {
-    localStorage.setItem(RKEY, JSON.stringify(reminders));
+    acct.setItem(RKEY, JSON.stringify(reminders));
   } catch {
     /* storage blocked — in-memory only for this session */
   }
@@ -100,8 +103,8 @@ async function migrateLocalScheduled() {
     }
   }
   try {
-    if (kept.length === 0) localStorage.removeItem(SKEY);
-    else localStorage.setItem(SKEY, JSON.stringify(kept));
+    if (kept.length === 0) acct.removeItem(SKEY);
+    else acct.setItem(SKEY, JSON.stringify(kept));
   } catch {
     /* storage blocked — nothing to clean up */
   }
@@ -113,9 +116,14 @@ async function migrateLocalScheduled() {
 // doubling both is the fastest way to teach people to revoke the permission.
 // Degrades silently when Notification is absent or denied.
 export function localNotify(title, body, channelId, tag) {
+  // Reminders quote a message and the radar names a guild: both obey the
+  // "Notification shows" setting. Only "full" keeps the quoted text.
+  const mode = getNotifyMode();
+  ({ title, body } =
+    mode === "full" ? { title, body } : redactNotification(mode, "message", { title, body }));
   try {
     if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-      const n = new Notification(title, { body, tag });
+      const n = trackNotification(new Notification(title, { body, tag }));
       n.onclick = () => {
         window.focus();
         if (channelId) jumpToChannel(channelId);
@@ -131,8 +139,8 @@ function fireDueReminders(now) {
   const due = reminders.filter((r) => r.at <= now);
   for (const r of due) {
     cancelReminder(r.id);
-    flash(`⏰ Reminder: ${r.preview || "a message"}`, "info");
-    localNotify("⏰ Reminder", r.preview || "You asked to be reminded", r.channelId, r.id);
+    flash(`Reminder: ${r.preview || "a message"}`, "info");
+    localNotify("Reminder", r.preview || "You asked to be reminded", r.channelId, r.id);
   }
 }
 
@@ -177,10 +185,10 @@ export function whenLabel(at) {
   if (mins < 60) return `in ${mins}m`;
   const sameDay = d.toDateString() === new Date().toDateString();
   // 12/24h follows the user's clock preference, like every other timestamp.
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+  const time = d.toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit", ...clockOpts() });
   if (sameDay) return `today ${time}`;
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${time}`;
-  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + ` ${time}`;
+  return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" }) + ` ${time}`;
 }

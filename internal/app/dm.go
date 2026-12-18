@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,7 +31,26 @@ type dmState struct {
 	Hidden  []string            `json:"hidden,omitempty"`
 	Peers   map[string]string   `json:"peers,omitempty"`
 	Pending map[string][]string `json:"pending,omitempty"`
+	// Links: DMs made by "Invite by link", to the account that redeemed the
+	// code ("" while unredeemed).
+	Links map[string]string `json:"links,omitempty"`
+	// Open: group DMs this device shared on purpose with a code of their own.
+	Open []string `json:"open,omitempty"`
+	// Door is the version of the DM door this state was written under; below
+	// dmDoorVersion, loadDMState carries older DMs over once (migrateDMDoor).
+	Door int `json:"door,omitempty"`
+	// DoorLeft: DMs the carry-over could not read yet, the only ones a later
+	// start looks at again; DoorTries counts those later starts.
+	DoorLeft  []string `json:"doorLeft,omitempty"`
+	DoorTries int      `json:"doorTries,omitempty"`
 }
+
+// dmDoorTries bounds how many starts the carry-over retries an unreadable DM.
+const dmDoorTries = 10
+
+// dmDoorVersion is the DM door's state version: 1 since every DM refuses a
+// newcomer at a device that holds no reason to admit them (dmDoorRefusal).
+const dmDoorVersion = 1
 
 // persistDMState snapshots hiddenDMs/dmPeers/pendingDMInvites into the settings
 // table. Called after every mutation; cheap (one small JSON row).
@@ -56,6 +76,17 @@ func (s *Service) persistDMState() {
 			}
 		}
 	}
+	if len(s.linkDMs) > 0 {
+		st.Links = make(map[string]string, len(s.linkDMs))
+		for id, f := range s.linkDMs {
+			st.Links[id] = f
+		}
+	}
+	for id := range s.openDMs {
+		st.Open = append(st.Open, id)
+	}
+	st.Door = s.dmDoor
+	st.DoorLeft, st.DoorTries = s.dmDoorLeft, s.dmDoorTries
 	s.dmInviteMu.Unlock()
 	if raw, err := json.Marshal(st); err == nil {
 		_ = s.store.SetSetting(dmStateKey, string(raw))
@@ -104,6 +135,18 @@ func (s *Service) loadDMState() {
 			s.pendingDMInvites[id] = set
 		}
 	}
+	for id, f := range st.Links {
+		if known[id] {
+			s.linkDMs[id] = f
+		}
+	}
+	for _, id := range st.Open {
+		if known[id] {
+			s.openDMs[id] = true
+		}
+	}
+	s.dmDoor = st.Door
+	s.dmDoorLeft, s.dmDoorTries = st.DoorLeft, st.DoorTries
 	s.dmInviteMu.Unlock()
 }
 
@@ -155,23 +198,114 @@ func (s *Service) dmOtherAccounts(groupID []byte) (others []string, ok bool) {
 	return others, true
 }
 
-// findNotesDM returns this account's Notes group if it already has one.
+// findNotesDM returns this account's Notes group if it already has one: when
+// this device holds more than one, the canonical one (see notesBefore).
 //
 // The predicate is the definition of "the Notes group" and it lives here alone
 // so the two other places that need to recognise one (read-state flushing, and
 // the startup mint) cannot drift from it.
+//
+// The record (kind, name, owner) is what any inviter hands over, so it is not
+// enough: every leaf of the group must also be a device of this account
+// (notesSeatsOnlyUs). Hides, pins, the receipts and typing settings, read
+// markers and the notes themselves are encrypted to this group.
 func (s *Service) findNotesDM() (domain.Guild, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	var cands []domain.Guild
 	for _, g := range s.guilds {
 		if isNotesGuild(*g, s.PublicKey()) {
-			return g.Clone(), true
+			cands = append(cands, g.Clone())
 		}
 	}
-	return domain.Guild{}, false
+	s.mu.RUnlock()
+	var best *domain.Guild
+	for i := range cands {
+		g := &cands[i]
+		if (best == nil || notesBefore(*g, *best)) && s.notesSeatsOnlyUs(g.GroupID) {
+			best = g
+		}
+	}
+	if best == nil {
+		return domain.Guild{}, false
+	}
+	return *best, true
 }
 
-// isNotesGuild: a one-member DM you own, called Notes.
+// notesSeatsOnlyUs reports whether every leaf of a group is a device of this
+// account (ownAccountLeaf). An unreadable tree proves nothing and fails.
+func (s *Service) notesSeatsOnlyUs(groupID []byte) bool {
+	if s.mls == nil || len(groupID) == 0 {
+		return false
+	}
+	leaves, err := s.mls.Leaves(s.ctx, groupID)
+	if err != nil || len(leaves) == 0 {
+		return false
+	}
+	for _, l := range leaves {
+		if !s.ownAccountLeaf(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// notesBefore orders an account's Notes groups: the one created first, then
+// the smaller guild id. The earliest is THE Notes, on every device.
+//
+// An account can hold more than one. A device that holds none mints one, and
+// a device cannot always know that the account already has one elsewhere (an
+// original device restored from a backup taken before it had Notes is the
+// case nothing can prevent; see Start). Every device offers its siblings every
+// group it holds, so from then on all of them hold all the copies. Before this
+// order the Notes was whichever an unordered map yielded first: each tap on
+// either "Notes" row could open either group, notes went into whichever was
+// picked, and read markers were published into a random one.
+//
+// Both keys travel with the group: Created is set once by the device that
+// minted it and handed unchanged to every joiner in the invite response, and
+// the id is the group's. So every device of the account, this build or an old
+// one, holds the same two values for every copy, and every device on this
+// build computes the same answer without exchanging anything. The earliest
+// is the one the account had first, which is the one its other devices have
+// been writing into; the copy that loses is the one minted by mistake.
+func notesBefore(a, b domain.Guild) bool {
+	if ta, tb := a.Created.UnixNano(), b.Created.UnixNano(); ta != tb {
+		return ta < tb
+	}
+	return a.ID < b.ID
+}
+
+// NotesCopy reports whether a guild is one of this account's Notes groups but
+// not the canonical one. Such a copy is kept, with every note in it, and stays
+// a working group of the account's own devices (an older device may still
+// write into it). It is never shown as Notes; a copy that holds notes is shown
+// as a separate conversation so they stay readable. Nothing is moved or
+// re-posted: every device would do it, and a copy of a copy is not a merge.
+func (s *Service) NotesCopy(guildID string) bool {
+	if !s.IsNotesGroup(guildID) {
+		return false
+	}
+	canon, ok := s.findNotesDM()
+	return ok && canon.ID != guildID
+}
+
+// IsNotesGroup reports whether a guild is one of this account's Notes groups,
+// the canonical one or a copy: a record of the Notes shape (isNotesGuild) on a
+// group whose every leaf is a device of this account (notesSeatsOnlyUs), the
+// same test findNotesDM applies.
+func (s *Service) IsNotesGroup(guildID string) bool {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var groupID []byte
+	if ok && isNotesGuild(*g, s.PublicKey()) {
+		groupID = append([]byte(nil), g.GroupID...)
+	}
+	s.mu.RUnlock()
+	return groupID != nil && s.notesSeatsOnlyUs(groupID)
+}
+
+// isNotesGuild: a one-member DM you own, called Notes. It reads the record
+// alone; IsNotesGroup adds the leaves.
 func isNotesGuild(g domain.Guild, self []byte) bool {
 	return g.Kind == "dm" && len(g.OwnerID) > 0 && string(g.OwnerID) == string(self) && g.Name == notesGuildName
 }
@@ -185,11 +319,11 @@ func (s *Service) ensureNotesDM() (domain.Guild, error) {
 	if g, ok := s.findNotesDM(); ok {
 		return g, nil
 	}
-	gid, err := s.mls.CreateGroup(s.ctx)
+	id, gid, err := s.foundGroup()
 	if err != nil {
 		return domain.Guild{}, fmt.Errorf("app: create notes group: %w", err)
 	}
-	g := domain.NewGuild(notesGuildName, gid, s.PublicKey())
+	g := domain.NewGuildWithID(id, notesGuildName, gid, s.PublicKey())
 	g.Kind = "dm"
 	g.Channels[0].Name = "notes"
 	if err := s.store.SaveGuild(g); err != nil {
@@ -199,9 +333,27 @@ func (s *Service) ensureNotesDM() (domain.Guild, error) {
 	return g, nil
 }
 
+// ErrNotesArriving: this device holds no Notes yet, and for a few seconds
+// after it starts it waits for its other devices to hand it the account's
+// rather than starting a second. Only the user's own "open Notes" sees it.
+var ErrNotesArriving = errors.New("Your notes are still coming from your other device. Try again in a few seconds.")
+
+// notesGrace is how long after Start a linked device that holds no Notes, and
+// has heard nothing from its siblings, waits before it starts a Notes of its
+// own when the user opens Notes. A sibling that is online greets within a few
+// seconds of Start (the hello is the first thing exchanged; measured at about
+// four seconds even across a network change), and the handover's own joins
+// run before the app is shown at all. Past that, waiting longer cannot help:
+// the sibling is a closed laptop, lost, or unlinked. A Notes started here is
+// harmless if the account's turns up later: that one is older, so it becomes
+// the Notes and this one the other copy, with nothing hidden (notesBefore).
+// A variable so a test can shorten it.
+var notesGrace = 15 * time.Second
+
 // NotesDM returns your personal self-DM, and is what OPENING Notes calls: it
 // surfaces the conversation if it had been closed, which is what asking for it
-// means.
+// means. It also lists again any other copy of Notes that holds notes, so no
+// note can be closed out of reach.
 //
 // It no longer creates one in the ordinary case, because by the time anything
 // can call this the group already exists — Start mints it. Creating on first
@@ -214,12 +366,149 @@ func (s *Service) ensureNotesDM() (domain.Guild, error) {
 // the fallback for a service whose startup mint failed (a locked MLS store,
 // a full disk) rather than as the normal path.
 func (s *Service) NotesDM() (domain.Guild, error) {
-	g, err := s.ensureNotesDM()
+	g, err := s.notesGroup(true)
 	if err != nil {
 		return domain.Guild{}, err
 	}
 	s.unhideDM(g.ID) // opening Notes always surfaces it
+	s.unhideNotesCopies()
 	return g, nil
+}
+
+// notesGroup returns this account's Notes, adopting one a sibling offered
+// before minting one.
+//
+// A device that holds no Notes joins the Notes one of its devices offered it.
+// If that join fails, or the group turns out not to be a Notes, it mints at
+// once: a second copy is harmless now, and a device must never be left
+// without Notes. With nothing offered, a linked device waits only while wait
+// is set (the user opening Notes), for notesGrace after Start, and until a
+// sibling has offered its groups. Callers that are writing into Notes on the
+// user's behalf (a booking, an archive import) never wait.
+//
+// The Messages tab lands on Notes when there is no other conversation, so a
+// phone opened right after being linked asked for Notes before the handover
+// had joined it, minted its own, and the account had two. The short wait is
+// what keeps that case to one.
+func (s *Service) notesGroup(wait bool) (domain.Guild, error) {
+	if g, ok := s.findNotesDM(); ok {
+		return g, nil
+	}
+	s.joiningMu.Lock()
+	code, offered := s.notesOffer, s.siblingOffered
+	s.joiningMu.Unlock()
+	if code != "" {
+		s.joinOfferedInvite(code)
+		if g, ok := s.findNotesDM(); ok {
+			return g, nil
+		}
+		// The join failed, or the group was only named Notes: this offer
+		// will not give us one.
+		s.joiningMu.Lock()
+		if s.notesOffer == code {
+			s.notesOffer = ""
+		}
+		s.joiningMu.Unlock()
+	} else if wait && s.linkedDevice && !offered && time.Since(s.started) < notesGrace {
+		return domain.Guild{}, ErrNotesArriving
+	}
+	return s.ensureNotesDM()
+}
+
+// unhideNotesCopies lists again every other copy of Notes that holds notes.
+// The copy is shown as a conversation of its own, and one closed by mistake
+// has no other way back: no device on this build writes into it.
+func (s *Service) unhideNotesCopies() {
+	s.mu.RLock()
+	var hidden []domain.Guild
+	for id, g := range s.guilds {
+		if s.hiddenDMs[id] && isNotesGuild(*g, s.PublicKey()) {
+			hidden = append(hidden, g.Clone())
+		}
+	}
+	s.mu.RUnlock()
+	for _, g := range hidden {
+		if len(g.Channels) == 0 || !s.notesSeatsOnlyUs(g.GroupID) {
+			continue
+		}
+		if _, ok, err := s.store.NewestMessage(g.Channels[0].ID); err == nil && ok {
+			s.unhideDM(g.ID)
+		}
+	}
+}
+
+// noteNotesOffer remembers a code one of our devices offered us for a group
+// named Notes, so notesGroup can adopt it instead of minting a rival. The
+// code does not say what kind of group it is for, so the name is only a
+// guess: a group already held here that is not a Notes is never noted, and a
+// noted code that fails to give us a Notes is dropped (notesGroup). An offer
+// still waiting to be joined is not replaced by a later one.
+func (s *Service) noteNotesOffer(code string, ic inviteCode) {
+	if ic.GuildName != notesGuildName || s.store.GuildIsLeft(ic.GuildID) {
+		return
+	}
+	if held, notes := s.holdsNotes(ic.GuildID); held && !notes {
+		return
+	}
+	s.joiningMu.Lock()
+	prev := s.notesOffer
+	s.joiningMu.Unlock()
+	if prev != "" && prev != code {
+		if pic, err := decodeInviteCode(prev); err == nil {
+			if held, _ := s.holdsNotes(pic.GuildID); !held {
+				return
+			}
+		}
+	}
+	s.joiningMu.Lock()
+	s.notesOffer = code
+	s.joiningMu.Unlock()
+}
+
+// notesGuildIDs is every Notes group this device holds, the copies included
+// (IsNotesGroup).
+func (s *Service) notesGuildIDs() []string {
+	s.mu.RLock()
+	var cands []domain.Guild
+	for _, g := range s.guilds {
+		if isNotesGuild(*g, s.PublicKey()) {
+			cands = append(cands, g.Clone())
+		}
+	}
+	s.mu.RUnlock()
+	var ids []string
+	for _, g := range cands {
+		if s.notesSeatsOnlyUs(g.GroupID) {
+			ids = append(ids, g.ID)
+		}
+	}
+	return ids
+}
+
+// holdsNotes reports whether this device holds a guild, and whether it is a
+// Notes group (IsNotesGroup).
+func (s *Service) holdsNotes(guildID string) (held, notes bool) {
+	s.mu.RLock()
+	_, held = s.guilds[guildID]
+	s.mu.RUnlock()
+	return held, held && s.IsNotesGroup(guildID)
+}
+
+// NotesFirst puts the codes for groups named Notes ahead of the rest. A join
+// whose owner is unreachable costs up to its dial timeout, and joins run one
+// at a time; Notes is the group a device needs first, and the one it would
+// otherwise start a copy of.
+func NotesFirst(codes []string) []string {
+	out := make([]string, 0, len(codes))
+	var rest []string
+	for _, c := range codes {
+		if ic, err := decodeInviteCode(strings.TrimSpace(c)); err == nil && ic.GuildName == notesGuildName {
+			out = append(out, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	return append(out, rest...)
 }
 
 type dmInvite struct {
@@ -237,21 +526,266 @@ type dmInvite struct {
 // NewDMInvite creates a fresh 2-person DM group owned by this peer and returns
 // a shareable invite code for it — so you can start a direct conversation with
 // someone you DON'T already share a guild with (they paste the code to join, no
-// guild required). The first person to redeem it becomes the other party; more
-// redeemers make it a group DM.
+// guild required). The code is good once: the first account to redeem it
+// becomes the other party, and this device refuses every other account that
+// presents it (linkDMRefusal). It used to add them, which quietly turned the
+// conversation into a group with whoever came across the code. People are
+// still added to a DM on purpose through AddMember or a group DM's own code.
 func (s *Service) NewDMInvite() (string, error) {
-	gid, err := s.mls.CreateGroup(s.ctx)
+	code, _, err := s.newDMInvite()
+	return code, err
+}
+
+// newDMInvite is NewDMInvite that also says which DM it made.
+func (s *Service) newDMInvite() (code, guildID string, err error) {
+	id, gid, err := s.foundGroup()
 	if err != nil {
-		return "", fmt.Errorf("app: create dm group: %w", err)
+		return "", "", fmt.Errorf("app: create dm group: %w", err)
 	}
-	g := domain.NewGuild("Direct message", gid, s.PublicKey())
+	g := domain.NewGuildWithID(id, "Direct message", gid, s.PublicKey())
 	g.Kind = "dm"
 	g.Channels[0].Name = "dm"
 	if err := s.store.SaveGuild(g); err != nil {
-		return "", err
+		return "", "", err
 	}
 	s.trackGuild(&g)
-	return s.InviteCode(g.ID)
+	s.dmInviteMu.Lock()
+	s.linkDMs[g.ID] = ""
+	s.dmInviteMu.Unlock()
+	s.persistDMState()
+	code, err = s.InviteCode(g.ID)
+	return code, g.ID, err
+}
+
+// linkDMUsedRefusal answers an account that presents a DM invite code someone
+// else has already redeemed.
+const linkDMUsedRefusal = "this invite was already used"
+
+// linkDMRefusal is the admission gate for a DM made by "Invite by link". The
+// first account to reach it takes the DM, under dmInviteMu so that of two
+// redeemers racing, one takes it and the other is refused; the claim is
+// persisted before the answer. Passed as well: this account's own devices,
+// the account that holds the claim (a retry, a heal, its other device), an
+// account seated already, and one this device invited on purpose
+// (pendingDMInvites, AddMember). Any other account is refused.
+//
+// release hands the claim back when the admission it was taken for fails, so
+// a redeemer whose join broke halfway does not burn the code; it is nil when
+// nothing was taken.
+func (s *Service) linkDMRefusal(guildID, fingerprint string) (refusal string, release func()) {
+	if fingerprint == "" {
+		fingerprint = "?"
+	}
+	if fingerprint == s.id.Fingerprint() {
+		return "", nil
+	}
+	seated := s.guildHasMember(guildID, fingerprint)
+	// Who the group already seats besides us. An unclaimed link DM that seats
+	// another account has been used whatever the claim says: a claim can be
+	// handed back by a failed request while the same account's other request
+	// got in, or lost to a settings write. The seat is the fact; the claim only
+	// orders the race before anyone is seated.
+	var others []string
+	s.mu.RLock()
+	g, known := s.guilds[guildID]
+	var groupID []byte
+	if known {
+		groupID = g.GroupID
+	}
+	s.mu.RUnlock()
+	if known {
+		others, _ = s.dmOtherAccounts(groupID)
+	}
+	s.dmInviteMu.Lock()
+	claim, ok := s.linkDMs[guildID]
+	switch {
+	case !ok || claim == fingerprint || seated || s.pendingDMInvites[guildID][fingerprint]:
+		s.dmInviteMu.Unlock()
+		return "", nil
+	case claim != "" || len(others) > 0:
+		s.dmInviteMu.Unlock()
+		return linkDMUsedRefusal, nil
+	}
+	s.linkDMs[guildID] = fingerprint
+	s.dmInviteMu.Unlock()
+	s.persistDMState()
+	return "", func() {
+		// The same account may be in by another request (its other device,
+		// a retry) that passed as the claimant: the claim stays theirs.
+		if s.guildHasMember(guildID, fingerprint) {
+			return
+		}
+		s.dmInviteMu.Lock()
+		if s.linkDMs[guildID] == fingerprint {
+			s.linkDMs[guildID] = ""
+		}
+		s.dmInviteMu.Unlock()
+		s.persistDMState()
+	}
+}
+
+// openLinkDM lifts the one-use rule from a DM made by "Invite by link", and
+// opens the door of any group DM: its owner has deliberately shared it with a
+// code of its own (a group DM's).
+func (s *Service) openLinkDM(guildID string) {
+	s.dmInviteMu.Lock()
+	_, link := s.linkDMs[guildID]
+	delete(s.linkDMs, guildID)
+	was := s.openDMs[guildID]
+	s.openDMs[guildID] = true
+	s.dmInviteMu.Unlock()
+	if link || !was {
+		s.persistDMState()
+	}
+}
+
+// dmDoorRefusal is the admission rule for a direct conversation (kind "dm";
+// Notes is judged before it). Our own account and an account the group already
+// seats pass at every device. Anyone else passes only at a device that holds a
+// reason to let them in: an invite it queued for them, the conversation being
+// a one-to-one with them, a group DM it shared on purpose, or an "Invite by
+// link" record whose claim they may take (linkDMRefusal). Every honest code for
+// a DM names the device that minted it, and that is the device holding the
+// reason; a device without one refuses. Before this, a device with no record
+// admitted whoever dialled it with a code meant for a sibling device, which
+// let a second account into a link DM, or into a one-to-one, through the
+// owner's phone.
+//
+// release is linkDMRefusal's, nil when no claim was taken.
+func (s *Service) dmDoorRefusal(guildID, fingerprint string) (refusal string, release func()) {
+	s.mu.RLock()
+	g, known := s.guilds[guildID]
+	isDM := known && g.Kind == "dm"
+	notes := isDM && isNotesGuild(*g, s.PublicKey())
+	forPeer := s.dmPeers[guildID]
+	s.mu.RUnlock()
+	if !isDM || notes {
+		return "", nil
+	}
+	if fingerprint == "" {
+		fingerprint = "?"
+	}
+	if fingerprint == s.id.Fingerprint() || s.guildHasMember(guildID, fingerprint) {
+		return "", nil
+	}
+	s.dmInviteMu.Lock()
+	_, link := s.linkDMs[guildID]
+	reason := s.pendingDMInvites[guildID][fingerprint] || s.openDMs[guildID]
+	s.dmInviteMu.Unlock()
+	switch {
+	case link:
+		return s.linkDMRefusal(guildID, fingerprint)
+	case reason, forPeer == fingerprint, s.contactDoorAdmits(guildID, fingerprint):
+		return "", nil
+	}
+	return linkDMUsedRefusal, nil
+}
+
+// migrateDMDoor carries DMs made before dmDoorRefusal over to it, once per
+// device. A group DM that already seats two or more other people, or has
+// invitees beside them, may have had its code shared before the door needed a
+// mark for that, so it is marked open and those codes keep working. A link DM
+// from before records existed is recognised only where it cannot be anything
+// else: this device's leaf founded the group, nothing marks it for anyone, it
+// seats nobody else and nobody else has ever written in it. It becomes an
+// unclaimed link DM, so its code admits one account as a new one would. Every
+// other DM without a reason stays closed to newcomers.
+func (s *Service) migrateDMDoor() {
+	s.dmInviteMu.Lock()
+	done := s.dmDoor >= dmDoorVersion
+	// A retry looks only at what the first pass could not read: a DM made
+	// since then was made under the door and must not be widened by it.
+	var only map[string]bool
+	if s.dmDoorTries > 0 {
+		only = map[string]bool{}
+		for _, id := range s.dmDoorLeft {
+			only[id] = true
+		}
+	}
+	s.dmInviteMu.Unlock()
+	if done {
+		return
+	}
+	type cand struct {
+		id      string
+		groupID []byte
+		chans   []string
+		forPeer bool
+	}
+	var cands []cand
+	s.mu.RLock()
+	for id, g := range s.guilds {
+		if g.Kind != "dm" || isNotesGuild(*g, s.PublicKey()) || (only != nil && !only[id]) {
+			continue
+		}
+		c := cand{id: id, groupID: g.GroupID, forPeer: s.dmPeers[id] != ""}
+		for _, ch := range g.Channels {
+			c.chans = append(c.chans, ch.ID)
+		}
+		cands = append(cands, c)
+	}
+	s.mu.RUnlock()
+	self := s.id.Fingerprint()
+	open, link := map[string]bool{}, map[string]bool{}
+	var unresolved []string
+	for _, c := range cands {
+		if len(c.groupID) == 0 {
+			continue
+		}
+		others, ok := s.dmOtherAccounts(c.groupID)
+		if !ok {
+			// Unreadable now: the carry-over looks at it again on the next
+			// start rather than leave it closed for good.
+			unresolved = append(unresolved, c.id)
+			continue
+		}
+		s.dmInviteMu.Lock()
+		pending := len(s.pendingDMInvites[c.id])
+		_, linked := s.linkDMs[c.id]
+		s.dmInviteMu.Unlock()
+		if s.isGroupDM(c.id) {
+			open[c.id] = true
+			continue
+		}
+		if linked || c.forPeer || pending > 0 || len(others) > 0 {
+			continue
+		}
+		if leaf, err := s.mls.OwnLeaf(s.ctx, c.groupID); err != nil || leaf != 0 {
+			continue
+		}
+		foreign := false
+		for _, ch := range c.chans {
+			counts, err := s.store.UnreadBySender(ch, 0)
+			if err != nil {
+				foreign = true
+				break
+			}
+			for _, sc := range counts {
+				if accountFingerprintOf(sc.Sender) != self {
+					foreign = true
+				}
+			}
+		}
+		if !foreign {
+			link[c.id] = true
+		}
+	}
+	s.dmInviteMu.Lock()
+	for id := range open {
+		s.openDMs[id] = true
+	}
+	for id := range link {
+		if _, ok := s.linkDMs[id]; !ok {
+			s.linkDMs[id] = ""
+		}
+	}
+	s.dmDoorTries++
+	s.dmDoorLeft = unresolved
+	if len(unresolved) == 0 || s.dmDoorTries > dmDoorTries {
+		s.dmDoor, s.dmDoorLeft = dmDoorVersion, nil
+	}
+	s.dmInviteMu.Unlock()
+	s.persistDMState()
 }
 
 // groupDMMax bounds a group DM so it stays a small conversation, not a guild.
@@ -296,11 +830,11 @@ func (s *Service) CreateGroupDM(fingerprints []string) (domain.Guild, error) {
 		return *g, nil
 	}
 
-	gid, err := s.mls.CreateGroup(s.ctx)
+	id, gid, err := s.foundGroup()
 	if err != nil {
 		return domain.Guild{}, fmt.Errorf("app: create group dm: %w", err)
 	}
-	g := domain.NewGuild("Group message", gid, s.PublicKey())
+	g := domain.NewGuildWithID(id, "Group message", gid, s.PublicKey())
 	g.Kind = "dm"
 	g.Channels[0].Name = "dm"
 	if err := s.store.SaveGuild(g); err != nil {
@@ -353,6 +887,9 @@ func (s *Service) retryPendingDMInvites() {
 // member-list name. Reuses the guild_renamed meta lane (advisory, same trust
 // model as a channel rename).
 func (s *Service) RenameDM(guildID, name string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	name = strings.TrimSpace(name)
 	name = clampBytes(name, maxNameBytes)
 	s.mu.Lock()
@@ -376,6 +913,88 @@ func (s *Service) RenameDM(guildID, name string) error {
 		_ = s.ps.Publish(s.ctx, domain.GuildMetaTopicID(groupID), ct)
 	}
 	return nil
+}
+
+// SetDMIcon sets a group DM's photo and syncs it to the other members. Any
+// member may set it, as any member may rename the group. An empty dataURI
+// clears it, and the client goes back to the member collage. The picture is
+// held to the avatar's rules: cleaned of metadata, a base64 png/jpeg/gif/webp
+// data URI, at most maxAvatarBytes, because it is drawn exactly where an
+// avatar is and travels the same gossip lane.
+func (s *Service) SetDMIcon(guildID, dataURI string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
+	icon, err := cleanImageURI(strings.TrimSpace(dataURI))
+	if err != nil {
+		return err
+	}
+	if len(icon) > maxAvatarBytes {
+		return fmt.Errorf("app: group photo too large (max %d KB)", maxAvatarBytes/1024)
+	}
+	if icon != "" && !validImageDataURI(icon, maxAvatarBytes) {
+		return fmt.Errorf("app: group photo must be a png/jpeg/gif/webp data URI")
+	}
+	s.mu.Lock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Kind != "dm" {
+		s.mu.Unlock()
+		return fmt.Errorf("app: not a group DM")
+	}
+	g.Icon = icon
+	groupID := g.GroupID
+	gc := g.Clone()
+	s.mu.Unlock()
+
+	_ = s.store.SaveGuild(gc)
+	s.emitGuildUpdate()
+	payload, _ := json.Marshal(guildMeta{Type: "guild_icon", GuildIcon: icon})
+	if ct, err := s.mls.Encrypt(s.ctx, groupID, payload); err == nil {
+		_ = s.ps.Publish(s.ctx, domain.GuildMetaTopicID(groupID), ct)
+	}
+	return nil
+}
+
+// applyDMIcon takes a peer's guild_icon. Only a group DM accepts it, only from
+// someone in the group (MLS authenticates the actor; a removed or banned
+// member is refused), and the picture is checked exactly as a local set is.
+func (s *Service) applyDMIcon(guildID, actor, icon string) {
+	if icon != "" && !validImageDataURI(icon, maxAvatarBytes) {
+		return
+	}
+	if !s.dmMemberActor(guildID, actor) {
+		return
+	}
+	s.mu.Lock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Kind != "dm" || g.Icon == icon {
+		s.mu.Unlock()
+		return
+	}
+	g.Icon = icon
+	gc := g.Clone()
+	s.mu.Unlock()
+	_ = s.store.SaveGuild(gc)
+	s.emitGuildUpdate()
+}
+
+// dmMemberActor reports whether actor may change a group DM's shared look
+// (its name and photo): the guild is a DM and actor is one of its members in
+// good standing. In a DM there are no roles, so this, and not ManageGuild, is
+// the rule; asking for ManageGuild let only the creator's renames through.
+func (s *Service) dmMemberActor(guildID, actor string) bool {
+	if actor == "" {
+		return false
+	}
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	isDM := ok && g.Kind == "dm"
+	st := s.govState[guildID]
+	s.mu.RUnlock()
+	if !isDM || st.Removed[actor] || st.Banned[actor] {
+		return false
+	}
+	return s.guildHasMember(guildID, actor)
 }
 
 // PendingDMInvitees returns the fingerprints we've invited to a group DM who
@@ -506,11 +1125,11 @@ func (s *Service) StartDM(fingerprint string) (domain.Guild, error) {
 		return *g, nil
 	}
 
-	gid, err := s.mls.CreateGroup(s.ctx)
+	id, gid, err := s.foundGroup()
 	if err != nil {
 		return domain.Guild{}, fmt.Errorf("app: create dm group: %w", err)
 	}
-	g := domain.NewGuild("Direct message", gid, s.PublicKey())
+	g := domain.NewGuildWithID(id, "Direct message", gid, s.PublicKey())
 	g.Kind = "dm"
 	g.Channels[0].Name = "dm"
 	if err := s.store.SaveGuild(g); err != nil {
@@ -611,8 +1230,25 @@ func (s *Service) handleDMInvite(_ context.Context, from peer.ID, request []byte
 			s.store.GuildIsLeft(ic.GuildID) {
 			return
 		}
-		g, err := s.JoinViaInvite(req.Code)
+		// A guild this device already holds is never undone below: the code
+		// named it, and deleting it would let anyone who knows a shared guild's
+		// code wipe it from our device.
+		code := req.Code
+		// Asked for by a contact request (contactout.go): nothing from the
+		// other side becomes our bootstrap.
+		if s.weSentContactRequestTo(senderFpr) {
+			code = stripCodeBootstrap(code)
+		}
+		g, fresh, err := s.joinFresh(code)
 		if err != nil {
+			return
+		}
+		if !fresh {
+			if s.isLegitDMWith(g.ID, senderFpr) {
+				s.recordDMPeer(g.ID, senderFpr)
+				s.unhideDM(g.ID)
+				s.emitGuildUpdate()
+			}
 			return
 		}
 		// Auto-accept guards against a peer pushing an arbitrary invite code to

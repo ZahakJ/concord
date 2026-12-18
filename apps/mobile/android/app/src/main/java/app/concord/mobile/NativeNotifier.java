@@ -2,7 +2,6 @@ package app.concord.mobile;
 
 import android.content.Context;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.HashMap;
@@ -20,9 +19,10 @@ import concord.Node;
  *
  * Scope is deliberately DMs only. Guild traffic is governed by per-channel
  * notification levels that live in the WebView's storage, which this side
- * can't read; guessing would notify for channels the user muted. A DM is the
- * one conversation kind where "someone wrote to you personally" is always
- * worth a tray line. (Guild @mention wakes are a separate, planned feature.)
+ * can't read; guessing would notify for channels the user muted. For DMs the
+ * page hands over its decision each time it goes to the background
+ * (NotifyPolicy): Do Not Disturb, and the DMs whose level keeps them quiet.
+ * (Guild @mention wakes are a separate, planned feature.)
  *
  * Both this path and the JS path post under tag=channelId with the same
  * notification id, so a race between them replaces rather than duplicates.
@@ -45,13 +45,27 @@ final class NativeNotifier implements concord.EventSink {
     }
 
     static void attach(Context app, Node node) {
+        NativeRing.attach(app, node);
         node.setEventSink(new NativeNotifier(app, node));
     }
 
     @Override
     public void onEvent(String name, String data) {
+        // The App Lock gate closing, or the session ending (Logout, whoever
+        // asked): the embedded photo picker comes down at once. On the core's
+        // own goroutine, under its lock: lockNow only posts.
+        if ("session-end".equals(name) || ("applock".equals(name) && data != null && data.contains("true"))) {
+            PickerPlugin.lockNow();
+            return;
+        }
         if ("guild-updated".equals(name)) {
             dmChannels = null; // membership or channels moved; relearn lazily
+            return;
+        }
+        // Every call's presence, on screen or not: the native ring keeps its
+        // own count of who is in each DM's room (NativeRing, RingTracker).
+        if ("voice-presence".equals(name)) {
+            exec.execute(() -> handlePresence(data));
             return;
         }
         if (!"message".equals(name)) return;
@@ -59,13 +73,34 @@ final class NativeNotifier implements concord.EventSink {
         exec.execute(() -> handleMessage(data));
     }
 
+    private void handlePresence(String data) {
+        try {
+            NativeRing ring = NativeRing.get();
+            if (ring == null) return;
+            JSONObject v = new JSONObject(data);
+            String ch = v.optString("channelId", "");
+            Map<String, String> dms = dmChannelMap();
+            if (dms == null || !dms.containsKey(ch)) return;
+            ring.learn(self(), dms);
+            ring.presence(ch, v.optString("from", ""), v.optString("fingerprint", ""), v.optString("action", ""));
+        } catch (Exception ignored) {
+            // A malformed event must never take the sink down with it.
+        }
+    }
+
     private void handleMessage(String data) {
         try {
             JSONObject m = new JSONObject(data);
+            // A message deleted or expired leaves the tray entry that shows
+            // it, in any conversation (the page does the same while it runs:
+            // lib/notify.js retract).
+            if (m.optBoolean("deleted", false)) {
+                ConcordCorePlugin.retractMessageNotification(app, m.optString("channelId", ""), m.optString("id", ""));
+                return;
+            }
             // Same first rules as notify.js: never for system/app rows, never
-            // for deletions, never for your own words echoing back.
+            // for your own words echoing back.
             if (!m.optString("kind", "").isEmpty()) return;
-            if (m.optBoolean("deleted", false)) return;
             // History is not news. A catch-up after a week away, or the backlog
             // that follows a join, arrives through sync as ordinary message
             // events — and this sink runs precisely when the app is in the
@@ -79,6 +114,9 @@ final class NativeNotifier implements concord.EventSink {
             String chId = m.optString("channelId", "");
             Map<String, String> dms = dmChannelMap();
             if (dms == null || !dms.containsKey(chId)) return;
+            // The levels and Do Not Disturb, as the page last decided them: a
+            // DM set to "Nothing" stays silent here too.
+            if (!NotifyPolicy.allows(app, chId)) return;
 
             String title = m.optString("senderName", "");
             if (title.isEmpty()) title = sender.length() > 9 ? sender.substring(0, 9) : sender;
@@ -89,47 +127,68 @@ final class NativeNotifier implements concord.EventSink {
     }
 
     // The plain-words body: content tokens ([image](concord://...)) collapse to
-    // their labels, mirroring what previewText does for the JS notifications.
+    // their labels, mirroring what previewText does for the JS notifications
+    // (NotificationText).
     private static String preview(String content) {
-        String s = content.replaceAll("\\[([^\\]]*)\\]\\(concord://[^)]*\\)", "$1").trim();
-        if (s.length() > 300) s = s.substring(0, 300) + "…";
-        return s.isEmpty() ? "Sent you something" : s;
+        return NotificationText.preview(content);
     }
 
     private String self() {
         String fpr = selfFpr;
         if (!fpr.isEmpty()) return fpr;
-        try {
-            JSONObject r = new JSONObject(node.dispatchJSON("Identity", "[]"));
-            fpr = r.optJSONObject("result") != null
-                ? r.getJSONObject("result").optString("fingerprint", "")
-                : "";
-        } catch (Exception e) {
-            fpr = ""; // locked or booting: retry on the next message
-        }
-        selfFpr = fpr;
-        return fpr;
+        learn();
+        return selfFpr;
     }
 
     private Map<String, String> dmChannelMap() {
         Map<String, String> dms = dmChannels;
         if (dms != null) return dms;
+        learn();
+        return dmChannels;
+    }
+
+    /**
+     * Asks the core, in process, for our fingerprint and the DM channels. Not
+     * through dispatchJSON: behind the App Lock gate the page's Identity and
+     * Guilds are refused, and DM notifications must keep coming while the app
+     * is locked (Node.notifyContextJSON answers there, and with nothing else).
+     */
+    private void learn() {
         try {
-            JSONObject r = new JSONObject(node.dispatchJSON("Guilds", "[]"));
-            JSONArray guilds = r.optJSONArray("result");
-            if (guilds == null) return null; // identity locked: stay silent
-            Map<String, String> next = new HashMap<>();
-            for (int i = 0; i < guilds.length(); i++) {
-                JSONObject g = guilds.getJSONObject(i);
-                if (!"dm".equals(g.optString("kind", ""))) continue;
-                JSONArray chans = g.optJSONArray("channels");
-                if (chans == null) continue;
-                for (int j = 0; j < chans.length(); j++) {
-                    next.put(chans.getJSONObject(j).optString("id", ""), g.optString("name", ""));
+            NotifyContext parsed = parseContext(node.notifyContextJSON());
+            if (parsed == null) return; // locked or booting: retry on the next message
+            selfFpr = parsed.self;
+            dmChannels = parsed.dms;
+        } catch (Exception ignored) {
+        }
+    }
+
+    static final class NotifyContext {
+        final String self;
+        final Map<String, String> dms;
+
+        NotifyContext(String self, Map<String, String> dms) {
+            this.self = self;
+            this.dms = dms;
+        }
+    }
+
+    /** {"self": fpr, "dms": {channelId: name}}; null for "" or anything malformed. */
+    static NotifyContext parseContext(String json) {
+        if (json == null || json.isEmpty()) return null;
+        try {
+            JSONObject o = new JSONObject(json);
+            String self = o.optString("self", "");
+            if (self.isEmpty()) return null;
+            Map<String, String> dms = new HashMap<>();
+            JSONObject m = o.optJSONObject("dms");
+            if (m != null) {
+                for (java.util.Iterator<String> it = m.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    dms.put(k, m.optString(k, ""));
                 }
             }
-            dmChannels = next;
-            return next;
+            return new NotifyContext(self, dms);
         } catch (Exception e) {
             return null;
         }

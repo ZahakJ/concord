@@ -52,6 +52,13 @@
       // screen it ever shows, which is now the honest one: no identity here.
       location.reload();
     } catch (err) {
+      if (err?.code === "erase-pending") {
+        // Erased, with one file still to go: not a failure. Say so, then go
+        // to the first screen as on success.
+        flash(err.message, "info");
+        setTimeout(() => location.reload(), 6000);
+        return;
+      }
       busy = false;
       // The ticket is spent whether or not it matched, so there is nothing left
       // to retry against — close and let them start the flow again.
@@ -89,8 +96,8 @@
     {:else}
       <p>
         No other device is linked to this account, so this is the only copy. Your 24-word recovery
-        phrase is <b>not</b> a backup of it — it restores your account key, and you would come back as
-        the same person with no name, no guilds and no history.
+        phrase is <b>not</b> a backup of it — it restores your account key, and your profile when
+        someone you share a guild with is online, but you would come back with no guilds and no history.
       </p>
     {/if}
     <p class="type-line">
@@ -142,7 +149,6 @@
   button.danger {
     background: var(--danger);
     color: var(--danger-fg);
-    box-shadow: 0 0 12px color-mix(in srgb, var(--danger) 35%, transparent);
     transition: background var(--dur-standard) ease;
   }
   button.danger:hover:not(:disabled) {
@@ -156,7 +162,7 @@
     color: var(--text-muted);
     box-shadow: none;
   }
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .actions {
       display: grid;
       grid-template-columns: 1fr 1fr;

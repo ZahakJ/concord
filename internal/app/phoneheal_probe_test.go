@@ -22,6 +22,7 @@ import (
 )
 
 func TestDriftRecoveryWithDeskOffline(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

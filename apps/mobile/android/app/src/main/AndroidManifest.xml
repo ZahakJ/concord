@@ -3,7 +3,11 @@
     xmlns:tools="http://schemas.android.com/tools">
     <!-- allowBackup MUST stay false: an OS backup restored onto another install
          would resurrect stale MLS ratchet state and fork every group the
-         account is in. The 24-word mnemonic is the only supported migration. -->
+         account is in. The 24-word mnemonic is the only supported migration.
+         allowBackup alone does not cover phone-to-phone transfer on Android
+         12 and later: dataExtractionRules excludes everything there and from
+         cloud backup, and fullBackupContent="false" covers Android 6 to 11.
+         scripts/check-no-backup.mjs checks all three. -->
     <!-- enableOnBackInvokedCallback: opt in to the ahead-of-time back API, so
          the system knows BEFORE a gesture completes whether the app will handle
          it. That is what draws the predictive preview — the home screen or the
@@ -23,6 +27,8 @@
          blanket attribute in a future sync. -->
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -31,7 +37,8 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false"
-        tools:replace="android:usesCleartextTraffic">
+        tools:replace="android:usesCleartextTraffic"
+        tools:targetApi="s">
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
             android:name=".MainActivity"
@@ -47,7 +54,12 @@
             <!-- concord:// deep links — the device-linking QR encodes
                  concord://link?c=<code>, so scanning it with the system camera
                  opens the app with the code (handled via @capacitor/app's
-                 appUrlOpen in frontend/src/lib/deeplink.js). -->
+                 appUrlOpen in frontend/src/lib/deeplink.js). concord://open?c=<id>
+                 and concord://channel?id=<id> open a conversation only when
+                 Concord itself sent them (OpenGate's secret: a notification
+                 tap); from anywhere else MainActivity drops the link, because
+                 opening marks read. The page parses them strictly
+                 (lib/openlink.js). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -84,6 +96,27 @@
              the one mutable PendingIntent, and only an explicit intent to a
              component nothing outside the app can reach makes that safe. -->
         <receiver android:name=".MarkReadReceiver" android:exported="false" />
+
+        <!-- The native ring (NativeRing): the lock-screen call screen and the
+             notification's Decline. Unexported, so only Concord's own
+             PendingIntents reach them; Answer reaches the page in process. -->
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <receiver android:name=".RingActionReceiver" android:exported="false" />
+
+        <!-- The system's answer to an in-app update (UpdateInstaller): the
+             confirmation screen to show, or how the install ended. Unexported:
+             only the PackageInstaller, holding Concord's own PendingIntent,
+             reaches it. The permission it needs, REQUEST_INSTALL_PACKAGES, is
+             declared in src/sideload/ and so only in sideloaded builds. -->
+        <receiver android:name=".UpdateResultReceiver" android:exported="false" />
 
         <!-- Keeps the P2P node alive in the background so messages arrive. -->
         <service
@@ -166,6 +199,8 @@
          the moment the app leaves the screen mid-call. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Incoming calls on the lock screen (NativeRing). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Voice: WebView getUserMedia. Capacitor's BridgeWebChromeClient maps the
          webview's AUDIO/VIDEO_CAPTURE requests to these runtime permissions. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -190,4 +225,15 @@
         tools:node="replace" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- The embedded photo picker in the "+" panel (PickerPlugin) runs as a
+         service of Android's photo picker, and package visibility hides that
+         service from an app that does not name it here. This is visibility of
+         one system service, not a permission: the app still sees only the
+         photos the person taps in the picker. -->
+    <queries>
+        <intent>
+            <action android:name="com.android.photopicker.core.embedded.EmbeddedService.BIND" />
+        </intent>
+    </queries>
 </manifest>

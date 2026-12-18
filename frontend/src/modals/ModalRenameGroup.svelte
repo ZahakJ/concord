@@ -30,8 +30,8 @@
     onkeydown={(e) => e.key === "Enter" && save()}
   />
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
-    <button onclick={save} disabled={busy}>Save</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
+    <button class="primary" onclick={save} disabled={busy}>Rename</button>
   </div>
 </Modal>
 

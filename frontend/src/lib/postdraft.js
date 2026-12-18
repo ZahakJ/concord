@@ -20,6 +20,8 @@
 //
 // Deliberately DOM-free so node can test it.
 
+import { acct } from "./pagestore.js";
+
 // ---- units ----------------------------------------------------------------
 
 // runeLen counts code points, the way a person counts characters (and the way
@@ -358,8 +360,8 @@ export function saveDraft(scope, draft) {
   if (!scope) return;
   const d = normalizeDraft({ ...draft, at: Date.now() });
   try {
-    if (draftEmpty(d)) localStorage.removeItem(draftKey(scope));
-    else localStorage.setItem(draftKey(scope), JSON.stringify(d));
+    if (draftEmpty(d)) acct.removeItem(draftKey(scope));
+    else acct.setItem(draftKey(scope), JSON.stringify(d));
   } catch {
     // Storage blocked or full: the draft just doesn't survive a reload. Never a
     // reason to interrupt someone mid-sentence.
@@ -369,7 +371,7 @@ export function saveDraft(scope, draft) {
 export function loadDraft(scope) {
   if (!scope) return null;
   try {
-    const raw = JSON.parse(localStorage.getItem(draftKey(scope)) || "null");
+    const raw = JSON.parse(acct.getItem(draftKey(scope)) || "null");
     // A draft from a future/older shape is dropped rather than half-restored:
     // a title that used to be a body is worse than a blank form.
     if (!raw || raw.v !== DRAFT_VERSION) return null;
@@ -383,7 +385,7 @@ export function loadDraft(scope) {
 export function clearDraft(scope) {
   if (!scope) return;
   try {
-    localStorage.removeItem(draftKey(scope));
+    acct.removeItem(draftKey(scope));
   } catch {
     /* nothing to clear if there's no storage */
   }
@@ -416,6 +418,45 @@ export const NATIVE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "imag
 // round trip through JPEG? Re-encoding a GIF kills the animation, so "as is"
 // isn't an optimisation here — it's correctness.
 export const sendsAsIs = (type, size) => NATIVE_IMAGE_TYPES.includes(type) && size <= IMAGE_MAX_BYTES;
+
+// pictureType: the format a picture's first bytes say it is, as one of the
+// NATIVE types, or "" for anything else. Callers pass this to sendsAsIs rather
+// than File.type, which comes from the file's name: "Save image as" on a site
+// that serves AVIF keeps the .jpg name, and the core refuses AVIF and HEIC
+// because it cannot remove their metadata. Anything that is not one of the
+// four goes through the canvas instead, which decodes it and drops the
+// metadata with the original bytes.
+export function pictureType(head) {
+  const b = head || [];
+  const s = (from, to) => String.fromCharCode(...Array.from(b.slice(from, to)));
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 8 && s(0, 8) === "\x89PNG\r\n\x1a\n") return "image/png";
+  if (b.length >= 6 && (s(0, 6) === "GIF87a" || s(0, 6) === "GIF89a")) return "image/gif";
+  if (b.length >= 12 && s(0, 4) === "RIFF" && s(8, 12) === "WEBP") return "image/webp";
+  return "";
+}
+
+// sniffedType: pictureType of a File or Blob, reading only its first bytes.
+export async function sniffedType(blob) {
+  return pictureType(new Uint8Array(await blob.slice(0, 12).arrayBuffer()));
+}
+
+// nativePicture: the file as a Blob typed by its bytes when it can go to the
+// core as it is, or null when it needs the canvas. FileReader names a data
+// URL after the blob's type, and the core admits only the four standard
+// subtypes, so a JPEG a share source typed image/jpg (or image/pjpeg) must be
+// read through this Blob, not the File, to arrive as data:image/jpeg.
+// scaledMax, when given, is the larger cap for a JPEG the core will scale
+// down before sending (internal/imgscale): such a photo is read as it is
+// rather than redrawn through a canvas at full size, and comes out well under
+// the inline cap. A PNG over the cap still goes through the canvas: scaled, it
+// can still be over.
+export async function nativePicture(file, scaledMax = 0) {
+  const type = await sniffedType(file);
+  const scaled = scaledMax > 0 && type === "image/jpeg" && file.size <= scaledMax;
+  if (!scaled && !sendsAsIs(type, file.size)) return null;
+  return file.type === type ? file : new Blob([file], { type });
+}
 
 // dataUrlBytes: the decoded size of a base64 data URL, without decoding it.
 export function dataUrlBytes(dataUrl) {

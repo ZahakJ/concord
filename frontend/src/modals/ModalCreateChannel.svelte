@@ -42,12 +42,17 @@
     { id: "voice", label: "Voice", icon: "speaker", hint: "Talk together in a call" },
     { id: "announcement", label: "Announce", icon: "megaphone", hint: "A text channel for updates" },
     { id: "forum", label: "Forum", icon: "forum", hint: "A board of posts, each its own thread" },
+    // Not a type: a text channel drawn as a grid of its panels (its view,
+    // docs/CHANNEL-PANELS.md §12.3). Offered here because that is how people
+    // think of it, and it saves a trip to the channel's settings.
+    { id: "dashboard", label: "Dashboard", icon: "dashboard", hint: "Live panels side by side, with a timeline behind them" },
   ];
+  const wireType = $derived(type === "dashboard" ? "text" : type);
 
   function submit(e) {
     e?.preventDefault();
     if (!slugged) return;
-    onSubmit({ name: slugged, type, category, topic: topic.trim() });
+    onSubmit({ name: slugged, type: wireType, view: type === "dashboard" ? "dashboard" : "", category, topic: topic.trim() });
   }
 </script>
 
@@ -107,13 +112,13 @@
            interactions. -->
       <label class="cat-label">
         <span class="muted">Topic <span class="opt">optional</span></span>
-        <input bind:value={topic} maxlength="180" placeholder="What this channel is for" />
+        <input bind:value={topic} maxlength="1024" placeholder="What this channel is for" />
       </label>
     {/if}
     <p class="muted hint">{TYPES.find((t) => t.id === type)?.hint}</p>
     <div class="actions">
-      <button type="button" class="ghost" onclick={onClose}>Cancel</button>
-      <button type="submit" disabled={!slugged}>Create</button>
+      <button type="button" class="ghost cancel" onclick={onClose}>Cancel</button>
+      <button class="primary" type="submit" disabled={!slugged}>Create channel</button>
     </div>
   </form>
 </Modal>
@@ -156,7 +161,7 @@
     color: var(--warn);
   }
   input[aria-invalid] {
-    border-color: var(--warn);
+    box-shadow: inset 0 0 0 1.5px var(--warn);
   }
   .type {
     flex: 1;
@@ -169,7 +174,7 @@
     border: 1px solid var(--border);
     color: var(--text-muted);
     border-radius: var(--radius-md);
-    font-size: 12px;
+    font-size: var(--fs-small);
   }
   .type:hover {
     background: var(--bg-2);
@@ -179,20 +184,21 @@
      selection changes the tile's box and nudges the other three sideways, so
      the row twitches every time you change your mind. A shadow is painted
      outside the layout entirely. */
+  /* Selected is a 2px ring in the accent ink; the ground stays the ground
+     (an accent-tinted fill read as a filled button among plain ones). */
   .type.sel {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent-soft);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
+    border-color: transparent;
+    box-shadow: inset 0 0 0 2px var(--accent-hover);
+    color: var(--text);
   }
   .hint {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-small);
   }
   .cat-label {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    font-size: 12px;
+    font-size: var(--fs-small);
   }
 </style>

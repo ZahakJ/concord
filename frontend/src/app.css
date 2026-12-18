@@ -1,27 +1,46 @@
 /* Concord design tokens — dark-first, its own identity (not another blurple).
+   kit-copies: CSS copy of Kit.kt. The grounds, ink, line, danger and warn
+   below, the radii and the phone's type and gutter are the family's shared
+   language (docs/KIT-CHECK.md). Each value tagged "kit: Dark.x",
+   "kit: Light.x" or "kit: KitShape.x" is a copy of Kit.kt; change Kit, not these.
+   The aurora (--accent, --aurora-*) is Concord's own accent, the one colour
+   here that is not Kit's.
    Depth scale: bg-0 (deepest, guild rail) → bg-3 (inputs/hover). The legacy
    aliases (--bg, --bg-elevated, …) keep older component styles working. */
 :root {
-  --bg-0: #101114;
-  --bg-1: #16181c;
-  --bg-2: #1d2025;
-  --bg-3: #282c33;
+  /* Graphite with a hint of the teal's temperature. Three steps and a lifted
+     one (--bg-elevated, below) — the step between them is small on purpose:
+     depth comes from the hairline and the type, not from contrasting boxes. */
+  --bg-0: #090A0B; /* kit: Dark.sunk */
+  --bg-1: #0C0D0E; /* kit: Dark.bg */
+  --bg-2: #141617; /* kit: Dark.raised */
+  --bg-3: #1B1E20; /* kit: Dark.well */
 
-  --border: #32363e;
-  --text: #e8eaed;
-  --text-muted: #969aa3;
-  /* The dimmest ink the app is allowed to use. It is for decoration —
-     separators, keycap plus signs, disclosure chevrons — never for a sentence:
-     even at this value it only reaches 3.3:1 on --bg-3, which clears the
-     non-text bar and nothing more. Real prose stops at --text-muted. */
-  --text-faint: #767b85;
+  --border: #25292B; /* kit: Dark.line */
+  /* The edge of a CONTROL — a field, a switch's off track, a checkbox, the
+     segmented thumb — where the edge is the only thing that says "this is a
+     control". --border is a divider and sits near 1.3:1; this clears 3:1
+     against every surface a control sits on (WCAG 1.4.11). */
+  --border-strong: #6a7277;
+  --text: #ECE8E1; /* kit: Dark.ink */
+  --text-muted: #A3A7A4; /* kit: Dark.ink2 */
+  /* The dimmest ink the app is allowed to use. It was meant for decoration
+     only, but it carries real words all over the app — timestamps, "(edited)",
+     group labels, DM previews, captions — at 9–12.5px, where 4.5:1 is the bar.
+     At #767b85 it measured 3.8–4.4. It is a text tier now: 4.5:1 or better on
+     every surface including --bg-3, the hover and field fill (tokens.test.mjs
+     holds all four). Kit's ink3 is for marks and times, not for words that
+     must be read, and it measures 4.45:1 on --bg-3, so this tier now takes
+     Kit's ink2, the same ink as --text-muted. */
+  --text-faint: #A3A7A4; /* kit: Dark.ink2 */
 
-  /* Concord teal — the brand accent. A member's profile color (or an accent
-     preset from Appearance) overrides --accent at runtime (applyAccent), so
-     treat it as a default, not a law. --accent-hover is derived so it tracks
-     whatever accent is active: lighter in dark mode, darker in light mode
+  /* Concord teal — the brand accent, and everyone's default. An accent preset
+     from Appearance (or its opt-in "match my profile colour") overrides
+     --accent at runtime (applyAccent), so treat it as a default, not a law.
+     --accent-hover is derived so it tracks whatever accent is active:
+     lighter in dark mode, darker in light mode
      (where it doubles as link/name text and needs the contrast). */
-  --accent: #14a394;
+  --accent: #14a394; /* own accent: the aurora's teal */
   --accent-hover: color-mix(in srgb, var(--accent) 76%, white);
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   /* Contrast-safe text/icon color for anything painted on an --accent FILL.
@@ -29,20 +48,33 @@
      luminance; this default has to be right for the --accent directly above it,
      because an identity with no profile colour and no preset never reaches the
      JS path at all — white here was 3.14:1 on the brand teal. */
-  --accent-fg: #141419;
+  --accent-fg: #0b1413;
 
-  --danger: #e0555b;
+  --danger: #FF6F61; /* kit: Dark.danger */
   --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
-  --ok: #3ba55d;
+  /* Fine is not a colour (Kit §5.1): a thing that is fine is drawn in ink. */
+  --ok: #ECE8E1; /* kit: Dark.ink */
   --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
-  --warn: #d9a13c;
+  /* …but "online" is. The presence dot is the one place a state is read at a
+     glance across a list, and everyone reads it as green; in ink it was a
+     white dot, then a black one in light. Its own token so --ok stays ink.
+     Clears 3:1 on bg-0 to bg-3 in every pack (themepacks.test.mjs). */
+  --presence-on: #3FB46A;
+  /* Chart hues for a share's parts and a bar (CHANNEL-PANELS.md §11.1):
+     fixed per ground, checked for colour-vision deficiency on every pair,
+     not the accent (which users and packs change). The fourth part is
+     --text-muted. Text never wears them. */
+  --chart-1: #19b3a3;
+  --chart-2: #8a6cf6;
+  --chart-3: #c48a2a;
+  --warn: #FFB23F; /* kit: Dark.signal */
   --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
   /* --accent-fg's contract, applied to the status fills: the ink that survives
      ON the colour. These two never change at runtime (no pack retints them), so
      the winning side is settled here instead of in JS — and on both dark-mode
      fills that side is the dark one, where white was scraping 3.1:1. */
-  --danger-fg: #141419;
-  --ok-fg: #141419;
+  --danger-fg: #1A1204; /* kit: Dark.onSignal */
+  --ok-fg: #0C0D0E; /* kit: Dark.bg */
   /* The halo a text surface draws around itself when it sits ON art (the
      profile card's effects). It has to be the opposite of the ink to separate
      anything from anything, so it flips with the theme rather than being a
@@ -59,63 +91,153 @@
   --ok-text: color-mix(in srgb, var(--ok) 66%, var(--text));
 
   /* Shape and type are theme tokens too, not just color. Every pack retunes
-     them (Gruvbox squares its corners and goes monospaced, Sakura rounds over
-     and goes soft-sans), and the Appearance dialog can override either
+     them (Gruvbox squares its corners and goes monospaced, Rosé rounds over
+     into cards), and the Appearance dialog can override either
      independently — see the [data-shape] / [data-font] blocks near the end. */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px; /* kit: KitShape.small */
+  --radius-md: 12px;
+  --radius-lg: 16px; /* kit: KitShape.card */
+  /* Kit's "full": pills (action buttons, chips) and marks. A token, not a
+     literal, so Sharp corners still squares them. */
+  --radius-pill: 999px;
   /* A sheet's top corners are the one radius in the app that is bigger than
      anything on the scale — it is a whole surface arriving from the bottom of
      the screen, and --radius-lg on something that wide reads as a rectangle.
      Seven sheets had agreed on that and then disagreed about the number, three
      at 16px and four at 18px, and none of the seven moved when somebody chose
-     Sharp corners. Derived, so it still does. */
-  --radius-sheet: calc(var(--radius-lg) + 4px);
+     Sharp corners. Derived, so it still does; 28px with Kit's card radius. */
+  --radius-sheet: calc(var(--radius-lg) + 12px);
   /* The default face is the machine's own. The alternatives are BUNDLED with
      the app (public/fonts, built by scripts/prep-fonts.mjs): Concord never
      fetches a webfont at runtime, which would tell a font host your IP and the
      moment you opened the app. Local bytes, no request, no third party. */
-  --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Arabic", sans-serif;
-  --mono-font: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  /* Two-layer depth: a tight contact shadow plus a wide ambient one, so
-     popovers/sheets sit visibly ABOVE the page instead of smudging it. */
-  --shadow-pop:
-    0 2px 6px rgba(0, 0, 0, 0.3),
-    0 12px 32px rgba(0, 0, 0, 0.5);
-  /* Soft colored halo for accent-charged elements (active pills, CTAs). */
-  --accent-glow: 0 0 24px color-mix(in srgb, var(--accent) 30%, transparent);
-  /* Floating accent buttons (jump-to-latest, "new messages"): colored glow +
-     contact shadow, per-theme so light mode doesn't get dark smudges. */
-  --float-shadow:
-    0 4px 16px color-mix(in srgb, var(--accent) 45%, transparent),
-    0 2px 5px rgba(0, 0, 0, 0.35);
+  --ui-font: "Inter", "Noto Sans Arabic", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono-font: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* The bundled serif, for titles that name a place: the conversation and
+     place-header names, day dividers, empty-state and dialog headlines. The
+     tail generic is sans on purpose (see [data-font="serif"]: a serif generic
+     tofus keycap emoji on Android). A pack or an explicit Typeface choice
+     replaces it with the UI face. */
+  --display-font: "Space Grotesk", "Inter", "Noto Sans Arabic", system-ui, sans-serif;
+  /* The one shadow, and only things that float over the page (menus, dialogs,
+     sheets, toasts, popovers) cast it. A contact line and one soft ambient
+     layer: enough to lift a surface off the page without smudging it. */
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.32), 0 10px 28px rgba(0, 0, 0, 0.42);
+  /* Glows are retired: an accent halo said "look here" on things that were not
+     about you, and the accent means you. Both names stay because packs set
+     them and older call sites read them; neither paints a colour any more. */
+  --accent-glow: none;
+  --float-shadow: var(--shadow-pop);
   /* Calm-editorial motion: ONE duration and ONE ease for the events/calendar
      surface, so every fade and slide there feels like the same hand. */
   --dur-calm: 200ms;
   --ease-calm: cubic-bezier(0.25, 0.8, 0.35, 1);
 
   /* ---- Motion -----------------------------------------------------------
-     The app only ever means two things by an easing curve, and it was spelling
-     each of them six ways: an overshoot (a thing ARRIVES — a popover, a
-     reaction pill, a sheet) and a deceleration (a thing MOVES or a state
-     changes — hover, fade, slide). Twenty-one distinct curves is not twenty-one
-     intents, it is one intent typed from memory, and the drift is visible when
-     two elements animate side by side with 1.3 and 1.56 of overshoot.
+     A small vocabulary, so every moving thing in the app feels like the same
+     hand. Three verbs, each with its curve:
 
-     These two are the most-used spelling of each family, so adopting them moved
-     the majority of call sites by zero. Anything genuinely different — an
-     ease-IN for something leaving, the shake, --ease-calm's editorial curve —
-     stays its own literal on purpose; this is not a rule that everything must
-     decelerate. */
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+       arrive / lift  --ease-lift     a tile rising under the pointer, a pill
+                                      landing, a dialog settling: decelerates
+                                      with a settle you feel rather than see
+       move           --ease-out      a state change or a thing sliding over
+                                      (hover tints, a thumb travelling, a
+                                      neighbour easing aside)
+       leave          --ease-in       a thing going away: accelerates out,
+                                      and is quicker than its arrival
+
+     --ease-lift is the ONE curve allowed past its target in chrome, and only
+     a little: its peak is 2.0% over (y = 1.020 at x = 0.59), which on a 28px
+     tile growing to 1.10 is 0.06px and on a 2px lift 0.04px — a settle, not
+     a bounce. tokens.test.mjs allows it by name and still forbids the
+     literal and the celebration curve (--ease-overshoot) in chrome.
+
+     --ease-spring is the older name for an arrival that does not overshoot
+     at all (sheets, popovers); it stays for those. Anything genuinely else —
+     the shake, --ease-calm's editorial curve — stays its own literal. */
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out: cubic-bezier(0.2, 0.9, 0.3, 1);
-  /* Two durations for chrome. Quick is a state change you should not notice
-     happening (hover, focus, a tint); standard is a thing you should see move
-     (a panel, a reveal, a slide). Longer runs — the ambient backdrops, the
-     cosmetic effects — are compositions, not chrome, and keep their own times. */
+  --ease-lift: cubic-bezier(0.3, 1.25, 0.4, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  /* The overshoot that --ease-spring used to be. Chrome does not bounce — a
+     menu that overshoots its anchor reads as unsteady — so the curve survives
+     only for celebrations (bursts, reaction effects, the join veil), and
+     tokens.test.mjs holds it to those files. */
+  --ease-overshoot: cubic-bezier(0.34, 1.56, 0.64, 1);
+  /* Three durations for chrome. Quick (120ms) is a state change you should
+     not notice happening — hover, focus, a tint, a press, and anything
+     leaving; standard (150ms) is a thing you should see arrive — a lift, a
+     reveal, a dialog; move (180ms) is a thing travelling — a thumb, a row
+     of tiles easing aside, a pane sliding. Longer runs — the ambient
+     backdrops, the banner and window effects — are compositions, not chrome, and keep
+     their own times. */
   --dur-quick: 120ms;
   --dur-standard: 150ms;
+  --dur-move: 180ms;
+  /* Enter: something you asked for appearing — a dialog, a menu, the
+     palette, a popover. Shorter than the rest on purpose: it is the one
+     motion that sits between an action and its result, so it is held under
+     100ms and its first frame already carries the content. The desktop shell
+     sets it to zero (below). */
+  --dur-enter: 90ms;
+  /* How far things move. Transform amounts, never layout: a lifted tile, the
+     open guild's tile at rest, a press, the rise of something arriving. Under
+     reduced motion (below) every one of them is identity, so nothing sits
+     transformed at rest and nothing travels. */
+  --lift-y: -2px;
+  --lift-scale: 1.06;
+  --current-scale: 1.1;
+  --aside-x: 2px;
+  --press-scale: 0.97;
+  /* A primary or danger button is often the width of its dialog, where 0.97
+     is a 12px shrink: those give a little less. */
+  --press-scale-wide: 0.98;
+  --rise-y: 6px;
+  --enter-scale: 0.98;
+  /* The guild strip's own, a step bolder than chrome's: it is a shelf you
+     browse, and a 28px tile lifted by 2px at 1.06 barely read as lifted.
+     1.14 and 3px still fit the strip's reserved height without clipping. */
+  --shelf-lift-y: -3px;
+  --shelf-lift-scale: 1.14;
+  --shelf-current-scale: 1.12;
+
+  /* ---- Stages (docs/DESIGN-063.md) ------------------------------------------
+     Chrome stays calm; a STAGE is a moment that owns the screen for a few
+     seconds — unlocking, first run, what's new, the media viewer, an empty
+     conversation. Stages may use the aurora, the hero type and the longer
+     arrival below. Nothing here is allowed into chrome: a menu does not
+     glow, a list row does not wear a gradient. */
+  --aurora-1: #19b3a3;
+  --aurora-2: #2f8fe0;
+  --aurora-3: #8a6cf6;
+  --aurora-spark: #f3c06b;
+  --stage-ground: #060808;
+  --stage-ink: #f2f5f4;
+  --stage-ink-muted: #b4bdbf;
+  --stage-veil: color-mix(in srgb, var(--stage-ground) 72%, transparent);
+  /* The aurora as one background-image: three wide soft fields on the stage
+     ground. Painted once and moved with transform by whoever owns it; blur is
+     baked into the gradients, never a filter that animates. */
+  --aurora:
+    radial-gradient(60% 55% at 18% 22%, color-mix(in srgb, var(--aurora-1) 55%, transparent), transparent 70%),
+    radial-gradient(50% 60% at 85% 30%, color-mix(in srgb, var(--aurora-2) 42%, transparent), transparent 72%),
+    radial-gradient(70% 55% at 60% 100%, color-mix(in srgb, var(--aurora-3) 40%, transparent), transparent 70%);
+  /* The aurora's ink: hero type and stage glyphs filled with the light. */
+  --aurora-ink: linear-gradient(100deg, var(--aurora-1), var(--aurora-2) 55%, var(--aurora-3));
+  --fs-hero: clamp(34px, 4.2vw + 12px, 60px);
+  --fs-headline: clamp(24px, 1.6vw + 16px, 32px);
+  --sp-7: 48px;
+  --sp-8: 72px;
+  --radius-xl: calc(var(--radius-lg) + 8px);
+  --shadow-rest: 0 1px 1px rgba(0, 0, 0, 0.24), 0 4px 14px rgba(0, 0, 0, 0.22);
+  --shadow-stage: 0 2px 6px rgba(0, 0, 0, 0.3), 0 28px 80px rgba(0, 0, 0, 0.55);
+  --dur-stage: 420ms;
+  --dur-reveal: 560ms;
+  --stagger: 55ms;
+  /* Travel on a stage: how far a revealed item rises, and the scale a stage
+     panel arrives from. Identity under reduced motion. */
+  --stage-rise: 18px;
+  --stage-scale: 0.96;
 
   /* ---- Focus ------------------------------------------------------------
      One ring recipe, so a component that has to re-declare the ring (an inset
@@ -131,10 +253,16 @@
      than "switched off". Overlays that sit on ARTWORK (a lightbox, a banner
      gradient, chrome over a photograph) keep their own black — those are not
      dimming the theme, they are darkening an image. */
-  --scrim: rgba(0, 0, 0, 0.7);
+  --scrim: rgba(4, 6, 7, 0.62);
+  /* Phone sheets dim a little more lightly than dialogs in the light theme;
+     in dark they are the same veil. */
+  --scrim-sheet: var(--scrim);
   /* Hairline: the events surface separates with ink, not grey boxes. Derived
      from --border so every theme pack keeps its own temperature. */
-  --hairline: color-mix(in srgb, var(--border) 55%, transparent);
+  --hairline: color-mix(in srgb, var(--border) 62%, transparent);
+  /* The row tint for a message that mentions you. Never shipped without its
+     2px --accent-hover bar: the wash alone is ~1.1:1 against the canvas. */
+  --mention-wash: color-mix(in srgb, var(--accent) 7%, transparent);
 
   /* Message density (Appearance setting), the COSY rung. Compact and
      Comfortable override these; components read the vars so the whole rhythm
@@ -146,10 +274,13 @@
      padding, which is a density tuned for a dense client rather than for the
      mainstream ones this is measured against. Cosy is the default and now
      reads like a default. */
-  --msg-pad-y: 3px;
-  --msg-gap: 15px;
-  --msg-group-pull: -11px;
-  --feed-pad: 18px;
+  --msg-pad-y: 2px;
+  --msg-gap: 16px;
+  /* The feed groups by markup: the row that starts a group carries
+     --msg-gap above it and a continuation row carries nothing, so nothing
+     pulls back. Kept as a name (zero) so a pack may still define it. */
+  --msg-group-pull: 0px;
+  --feed-pad: 16px;
 
   /* The reading measure. A message body had no cap at all, so it took whatever
      the pane gave it: 131 characters per line in a 1920 channel and 200 in a
@@ -161,7 +292,7 @@
      text, not on the pane, so the avatar, the header, attachments, cards and
      reactions keep the width they had. A fenced block inside a message shares
      the cap and scrolls inside it, which it already did. */
-  --measure: 92ch;
+  --measure: 76ch;
 
   /* Chrome silhouette and message frame. These are the tokens that let a pack
      restyle the app's SHAPE instead of its hue: the avatar mask, the fill and
@@ -171,7 +302,7 @@
   --avatar-radius: 50%;
   --msg-pad-x: 0px;
   --msg-surface: transparent;
-  --msg-surface-hover: color-mix(in srgb, var(--bg-3) 40%, transparent);
+  --msg-surface-hover: color-mix(in srgb, var(--bg-3) 55%, transparent);
   /* The whole border shorthand, not just a colour: a zero-width default means
      a pack that draws no rule costs the feed no layout at all. */
   --msg-rule: 0 none transparent;
@@ -192,9 +323,11 @@
      grow, content lands at 16px, and the big steps barely move — inflating
      headings would just cost lines of content on the screen with the fewest to
      spare. Components should reach for a token instead of a literal. */
-  --fs-micro: 9px; /* counters and badges — never prose */
-  --fs-tiny: 10.5px; /* timestamps, metadata */
-  --fs-small: 11.5px; /* secondary labels */
+  /* The bottom three were 9 / 10.5 / 11.5px, under the 11px floor this file
+     sets for literals; timestamps and labels are read, so they are text. */
+  --fs-micro: 11px; /* counters and badges — never prose */
+  --fs-tiny: 11.5px; /* timestamps, metadata */
+  --fs-small: 12px; /* secondary labels */
   --fs-compact: 12.5px; /* dense UI text */
   --fs-ui: 13px; /* default UI text — the app's most common size */
   /* Message and post CONTENT. Raised from 15px: this is the one size a chat
@@ -210,13 +343,43 @@
      A 4px rhythm. --sp-edge is the gutter between content and the screen edge;
      it tightens on a phone, where 16px of chrome on both sides is 8% of the
      viewport. */
-  --sp-1: 4px;
-  --sp-2: 8px;
-  --sp-3: 12px;
+  /* The vertical order of the app. lib/layers.js holds the same scale and the
+     reasoning; layers.test.mjs keeps the two in step. Inside the layer band
+     the order things OPENED in decides — a portalled menu takes the z-index of
+     whatever opened it, plus one — so nothing in the band hardcodes its rank. */
+  --z-sticky: 30;
+  --z-raised: 60;
+  --z-dock: 90;
+  --z-layer: 100;
+  --z-veil: 210;
+  --z-studio: 400;
+  --z-fx: 420;
+  --z-toast: 450;
+  --z-tooltip: 500;
+
+  --sp-1: 4px; /* kit: KitSpace.s4 */
+  --sp-2: 8px; /* kit: KitSpace.s8 */
+  --sp-3: 12px; /* kit: KitSpace.s12 */
   --sp-4: 16px;
   --sp-5: 24px;
-  --sp-6: 32px;
+  --sp-6: 32px; /* kit: KitSpace.s32 */
   --sp-edge: 16px;
+
+  /* Layout defaults: the header row every pane lines up on, and the two side
+     columns' starting widths (each is user-resizable). */
+  /* The header row is 60px with its names on a line 26px down, so the
+     sidebar's guild name (which has "N reachable" under it) and the
+     conversation's channel name share a baseline with room above them; at
+     52px the guild name sat 10px from the window's top edge. A single-line
+     header keeps the 8px under its line clear (--header-pad-b); the place
+     header starts its two lines --place-pad-t down, its name in a
+     --place-name-h row. The phone keeps its 52px row (below). */
+  --header-h: 60px;
+  --header-pad-b: 8px;
+  --place-pad-t: 11px;
+  --place-name-h: 28px;
+  --sidebar-w: 280px;
+  --inspector-w: 320px;
 
   /* ---- Safe areas -------------------------------------------------------
      ALWAYS use these, never env(safe-area-inset-*) directly.
@@ -269,7 +432,7 @@
      painting over it. MobileShell owns the value and should grow it while the
      connection pill or the search row are showing; the default is the bare
      top bar. Zero-cost on desktop, where nothing consumes it. */
-  --mchrome: calc(52px + var(--safe-top));
+  --mchrome: calc(56px + var(--safe-top));
 
   /* Height of the "you're offline" bar, read by both the bar itself and the
      app shell that shifts down to make room for it (App.svelte). One number in
@@ -280,17 +443,22 @@
 
   /* Legacy aliases (pre-token components reference these). */
   --bg: var(--bg-2);
-  --bg-elevated: var(--bg-3);
+  /* Lifted surfaces — dialogs, menus, popovers, toasts — a step of their own,
+     distinct from the field fill so a field inside a dialog still reads. */
+  --bg-elevated: #141617; /* kit: Dark.raised */
   --bg-sidebar: var(--bg-1);
-  /* An input field sits JUST ABOVE the surface it lives on, not at the fully
-     elevated level of a popover. This used to be a flat var(--bg-3), which on
-     several packs — the translucent/animated ones especially — jumps a long way
-     from the feed's --bg-2: the composer and search boxes then read as bright,
-     over-saturated bars stuck to the surface rather than gentle wells cut into
-     it. That is the "textbox colour that doesn't match the background". Blending
-     partway to bg-3 keeps a clear-but-subtle lift, derived from each pack's own
-     tokens so it stays right on every theme. */
-  --bg-input: color-mix(in srgb, var(--bg-3) 42%, var(--bg-2));
+  /* One field fill: --bg-3, the same step as hover and selection. The 42%
+     mix it used to be was a third grey that nothing else used; the field's
+     edge is carried by --border-strong instead, which is what actually tells
+     the eye where to type. */
+  --bg-input: var(--bg-3);
+  /* A field you type in: a tint of the ink, no edge. Mixed from --text so it
+     shows on any ground a theme or pack puts under it (a white well on the
+     light theme's white dialog showed nothing without a border round it).
+     Hover and focus deepen it; focus also takes the accent ring. */
+  --field: color-mix(in srgb, var(--text) 7%, transparent);
+  --field-hover: color-mix(in srgb, var(--text) 10%, transparent);
+  --field-ring: inset 0 0 0 1.5px var(--accent-hover);
   --verified: var(--ok);
   --radius: var(--radius-md);
   /* Slider parts. The groove is derived so a pack's own depth scale carries
@@ -324,31 +492,55 @@
   color-scheme: dark;
 }
 
-/* Light theme (Appearance → Theme). Same depth scale, inverted: bg-2 is the
-   page, bg-0 the deepest chrome (guild rail), and bg-3 — hover/input fill —
-   stays DARKER than the page so existing hover styles read in both themes.
-   Popovers/dialogs get their own near-white elevation instead of bg-3. */
-:root[data-theme="light"] {
-  --bg-0: #d9dce1;
-  --bg-1: #e9ebee;
-  --bg-2: #f6f7f9;
-  --bg-3: #e2e4e9;
+/* Light theme (Appearance → Theme): paper, not blue-grey. Same depth scale,
+   inverted: bg-2 is the page, bg-1 the sidebar a visible step darker, and
+   bg-3 — hover/selected/field — darker still so the same hover rules read in
+   both themes. Lifted surfaces are white; so are fields, which are wells with
+   a strong edge rather than a grey fill.
 
-  --border: #c6cad2;
-  --text: #1c1e22;
-  --text-muted: #59606c;
-  /* Dark's --text-faint, near enough: a mid grey is the only value that clears
-     3:1 against both ends of the depth scale, and light's scale reaches all the
-     way down to --bg-0 behind the settings rows. */
-  --text-faint: #767d8b;
+   Scoped to a light GROUND: no pack, or a light pack. A dark pack is a whole
+   dark palette that sets only the tokens it has an opinion on, so under the
+   light theme everything it leaves alone used to fall through to THIS block:
+   white fields with the pack's near-white ink typed into them at 1.1:1. A
+   dark pack under Light now draws exactly what it draws under Dark — its own
+   grounds, its own fields.
 
+   [data-ground] is stamped by applyAppearance from lib/packs.js, the one
+   place that says which packs are light; no stylesheet lists them. :where()
+   keeps the specificity this block always had, so a light pack's own palette
+   still wins over it as before. themepacks.test.mjs measures every field in
+   every pack under both themes. */
+:root[data-theme="light"]:where([data-ground="light"]) {
+  --chart-1: #00897b;
+  --chart-2: #6a4fd0;
+  --chart-3: #b86e0a;
+  --bg-0: #ECE9E2; /* kit: Light.sunk */
+  --bg-1: #F5F3EE; /* kit: Light.bg */
+  --bg-2: #FFFFFF; /* kit: Light.raised */
+  --bg-3: #E8E4DB; /* kit: Light.well */
+  --bg-input: #FFFFFF; /* kit: Light.raised */
+
+  --border: #DCD7CC; /* kit: Light.line */
+  --border-strong: #7a817d;
+  --text: #1A1A17; /* kit: Light.ink */
+  --text-muted: #55544D; /* kit: Light.ink2 */
+  /* 4.78:1 on the darkest surface it can land on (--bg-3) and better
+     everywhere else, still a step lighter than --text-muted. */
+  --text-faint: #55544D; /* kit: Light.ink2 */
+
+  /* The brand teal is too light to carry white (3.1:1) or to be ink on paper;
+     this is the same hue a step darker, 5.08:1 under white. An accent the
+     user chose in Appearance still replaces it at runtime (applyAccent). */
+  --accent: #0c7368; /* own accent: the aurora's teal, dark enough to read as ink on every Kit light ground */
   --accent-hover: color-mix(in srgb, var(--accent) 78%, black);
-  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
-  --danger: #c93a41;
-  /* A touch darker than it looks like it needs to be: white on the fill (the
-     Join button, the voice toggles) only made 4.27:1 at #2e8b4d. */
-  --ok: #2b8446;
-  --warn: #a3701a;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-fg: #ffffff;
+  --mention-wash: color-mix(in srgb, var(--accent) 9%, transparent);
+  /* Status inks: each one clears 7:1 once --*-text mixes it toward --text. */
+  --danger: #B3261E; /* kit: Light.danger */
+  --ok: #1A1A17; /* kit: Light.ink */
+  --presence-on: #1F8A47;
+  --warn: #9A5200; /* kit: Light.signal */
   /* Light's status fills are dark enough that white is the surviving ink — the
      inverse of dark mode. (--danger-text/--warn-text need no override: they
      blend toward --text, which flipped with the theme.) */
@@ -356,27 +548,40 @@
   --ok-fg: #ffffff;
   --fx-halo: #fbfcfe;
 
-  --shadow-pop:
-    0 2px 6px rgba(20, 24, 32, 0.08),
-    0 12px 32px rgba(20, 24, 32, 0.18);
-  --float-shadow:
-    0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent),
-    0 2px 5px rgba(20, 24, 32, 0.14);
-  --bg-elevated: #fdfdfe;
-  --scrim: rgba(20, 24, 32, 0.55);
+  --aurora-1: #0e7c70;
+  --aurora-2: #1f63b0;
+  --aurora-3: #5b3fc4;
+  --aurora-spark: #a8640f;
+  --stage-ground: #f4f6f3;
+  --stage-ink: #0f1314;
+  --stage-ink-muted: #3f484c;
+  --stage-veil: color-mix(in srgb, var(--stage-ground) 78%, transparent);
+  --aurora:
+    radial-gradient(60% 55% at 18% 22%, color-mix(in srgb, var(--aurora-1) 26%, transparent), transparent 70%),
+    radial-gradient(50% 60% at 85% 30%, color-mix(in srgb, var(--aurora-2) 20%, transparent), transparent 72%),
+    radial-gradient(70% 55% at 60% 100%, color-mix(in srgb, var(--aurora-3) 20%, transparent), transparent 70%);
+  --shadow-rest: 0 1px 1px rgba(22, 25, 26, 0.05), 0 4px 14px rgba(22, 25, 26, 0.08);
+  --shadow-stage: 0 2px 6px rgba(22, 25, 26, 0.08), 0 28px 80px rgba(22, 25, 26, 0.2);
+
+  --shadow-pop: 0 1px 2px rgba(22, 25, 26, 0.06), 0 10px 30px rgba(22, 25, 26, 0.13);
+  --float-shadow: var(--shadow-pop);
+  --bg-elevated: #FFFFFF; /* kit: Light.raised */
+  /* A lighter veil over paper: dimming a near-white page hard reads as
+     "switched off", not "behind glass". Sheets dim a little more, because a
+     sheet covers less and has to separate from what is left showing. */
+  --scrim: rgba(22, 25, 26, 0.32);
+  --scrim-sheet: rgba(22, 25, 26, 0.4);
 
   color-scheme: light;
 }
 
-/* The backdrop element is inert until an animated OR textured pack turns it on.
-   Animated packs drift the .tb-* layers; textured packs paint a STATIC mesh on
-   .theme-bg itself (no animation → composited once, effectively free). Both let
-   the mesh/glow show through translucent surfaces app-wide. */
+/* The backdrop element is inert until an animated pack turns it on: the pack
+   drifts the .tb-* layers, and they show through translucent surfaces
+   app-wide. */
 .theme-bg {
   display: none;
 }
-:root[data-anim-bg] .theme-bg,
-:root[data-textured] .theme-bg {
+:root[data-anim-bg] .theme-bg {
   display: block;
   position: fixed;
   inset: 0;
@@ -401,17 +606,28 @@
    is that missing surface. The query is the same condition detectMobile() uses
    in state.svelte.js, so it appears exactly when the shell does. */
 @media (pointer: coarse), (max-width: 768px) {
-  :root[data-anim-bg] .theme-bg::after,
-  :root[data-textured] .theme-bg::after {
+  :root[data-anim-bg] .theme-bg::after {
     content: "";
     position: absolute;
     inset: 0;
-    /* A black sheet is right for every dark pack; the two packs with a BRIGHT
-       backdrop (daybreak and atrium) override the token with a white one,
-       because the black version turns a morning sky into a bruise. */
+    /* A black sheet over the live backdrop; a pack with a BRIGHT backdrop
+       may override the token with a white one. */
     background: var(--tb-scrim, rgba(0, 0, 0, 0.62));
   }
 }
+/* The pack contract: art lives behind the CONVERSATION, never behind the
+   navigation. The surfaces are translucent so a backdrop reads through the
+   feed, but the same alpha on the sidebar, the guild rail, the inspector and
+   the call stage let a striped sun sit behind the channel list and a halo
+   ring run through the member names — moving art under the very rows you
+   aim at. Those four keep the pack's own --bg-1 colour, made 96% opaque:
+   the tint survives, the motion does not reach them. The first declaration
+   is the fallback for an engine without relative colour syntax. */
+:root:is([data-anim-bg]) :is(nav.cols, nav.rail, aside.insp, .voice-panel.on-stage) {
+  background-color: var(--bg-elevated);
+  background-color: rgb(from var(--bg-1) r g b / 0.96);
+}
+
 /* GPU-promote the animated layers. Every backdrop animation here is transform
    or opacity, so on their own compositor layers they run without repaint and
    the translucent UI above just composites over a cached layer — that is what
@@ -429,14 +645,7 @@
    translate parks the band completely off-screen at both ends and the loop
    restarts unseen: no alternate, no visible snap back.
 
-   TWO packs use this, and only two: aurora's curtain and prism's iridescent
-   bar, both of which are named for it. It used to be the headline layer of
-   almost every animated pack, which is what made a gallery of supposedly
-   different skins read as one skin in different colours — you learned the
-   motion once and then saw it everywhere. Everything else now moves in a way
-   that belongs to it: clouds drift by a tile, nebulae swell in place, ice
-   shears along its own facets, rain gusts, petals fall. If you are adding a
-   pack, this keyframe is not the shortcut it looks like. */
+   Aurora's curtain, the one animated pack, is named for it. */
 @keyframes sheen-sweep {
   0% {
     transform: translate3d(-58%, -20%, 0);
@@ -455,333 +664,12 @@
     transform: translate3d(-52%, -18%, 0);
   }
 }
-@keyframes sw-grid {
-  from {
-    transform: perspective(900px) rotateX(72deg) translate3d(0, 0, 0);
-  }
-  to {
-    transform: perspective(900px) rotateX(72deg) translate3d(0, 52px, 0);
-  }
-}
 @keyframes crt-roll {
   from {
     transform: translate3d(0, -56%, 0);
   }
   to {
     transform: translate3d(0, 56%, 0);
-  }
-}
-/* On the phone layout the window is narrower than the sun, so a disc sized for
-   a desktop sidebar ends up behind the messages — the exact problem that got it
-   moved off centre. Shrink it and push it further out; measured, this is what
-   takes synthwave's dimmest ink from 2.75:1 to over 3:1 at 390px. */
-@media (pointer: coarse), (max-width: 768px) {
-  :root[data-theme-pack="synthwave"] .tb-a {
-    top: 9%;
-    left: -16%;
-    width: min(30vh, 210px);
-    height: min(30vh, 210px);
-  }
-}
-/* Scale + opacity only. The old version animated filter: brightness(), which
-   is a filter animation on a full-size layer — the exact class of thing this
-   file is not allowed to do. */
-@keyframes sun-pulse {
-  0% {
-    transform: scale(1);
-    opacity: 0.86;
-  }
-  100% {
-    transform: scale(1.05);
-    opacity: 1;
-  }
-}
-/* A nebula is a cloud, not a searchlight: it swells and dims in place. Scale
-   and opacity, so it is still one composited layer. */
-@keyframes nebula-breathe {
-  from {
-    transform: scale(1);
-    opacity: 0.6;
-  }
-  to {
-    transform: scale(1.14);
-    opacity: 1;
-  }
-}
-@keyframes shooting-star {
-  0% {
-    transform: translate3d(-46%, -30%, 0);
-    opacity: 0;
-  }
-  6% {
-    opacity: 0.9;
-  }
-  26% {
-    opacity: 0.9;
-  }
-  34% {
-    transform: translate3d(46%, 30%, 0);
-    opacity: 0;
-  }
-  100% {
-    transform: translate3d(46%, 30%, 0);
-    opacity: 0;
-  }
-}
-@keyframes stars-drift {
-  to {
-    transform: translateY(-320px);
-  }
-}
-@keyframes heat-rise {
-  0% {
-    transform: translate3d(0, 52%, 0);
-  }
-  100% {
-    transform: translate3d(0, -52%, 0);
-  }
-}
-@keyframes ember-rise {
-  to {
-    transform: translateY(-300px);
-  }
-}
-/* Rain arrives in squalls: the sheet gets heavier and lighter where it is,
-   rather than a bright bar travelling across the window. */
-@keyframes gust {
-  from {
-    opacity: 0.3;
-  }
-  to {
-    opacity: 1;
-  }
-}
-/* 26px / 17px is the tile height along the gradient normal; translating the
-   layer by one whole tile lands on an identical pattern. */
-@keyframes rain-near {
-  to {
-    transform: translate3d(-6.5px, 26px, 0);
-  }
-}
-@keyframes rain-far {
-  to {
-    transform: translate3d(-3.3px, 17px, 0);
-  }
-}
-@keyframes fathom-rays {
-  to {
-    transform: translate3d(-198.9px, -20.9px, 0);
-  }
-}
-/* The second, wider set of shafts, going the other way and half as fast: two
-   families of light crossing is what makes water read as deep. */
-@keyframes fathom-rays-b {
-  to {
-    transform: translate3d(277.3px, 39px, 0);
-  }
-}
-@keyframes skyline-far {
-  to {
-    transform: translate3d(-120px, 0, 0);
-  }
-}
-@keyframes skyline-near {
-  to {
-    transform: translate3d(-170px, 0, 0);
-  }
-}
-@keyframes cloud-near {
-  to {
-    transform: translate3d(-780px, 0, 0);
-  }
-}
-@keyframes cloud-far {
-  to {
-    transform: translate3d(-530px, 0, 0);
-  }
-}
-@keyframes dune-dust {
-  to {
-    transform: translate3d(-260px, 0, 0);
-  }
-}
-@keyframes dapple-near {
-  to {
-    transform: translate3d(-430px, 78px, 0);
-  }
-}
-@keyframes dapple-far {
-  to {
-    transform: translate3d(-310px, 54px, 0);
-  }
-}
-@keyframes code-fall-a {
-  to {
-    transform: translate3d(0, 421px, 0);
-  }
-}
-@keyframes code-fall-b {
-  to {
-    transform: translate3d(0, 379px, 0);
-  }
-}
-@keyframes glacier-facet-a {
-  to {
-    transform: translate3d(-134.8px, 65.8px, 0);
-  }
-}
-@keyframes glacier-facet-b {
-  to {
-    transform: translate3d(67.7px, 86.7px, 0);
-  }
-}
-@keyframes storm-near {
-  to {
-    transform: translate3d(-660px, 0, 0);
-  }
-}
-@keyframes storm-far {
-  to {
-    transform: translate3d(-890px, 0, 0);
-  }
-}
-@keyframes storm-flash {
-  0%,
-  1.2% {
-    opacity: 0;
-  }
-  1.6% {
-    opacity: 0.34;
-  }
-  2.4% {
-    opacity: 0.04;
-  }
-  3% {
-    opacity: 0.26;
-  }
-  5.5%,
-  100% {
-    opacity: 0;
-  }
-}
-@keyframes blossom-c {
-  to {
-    transform: translate3d(-397px, 431px, 0);
-  }
-}
-@keyframes blossom-a {
-  to {
-    transform: translate3d(-283px, 359px, 0);
-  }
-}
-@keyframes blossom-b {
-  to {
-    transform: translate3d(-211px, 293px, 0);
-  }
-}
-@keyframes meridian-swell {
-  to {
-    transform: translate3d(-470px, 0, 0);
-  }
-}
-@keyframes meridian-path {
-  to {
-    transform: translate3d(0, 11px, 0);
-  }
-}
-@keyframes bloom-wander {
-  from {
-    transform: translate3d(-16%, 14%, 0);
-  }
-  to {
-    transform: translate3d(16%, -14%, 0);
-  }
-}
-@keyframes airglow {
-  from {
-    opacity: 0.66;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes orbit-stars {
-  to {
-    transform: translate3d(340px, 0, 0);
-  }
-}
-@keyframes radiant-fly {
-  0% {
-    transform: scale(0.55);
-    opacity: 0;
-  }
-  22% {
-    opacity: 0.9;
-  }
-  72% {
-    opacity: 0.85;
-  }
-  100% {
-    transform: scale(3.1);
-    opacity: 0;
-  }
-}
-@keyframes si-bus-x {
-  to {
-    transform: translate3d(368px, 0, 0);
-  }
-}
-@keyframes si-bus-y {
-  to {
-    transform: translate3d(0, 322px, 0);
-  }
-}
-@keyframes si-tilt {
-  from {
-    transform: translate3d(-22%, -8%, 0);
-  }
-  to {
-    transform: translate3d(22%, 8%, 0);
-  }
-}
-@keyframes rack-blink-a {
-  0%,
-  48% {
-    opacity: 1;
-  }
-  49%,
-  100% {
-    opacity: 0.74;
-  }
-}
-@keyframes rack-blink-b {
-  0%,
-  28% {
-    opacity: 0.95;
-  }
-  29%,
-  63% {
-    opacity: 0.3;
-  }
-  64%,
-  100% {
-    opacity: 0.68;
-  }
-}
-@keyframes zel-swing {
-  0% {
-    transform: translate3d(-15%, 2.4%, 0);
-  }
-  50% {
-    transform: translate3d(0, 0, 0);
-  }
-  100% {
-    transform: translate3d(15%, 2.4%, 0);
-  }
-}
-@keyframes atrium-sun {
-  to {
-    transform: translate3d(-75.7px, 18.9px, 0);
   }
 }
 
@@ -798,17 +686,10 @@
 /* Respect reduced-motion: freeze every backdrop layer (the static gradient,
    sun, grid and rain still render — just no movement) and hand the compositor
    layers back, since nothing is going to move on them. */
-@media (prefers-reduced-motion: reduce) {
-  .theme-bg,
-  .theme-bg > span {
-    animation: none !important;
-    will-change: auto !important;
-  }
-  /* The keyframe carried the sun's own transform; without the animation it has
-     to be restated or the grid loses its perspective. */
-  :root[data-theme-pack="synthwave"] .tb-b {
-    transform: perspective(900px) rotateX(72deg);
-  }
+:root[data-motion="reduced"] .theme-bg,
+:root[data-motion="reduced"] .theme-bg > span {
+  animation: none !important;
+  will-change: auto !important;
 }
 
 /* ── The structural tokens, wired up ──────────────────────────────────────
@@ -822,12 +703,29 @@
    component's own (0,3,0) `.msg:hover` / `.avatar` rules deterministically,
    whichever order the bundler emits the stylesheets in. */
 
-/* Avatar silhouette. Ringed avatars keep their circle — ring art is drawn as a
-   disc, and a disc around a square reads as a rendering bug. Avatar.svelte sets
-   .ringed for a gradient ring (lib/rings.js) and for a worn decoration that
-   encircles the face (`ring: true` in lib/decorations.js) alike. */
-:root[data-theme] .avatar:not(.ringed),
-:root[data-theme] .avatar:not(.ringed) > img {
+/* Every emoji the markdown renderer draws is an <img> of a twemoji SVG, which
+   carries a viewBox and no size of its own. Wherever no component sized it,
+   the browser stretched it to the width of its container: the pending row a
+   message sits in for a frame or two between Send and the core storing it
+   painted a single 😀 1080px wide over the feed. A line-height-sized emoji is
+   the floor everywhere; components that want another size still win (zero
+   specificity). */
+:where(img.emoji) {
+  width: 1.375em;
+  height: 1.375em;
+  vertical-align: -0.3em;
+  object-fit: contain;
+}
+:where(img.cemoji) {
+  width: auto;
+  height: 1.375em;
+  vertical-align: -0.2em;
+  object-fit: contain;
+}
+
+/* Avatar silhouette: the theme pack's shape, a circle unless it says otherwise. */
+:root[data-theme] .avatar,
+:root[data-theme] .avatar > .face {
   border-radius: var(--avatar-radius);
 }
 
@@ -865,6 +763,7 @@
   --radius-sm: 2px;
   --radius-md: 3px;
   --radius-lg: 4px;
+  --radius-pill: 4px;
 }
 :root:root[data-shape="soft"] {
   --radius-sm: 6px;
@@ -944,12 +843,22 @@
   --ui-font: "Comic Neue", "Noto Sans Arabic", "Comic Sans MS", system-ui, sans-serif;
 }
 
+/* The display serif belongs to the default look. A pack that chose its own
+   face, or anyone who picked a Typeface, gets that face for titles too: a
+   serif headline over a monospaced terminal pack is two skins at once. A pack
+   that wants a separate display face may still declare --display-font (its
+   rule comes later in the cascade). */
+:root[data-theme-pack],
+:root:root[data-font] {
+  --display-font: var(--ui-font);
+}
+
 /* Compact density: tighter feed rhythm for information density. */
 :root:root[data-density="compact"] {
   --msg-pad-y: 1px;
-  --msg-gap: 5px;
-  --msg-group-pull: -4px;
-  --feed-pad: 12px;
+  --msg-gap: 6px;
+  --msg-group-pull: 0px;
+  --feed-pad: 10px;
   --fs-body: 14.5px;
 }
 
@@ -958,9 +867,9 @@
    and its content size moves — the chrome around it stays where every width
    check put it, and UI scale is the control for taking the whole window. */
 :root:root[data-density="comfortable"] {
-  --msg-pad-y: 5px;
-  --msg-gap: 20px;
-  --msg-group-pull: -13px;
+  --msg-pad-y: 3px;
+  --msg-gap: 22px;
+  --msg-group-pull: 0px;
   --feed-pad: 22px;
   --fs-body: 16.5px;
 }
@@ -1015,23 +924,8 @@
   --fx-ember-hot: #ffd08a;
   --fx-ember-mid: #ffb35a;
   --fx-ember-low: #ff7a2f;
-  /* What a decorative effect drawn for a dark ground has to do on a bright
-     one. The ring and window-effect libraries are palettes of near-white snow,
-     neon and pastel — colours chosen against #16181c, where they are exactly
-     right and where 19 of the 47 rings have every colour they own. On a
-     daylight pack those same palettes have NOTHING above 2.2:1 against the
-     page: the picker showed blank tiles and a worn ring showed nothing at all.
-
-     A uniform darkening is the whole fix, and it is a better one than
-     hand-writing a second palette for eighty entries: multiplying the sRGB
-     channels preserves hue and saturation exactly, so a daylight snowfall is
-     the same snowfall in slate rather than a different effect wearing its
-     name. The factor is derived, not chosen — see lib/cosmeticcontrast.test.mjs,
-     which reads it back out of this file and proves every colour in both
-     libraries clears 3:1 on all seven bright grounds with it applied. 0.5
-     leaves the worst case (pure white on `paper`) at 3.32:1; anything above
-     about 0.53 stops clearing the bar. */
-  --fx-dim: none;
+  /* Fireflies: a pale, warm yellow-green that reads as light on a dark room. */
+  --fx-firefly: #e4f29a;
   /* An edge for an emoji drawn on a pill. Nothing on a dark ground, where
      the palest glyphs are the ones that read best; see the daylight block. */
   --emoji-edge: none;
@@ -1045,28 +939,23 @@
      because a dark line on bright stock is doing more work per unit alpha. */
   --fx-scan: 0.05;
 }
-:root[data-theme="light"]:not([data-theme-pack]),
-:root[data-theme-pack="paper"],
-:root[data-theme-pack="solarized"],
-:root[data-theme-pack="meadow"],
-:root[data-theme-pack="porcelain"],
-:root[data-theme-pack="daybreak"],
-:root[data-theme-pack="atrium"] {
+:root:root[data-ground="light"] {
   --fx-ink: 26, 32, 44;
   --fx-scan: 0.055;
   --fx-ember-hot: #a5620b;
   --fx-ember-mid: #8f4a09;
   --fx-ember-low: #7a2c05;
-  --fx-dim: brightness(0.5);
+  /* In daylight a firefly is a small olive-gold body, not a glow. */
+  --fx-firefly: #7d6a08;
   /* The emoji set is drawn for a dark ground, and several of its glyphs are
      mostly white or pale grey — the skull, the ghost, the cloud. On a light
      pill, and worst on the accent-tinted pill of a reaction you made, they
      were a faint grey shape on lavender. A hairline of the theme's own ink
      around the glyph gives it an edge without recolouring it.
-     cosmeticcontrast.test.mjs reads this colour and holds it at 3:1 against
+     fxcontrast.test.mjs reads this colour and holds it at 3:1 against
      a white glyph. */
   --emoji-edge: drop-shadow(0 0 0.5px rgba(26, 32, 44, 0.85)) drop-shadow(0 0 0.5px rgba(26, 32, 44, 0.85));
-  /* Six of the fifty packs are LIGHT grounds worn in nominally-dark mode, and
+  /* A light pack is a LIGHT ground even in nominally-dark mode, and
      the scrim is the one token where that matters most: 0.7 of black over a
      near-white app does not read as "behind glass", it reads as switched off.
      Same value the light theme uses, for the same reason. */
@@ -1184,7 +1073,7 @@
 }
 
 /* ---- Rain: separate drops, not stripes. The obvious construction — an angled
-   repeating-linear-gradient, which is what the monsoon BACKDROP uses — draws
+   repeating-linear-gradient — draws
    unbroken lines from one corner of the window to the other. Behind
    translucent surfaces that reads as weather; over the top of the app it reads
    as a screen full of diagonal rules, and it buried the feed.
@@ -1404,8 +1293,7 @@
     transparent 1px 3px
   );
 }
-/* The refresh bar rolling down the tube. Same keyframe the synthwave backdrop
-   uses — it is the same physical thing, one band travelling top to bottom.
+/* The refresh bar rolling down the tube: one band travelling top to bottom.
    Peak 0.04, because for the half-second the band is over a given grille row
    the two veils add: 0.05 + 0.04 takes that 3.30:1 ink to 2.97:1, and any
    brighter band puts the app's faintest text meaningfully under the floor. */
@@ -1449,43 +1337,21 @@
   }
 }
 
-/* ---- Leaves: the one kind with no sheets at all. A tiled gradient has no
-   per-speck rotation, and a leaf that does not turn over as it falls is
-   confetti — so this is the particle engine on its own (lib/fx.js +
-   FxLayer.svelte, the same code the avatar rings and the seasonal rail drift
-   use), which is exactly what that engine is for.
+/* ---- Leaves, petals and fireflies have no sheets and no CSS: they are drawn
+   on the overlay's canvas (lib/ambient.js), because a speck that turns over
+   as it falls cannot be composited by CSS. The reasoning is in themefx.js. */
 
-   The one thing it needs is its own fall keyframe. The engine's `tumble` flag
-   spins each speck's ::before, and Chromium does not composite a transform
-   animation on a pseudo-element: measured on a field of 24 filling the window,
-   that repaints the whole viewport-sized overlay every frame and costs 36% of
-   a core, against 9% for the app sitting idle. Folding the spin into the REAL
-   element's existing fall — one composited transform instead of a composited
-   one plus a main-thread one — is the same motion for 11.4%. (Emoji were not
-   the culprit; a plain drawn shape on the ::before measured 39%. The engine's
-   own tumble is cheap where it is used today, on rings and banners a few dozen
-   pixels across, and is untouched here.) ---- */
-@keyframes fxo-leaf-fall {
-  from {
-    transform: translate3d(calc(var(--dx) * -1), -25%, 0) rotate(0deg);
-  }
-  to {
-    transform: translate3d(var(--dx), 120%, 0) rotate(var(--rot));
-  }
-}
-/* .fx-overlay.fxo-leaves, not .fxo-leaves: the engine's own `.fx-fall .fxp`
-   rule sits further down this file and would otherwise win on source order. */
-.fx-overlay.fxo-leaves .fxp {
-  /* Spin around the glyph itself. .fxp is a zero-width, full-height track, so
-     the default centre origin would swing each leaf through a half-screen arc. */
-  transform-origin: 0 0;
-  animation-name: fxo-leaf-fall;
+/* A window that is not in front, or a tab that is hidden, does not need
+   weather: the sheets hold still (the canvas near field stops itself, see
+   lib/ambient.js). FxOverlay stamps .paused from focus and visibility. */
+.fx-overlay.paused > .fo {
+  animation-play-state: paused;
 }
 
 /* Phones: keep the front sheet and the near field, drop the two behind. Depth
    is the first thing to go when the device is running on a battery, and one
    sheet plus per-speck particles still reads as weather. */
-@media (pointer: coarse), (max-width: 768px) {
+@media (max-width: 768px) {
   .fx-overlay .fo-1,
   .fx-overlay .fo-2 {
     display: none;
@@ -1501,22 +1367,22 @@
    still it is not weather, it is dirt on the screen — so those effects turn
    off completely. The CRT is the exception: its grille is static by design
    and is most of what the effect IS, so only the roll and the flicker go. */
-@media (prefers-reduced-motion: reduce) {
-  .fx-overlay > .fo {
-    animation: none !important;
-    will-change: auto !important;
-  }
-  .fxo-snow,
-  .fxo-rain,
-  .fxo-stars,
-  .fxo-embers,
-  .fxo-leaves {
-    display: none;
-  }
-  .fxo-crt .fo-0,
-  .fxo-crt .fo-1 {
-    display: none;
-  }
+:root[data-motion="reduced"] .fx-overlay > .fo {
+  animation: none !important;
+  will-change: auto !important;
+}
+:root[data-motion="reduced"] .fxo-snow,
+:root[data-motion="reduced"] .fxo-rain,
+:root[data-motion="reduced"] .fxo-stars,
+:root[data-motion="reduced"] .fxo-embers,
+:root[data-motion="reduced"] .fxo-leaves,
+:root[data-motion="reduced"] .fxo-petals,
+:root[data-motion="reduced"] .fxo-fireflies {
+  display: none;
+}
+:root[data-motion="reduced"] .fxo-crt .fo-0,
+:root[data-motion="reduced"] .fxo-crt .fo-1 {
+  display: none;
 }
 /* Momentary cross-fade while the theme/accent swaps — setAppearance() adds
    .theme-fade around the change and removes it right after. Kept out of the
@@ -1570,15 +1436,40 @@ strong {
   border: 0;
 }
 
+/* A bare <button> is unstyled: no ground, the ink of whatever it sits in.
+   It used to be filled with the accent, and that default was a trap twice
+   over: every control that repainted its ground to a surface and forgot
+   `color` wrote --accent-fg (near-black) on charcoal at 1.1:1, and every
+   button nobody thought about came out as a teal slab shouting for attention
+   it had not earned. The accent is a signal now, so it is opt-in: wear one of
+   the variants below. */
 button {
   font: inherit;
   cursor: pointer;
   border: none;
   border-radius: var(--radius-sm);
   padding: 8px 14px;
+  background: transparent;
+  color: inherit;
+  transition:
+    background var(--dur-quick) ease,
+    color var(--dur-quick) ease,
+    filter var(--dur-quick) ease,
+    scale var(--dur-quick) var(--ease-out);
+}
+/* The variants. One primary per surface; quiet for secondary actions and
+   chips; ghost for Cancel and tertiary; danger for a confirmed destructive
+   action; link for an action inside a sentence ("Retry"); iconbtn for a lone
+   glyph. Each declares BOTH halves, ground and ink. */
+button.primary {
   background: var(--accent);
   color: var(--accent-fg);
-  transition: background var(--dur-standard) ease;
+  font-weight: 600;
+}
+/* Kit's action button: a pill. The inset highlight the primary wore (0.63) is
+   gone with it; Kit draws no shadows, inset or not. */
+button:is(.primary, .quiet, .ghost, .danger) {
+  border-radius: var(--radius-pill);
 }
 button.ghost {
   background: transparent;
@@ -1586,18 +1477,75 @@ button.ghost {
   border: 1px solid var(--border);
 }
 /* A button that keeps a SURFACE fill rather than the accent — a filter chip, a
-   "load more", a quiet action beside a heading.
-   It exists because the rule above is a trap. --accent-fg is the ink that
-   survives on the accent, and since it stopped being white (it is near-black by
-   default now, because white only made 3.14:1 on the brand teal) every button
-   that repainted its background and left `color` alone has been writing
-   near-black on a charcoal surface. It is not subtle when you look for it and
-   it is invisible when you don't: three shipped surfaces had it. Declare the
-   pair here once and wear it, instead of restating the ink at every call site
-   and hoping the next component remembers. */
+   "load more", a quiet action beside a heading. tokens.test.mjs rule 8
+   measures its pair in both themes and every pack. */
 button.quiet {
   background: var(--bg-3);
   color: var(--text);
+}
+/* Kit §5.4: a destructive action is danger TEXT on a quiet pill, never a
+   filled red slab. */
+button.danger {
+  background: var(--bg-3);
+  color: var(--danger-text);
+  font-weight: 600;
+}
+/* A ghost that destroys: Discard beside Keep editing. Outlined in the
+   danger ink rather than filled, so the filled danger stays the one
+   confirmed, final action. */
+button.ghost.danger {
+  background: transparent;
+  color: var(--danger-text);
+  font-weight: 500;
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+button.link {
+  background: transparent;
+  color: var(--accent-hover);
+  font-weight: 500;
+  padding: 0;
+}
+/* Minimums rather than a fixed box: the header and the composer already
+   wear `.iconbtn` on glyph-plus-label buttons, which have to grow. */
+button.iconbtn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+}
+/* Sizes, on the variants only (a bare `.sm` already means other things, and
+   `.danger` is also a modifier on menu rows, so nothing here may change a
+   variant's layout unless a size was asked for). md is the default. */
+:is(button.primary, button.quiet, button.ghost, button.danger):is(.sm, .lg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+:is(button.primary, button.quiet, button.ghost, button.danger).sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: var(--fs-small);
+}
+:is(button.primary, button.quiet, button.ghost, button.danger).lg {
+  min-height: 40px;
+  padding: 0 18px;
+  font-size: var(--fs-ui);
+}
+@media (pointer: coarse) {
+  button.iconbtn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+@media (max-width: 768px) {
+  button.iconbtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 /* Hover is a MOUSE state. A touch tap synthesises :hover in Android WebView and
    leaves it stuck on the element until you tap elsewhere — so the send button
@@ -1605,29 +1553,62 @@ button.quiet {
    that reads as a selection. Gate the decoration on the capability, and give
    every pointer a real press state instead (below). */
 @media (pointer: fine) {
-  button:hover {
+  button.primary:hover:not(:disabled) {
     background: var(--accent-hover);
   }
-  button.ghost:hover {
+  button.ghost:hover:not(:disabled),
+  button.iconbtn:hover:not(:disabled) {
     background: var(--bg-3);
     color: var(--text);
   }
-  /* Specific enough to outrank `button:hover` above, which would otherwise
-     wash a quiet button with the accent it deliberately isn't. --border is the
-     one lift that goes the right way in both themes: paler than --bg-3 in the
-     dark one, darker than it in the light one. */
+  /* --border is the one lift that goes the right way in both themes: paler
+     than --bg-3 in the dark one, darker than it in the light one. */
   button.quiet:hover:not(:disabled) {
     background: var(--border);
     color: var(--text);
   }
-  input:hover:not(:focus):not(:disabled),
-  textarea:hover:not(:focus):not(:disabled) {
-    border-color: var(--border);
+  button.danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+  }
+  button.ghost.danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger-text);
+  }
+  button.link:hover:not(:disabled) {
+    text-decoration: underline;
   }
 }
+/* Pressed: a brightness step, so it works on any ground the variant has, and
+   the button gives a little under the press (--press-scale, 0.97; identity
+   under reduced motion). The scale is its own property, so a component that
+   moves a button with `transform` still gets the press. */
+:is(button.primary, button.quiet, button.ghost, button.danger, button.iconbtn):active:not(:disabled) {
+  filter: brightness(1.12);
+  scale: var(--press-scale);
+}
+:is(button.primary, button.danger):active:not(:disabled) {
+  scale: var(--press-scale-wide);
+}
+/* Same scope as the light palette: a dark pack under Light presses like dark. */
+:root[data-theme="light"]:where([data-ground="light"])
+  :is(button.primary, button.quiet, button.ghost, button.danger, button.iconbtn):active:not(:disabled) {
+  filter: brightness(0.94);
+}
+/* Disabled says so and does nothing on hover; the reason belongs next to it
+   or in its tooltip. */
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
+}
+/* A primary that cannot be pressed yet is the resting state of almost every
+   form (Create, Post, Save before anything is typed). Faded, it was a pale
+   accent fill under white ink at about 2:1 in the light theme: a button that
+   looked broken rather than waiting. It rests as a quiet grey chip in muted
+   ink instead, and turns into the accent the moment it can be pressed. */
+button.primary:disabled {
+  opacity: 1;
+  background: var(--bg-3);
+  color: var(--text-muted);
 }
 
 /* ---- call chrome: one language, three sizes -------------------------------
@@ -1664,7 +1645,7 @@ button:disabled {
   transition:
     background var(--dur-quick) ease,
     color var(--dur-quick) ease,
-    transform var(--dur-quick) ease;
+    scale var(--dur-quick) var(--ease-out);
 }
 /* The three sizes: the header pill's row, the sidebar bar and the dock, and the
    stage. Each surface says which it is; the phone tiers override from there. */
@@ -1672,9 +1653,12 @@ button:disabled {
   width: 24px;
   height: 24px;
 }
+/* The dock's controls are the md icon button, 32px: at 26px (22px of
+   glyph and ring) mic, deafen, camera and screen were the smallest targets
+   in the sidebar while the call was the thing going on. */
 .callbtn.sm {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
 }
 .callbtn.lg {
   width: 44px;
@@ -1687,7 +1671,7 @@ button:disabled {
   }
 }
 .callbtn:active {
-  transform: scale(0.92);
+  scale: var(--press-scale);
 }
 /* Sending. */
 .callbtn.on {
@@ -1713,12 +1697,6 @@ button:disabled {
   .callbtn.hang:hover {
     background: color-mix(in srgb, var(--danger) 85%, #000);
     color: var(--danger-fg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .callbtn:hover,
-  .callbtn:active {
-    transform: none;
   }
 }
 
@@ -1749,26 +1727,66 @@ button:disabled {
      own radius, so forcing one squared off circular/pill controls (call buttons,
      reaction pills, avatars) on focus. Let each control keep its shape. */
 }
+/* A face that opens its person's profile (lib/profilelink.js). It wraps the
+   avatar without changing the row's layout, and takes the avatar's round
+   shape so the keyboard ring is a circle, not a box. */
+.profile-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+/* A name standing in for the face (the DM header): stays text, so it still
+   truncates the way the header's title does. */
+strong.profile-link {
+  display: revert;
+  flex-shrink: 1;
+  border-radius: var(--radius-sm);
+}
+
+/* A text field has its own focus: the accent edge and halo below. The ring
+   on top of that drew a thick double outline round every field reached from
+   the keyboard (the inline message editor most of all). */
+input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
+textarea:focus-visible {
+  outline: none;
+}
+/* No ring until the person moves through the app with the keyboard: focus
+   that script moves on a pointer-opened dialog or pane is not something they
+   navigated to, and a lone accent outline on its Cancel button read as an
+   error state (lib/inputmode.js sets data-kbd on <html>). !important because
+   a component's own ring rule is more specific than this one. */
+:root:not([data-kbd]) :focus-visible,
+:root:not([data-kbd]) :focus-visible * {
+  outline: none !important;
+}
+/* A dialog or popover holding focus itself is a PLACE focus was parked (it
+   had nothing else to focus, or Escape stepped out of one of its fields), not
+   a control; ringing the whole surface reads as a selection. */
+[role="dialog"][tabindex="-1"]:focus-visible {
+  outline: none;
+}
 
 input,
 textarea {
   font: inherit;
-  /* Filled field: a recessed well one step darker than the surface it sits
-     on, with a hairline border that only asserts itself on hover/focus. */
-  background: color-mix(in srgb, var(--bg-0) 42%, var(--bg-3));
+  /* A field is a fill, not a box: the ink tint (--field) and the corner, no
+     border. What says "type here" is the fill, the placeholder and the caret;
+     focus adds the accent ring, drawn inside so nothing around it moves.
+     lib/flat.test.mjs fails the build on a full border coming back. */
+  background: var(--field);
   color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  border: 0;
   /* The token, not a literal: a theme pack that squares its corners (Gruvbox)
-     or rounds them right over (Sakura) has to reach the fields too, or the
+     or rounds them right over (Rosé) has to reach the fields too, or the
      phone layout — which is mostly stacked full-width inputs — repeats the
      mismatched corner down the whole screen. */
   border-radius: var(--radius-md);
   padding: 11px 14px;
   outline: none;
   width: 100%;
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.14);
+  box-shadow: none;
   transition:
-    border-color var(--dur-standard) ease,
     background var(--dur-standard) ease,
     box-shadow var(--dur-standard) ease;
 }
@@ -1781,13 +1799,66 @@ textarea {
    reason; the base rule was the half nobody had excluded them from.) */
 input[type="checkbox"],
 input[type="radio"] {
-  width: auto;
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
   padding: 0;
+  display: inline-grid;
+  place-items: center;
   border: none;
-  background: none;
-  box-shadow: none;
-  accent-color: var(--accent);
+  background: var(--bg-input);
+  /* The edge is the only thing that says "a box you can tick" (§5.4). */
+  box-shadow: inset 0 0 0 1.5px var(--text-faint);
   cursor: pointer;
+}
+/* Drawn by us rather than by the platform: the native control was Chromium's
+   blue-tinted square on one build and WebKitGTK's on the other, beside a
+   Switch and a Segmented that are both ours. */
+input[type="checkbox"] {
+  border-radius: 4px;
+}
+input[type="radio"] {
+  border-radius: 50%;
+}
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  box-shadow: none;
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  margin-top: -2px;
+  border: solid var(--accent-fg);
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
+}
+input[type="checkbox"]:indeterminate {
+  background: var(--accent);
+  box-shadow: none;
+}
+input[type="checkbox"]:indeterminate::after {
+  content: "";
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent-fg);
+}
+input[type="radio"]:checked {
+  box-shadow: inset 0 0 0 4px var(--accent-hover);
+}
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 /* A colour well is the same story as a checkbox, and it was the last type left
    inside the filled-field rule. `width: 100%` plus 14px of side padding and
@@ -1830,7 +1901,7 @@ input[type="color"]::-moz-color-swatch {
 
 /* One slider, drawn once, for the whole app. `input[type="range"]` appears in
    ten files; six of them had reached for `accent-color` locally and three —
-   the decoration thickness dial and the banner studio's zoom and angle — were
+   a since-removed ring dial and the banner studio's zoom and angle — were
    the raw platform control, so the most colourful panel in the product handed
    you Chromium's blue thumb, and a different shape again under the WebKitGTK
    the desktop build ships. They were also inheriting the filled-well chrome
@@ -1858,7 +1929,7 @@ input[type="range"] {
   cursor: pointer;
 }
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
   background: linear-gradient(
     to right,
@@ -1867,7 +1938,7 @@ input[type="range"]::-webkit-slider-runnable-track {
   );
 }
 input[type="range"]::-moz-range-track {
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
   background: linear-gradient(
     to right,
@@ -1883,7 +1954,7 @@ input[type="range"]::-webkit-slider-thumb {
   /* (track − thumb) / 2: WebKit lays the thumb out against the top of the
      track, so it has to be pulled back up by half the difference or it hangs
      below the groove. */
-  margin-top: -5.5px;
+  margin-top: -6px;
   border-radius: 50%;
   background: var(--range-knob);
   border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
@@ -1928,9 +1999,74 @@ input[type="range"]:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
+/* A choice list: pick one of several durations or options. Rows 40px tall,
+   split by hairlines, the label in the UI size and the check on the
+   trailing side in the accent ink. Chosen is the check and the label at 600
+   — no filled ground and no ring, which is how two dialogs asking the same
+   "pick a duration" question came out at two sizes in two looks. Markup:
+   <div class="choices" role="radiogroup"><button class="choice" role="radio"
+   aria-checked>…label…<svg/></button></div>. */
+.choices {
+  display: flex;
+  flex-direction: column;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 40px;
+  padding: 6px var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-ui);
+  text-align: start;
+}
+.choice + .choice {
+  box-shadow: 0 -1px 0 var(--hairline);
+}
+@media (pointer: fine) {
+  .choice:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+  }
+}
+.choice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.choice[aria-checked="true"] {
+  font-weight: 600;
+}
+.choice > svg {
+  flex: none;
+  color: var(--accent-hover);
+}
+
+/* A warning inside a pane or a dialog: one small line in the warning ink
+   behind an alert icon. Not a tinted box and not an amber paragraph — a
+   settings page that shouts in three colours has nothing left to say when
+   something is actually wrong. */
+.warn-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--warn-text);
+}
+.warn-line > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* A placeholder is the field's instructions ("Message #general…"), read on
+   the field's own fill, where --text-faint fell to 3.4–3.5:1. */
 input::placeholder,
 textarea::placeholder {
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 /* A placeholder must never be hard-cut mid-word. Theme packs swap the UI face
    for a mono or a wide one and every fixed-width field in the app is then
@@ -1941,27 +2077,39 @@ textarea::placeholder {
 input {
   text-overflow: ellipsis;
 }
+/* Hover deepens the fill. :where() keeps this at the base rule's weight, so
+   a field that a component drew bare inside its own box stays bare. */
+@media (pointer: fine) {
+  input:where(:hover:not(:focus):not(:disabled)),
+  textarea:where(:hover:not(:focus):not(:disabled)) {
+    background-color: var(--field-hover);
+  }
+}
+/* The field's own focus ring: an accent line inside its edge, and the fill
+   a step deeper. */
+input:where(:focus),
+textarea:where(:focus) {
+  background-color: var(--field-hover);
+}
 input:focus,
 textarea:focus {
-  border-color: var(--accent);
-  background: var(--bg-3);
-  /* A soft accent halo instead of a bare border swap — matches the composer. */
-  box-shadow:
-    inset 0 1px 2px rgb(0 0 0 / 0.08),
-    0 0 0 3px var(--accent-soft);
+  box-shadow: var(--field-ring);
+}
+input[aria-invalid="true"],
+textarea[aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
 }
 
 .muted {
   color: var(--text-muted);
 }
-/* The kicker — the events surface's voice: a tiny, bold, tracked-out caps line
-   ABOVE a thing (state over a card title, the day over its agenda, the guild
-   over an aggregated event). Color says state; the recipe never changes. */
+/* The kicker — the events surface's voice: a short line ABOVE a thing (state
+   over a card title, the day over its agenda, the guild over an aggregated
+   event). Sentence case at the small size: tracked-out capitals were the old
+   system's shout. Color says state; the recipe never changes. */
 .kicker {
-  font-size: var(--fs-tiny);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: var(--fs-small);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .mono {
@@ -1992,7 +2140,7 @@ textarea:focus {
 }
 /* Phones: modal footers become stacked full-width buttons, primary on top —
    the side-by-side desktop row is cramped and back-to-front under a thumb. */
-@media (pointer: coarse), (max-width: 768px) {
+@media (max-width: 768px) {
   .actions {
     flex-direction: column-reverse;
     gap: 10px;
@@ -2012,6 +2160,55 @@ textarea:focus {
 .scroll-fade {
   -webkit-mask-image: linear-gradient(to top, transparent 0, black 24px);
   mask-image: linear-gradient(to top, transparent 0, black 24px);
+}
+
+/* Soft edges on the feed (lib/edgefade.js). Where messages pass under the
+   header or the composer they fade out instead of being cut by a hard line,
+   and the fade shows whatever is behind the feed (theme, pack, wallpaper)
+   instead of painting a band that has to match it. An edge fades only while
+   there is content beyond it, so at rest at the newest message nothing is
+   faded. The bottom fade dissolves over 30px right above the composer on an
+   eased curve (a linear ramp read as a smudge, not a fade) and ends in a
+   short clear strip; the typing line sits on it (Composer .typing-line). Composited, so it costs nothing per scroll. */
+.edge-fade {
+  --fade-t: 0px;
+  --fade-b: 0px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--fade-t),
+    #000 calc(100% - var(--fade-b)),
+    rgb(0 0 0 / 0.55) calc(100% - var(--fade-b) * 0.67),
+    rgb(0 0 0 / 0.18) calc(100% - var(--fade-b) * 0.39),
+    transparent calc(100% - var(--fade-b) * 0.17),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--fade-t),
+    #000 calc(100% - var(--fade-b)),
+    rgb(0 0 0 / 0.55) calc(100% - var(--fade-b) * 0.67),
+    rgb(0 0 0 / 0.18) calc(100% - var(--fade-b) * 0.39),
+    transparent calc(100% - var(--fade-b) * 0.17),
+    transparent 100%
+  );
+}
+.edge-fade[data-fade="top"],
+.edge-fade[data-fade="both"] {
+  --fade-t: 20px;
+}
+.edge-fade[data-fade="bottom"],
+.edge-fade[data-fade="both"] {
+  --fade-b: 36px;
+}
+/* A mask paints over every descendant, a fixed one too: while the feed holds
+   a layer of its own (the edit row's emoji picker, which is a full-screen
+   sheet on a phone, or the drop target) the edges stay hard rather than cut
+   the layer. */
+.edge-fade:has(.picker, .drop-overlay) {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 /* Slim, quiet scrollbars: a rounded thumb floating on a transparent track
@@ -2072,7 +2269,7 @@ textarea:focus {
 }
 
 /* Selected text was the one surface still painted by the operating system: an
-   OS blue highlight landing in the middle of all fifty packs. --accent is
+   OS blue highlight landing in the middle of every pack. --accent is
    retinted at runtime per guild and per profile, and --accent-fg is recomputed
    from its luminance for exactly this job — ink that survives ON the fill — so
    one rule tracks whatever accent is live rather than picking a colour that is
@@ -2113,22 +2310,28 @@ textarea:focus {
 
 
 /* ---- THE PHONE BREAKPOINT ----------------------------------------------
-   ONE query, used everywhere. It is deliberately identical to detectMobile()
-   in lib/state.svelte.js — `(pointer: coarse) || (max-width: 768px)` — so CSS
-   and JS can never disagree about whether this is a phone. A layout that
-   styles itself as a phone while S.isMobile is false (or the reverse) is the
-   bug this contract exists to prevent.
+   ONE query, used everywhere, and it is about WIDTH only. It is deliberately
+   identical to detectMobile() in lib/state.svelte.js — `(max-width: 768px)` —
+   so CSS and JS can never disagree about whether this is a phone. A layout
+   that styles itself as a phone while S.isMobile is false (or the reverse) is
+   the bug this contract exists to prevent.
 
-   Write it exactly as:  @media (pointer: coarse), (max-width: 768px)
-   The codebase previously used 480/560/600/620/700/760/768/900 and bare
-   (pointer: coarse) interchangeably. The last stragglers are gone: two rules in
-   the compose dialog and one in the meme editor sat at 760px and one picker at
-   700px, which meant a window between 701 and 768 got the phone value of
-   S.isMobile from JS and the desktop layout from CSS — precisely the
-   disagreement this paragraph exists to forbid. When you move one of these,
-   move its complement in the same commit: the emoji picker's mobile rule has an
-   inverse in RichEditor written as (pointer: fine) and (min-width: 769px), and
-   an off-by-one there opens a band where both branches apply.
+   Write it exactly as:  @media (max-width: 768px)
+
+   A coarse pointer used to select the phone layout too, which put a 1180px
+   tablet in landscape — or a touchscreen laptop — on a one-column phone shell
+   with a wide desktop's worth of room around it. Layout is now chosen by the
+   room alone, and `(pointer: coarse)` only ever enlarges targets and turns
+   hover-only reveals on (tokens.test.mjs rule 5 holds a coarse query to that:
+   it may not change display, grid-template*, flex-direction or width). A
+   target-size rule may still be written `(pointer: coarse), (max-width:
+   768px)`, so a phone and a touch tablet both get it.
+
+   The codebase previously used 480/560/600/620/700/760/768/900 interchangeably.
+   When you move one of these, move its complement in the same commit: the
+   emoji picker's mobile rule has an inverse in RichEditor written as
+   (min-width: 769px), and an off-by-one there opens a band
+   where both branches apply.
 
    Only three other tiers are legitimate:
      @media (max-width: 1150px)  — S.narrow: the squeezed desktop column, where
@@ -2156,25 +2359,40 @@ textarea:focus {
    picks up a dragged channel list and a toggled member panel, neither of which
    changes the viewport at all. Prefer that for anything whose fitting depends
    on a pane rather than on the screen. */
-@media (pointer: coarse), (max-width: 768px) {
+/* A coarse pointer at any width: fingertip targets, and nothing else. The
+   phone block below comes later and takes them up to its own 48px. */
+@media (pointer: coarse) {
+  :root {
+    --tap-min: 44px;
+  }
+}
+@media (max-width: 768px) {
   :root {
     /* Grow the small end of the type scale; leave the top alone. */
     --fs-micro: 11px;
     --fs-tiny: 12px;
     --fs-small: 12.5px;
     --fs-compact: 13px;
-    --fs-ui: 14px;
-    --fs-body: 16px;
-    --fs-title: 19px;
-    --fs-display: 24px;
-    --sp-edge: 14px;
+    --fs-ui: 14px; /* kit: KitType.bodySmall */
+    --fs-body: 16px; /* kit: KitType.body */
+    /* Kit's heading and title, which were 19 and 24 here. */
+    --fs-title: 17px; /* kit: KitType.heading */
+    --fs-display: 22px; /* kit: KitType.title */
+    /* Kit's gutter: nothing sits nearer the screen's edge than 20. */
+    --sp-edge: 20px; /* kit: KitSpace.gutter */
     /* 48px, not 44. 44 is Apple's figure and it is what this was set to; 48dp
        is Android's, it is the larger of the two, and Android is the platform
        Concord ships a store build for. A control sized for the smaller number
        is under the floor on the device most likely to be holding it. */
     --tap-min: 48px;
+    /* The phone's header row is Kit's bar: 56px, names centred in it. */
+    --header-h: 56px; /* kit: KitSpace.row */
+    --header-pad-b: 0px;
+    --place-pad-t: 0px;
+    --place-name-h: 32px;
   }
-
+}
+@media (pointer: coarse), (max-width: 768px) {
   /* iOS/WKWebView zooms the whole page when a focused field's text is under
      16px, and never zooms back out — the single most jarring thing a web app
      does on a phone. 16px is the threshold, not a preference. */
@@ -2193,18 +2411,39 @@ textarea:focus {
    therefore did not remove the animation, it removed only the part where the
    element becomes visible: a reduced-motion reader watched a list appear one
    invisible row at a time, which is the same wait with none of the feedback.
-   Zeroing both makes the finished state the first state. */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-delay: 0s !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    transition-delay: 0s !important;
-    scroll-behavior: auto !important;
-  }
+   Zeroing both makes the finished state the first state.
+
+   Keyed on the root attribute, not the media query: lib/motion.js stamps
+   data-motion="reduced" when the OS asks OR when Appearance › Motion is set
+   to Reduced, so the in-app choice reaches every rule the OS one does. The
+   amounts go to identity too, so nothing rests transformed (the open guild's
+   tile is its plain size) and a hover or a press changes colour, not shape. */
+:root[data-motion="reduced"] {
+  --lift-y: 0px;
+  --lift-scale: 1;
+  --current-scale: 1;
+  --aside-x: 0px;
+  --press-scale: 1;
+  --press-scale-wide: 1;
+  --rise-y: 0px;
+  --enter-scale: 1;
+  --shelf-lift-y: 0px;
+  --shelf-lift-scale: 1;
+  --shelf-current-scale: 1;
+  --stage-rise: 0px;
+  --stage-scale: 1;
+  --stagger: 0ms;
+}
+:root[data-motion="reduced"],
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
 }
 
 /* Animated banner presets drift slowly (galaxies, auroras, prisms…). The
@@ -2221,23 +2460,26 @@ textarea:focus {
     background-position: 100% 50%;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .banner-drift {
-    animation: none;
-  }
+:root[data-motion="reduced"] .banner-drift {
+  animation: none;
 }
 
 /* ============================================================
-   FX ENGINE — the particle/animation layer shared by avatar rings
-   (AvatarRing.svelte) and profile banners (Banner.svelte). Effects are
-   described as data in lib/rings.js / lib/banners.js; lib/fx.js turns that
-   into particles; these keyframes do the moving. Global (not Svelte-scoped)
-   precisely so both components share one implementation.
+   FX ENGINE — the particle/animation layer shared by banners (Banner.svelte)
+   and the window effects (FxOverlay.svelte). Effects are described as data
+   in lib/banners.js / lib/themefx.js; lib/fx.js turns that into particles;
+   these keyframes do the moving. Global (not Svelte-scoped) precisely so both
+   components share one implementation.
 
    A particle is a zero-width, FULL-HEIGHT track (.fxp) whose ::before is the
    visible speck. Percentages in the track's transform therefore resolve
-   against the container's height — so the same snowfall works in a 32px
-   avatar ring and a 300px banner with no JS measuring anything.
+   against the container's height — so the same snowfall works in a 60px
+   picker tile and a full window with no JS measuring anything.
+
+   Neither surface is darkened on a daylight ground: a banner paints its own
+   picture and its templates are measured against their own ink
+   (lib/guildbanners.test.mjs), and the window overlay draws in --fx-ink,
+   which flips for the light grounds.
    ============================================================ */
 .fxfield {
   position: absolute;
@@ -2245,18 +2487,6 @@ textarea:focus {
   overflow: hidden;
   pointer-events: none;
   border-radius: inherit;
-  /* Daylight packs darken the whole field — see --fx-dim. `none` on every dark
-     ground, so this costs nothing there. */
-  filter: var(--fx-dim, none);
-}
-/* …except on the two surfaces that are not the page. A banner paints its own
-   picture and its templates are already measured against their own ink
-   (lib/guildbanners.test.mjs); the app-wide theme overlay draws in --fx-ink,
-   which has flipped for the light grounds since it was written. Darkening
-   either would be correcting something that is already right. */
-.bnr .fxfield,
-.fx-overlay .fxfield {
-  filter: none;
 }
 .fxp {
   position: absolute;
@@ -2625,23 +2855,21 @@ textarea:focus {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .fxfield .fxp,
-  .fxfield .fxp::before,
-  .fxfield .fxr,
-  .fxfield .fxb,
-  .fxfield .fxbar,
-  .fxfield .fxblob,
-  .fxfield .fxg,
-  .fxfield .fxw,
-  .fxfield .fxs {
-    animation: none !important;
-  }
-  /* Static effects still read as the effect — just frozen. */
-  .fx-bolt .fxb,
-  .fx-streak .fxp {
-    opacity: var(--o);
-  }
+:root[data-motion="reduced"] .fxfield .fxp,
+:root[data-motion="reduced"] .fxfield .fxp::before,
+:root[data-motion="reduced"] .fxfield .fxr,
+:root[data-motion="reduced"] .fxfield .fxb,
+:root[data-motion="reduced"] .fxfield .fxbar,
+:root[data-motion="reduced"] .fxfield .fxblob,
+:root[data-motion="reduced"] .fxfield .fxg,
+:root[data-motion="reduced"] .fxfield .fxw,
+:root[data-motion="reduced"] .fxfield .fxs {
+  animation: none !important;
+}
+/* Static effects still read as the effect — just frozen. */
+:root[data-motion="reduced"] .fx-bolt .fxb,
+:root[data-motion="reduced"] .fx-streak .fxp {
+  opacity: var(--o);
 }
 
 /* ---- one-shot bursts (lib/burst.js) ----
@@ -2650,12 +2878,26 @@ textarea:focus {
    nothing lingers to cost frames after the moment passes. Transform/opacity
    only, same as the looped kinds. JS already bails under reduced motion; the
    guard below is belt-and-braces for anything that slipped through. */
-/* A one-shot layer never contributes layout or paint to anything around it.
-   `paint` is the load-bearing half: without it the glyphs of a burst extend
-   the scroll box they sit in, and a page whose scroll box is growing every
-   frame is a page that never holds still. */
+/* ONE overlay for every one-shot effect: fixed to the viewport, above the
+   feed and the app's chrome, never taking a tap. `contain: strict` means
+   nothing inside it can lay out, size or scroll anything outside it, so a
+   burst never moves the page underneath it. Effects used to be painted inside
+   their message row, whose clip chopped them off at the row's edges. */
+.fx-once-root {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+/* Light: a celebration is seen through, not stared at. Reactions' small
+   radial bursts set their own full opacity inline. */
 .fx-once {
-  contain: layout style paint;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.55;
 }
 .fxo {
   position: absolute;
@@ -2669,12 +2911,17 @@ textarea:focus {
 .fxo::before {
   content: attr(data-g);
 }
+/* Every keyframe starts transparent, so a piece waiting on its delay (a shell
+   that has not burst yet) is not sitting visible at its origin. */
 .fxo-radial {
-  animation: fxo-radial var(--du) var(--ease-out) 1 forwards;
+  animation: fxo-radial var(--du) var(--ease-out) var(--d, 0s) 1 both;
 }
 @keyframes fxo-radial {
   from {
     transform: translate(-50%, -50%) scale(0.4) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
     opacity: 1;
   }
   to {
@@ -2686,41 +2933,96 @@ textarea:focus {
   top: -5%;
   animation: fxo-fall var(--du) ease-in var(--d, 0s) 1 both;
 }
+/* Hearts: rise, sway out, grow a little, and fade before the top. */
+.fxo-rise {
+  animation: fxo-rise var(--du) cubic-bezier(0.25, 0.6, 0.4, 1) var(--d, 0s) 1 both;
+}
+@keyframes fxo-rise {
+  from {
+    transform: translate3d(-50%, -50%, 0) scale(0.5) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.85;
+  }
+  to {
+    transform: translate3d(calc(var(--dx) - 50%), calc(var(--dy) - 50%), 0) scale(1.15) rotate(var(--rot));
+    opacity: 0;
+  }
+}
+/* Confetti from a point: a fast pop up and out, then a long fall. */
+.fxo-pop {
+  animation: fxo-pop var(--du) linear var(--d, 0s) 1 both;
+}
+@keyframes fxo-pop {
+  from {
+    transform: translate3d(-50%, -50%, 0) rotate(0deg);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.15, 0.8, 0.3, 1);
+  }
+  4% {
+    opacity: 1;
+  }
+  22% {
+    transform: translate3d(calc(var(--bx) - 50%), calc(var(--by) - 50%), 0) rotate(calc(var(--rot) * 0.25));
+    animation-timing-function: cubic-bezier(0.45, 0, 0.9, 0.6);
+  }
+  85% {
+    opacity: 1;
+  }
+  to {
+    transform: translate3d(calc(var(--dx) - 50%), calc(var(--dy) - 50%), 0) rotate(var(--rot));
+    opacity: 0;
+  }
+}
 /* Fireworks-only pieces. Glow is a STATIC text-shadow (never animated — the
-   codebase's own GPU rule), affordable because a show is ~50 one-shot glyphs. */
+   codebase's own GPU rule), affordable because a show is under 90 glyphs. */
 .fxo-glow::before {
   text-shadow: 0 0 7px var(--c);
 }
-/* The rocket: a glowing streak climbing to its apex, gone at the top. */
+/* The rocket: a glowing streak climbing from the emoji to its apex, pointed
+   the way it flies, gone at the top. */
 .fxo-shot {
   width: 3px;
   height: 14px;
   border-radius: 2px;
   background: linear-gradient(to top, transparent, var(--c) 55%, #fff);
   box-shadow: 0 0 6px var(--c);
-  animation: fxo-shot var(--du) var(--ease-out) 1 both;
+  animation: fxo-shot var(--du) var(--ease-out) var(--d, 0s) 1 both;
 }
 .fxo-shot::before {
   content: none;
 }
 @keyframes fxo-shot {
   from {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(-50%, -50%, 0) rotate(var(--tilt, 0deg));
+    opacity: 0;
+  }
+  10% {
     opacity: 1;
   }
-  to {
-    transform: translate3d(0, var(--apex), 0);
+  90% {
     opacity: 0.9;
+  }
+  to {
+    transform: translate3d(calc(var(--rx, 0px) - 50%), calc(var(--ry, 0px) - 50%), 0) rotate(var(--tilt, 0deg));
+    opacity: 0;
   }
 }
 /* The shell: expands fast, hangs bright, then droops under gravity and dies —
    the droop is what separates a firework from a dandelion. */
 .fxo-shell {
-  animation: fxo-shell var(--du) var(--ease-out) 1 forwards;
+  animation: fxo-shell var(--du) var(--ease-out) var(--d, 0s) 1 both;
 }
 @keyframes fxo-shell {
   from {
     transform: translate(-50%, -50%) scale(0.3) rotate(0deg);
+    opacity: 0;
+  }
+  5% {
     opacity: 1;
   }
   55% {
@@ -2741,18 +3043,13 @@ textarea:focus {
     opacity: 1;
   }
   to {
-    /* --fall-h is handed over in PIXELS by a hosted layer: a translate
-       percentage resolves against the moving element, not its container, so
-       "fall the height of this message" cannot be written as a percentage. */
-    transform: translate3d(var(--dx), var(--fall-h, 108vh), 0) rotate(var(--rot));
+    transform: translate3d(var(--dx), 108vh, 0) rotate(var(--rot));
     opacity: 0;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .fxo {
-    animation: none !important;
-    opacity: 0;
-  }
+:root[data-motion="reduced"] .fxo {
+  animation: none !important;
+  opacity: 0;
 }
 
 /* ── the app, behind a dialog ─────────────────────────────────────────────
@@ -2826,6 +3123,29 @@ html[data-modal]:has([data-modal-overlay])::before {
    their alignment would move the label away from the icon it belongs to.
    Message bodies and drafts are pinned left below, for the same reason: the
    furniture does not move, so neither should the text inside it. */
+/* Where a masked link really goes (lib/markdown.js): the destination's
+   registrable domain, printed after any link whose words are not simply its
+   address. Every surface that renders markdown gets it, so it lives here. */
+/* A link a card under the words already stands for, printed as its domain
+   (lib/linkcard.js restForDisplay, lib/markdown.js cardUrl). */
+.link-short {
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+.link-dom {
+  display: inline-block;
+  margin-inline-start: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-2);
+  color: var(--text-muted);
+  font-size: 0.82em;
+  line-height: 1.5;
+  vertical-align: 1px;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
 .sender,
 .reply-author,
 .reply-snippet,
@@ -2835,6 +3155,19 @@ html[data-modal]:has([data-modal-overlay])::before {
 .guild-name,
 .mention {
   unicode-bidi: isolate;
+}
+
+/* The name guard's mark inside a mention (MIGRATION-DISCORD 2.16), in the
+   ink NameMark.svelte draws it in on rows and in the roster. */
+.mention .name-mark {
+  margin-inline-start: 0.35em;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.78em;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  unicode-bidi: isolate;
+  direction: ltr;
 }
 
 /* Anything you TYPE prose into resolves direction per line, exactly the way a
@@ -2890,6 +3223,32 @@ textarea {
 .md {
   unicode-bidi: plaintext;
   text-align: left;
+}
+
+/* A line of mixed Arabic and English reads the way most of its letters do
+   (lib/bidi.js, lib/markdown.js), not the way its first letter does, which is
+   all `plaintext` above can manage: "ميزان for a scale app is honestly elite"
+   is an English sentence and lays out as one. The renderer puts each such line
+   in an isolate carrying its direction; alignment stays the app's (left). */
+.bidi-ln {
+  unicode-bidi: isolate;
+}
+
+/* No tracking inside joined scripts. Arabic letters connect, and WebKit (the
+   Linux and Apple builds) spaces each one apart: 0.04em of tracking is a visible
+   break in every word on a dense screen, and the 0.1em class of label tracking
+   tears a word into letters. Text that may be Arabic carries data-cursive (see
+   lib/bidi.js cursive); a message line with right-to-left letters is a .bidi-ln;
+   an author-tagged lang is honoured too. !important because the rules this
+   overrides are component-scoped and more specific: no Latin tracking rule is
+   meant to reach Arabic. */
+.bidi-ln,
+.bidi-ln *,
+[data-cursive],
+[data-cursive] *,
+:lang(ar),
+:lang(ar) * {
+  letter-spacing: 0 !important;
 }
 
 /* Code is left-to-right in every language. Left to the paragraph heuristic an
@@ -3083,11 +3442,179 @@ textarea {
    pan inside the chat pane), so there is no edge to fade — and a hover button is
    not an affordance a finger can reach. "Copy Code" in the long-press sheet is
    the touch path, and always was. */
-@media (pointer: coarse), (max-width: 768px) {
+@media (max-width: 768px) {
   .body .codeblock::after,
   .md .codeblock::after,
   .body .code-copy,
   .md .code-copy {
     display: none;
   }
+}
+
+/* ---- the desktop shell ------------------------------------------------------
+   The Linux desktop build renders through WebKitGTK, and on a machine whose
+   GPU path is unavailable (no driver, a driver/kernel mismatch until reboot,
+   a remote session) it composites in software, where every blurred backdrop
+   is a full re-blur of what is behind it on every frame and every entrance
+   animation is a full repaint of its area per frame. main.js stamps
+   data-shell="desktop" there. Overlays arrive at once, and nothing blurs what
+   is behind it: every surface that used a backdrop blur is opaque or
+   scrimmed on its own, so this costs separation nowhere. */
+:root[data-shell="desktop"] {
+  --dur-enter: 0s;
+}
+:root[data-shell="desktop"] * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+/* The guild strip's hover, in the shell: the lift and the caption arrive at
+   once instead of easing over a dozen frames, and the brighten is not drawn
+   (a filter is a repaint of the tile on every frame there). */
+:root[data-shell="desktop"] .strip .tile,
+:root[data-shell="desktop"] .strip .tile-wrap,
+:root[data-shell="desktop"] .strip .caption {
+  transition: none !important;
+}
+:root[data-shell="desktop"] .strip .tile:hover {
+  filter: none !important;
+}
+
+/* ---- the speaking ring on a round face ----
+   The sidebar's voice list, the channel's face strip, the floating call dock
+   and your own card wear the same ring as the call tiles, driven by the same
+   envelope: --lvl, 0..1, eased on animation frames and written straight onto
+   the element by the speakLevel action (lib/speaklevel.js). Two static
+   layers, so the voice only ever changes opacity and transform: a ring that
+   is whole from a normal voice up, and a soft glow that swells with
+   loudness. .speaking (the gate) decides whether either is drawn at all.
+   Reduced motion: the ring appears and stays; nothing follows the voice. */
+.speak-ring {
+  --lvl: 0;
+  /* the call tiles' green (VoicePanel), or the colour chosen in Settings ›
+     Voice & video › Speaking ring (--speak-pick, lib/speakring.js) */
+  --speak: var(--speak-pick, var(--presence-on));
+  position: relative;
+  border-radius: 50%;
+  /* The ring goes under the face's own marks (the presence dot, a mute
+     badge), not across them. */
+  isolation: isolate;
+}
+.speak-ring::before,
+.speak-ring::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--ring-gap, 2px));
+  border-radius: 50%;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity, transform;
+}
+.speak-ring::before {
+  box-shadow: 0 0 6px 2px color-mix(in srgb, var(--speak) 55%, transparent);
+}
+.speak-ring::after {
+  box-shadow: 0 0 0 2px var(--speak);
+}
+.speak-ring.speaking::before {
+  opacity: calc(0.9 * var(--lvl));
+  transform: scale(calc(1 + 0.18 * var(--lvl)));
+}
+.speak-ring.speaking::after {
+  opacity: min(1, calc(var(--lvl) * 4));
+}
+/* The ring's style (data-speak-style, lib/speakring.js). Glow is the above.
+   Solid is the ring alone. Pulse holds the ring whole while the gate is open
+   and beats the glow on its own clock instead of the voice's. */
+:root[data-speak-style="solid"] .speak-ring.speaking::before {
+  opacity: 0;
+}
+:root[data-speak-style="pulse"] .speak-ring.speaking::after {
+  opacity: 1;
+}
+:root[data-speak-style="pulse"] .speak-ring.speaking::before {
+  opacity: 0.9;
+  transform: none;
+  animation: speak-pulse 1.1s ease-in-out infinite;
+}
+@keyframes speak-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.16);
+  }
+}
+:root[data-motion="reduced"] .speak-ring.speaking::before {
+  opacity: 0;
+  transform: none;
+  animation: none;
+}
+:root[data-motion="reduced"] .speak-ring.speaking::after {
+  opacity: 1;
+}
+
+/* The feed's chrome is not part of anybody's message: a selection dragged
+   across the feed takes the words and leaves the times, reaction counts,
+   "(edited)", the hover toolbar and the day dividers behind. Copying two or
+   more messages builds its text from the messages instead (lib/cleancopy.js). */
+.msg .time,
+.msg .gutter-time,
+.msg .reactions,
+.msg .msg-actions,
+.msg .edited-tag,
+.msg .rt,
+.msg .pin-mark,
+.msg .verify-check,
+.msg .unsigned-mark,
+.msg .seal,
+.msg .reply-ref,
+.feed .day-divider,
+.feed .new-divider,
+.feed .arc-divider {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The one mark of a brought-over row (docs/MIGRATION-DISCORD.md 2.18): its
+   time, underlined in dots, on every head line of an archived or a mirrored
+   row. Global and important on purpose: no theme pack, density or option may
+   take it off. The time is a button; hover says the sentence, a tap opens it
+   under the head line. */
+.prov-time {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-tiny);
+  color: var(--text-faint);
+  cursor: help;
+  text-decoration-line: underline !important;
+  text-decoration-style: dotted !important;
+  text-decoration-color: currentColor !important;
+  text-decoration-thickness: 1px !important;
+  text-underline-offset: 3px;
+}
+.prov-time:hover {
+  color: var(--text-muted);
+}
+.prov-time:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+/* The sentence, opened by a tap: a quiet line under the head line. */
+.prov-line {
+  margin: 2px 0 2px;
+  max-width: var(--measure, 92ch);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.prov-line strong {
+  font-weight: 600;
+  color: var(--text);
 }

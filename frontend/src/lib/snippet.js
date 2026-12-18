@@ -28,6 +28,20 @@ import { parseEventToken, EVENT_RE } from "./eventtoken.js";
 import { GAME_RE } from "./games.js";
 import { DOODLE_RE } from "./doodle.js";
 import { SFX_RE } from "./sfxrecipe.js";
+import { parseCard } from "./linkcard.js";
+import { linkDomain, sameAsURL } from "./regdomain.js";
+
+// A masked link to the web. Its words can say anything, so the one-line form
+// carries the real registrable domain after them, as the feed does
+// (lib/markdown.js): a notification that reads "paypal.com" for a link to
+// evil.example is the disguise the feed refuses.
+const MASKED_HTTP_RE = /\[((?:\\.|[^\]\\\n])+)\]\((https?:\/\/[^\s)]+)\)/g;
+function maskedPlain(_, text, url) {
+  const words = text.replace(/\\(.)/g, "$1");
+  if (sameAsURL(words, url)) return url;
+  const dom = linkDomain(url);
+  return dom ? `${words} (${dom})` : words;
+}
 
 // A fence, closed or left open by a truncated excerpt.
 const FENCE_RE = /```[\s\S]*?(?:```|$)/g;
@@ -38,22 +52,22 @@ const FENCE_RE = /```[\s\S]*?(?:```|$)/g;
 // token cut in half by an excerpt, or written by a build that added a field,
 // fails the strict parse and must still never reach a reader as a URI.
 const LOOSE_IMG_RE = /!\[image\]\(concord:\/\/attach\/v[12]\/[^)\s]*\)/g;
-const LOOSE_FILE_RE = /\[file\]\(concord:\/\/file\/v1\/[^)\s]*\)/g;
+const LOOSE_FILE_RE = /\[file\]\(concord:\/\/file\/v[12]\/[^)\s]*\)/g;
 
 // Decorations that ride in FRONT of ordinary words — a send effect, a
 // disappearing timer, a sealed timestamp. Written out here rather than
 // composed from stripFx/stripEphemeral/stripTimestamp so this module stays
 // importable outside a Svelte build (ephemeral.svelte.js opens with a $state),
 // and so it reads as the one line its Go counterpart also is.
-const RIDER_RE = /\[(?:fx|eph|ts)\]\(concord:\/\/(?:fx|eph|ts)\/v1\/[A-Za-z0-9_-]+\)/g;
+const RIDER_RE = /\[(?:fx|eph|ts|lp|fwd)\]\(concord:\/\/(?:fx|eph|ts|lp|fwd)\/v1\/[A-Za-z0-9_-]+\)/g;
 
 // The names a quoted card answers to. Kept short: this is a label inside a
 // one-line strip, not a description.
 export const TOKEN_LABELS = {
-  game: "🎲 game",
-  doodle: "🖌 doodle",
-  sound: "🔊 sound",
-  code: "📄 code block",
+  game: "Game",
+  doodle: "Doodle",
+  sound: "Sound",
+  code: "code block",
 };
 
 // plainSnippet: the readable one-line form of a message body.
@@ -70,19 +84,28 @@ export function plainSnippet(content, max = 0) {
   // fail on a payload the excerpt cut in half, which is exactly when it matters
   // that the fallback is a label and not the base64 that is left.
   const poll = parsePoll(c);
-  if (poll) return cap(`📊 ${poll.q || "Poll"}`, max);
-  if (POLL_RE.test(c)) return "📊 Poll";
+  if (poll) return cap(`Poll: ${poll.q || "Poll"}`, max);
+  if (POLL_RE.test(c)) return "Poll";
   const ann = parseAnnounce(c);
-  if (ann) return cap(`📣 ${stripMarkdown(ann.body).replace(/\s+/g, " ").trim() || "Announcement"}`, max);
-  if (ANNOUNCE_RE.test(c)) return "📣 Announcement";
+  if (ann) return cap(`Announcement: ${stripMarkdown(ann.body).replace(/\s+/g, " ").trim() || "Announcement"}`, max);
+  if (ANNOUNCE_RE.test(c)) return "Announcement";
   const evt = parseEventToken(c);
-  if (evt) return cap(`📅 ${evt.title || "Event"}`, max);
-  if (EVENT_RE.test(c)) return "📅 Event";
+  if (evt) return cap(`Event: ${evt.title || "Event"}`, max);
+  if (EVENT_RE.test(c)) return "Event";
   if (GAME_RE.test(c)) return cap(TOKEN_LABELS.game, max);
   if (DOODLE_RE.test(c)) return cap(TOKEN_LABELS.doodle, max);
   if (SFX_RE.test(c)) return cap(TOKEN_LABELS.sound, max);
   const invite = inviteSnippet(c);
   if (invite) return cap(invite, max);
+
+  // A link card: the words around it if there are any, otherwise its title.
+  // Its picture is the card's, not an image the message carries, so it never
+  // reads as "Image".
+  const card = parseCard(c);
+  if (card) {
+    if (card.linkOnly) return cap(`Link: ${card.title} · ${card.domain}`, max);
+    c = card.rest;
+  }
 
   // Block content inside prose becomes a token too. A fenced block flattened
   // into one line is eleven lines of somebody's code with the newlines taken
@@ -91,9 +114,10 @@ export function plainSnippet(content, max = 0) {
 
   // Attachments to a placeholder, then inline formatting to the words inside
   // it, then whitespace to single spaces.
+  c = c.replace(MASKED_HTTP_RE, maskedPlain);
   const shown = previewText(c)
-    .replace(LOOSE_IMG_RE, " 🖼 image ")
-    .replace(LOOSE_FILE_RE, " 📎 file ");
+    .replace(LOOSE_IMG_RE, " Image ")
+    .replace(LOOSE_FILE_RE, " File ");
   const text = stripMarkdown(shown).replace(/\s+/g, " ").trim();
   return cap(text, max);
 }

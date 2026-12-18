@@ -84,6 +84,7 @@ func speaksCircuitV2(t *testing.T, ctx context.Context, boot string, within time
 // client's AutoRelay then rejects it, nobody gets a reservation, and every
 // device behind a NAT advertises only LAN addresses.
 func TestRendezvousWithoutForcedPublicDoesNotSpeakCircuitV2(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if speaksCircuitV2(t, ctx, rendezvousLike(t, ctx, false), 15*time.Second) {

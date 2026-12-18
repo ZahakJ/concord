@@ -1,9 +1,12 @@
 // voice.js: a browser-side WebRTC audio mesh for one voice channel.
 //
-// Media never touches the Go backend. Each participant opens a direct
-// RTCPeerConnection to every other participant; audio flows P2P over
-// DTLS-SRTP. Go only relays the SDP/ICE signaling (api.relaySignal) and tells
-// us who is present (voice-presence events, fed in via handlePresence).
+// Each participant opens an RTCPeerConnection to every other participant;
+// audio flows P2P over DTLS-SRTP. Go relays the SDP/ICE signaling
+// (api.relaySignal) and tells us who is present (voice-presence events, fed in
+// via handlePresence). When two webviews cannot reach each other directly, a
+// desktop core in the call may forward their media as a TURN relay
+// (relayFor, internal/mediarelay): SRTP ciphertext only. Go never holds a
+// media key.
 //
 // Glare (both sides offering at once) is resolved with the standard "perfect
 // negotiation" pattern, with the politeness role decided deterministically by
@@ -11,10 +14,12 @@
 
 import { micStream, cameraStream, applySink } from "./devices.js";
 import { tuneOpus } from "./sdp.js";
+import { signalIsFor } from "./callflow.js";
 import { loadDenoiser, makeDenoiseNode, nrValue } from "./denoise.js";
 import { noteAudioRouteChange } from "./sounds.js";
+import { follower, follow, intensity, setLevels } from "./speaklevel.js";
+import { candidateFields, errToken, selectedPair } from "./calllog.js";
 
-const DEFAULT_ICE = [{ urls: "stun:stun.l.google.com:19302" }];
 
 // How long the mic stays open after a push-to-talk key comes up.
 const TALK_TAIL_MS = 150;
@@ -35,6 +40,20 @@ const TALK_TAIL_MS = 150;
 // slow-but-alive answer isn't stepped on; short enough that a person doesn't
 // finish saying hello into a dead call.
 const OFFER_TIMEOUT_MS = 3000;
+// How long a connection may sit "disconnected" before we restart ICE. A blip
+// heals inside it; a path that is gone (wifi to cellular) does not, and every
+// second past this is silence. Our side restarts whichever role it holds: a
+// peer that never offers (Pocket) cannot do it for us.
+const DISCONNECT_GRACE_MS = 2000;
+// How long the polite side holds its first offer to a peer, waiting for the
+// impolite side's. Rolling back a first offer breaks the transceiver for good
+// in WebKit and Chromium alike (WebKit bug 329796: the remote track never
+// unmutes, and in Safari that is silence), so the two sides must not both
+// open with an offer. If theirs has not come by then, ours goes.
+const INITIAL_HOLD_MS = 950;
+// How much "Copy call diagnostics" keeps per connection, in memory only.
+const DIAG_SDPS = 10;
+const DIAG_EVENTS = 60;
 // Re-offers before the tile stops promising and admits it isn't working. Each
 // attempt waits longer than the last (see _tick), so this is ~30s of trying.
 const MAX_NEGOTIATION_ATTEMPTS = 4;
@@ -51,6 +70,42 @@ const RETRY_FLOOR_MS = 20000;
 const MEDIA_SILENCE_MS = 5000;
 // How often the watchdog looks at every peer.
 const WATCHDOG_MS = 1000;
+// The rendezvous relay's credentials must begin an allocation within five
+// minutes of being minted (cmd/rendezvous/turn.go, turnBeginWithin). A call
+// outlives that: someone joins a channel where another has sat for an hour,
+// or a connection is restarted late in a call, and either gathers with the
+// servers the call started with. So while a call is up its servers are asked
+// for again every ICE_REFRESH_MS, and a restart that finds them older than
+// ICE_STALE_MS asks first, waiting at most ICE_REFRESH_WAIT_MS.
+const ICE_REFRESH_MS = 3 * 60 * 1000;
+const ICE_STALE_MS = 4 * 60 * 1000;
+const ICE_REFRESH_WAIT_MS = 2000;
+
+// ---- the member relay -----------------------------------------------------
+//
+// A new connection does not wait for its member relay (relayFor): it offers
+// and answers at once on whatever path there is, and when the relay arrives
+// it is added and, if no path has come up by then, ICE is restarted to
+// gather with it (_relayArrived). Waiting for it first cost every call up to
+// four seconds, including the ones that connect directly in a fraction of one.
+// The video ceiling while media goes through a member relay whose own path is
+// a circuit through the rendezvous: voice comes first there, and the
+// rendezvous is somebody's small shared machine.
+const CIRCUIT_VIDEO_BPS = 300000;
+// A screen share's encoder: up to 1080p at 30 fps and 2.5 Mbit/s, trading
+// size for smoothness under pressure ("balanced"), since a 1080p screen held
+// at full size by a starved encoder plays at a few frames a second. On a
+// capped circuit it goes out at most 540 lines high at 15 fps, frame rate
+// before resolution, so 300 kbit/s still moves. See DESIGN, "Screen shares".
+const SHARE_VIDEO_BPS = 2_500_000;
+const SHARE_FPS = 30;
+const SHARE_CAPPED_FPS = 15;
+const SHARE_CAPPED_HEIGHT = 540;
+
+// How loud each speaker is, and who counts as speaking, come from one
+// envelope follower per meter (lib/speaklevel.js), sampled here at a steady
+// cadence and drawn there on animation frames.
+const SAMPLE_MS = 50;
 
 export class VoiceMesh {
   // selfPeerId: our libp2p peer id; channelId: the voice room; relay(to, json)
@@ -65,19 +120,39 @@ export class VoiceMesh {
     onVideoState,
     onWatcher,
     onPeerStatus,
+    onLimited,
     iceServers,
+    refreshIce = null,
     forceRelay = false,
+    relayFor = null,
+    callLog = null,
     devices = {},
     audio = {},
   }) {
     this.selfPeerId = selfPeerId;
     this.channelId = channelId;
     this.relay = relay;
-    this.iceServers = iceServers?.length ? iceServers : DEFAULT_ICE;
+    // Exactly the servers the caller chose (lib/callice.js decides whether a
+    // public STUN server is among them). Nothing is added here.
+    this.iceServers = iceServers || [];
+    // refreshIce() → a fresh list of the same servers, or null: what keeps
+    // the relay's credentials young for a long call (ICE_REFRESH_MS). The
+    // caller applies the same choice of servers it made at the start.
+    this.refreshIce = refreshIce;
+    this._iceAt = Date.now();
+    this._iceAsking = null;
     // forceRelay = never emit our real address: only relayed candidates, so a
     // call peer (e.g. a stranger on a meeting link) can't learn our IP. Requires
     // a TURN relay to be reachable, or the call can't connect.
     this.iceTransportPolicy = forceRelay ? "relay" : "all";
+    // relayFor(peerId) → { iceServer, circuit } | null: one more ICE server for
+    // that one connection, a member's own relay (api.callRelayFor). Both ends
+    // pick the same relay; its candidate has the lowest priority, so it is
+    // used only when nothing direct connects.
+    this.relayFor = relayFor;
+    // callLog(kind, fields): the local call log (lib/calllog.js), never an
+    // address or an SDP.
+    this.callLog = callLog || (() => {});
     this.onRoster = onRoster || (() => {});
     this.onSpeaking = onSpeaking || (() => {});
     // onVideo(key, stream|null, meta): a remote video source appeared/vanished.
@@ -92,7 +167,14 @@ export class VoiceMesh {
     // whether audio is arriving. Fires only when the answer changes. Nothing in
     // the call UI knew any of this before; see the watchdog constants above.
     this.onPeerStatus = onPeerStatus || (() => {});
+    // onLimited(bool): whether any connection's sending is held back by our
+    // bandwidth or CPU, from the stats poll. Peeks shed load on it
+    // (lib/peekdoor.js): people in the call come first.
+    this.onLimited = onLimited || (() => {});
     this.peers = new Map(); // peerId -> { pc, makingOffer, ignoreOffer, audioEl, videoKeys }
+    // Peers kept silent because another device of the same person is the one
+    // the room hears (setHidden; lib/callflow.js oneDevicePerPerson).
+    this.hidden = new Set();
     this.localStream = null;
     // Why there is no microphone, when there isn't one: a getUserMedia error
     // NAME ("NotAllowedError", "NotFoundError", "NotReadableError") or "" when
@@ -658,6 +740,8 @@ export class VoiceMesh {
     for (const id of [...this.peers.keys()]) this.removePeer(id);
     if (this._monitor) clearInterval(this._monitor);
     this._monitor = null;
+    setLevels(new Map());
+    this._env = new Map();
     if (this._watchdog) clearInterval(this._watchdog);
     this._watchdog = null;
     if (this._onVisibility) {
@@ -693,7 +777,9 @@ export class VoiceMesh {
     try {
       const src = this._ac().createMediaStreamSource(stream);
       const analyser = this.audioCtx.createAnalyser();
-      analyser.fftSize = 512;
+      // ~43ms of audio at 48kHz: a whole sampling period, so a sample is a
+      // level over the time since the last one rather than a 10ms slice of it.
+      analyser.fftSize = 2048;
       src.connect(analyser);
       this.analysers.set(key, { src, analyser, data: new Uint8Array(analyser.frequencyBinCount) });
     } catch {
@@ -715,8 +801,14 @@ export class VoiceMesh {
 
   _startMonitor() {
     if (this._monitor) return;
+    this._env = new Map();
+    let last = performance.now();
     this._monitor = setInterval(() => {
+      const now = performance.now();
+      const dt = now - last;
+      last = now;
       const speaking = new Set();
+      const levels = new Map();
       let selfLevel = 0;
       for (const [key, { analyser, data }] of this.analysers) {
         analyser.getByteTimeDomainData(data);
@@ -727,18 +819,27 @@ export class VoiceMesh {
         }
         const rms = Math.sqrt(sum / data.length);
         if (key === "self") selfLevel = rms;
-        if (rms > 0.04) speaking.add(key);
+        if (!this._env.has(key)) this._env.set(key, follower());
+        const st = follow(this._env.get(key), rms, dt);
+        // With a gate on, what lights our own ring is what peers can hear:
+        // room noise the gate holds back is not speaking.
+        const held = key === "self" && this.audio.gate && st.env * this.audio.gain < this.audio.gate;
+        if (st.open && !held) speaking.add(key);
+        // Drawn only while the gate is open: noise just under the threshold
+        // never paints a faint ring. Where the gate shuts, the intensity has
+        // already reached zero (speaklevel.js), so the fade is unbroken.
+        const lvl = st.open && !held ? intensity(st.env) : 0;
+        if (lvl > 0) levels.set(key, lvl);
       }
+      for (const key of this._env.keys()) if (!this.analysers.has(key)) this._env.delete(key);
       this._applyGate(selfLevel);
-      // With a gate on, "speaking" should mean what peers can actually hear —
-      // otherwise the ring lights up on room noise the gate is holding back.
-      if (this.audio.gate && selfLevel * this.audio.gain < this.audio.gate) speaking.delete("self");
+      setLevels(levels);
       const sig = [...speaking].sort().join(",");
       if (sig !== this._lastSpeaking) {
         this._lastSpeaking = sig;
         this.onSpeaking([...speaking]);
       }
-    }, 150);
+    }, SAMPLE_MS);
   }
 
   // ---- the negotiation watchdog ----
@@ -755,6 +856,7 @@ export class VoiceMesh {
   _tick() {
     const now = Date.now();
     this._statTurn++;
+    if (this.refreshIce && now - this._iceAt > ICE_REFRESH_MS) this._freshIce();
     for (const [peerId, peer] of this.peers) {
       const { pc } = peer;
       const cs = pc.connectionState;
@@ -783,8 +885,14 @@ export class VoiceMesh {
       // blip that heals itself, so give it a few seconds before spending an
       // attempt; "failed" never heals without an ICE restart.
       const broken =
-        cs === "failed" || (cs === "disconnected" && now - (peer.stateSince || now) > 4000);
-      if ((unanswered || broken) && !peer.makingOffer) {
+        cs === "failed" || (cs === "disconnected" && now - (peer.stateSince || now) > DISCONNECT_GRACE_MS);
+      // Our offer went unanswered while we sat on one of theirs: the far side
+      // kept its own offer rather than yielding. Yield instead; one of the
+      // two has to, and waiting for it to change its mind wedges the call.
+      if (peer.relayRestart) this._relayArrived(peerId, peer);
+      if (unanswered && !broken && peer.ignoredOffer && !peer.makingOffer) {
+        this._yield(peerId, peer);
+      } else if ((unanswered || broken) && !peer.makingOffer) {
         // Giving up is only ever said about a connection that has never come
         // up. A live call whose renegotiation keeps going astray still carries
         // the voices, so it keeps trying quietly rather than telling the room
@@ -801,6 +909,58 @@ export class VoiceMesh {
     }
   }
 
+  // _yield drops our unanswered offer and answers the one we held back in
+  // glare, with the candidates that came with it.
+  async _yield(peerId, peer) {
+    const offer = peer.ignoredOffer;
+    const cands = peer.ignoredCands || [];
+    peer.ignoredOffer = null;
+    peer.ignoredCands = [];
+    peer.ignoreOffer = false;
+    peer.theyRolledBack = false; // they kept theirs; we are the one rolling back
+    const { pc } = peer;
+    try {
+      if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" });
+      await pc.setRemoteDescription(offer);
+      const answer = await pc.createAnswer();
+      answer.sdp = this._tune(peer, answer.sdp);
+      await pc.setLocalDescription(answer);
+      this.send(peerId, { description: pc.localDescription });
+      peer.offerSentAt = 0;
+      this._applySenderParams(pc);
+      for (const c of cands) await pc.addIceCandidate(c).catch(() => {});
+      // That was a rollback of ours, and our receiver for their voice may
+      // never unmute now: ask them to send it on a fresh m-line.
+      this.send(peerId, { freshLine: true });
+    } catch (err) {
+      console.warn("voice glare yield", err);
+    }
+  }
+
+  // _freshMicLine moves our voice to a new m-line on this connection. Used
+  // after a first offer was rolled back on either side: the far end's receiver
+  // on the old m-line never unmutes (WebKit bug 329796, and Chromium has the
+  // same latch), and renegotiating that m-line does not mend it; a new one
+  // gets a new transceiver there. The old m-line stays to carry their voice
+  // to us. Once per connection.
+  async _freshMicLine(peerId, peer) {
+    const mic = this._micTrack();
+    const { pc } = peer;
+    if (!mic || peer.freshLine || !pc.getTransceivers) return;
+    const old = pc.getTransceivers().find((t) => t.sender?.track === mic);
+    if (!old) return;
+    peer.freshLine = true;
+    try {
+      await old.sender.replaceTrack(null);
+      old.direction = "recvonly";
+      // Fires negotiationneeded, which makes the offer.
+      pc.addTransceiver(mic, { direction: "sendonly", streams: [this.sendStream || this.localStream] });
+      await this._applySenderParams(pc);
+    } catch (err) {
+      console.warn("voice fresh m-line", err);
+    }
+  }
+
   // _renegotiate makes a fresh offer for a connection that isn't working. On a
   // broken connection it also asks for new ICE candidates — the old ones are
   // pointing at a path that has stopped carrying anything.
@@ -813,7 +973,16 @@ export class VoiceMesh {
     peer.lastTry = Date.now();
     try {
       peer.makingOffer = true;
+      // A restart is the moment to ask again for a relay that was not known
+      // (identify not yet in, or the far core slow) when we started. Not
+      // waited for: if it comes and nothing has connected, it restarts again
+      // with it (_attachRelay).
+      if (iceRestart && !peer.relay && this.relayFor) peer.relayReady = this._attachRelay(peerId, peer);
+      if (iceRestart && this.refreshIce && Date.now() - this._iceAt > ICE_STALE_MS) {
+        await Promise.race([this._freshIce(), new Promise((r) => setTimeout(r, ICE_REFRESH_WAIT_MS))]);
+      }
       if (iceRestart) {
+        this.callLog("ice.restart", { peer: peerId, n: peer.attempts, state: pc.iceConnectionState, relayKnown: !!peer.relay });
         try {
           pc.restartIce();
         } catch {
@@ -833,27 +1002,179 @@ export class VoiceMesh {
     }
   }
 
+  // _attachRelay asks for this connection's member relay and, when there is
+  // one, adds it to the connection's ICE servers. Never throws.
+  async _attachRelay(peerId, peer) {
+    if (!this.relayFor || peerId.startsWith("guest:")) return;
+    const r = await Promise.resolve(this.relayFor(peerId)).catch(() => null);
+    if (!this._setRelay(peerId, peer, r)) return;
+    // Gathering began without it. If nothing has connected, gather again
+    // with it: now if the first exchange is done, else once it is (_tick).
+    peer.relayRestart = true;
+    this._relayArrived(peerId, peer);
+  }
+
+  // _relayArrived restarts ICE so a relay added mid-negotiation is gathered,
+  // unless a path is already up (then it is only a fallback for a later
+  // restart) or the first offer/answer has not completed (the watchdog asks
+  // again each tick; restarting before it would be an offer in glare).
+  _relayArrived(peerId, peer) {
+    if (!peer.relayRestart) return;
+    const { pc } = peer;
+    const ice = pc.iceConnectionState;
+    if (ice === "connected" || ice === "completed") {
+      peer.relayRestart = false;
+      return;
+    }
+    if (!peer.everStable || pc.signalingState !== "stable" || peer.makingOffer) return;
+    peer.relayRestart = false;
+    this._renegotiate(peerId, peer, true);
+  }
+
+  // _freshIce asks for the call's servers again and gives them to every
+  // connection, each with its own member relay. A connection keeps the
+  // allocations it holds; the new servers are what its next gathering uses
+  // (a restart, or a peer that joins later). One request at a time; a failed
+  // one is tried again after a minute, keeping the servers there are.
+  _freshIce() {
+    if (this._iceAsking) return this._iceAsking;
+    this._iceAsking = (async () => {
+      let fresh = null;
+      try {
+        fresh = await this.refreshIce();
+      } catch {
+        fresh = null;
+      }
+      if (!Array.isArray(fresh) || !fresh.length) {
+        this._iceAt = Date.now() - ICE_REFRESH_MS + 60000;
+        return;
+      }
+      this.iceServers = fresh;
+      this._iceAt = Date.now();
+      for (const peer of this.peers.values()) {
+        if (peer.pc.signalingState === "closed") continue;
+        try {
+          peer.pc.setConfiguration({
+            iceServers: peer.relay ? [...fresh, peer.relay.iceServer] : fresh,
+            iceTransportPolicy: this.iceTransportPolicy,
+          });
+        } catch (err) {
+          console.warn("voice ice refresh", err);
+        }
+      }
+    })().finally(() => {
+      this._iceAsking = null;
+    });
+    return this._iceAsking;
+  }
+
+  // _setRelay adds relay r to peer's ICE servers, and says whether it did.
+  _setRelay(peerId, peer, r) {
+    if (!r?.iceServer || peer.relay || this.peers.get(peerId) !== peer || peer.pc.signalingState === "closed") {
+      return false;
+    }
+    try {
+      peer.pc.setConfiguration({
+        iceServers: [...this.iceServers, r.iceServer],
+        iceTransportPolicy: this.iceTransportPolicy,
+      });
+      peer.relay = r;
+      return true;
+    } catch (err) {
+      console.warn("member relay", err);
+      return false;
+    }
+  }
+
+  // _capVideo holds every video sender on pc to bps, or lifts the hold
+  // (bps 0), and gives a screen share its own encoding (SHARE_*). Only
+  // touches a sender whose parameters differ, so the watchdog may call it
+  // every second.
+  async _capVideo(pc, bps) {
+    const screen = this.videoSources.screen?.stream.getVideoTracks()[0];
+    for (const s of pc.getSenders()) {
+      if (s.track?.kind !== "video") continue;
+      try {
+        const p = s.getParameters();
+        if (!p.encodings?.length) continue;
+        const e = p.encodings[0];
+        let want = { maxBitrate: bps || undefined };
+        let pref = p.degradationPreference;
+        if (s.track === screen) {
+          const h = s.track.getSettings?.().height || 1080;
+          want = bps
+            ? { maxBitrate: bps, maxFramerate: SHARE_CAPPED_FPS, scaleResolutionDownBy: Math.max(1, h / SHARE_CAPPED_HEIGHT) }
+            : { maxBitrate: SHARE_VIDEO_BPS, maxFramerate: SHARE_FPS, scaleResolutionDownBy: 1 };
+          pref = bps ? "maintain-framerate" : "balanced";
+        }
+        if (Object.entries(want).every(([k, v]) => e[k] === v) && p.degradationPreference === pref) continue;
+        for (const [k, v] of Object.entries(want)) {
+          if (v === undefined) delete e[k];
+          else e[k] = v;
+        }
+        if (pref) p.degradationPreference = pref;
+        await s.setParameters(p);
+      } catch {
+        /* a webview that rejects encodings edits keeps its own ceiling */
+      }
+    }
+  }
+
   // _pollMedia asks the connection whether audio is actually arriving. The
   // connection state says a path exists; only the packet counter says anything
   // is travelling down it.
   async _pollMedia(peerId, peer) {
     if (peer.pc.connectionState !== "connected") return;
     let packets = 0;
+    let limited = false;
+    let viaRelay = false;
+    const video = [];
     try {
       const stats = await peer.pc.getStats();
       stats.forEach((r) => {
+        // Each video stream's state, for "Copy call diagnostics" only.
+        if ((r.type === "inbound-rtp" || r.type === "outbound-rtp") && r.kind === "video") {
+          const way = r.type === "inbound-rtp" ? "in" : "out";
+          const codec = stats.get(r.codecId)?.mimeType || "?";
+          const impl = r.encoderImplementation || r.decoderImplementation || "?";
+          video.push(
+            `video ${way} ${codec} ${r.frameWidth || 0}x${r.frameHeight || 0} ${r.framesPerSecond ?? 0} fps ${impl}` +
+              (way === "out" ? ` limited=${r.qualityLimitationReason || "none"}` : ""),
+          );
+        }
+        if (r.type === "transport" && r.selectedCandidatePairId) {
+          const pair = stats.get(r.selectedCandidatePairId);
+          viaRelay = stats.get(pair?.localCandidateId)?.candidateType === "relay";
+        }
         if (r.type === "inbound-rtp" && r.kind === "audio") packets += r.packetsReceived || 0;
+        if (r.type === "outbound-rtp" && (r.qualityLimitationReason === "bandwidth" || r.qualityLimitationReason === "cpu")) {
+          limited = true;
+        }
       });
     } catch {
       return; // a webview without getStats simply keeps the benefit of the doubt
     }
     const now = Date.now();
+    // Media through a member relay that itself rides a circuit: voice and
+    // low-bitrate video only (the relay drops what is over its own cap).
+    const cap = viaRelay && peer.relay?.circuit ? CIRCUIT_VIDEO_BPS : 0;
+    peer.capped = !!cap;
+    peer.videoDiag = video;
+    peer.pathDiag = `path ${viaRelay ? "relay" : "direct"}${peer.relay ? ` member-relay circuit=${!!peer.relay.circuit}` : ""} video-cap=${cap ? `${cap / 1000} kbit/s` : "none"}`;
+    this._capVideo(peer.pc, cap);
+    peer.limited = limited;
+    this.onLimited([...this.peers.values()].some((p) => p.limited));
     if (packets > peer.lastPackets) {
       peer.lastPackets = packets;
       peer.lastPacketAt = now;
     }
     if (!peer.lastPacketAt) peer.lastPacketAt = now;
-    peer.media = now - peer.lastPacketAt < MEDIA_SILENCE_MS;
+    // A browser guest who joined listen-only answers our audio recvonly: no
+    // packets will ever come, and that is not a fault to show.
+    const expectsAudio = !peer.pc.getTransceivers || peer.pc.getTransceivers().some(
+      (t) => t.receiver?.track?.kind === "audio" && /recv/.test(t.currentDirection || ""),
+    );
+    peer.media = !expectsAudio || now - peer.lastPacketAt < MEDIA_SILENCE_MS;
     this._emitStatus(peerId, peer);
   }
 
@@ -903,6 +1224,16 @@ export class VoiceMesh {
     if (peer) this._applyAudio(peerId, peer);
   }
 
+  // setHidden silences (or restores) everything we play from peerId without
+  // touching its volume setting: a second device of someone already heard.
+  setHidden(peerId, on) {
+    if (on === this.hidden.has(peerId)) return;
+    if (on) this.hidden.add(peerId);
+    else this.hidden.delete(peerId);
+    const peer = this.peers.get(peerId);
+    if (peer) this._applyAudio(peerId, peer);
+  }
+
   // _applyAudio reconciles everything we play from a peer — their voice and any
   // audio riding along with their screen share — against the deafen flag and
   // their per-peer volume. Deafen wins; otherwise volume 0 mutes just them.
@@ -912,7 +1243,7 @@ export class VoiceMesh {
     const vol = own * this.audio.output; // per-peer trim under the master level
     for (const el of [peer.audioEl, ...peer.auxEls.values()]) {
       if (!el) continue;
-      el.muted = this.deafened || vol === 0;
+      el.muted = this.deafened || vol === 0 || this.hidden.has(peerId);
       el.volume = vol;
     }
   }
@@ -938,7 +1269,10 @@ export class VoiceMesh {
             // tab/window (and on Windows, system) audio if the user ticks the box
             // in the picker; WebKit gives video only. Either way we just send
             // whatever tracks come back.
-            await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true })
+            await navigator.mediaDevices.getDisplayMedia({
+              video: { frameRate: { ideal: SHARE_FPS, max: SHARE_FPS }, width: { max: 1920 }, height: { max: 1080 } },
+              audio: true,
+            })
           : await cameraStream(this.devices.camera, this.facing);
     } catch (err) {
       // Dismissing the picker or refusing the permission is a decision, not a
@@ -1002,6 +1336,15 @@ export class VoiceMesh {
     return senders;
   }
 
+  // peekTrack hands a peek (lib/peek.js) a copy of the picture of a source
+  // this page is sharing, and nothing else: no stream, no sound, no mesh. The
+  // copy is the peek's to stop.
+  peekTrack(kind) {
+    const t = this.videoSources[kind]?.stream.getVideoTracks()[0];
+    if (!t || t.readyState !== "live") return null;
+    return t.clone();
+  }
+
   stopVideo(kind) {
     const src = this.videoSources[kind];
     if (!src) return;
@@ -1030,14 +1373,21 @@ export class VoiceMesh {
   }
 
   // handleSignal applies an inbound description or ICE candidate.
-  async handleSignal(from, raw) {
+  // `verified` is the channel the node checked the sender against and passed
+  // beside the blob. That is what places the blob in this call; see
+  // signalIsFor in lib/callflow.js for why the blob's own word is not enough.
+  async handleSignal(from, raw, verified) {
     let msg;
     try {
       msg = JSON.parse(raw);
     } catch {
       return;
     }
-    if (msg.channelId !== this.channelId) return;
+    // A peek blob is never the mesh's: the page routes those before its door
+    // (lib/peekroom.svelte.js), and one that came this way anyway is dropped
+    // here rather than resting on signalIsFor finding no channelId in it.
+    if (msg?.peek !== undefined) return;
+    if (!msg || !signalIsFor(verified, msg.channelId, this.channelId)) return;
 
     // Somebody started watching a screen we're sharing.
     if (msg.watching) {
@@ -1070,10 +1420,16 @@ export class VoiceMesh {
     }
     if (!peer) peer = this.addPeer(from);
     if (msg.s) peer.session = msg.s;
+    // No wait for the member relay here: an answer goes out at once, and a
+    // relay that arrives later is gathered by an ICE restart (_relayArrived).
+    // The connection's own operations chain keeps description and candidates
+    // in the order they came.
     const { pc } = peer;
 
     try {
-      if (msg.description) {
+      if (msg.freshLine) {
+        this._freshMicLine(from, peer);
+      } else if (msg.description) {
         const offerCollision =
           msg.description.type === "offer" &&
           (peer.makingOffer || pc.signalingState !== "stable");
@@ -1088,9 +1444,28 @@ export class VoiceMesh {
         const inFlight =
           peer.makingOffer || (peer.offerSentAt && Date.now() - peer.offerSentAt < OFFER_TIMEOUT_MS);
         peer.ignoreOffer = !peer.polite && offerCollision && inFlight;
-        if (peer.ignoreOffer) return;
+        if (peer.ignoreOffer) {
+          // The polite side will roll its offer back and answer ours. If
+          // that was its first offer, its receiver for our voice is now one
+          // that never unmutes: once the answer is in, we move our voice to a
+          // fresh m-line (_freshMicLine).
+          if (!peer.everStable) peer.theyRolledBack = true;
+          // Kept, not forgotten: the polite side should roll back and answer
+          // ours, but a peer that keeps its own offer instead would leave
+          // both ends waiting for good. If ours goes unanswered, the watchdog
+          // answers this one (_yield).
+          peer.ignoredOffer = msg.description;
+          peer.ignoredCands = [];
+          return;
+        }
 
+        // A polite side taking an offer on top of its own rolls its own back;
+        // on a first offer that breaks our receiver for their voice, so they
+        // are asked to move it to a fresh m-line (below).
+        const rollingBack = peer.polite && offerCollision && !peer.everStable;
         await pc.setRemoteDescription(msg.description);
+        peer.ignoredOffer = null;
+        peer.ignoredCands = [];
         if (msg.description.type === "offer") {
           const answer = await pc.createAnswer();
           answer.sdp = this._tune(peer, answer.sdp);
@@ -1102,11 +1477,18 @@ export class VoiceMesh {
         // nothing to chase.
         if (pc.signalingState === "stable") peer.offerSentAt = 0;
         this._applySenderParams(pc);
+        if (rollingBack) this.send(from, { freshLine: true });
+        if (msg.description.type === "answer" && peer.theyRolledBack) {
+          peer.theyRolledBack = false;
+          this._freshMicLine(from, peer);
+        }
       } else if (msg.candidate) {
         try {
           await pc.addIceCandidate(msg.candidate);
         } catch (err) {
           if (!peer.ignoreOffer) throw err;
+          // A candidate of the offer we are holding back: kept with it.
+          if (peer.ignoredOffer && peer.ignoredCands.length < 64) peer.ignoredCands.push(msg.candidate);
         }
       }
     } catch (err) {
@@ -1123,6 +1505,12 @@ export class VoiceMesh {
       pc,
       makingOffer: false,
       ignoreOffer: false,
+      ignoredOffer: null, // their offer we set aside in glare (see _yield)
+      everStable: false, // an offer/answer exchange has completed on this pc
+      initialHold: null, // the polite side's held first offer (INITIAL_HOLD_MS)
+      theyRolledBack: false, // their first offer lost to ours in glare
+      freshLine: false, // our voice already moved to a new m-line (_freshMicLine)
+      ignoredCands: [],
       // Deterministic, opposite roles on the two ends.
       polite: this.selfPeerId > peerId,
       session: "", // their mesh instance's nonce; a change means they restarted
@@ -1144,6 +1532,13 @@ export class VoiceMesh {
       lastStatusSig: "", // so onPeerStatus only fires on a real change
     };
     this.peers.set(peerId, peer);
+    try {
+      this._recordDiag(peerId, peer);
+    } catch {
+      /* diagnostics are a convenience; a call never waits on them */
+    }
+    // Asked for now, used when it comes (see _attachRelay).
+    peer.relayReady = this._attachRelay(peerId, peer);
 
     const mic = this._micTrack();
     if (mic) pc.addTrack(mic, this.sendStream || this.localStream);
@@ -1165,7 +1560,34 @@ export class VoiceMesh {
       this.send(peerId, { videoMeta: { streamId: src.stream.id, kind } });
     }
 
-    pc.onnegotiationneeded = async () => {
+    // One first offer per pair: the polite side holds its own back and
+    // answers the impolite side's, so nobody rolls a first offer back.
+    pc.onnegotiationneeded = () => {
+      if (peer.polite && !peer.everStable) {
+        if (!peer.initialHold) {
+          peer.initialHold = setTimeout(() => {
+            peer.initialHold = null;
+            if (this.peers.get(peerId) !== peer) return;
+            if (!peer.everStable && pc.signalingState === "stable") negotiate();
+          }, INITIAL_HOLD_MS);
+        }
+        return;
+      }
+      negotiate();
+    };
+    pc.onsignalingstatechange = () => {
+      if (pc.signalingState === "stable" && pc.remoteDescription) peer.everStable = true;
+    };
+    const negotiate = async () => {
+      // An offer being made, or one on the table, is already the offer.
+      // restartIce() fires negotiationneeded while _renegotiate is making its
+      // own ICE-restart offer. Two offers set back to back get two answers:
+      // the first answer lands on the second offer, the two ends then hold
+      // different ICE credentials, and one side connects while the other
+      // checks for good. That was a call heard one way only after a reload
+      // and Rejoin, whose member relay arrived and restarted ICE. A need
+      // raised meanwhile is raised again once the state is stable.
+      if (peer.makingOffer || pc.signalingState !== "stable") return;
       try {
         peer.makingOffer = true;
         // Created explicitly (rather than the implicit setLocalDescription())
@@ -1217,12 +1639,14 @@ export class VoiceMesh {
           this._pendingVideo.delete(stream.id);
           this.onVideo(key, null);
         };
-        // A track NEGOTIATED before frames flow (joining an existing share)
-        // arrives "muted", which would clear the tile — but then "unmute" fires
-        // once frames arrive, so we must re-show it. Only "ended" is a real gone.
+        // Gone is said by the SDP, not by mute: the far side removing the
+        // track takes it out of its stream here. Mute is no signal at all
+        // after a rolled-back first offer, where the track never unmutes
+        // (see _freshMicLine), and a tile keyed on it would never show.
         track.addEventListener("ended", clear);
-        track.addEventListener("mute", clear);
-        track.addEventListener("unmute", emit);
+        stream.addEventListener?.("removetrack", (e) => {
+          if (e.track === track) clear();
+        });
         return;
       }
       // Audio. A peer sends their voice, and may also send the sound of what
@@ -1292,6 +1716,7 @@ export class VoiceMesh {
   removePeer(peerId) {
     const peer = this.peers.get(peerId);
     if (!peer) return;
+    clearTimeout(peer.initialHold);
     try {
       peer.pc.close();
     } catch {}
@@ -1304,7 +1729,91 @@ export class VoiceMesh {
     // Forget our senders to this peer across all local video sources.
     for (const kind of ["screen", "camera"]) this.videoSources[kind]?.senders.delete(peerId);
     this.peers.delete(peerId);
+    this.hidden.delete(peerId);
     this.emitRoster();
+  }
+
+  // ---- call diagnostics ----
+  //
+  // The last few descriptions and state changes on each connection, kept in
+  // memory for "Copy call diagnostics" and nowhere else: nothing here is sent,
+  // stored or logged. A one-way call with another client is decided by what
+  // the two SDPs said, and that is gone by the time anyone asks.
+
+  _recordDiag(peerId, peer) {
+    const pc = peer.pc;
+    peer.diag = { sdp: [], events: [] };
+    if (typeof pc.addEventListener !== "function") return;
+    const event = (what) => {
+      peer.diag.events.push(`${new Date().toISOString()} ${what}`);
+      if (peer.diag.events.length > DIAG_EVENTS) peer.diag.events.shift();
+    };
+    const keep = (side, desc) => {
+      if (!desc) return;
+      peer.diag.sdp.push({ at: new Date().toISOString(), side, type: desc.type, sdp: desc.sdp || "" });
+      if (peer.diag.sdp.length > DIAG_SDPS) peer.diag.sdp.shift();
+    };
+    for (const [method, side] of [
+      ["setLocalDescription", "local"],
+      ["setRemoteDescription", "remote"],
+    ]) {
+      const orig = pc[method].bind(pc);
+      pc[method] = async (desc) => {
+        try {
+          const r = await orig(desc);
+          keep(side, side === "local" ? pc.localDescription : pc.remoteDescription);
+          if (desc?.type === "rollback") event(`${side} rollback`);
+          return r;
+        } catch (err) {
+          event(`${method}(${desc?.type || "implicit"}) failed: ${err?.name || ""} ${err?.message || err}`);
+          this.callLog("signal.fail", { peer: peerId, what: desc?.type === "offer" || desc?.type === "answer" ? desc.type : undefined, reason: errToken(err), state: pc.signalingState, err: String(err?.message || "") });
+          throw err;
+        }
+      };
+    }
+    pc.addEventListener("signalingstatechange", () => event(`signaling ${pc.signalingState}`));
+    pc.addEventListener("connectionstatechange", () => event(`connection ${pc.connectionState}`));
+    pc.addEventListener("iceconnectionstatechange", () => event(`ice ${pc.iceConnectionState}`));
+    // The local call log: how this connection went, by kind and by time.
+    const born = Date.now();
+    const since = () => Date.now() - born;
+    this.callLog("pc.new", { peer: peerId, policy: this.iceTransportPolicy, relayKnown: !!peer.relay, polite: !!peer.polite });
+    pc.addEventListener("connectionstatechange", () => {
+      this.callLog("pc.state", { peer: peerId, state: pc.connectionState, ms: since() });
+      if (pc.connectionState === "connected") {
+        selectedPair(pc).then((p) => p && this.callLog("pair", { peer: peerId, ms: since(), circuit: !!peer.relay?.circuit, ...p }));
+      }
+    });
+    pc.addEventListener("iceconnectionstatechange", () => this.callLog("ice.state", { peer: peerId, state: pc.iceConnectionState, ms: since() }));
+    pc.addEventListener("icegatheringstatechange", () => this.callLog("ice.gather", { peer: peerId, state: pc.iceGatheringState, ms: since() }));
+    pc.addEventListener("icecandidate", (e) => e.candidate && this.callLog("ice.candidate", { peer: peerId, side: "ours", ms: since(), ...candidateFields(e.candidate) }));
+    pc.addEventListener("track", (e) =>
+      event(`track ${e.track.kind} ${e.track.id} muted=${e.track.muted} streams=${e.streams.map((s) => s.id).join(",")}`),
+    );
+    event(`created, ${peer.polite ? "polite" : "impolite"}`);
+  }
+
+  // diagnostics is the text "Copy call diagnostics" puts on the clipboard.
+  diagnostics() {
+    const out = [`Concord call diagnostics ${new Date().toISOString()}`, `self ${this.selfPeerId} channel ${this.channelId}`];
+    const mic = this._micTrack();
+    out.push(`mic ${mic ? `${mic.id} enabled=${mic.enabled} muted=${mic.muted} ${mic.readyState}` : "none"}`);
+    for (const [peerId, peer] of this.peers) {
+      const pc = peer.pc;
+      out.push("", `== peer ${peerId} (${peer.polite ? "polite" : "impolite"}) ${pc.signalingState} ${pc.connectionState}`);
+      for (const t of pc.getTransceivers()) {
+        const s = t.sender?.track;
+        const r = t.receiver?.track;
+        out.push(
+          `transceiver mid=${t.mid} ${t.direction}/${t.currentDirection} send=${s ? `${s.kind} enabled=${s.enabled} muted=${s.muted}` : "none"} recv=${r ? `${r.kind} muted=${r.muted}` : "none"}`,
+        );
+      }
+      if (peer.pathDiag) out.push(peer.pathDiag);
+      out.push(...(peer.videoDiag || []));
+      out.push(...(peer.diag?.events || []));
+      for (const d of peer.diag?.sdp || []) out.push("", `-- ${d.at} ${d.side} ${d.type}`, d.sdp.trim());
+    }
+    return out.join("\n");
   }
 
   send(toPeerId, payload) {
@@ -1317,9 +1826,13 @@ export class VoiceMesh {
         toPeerId,
         JSON.stringify({ channelId: this.channelId, s: this.sessionId, ...payload }),
       );
-      Promise.resolve(sent).catch((err) => console.warn("voice signal not sent", err));
+      Promise.resolve(sent).catch((err) => {
+        console.warn("voice signal not sent", err);
+        this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
+      });
     } catch (err) {
       console.warn("voice signal not sent", err);
+      this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
     }
   }
 

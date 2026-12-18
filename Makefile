@@ -5,15 +5,29 @@
 #   - `make web`  browser-served app (no system dependencies)
 
 GUI_TAGS := wails desktop production webkit2_41
+# The app (web + desktop builds of one package) and its Wails project dir, which
+# also holds the packaging inputs under build/ (icons, versioninfo, installer).
+APP_DIR := cmd/concord-app
 N ?= 2
 
 # Stamped into the binary as internal/version.Version (drives the in-app update check).
 # CI passes the git tag (e.g. VERSION=v0.4.9); local builds stay "dev" (no nag).
 VERSION ?= dev
 
-.PHONY: docs gui gui-dev web cli rendezvous frontend test race fmt clean release-keygen \
+# The rendezvous built in to this copy of Concord: one address, or several
+# comma-separated, in the /dns4/<host>/tcp/<port>/p2p/<peer id> form a node
+# prints at startup (a DNS name survives the node moving to a new IP). Empty by
+# default, so a plain clone builds a Concord that names no node and starts on
+# the local network only. Every target below honours it:
+#   make web RENDEZVOUS=/dns4/rdv.example.com/tcp/4001/p2p/12D3KooW…
+# A user's own address (Settings, the restore screen, an invite) replaces it.
+# See docs/RENDEZVOUS.md, "Building Concord with your rendezvous built in".
+RENDEZVOUS ?=
+RDV_X := -X github.com/ZahakJ/concord/internal/version.Rendezvous=$(RENDEZVOUS)
+
+.PHONY: docs gui gui-dev web cli rendezvous frontend test race test-fast test-full e2e-udp-blocked e2e-https-only fmt clean release-keygen \
         peers rendezvous-run dev-clean help release icons banner native \
-        android-core ios-core android-app ios-app
+        android-core ios-core android-app ios-app e2e formal
 
 # gomobile bind flags shared by both mobile cores.
 #   -checklinkname=0: github.com/wlynxg/anet (libp2p's Android net shim) uses
@@ -26,8 +40,21 @@ VERSION ?= dev
 #    `llvm-readelf -lW libgojni.so`: every LOAD must read 0x4000, not 0x1000.
 #    Single quotes because this expands inside a double-quoted -ldflags string.
 MOBILE_PAGE_ALIGN := -extldflags '-Wl,-z,max-page-size=16384,-z,common-page-size=16384'
-MOBILE_LDFLAGS := -checklinkname=0 -s -w $(MOBILE_PAGE_ALIGN) -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION)
+# DEV_STAGED_RELAY=1 makes a phone core ask its rendezvous for the call relay
+# it runs and does not list yet (/turn?staged=1, docs/CALL-RELAY.md), for
+# proving a staged relay with real calls; a desktop sets
+# CONCORD_DEV_STAGED_RELAY=1 in its environment instead. publish-release.sh
+# refuses to run with it set, and the APK such a build makes is named
+# concord-<version>-staged-android.apk, which is not the name a release picks
+# up: an APK built by hand before publishing cannot be the staged one.
+STAGED_X := $(if $(DEV_STAGED_RELAY),-X github.com/ZahakJ/concord/internal/app.stagedRelayBuild=1)
+STAGED_APK := $(if $(DEV_STAGED_RELAY),-staged)
+MOBILE_LDFLAGS := -checklinkname=0 -s -w $(MOBILE_PAGE_ALIGN) -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X) $(STAGED_X)
 ANDROID_API    := 26
+# Which ABIs android-core binds. Releases need all four (`android`). CI builds
+# only `android/amd64`, which still exercises the libc overlay and gives
+# Gradle a real core to compile against, at a quarter of the cgo link time.
+ANDROID_TARGET ?= android
 IOS_VERSION    := 15.0
 
 # Every shippable artifact goes through here: the desktop window, the web
@@ -47,7 +74,7 @@ IOS_VERSION    := 15.0
 # vite dev server are unaffected: neither goes through this target, and the dev
 # server reads public/ directly.
 frontend:
-	cd frontend && npm install && npm run build
+	cd frontend && npm install && npm run build && node src/lib/keydoor.test.mjs --dist
 	@if [ "$(CONCORD_MEMES)" = "1" ]; then \
 		echo "frontend: keeping the bundled meme pack (CONCORD_MEMES=1) — do not ship this build"; \
 	elif [ -d frontend/dist/memes ]; then \
@@ -82,20 +109,20 @@ banner:
 	rm -rf "$$tmp"
 	@echo "banner + social preview regenerated under docs/media/"
 
-# Regenerate app-icon assets from build/appicon.svg (needs ImageMagick).
+# Regenerate app-icon assets from $(APP_DIR)/build/appicon.svg (needs ImageMagick).
 # Produces the PNG (Wails/Linux), the multi-size Windows .ico, and macOS .icns.
 icons:
-	magick -background none -density 300 build/appicon.svg -resize 1024x1024 build/appicon.png
-	mkdir -p build/windows build/darwin
-	magick build/appicon.png -define icon:auto-resize=256,128,64,48,32,16 build/windows/icon.ico
-	magick build/appicon.png -resize 512x512 build/darwin/icon.icns
-	@echo "icons regenerated under build/"
+	magick -background none -density 300 $(APP_DIR)/build/appicon.svg -resize 1024x1024 $(APP_DIR)/build/appicon.png
+	mkdir -p $(APP_DIR)/build/windows $(APP_DIR)/build/darwin
+	magick $(APP_DIR)/build/appicon.png -define icon:auto-resize=256,128,64,48,32,16 $(APP_DIR)/build/windows/icon.ico
+	magick $(APP_DIR)/build/appicon.png -resize 512x512 $(APP_DIR)/build/darwin/icon.icns
+	@echo "icons regenerated under $(APP_DIR)/build/"
 
 # Native desktop app: a real branded window (Concorde logo), not a browser.
 # Uses a direct tagged build (verified) rather than the wails CLI so the
 # webkit2gtk-4.1 tag is always applied. Needs cgo + the system WebView.
 gui: frontend
-	go build -tags "$(GUI_TAGS)" -o bin/concord-gui .
+	go build -tags "$(GUI_TAGS)" -ldflags "$(RDV_X)" -o bin/concord-gui ./$(APP_DIR)
 	@echo "built bin/concord-gui — run it to open the desktop app"
 
 # native is an alias for gui, kept distinct from `release` (the zero-dependency
@@ -105,11 +132,11 @@ native: gui
 
 # Hot-reloading dev window (requires the wails CLI on PATH).
 gui-dev:
-	wails dev -tags "wails webkit2_41"
+	cd $(APP_DIR) && wails dev -tags "wails webkit2_41"
 
-# Browser-served app: go run . then open http://127.0.0.1:8787
+# Browser-served app: go run ./$(APP_DIR) then open http://127.0.0.1:8787
 web: frontend
-	go build -o bin/concord-web .
+	go build -ldflags "$(RDV_X)" -o bin/concord-web ./$(APP_DIR)
 	@echo "built bin/concord-web — run it, then open http://127.0.0.1:8787"
 
 # Mobile core: the whole Go backend (identity, MLS, libp2p, store, bridge)
@@ -134,7 +161,7 @@ android-core:
 	# own temp work modules, so a GOFLAGS=-modfile override would poison them);
 	# it is dropped again even when the bind fails.
 	go mod edit -replace modernc.org/libc=$(CURDIR)/build/libc-fork
-	gomobile bind -target=android -androidapi $(ANDROID_API) -trimpath \
+	gomobile bind -target=$(ANDROID_TARGET) -androidapi $(ANDROID_API) -trimpath \
 		-ldflags "$(MOBILE_LDFLAGS)" \
 		-o apps/mobile/android/app/libs/concord.aar ./mobile; \
 	status=$$?; go mod edit -dropreplace modernc.org/libc; exit $$status
@@ -153,19 +180,19 @@ ios-core:
 # Release signing is supplied out-of-band (keystore / provisioning profile); an
 # unconfigured build still produces an unsigned artifact for testing.
 # MOBILE_VERSION_NAME strips a leading "v" from VERSION (v0.6.0 -> 0.6.0) for
-# the store-required numeric versionName; MOBILE_VERSION_CODE is a monotonic int
-# the caller must supply. It has no useful default: Play rejects any upload
-# whose code is not strictly greater than the last one, and the old default of 1
-# meant a release built without the variable produced a bundle that could only
-# ever be uploaded once — silently, with nothing in the build log to say so.
-# The convention is minor*100 + patch (v0.57.0 -> 5700).
+# the store-required numeric versionName. The versionCode must never go down:
+# Play rejects any upload whose code is not strictly greater than the last one,
+# and Android installs a sideloaded APK only over a lower code.
+# It is computed from VERSION by scripts/version-code.mjs (v0.70.0 -> 700099,
+# v0.70.0-dev.2 -> 700002), so a dev build always sits below its release and
+# the codes never go down; a MOBILE_VERSION_CODE given by hand must equal it.
 MOBILE_VERSION_NAME := $(patsubst v%,%,$(VERSION))
-MOBILE_VERSION_CODE ?= 0
+MOBILE_VERSION_CODE ?=
 
 # Windows version resource, stamped from the same tag (see the `release` target).
 # WIN_PATCH is empty unless VERSION splits into three dot-separated parts, so an
 # unstamped local build (VERSION=dev) passes no flags and goversioninfo falls
-# back to whatever build/versioninfo.json carries.
+# back to whatever $(APP_DIR)/build/versioninfo.json carries.
 WIN_VERSION := $(patsubst v%,%,$(VERSION))
 WIN_MAJOR   := $(word 1,$(subst ., ,$(WIN_VERSION)))
 WIN_MINOR   := $(word 2,$(subst ., ,$(WIN_VERSION)))
@@ -176,30 +203,36 @@ WIN_STAMP    = $(if $(WIN_PATCH),\
 	-file-version "$(WIN_VERSION).0" -product-version "$(WIN_VERSION)")
 
 android-app: frontend android-core
-	@case "$(MOBILE_VERSION_CODE)" in \
-		''|*[!0-9]*) ok=no ;; \
-		*) [ "$(MOBILE_VERSION_CODE)" -gt 1 ] && ok=yes || ok=no ;; \
-	esac; \
-	if [ "$$ok" != yes ]; then \
-		echo "make: MOBILE_VERSION_CODE='$(MOBILE_VERSION_CODE)' is not a usable release code." >&2; \
-		echo "      Pass a monotonic integer, by convention minor*100+patch:" >&2; \
-		echo "      make android-app VERSION=$(VERSION) MOBILE_VERSION_CODE=5700" >&2; \
+	@want=$$(node scripts/version-code.mjs "$(VERSION)") || { \
+		echo "make: android-app needs VERSION=vX.Y.Z or vX.Y.Z-dev.N" >&2; exit 1; }; \
+	if [ -n "$(MOBILE_VERSION_CODE)" ] && [ "$(MOBILE_VERSION_CODE)" != "$$want" ]; then \
+		echo "make: MOBILE_VERSION_CODE=$(MOBILE_VERSION_CODE), but $(VERSION) is $$want (scripts/version-code.mjs)." >&2; \
 		exit 1; \
 	fi
 	cd apps/mobile && npm ci && npx cap sync android
-	cd apps/mobile/android && ./gradlew bundleRelease \
+	# No Java object in every frame: Capacitor's cookie and HTTP interfaces are patched out (npm ci's postinstall)
+	# and MessageHandler's old-WebView fallbacks throw; Gradle's preBuild runs the same check.
+	node scripts/patch-capacitor.mjs
+	node scripts/check-capacitor-jsi.test.mjs && node scripts/check-capacitor-jsi.mjs
+	cd apps/mobile/android && ./gradlew bundleRelease -PconcordStore \
 		-PconcordVersionName=$(MOBILE_VERSION_NAME) \
-		-PconcordVersionCode=$(MOBILE_VERSION_CODE)
+		-PconcordVersionCode=$$(node $(CURDIR)/scripts/version-code.mjs "$(VERSION)")
 	@echo "built apps/mobile/android/app/build/outputs/bundle/release/app-release.aab"
 	# Sideloadable APK for direct distribution (GitHub Release download).
 	# arm64-only: every phone since ~2017; halves the size vs universal.
 	cd apps/mobile/android && ./gradlew assembleRelease \
 		-PconcordAbi=arm64-v8a \
 		-PconcordVersionName=$(MOBILE_VERSION_NAME) \
-		-PconcordVersionCode=$(MOBILE_VERSION_CODE)
+		-PconcordVersionCode=$$(node $(CURDIR)/scripts/version-code.mjs "$(VERSION)")
+	# The built APK, jars included: addJavascriptInterface only where it can't run (scripts/check-apk-jsi.mjs).
+	node scripts/check-apk-jsi.test.mjs
+	node scripts/check-apk-jsi.mjs apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+	# Only MainActivity is exported; no permission of Concord's own, no other app's key.
+	node scripts/check-exports.mjs apps/mobile/android/app/src/main/AndroidManifest.xml
+	node scripts/check-exports.mjs --merged apps/mobile/android
 	cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
-		apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk
-	@echo "built apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk"
+		apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)$(STAGED_APK)-android.apk
+	@echo "built apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)$(STAGED_APK)-android.apk"
 
 ios-app: frontend ios-core
 	cd apps/mobile && npm ci && npx cap sync ios
@@ -219,19 +252,27 @@ release: frontend
 	rm -rf dist-release && mkdir -p dist-release
 	# The version is stamped into each filename so downloaded builds are visibly
 	# distinct across releases; the updater matches assets by OS keyword.
-	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION)" -o dist-release/concord-linux-amd64-$(VERSION) .
-	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION)" -o dist-release/concord-linux-arm64-$(VERSION) .
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION)" -o dist-release/concord-macos-arm64-$(VERSION) .
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION)" -o dist-release/concord-macos-intel-$(VERSION) .
+	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-linux-amd64-$(VERSION) ./$(APP_DIR)
+	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-linux-arm64-$(VERSION) ./$(APP_DIR)
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-macos-arm64-$(VERSION) ./$(APP_DIR)
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-macos-intel-$(VERSION) ./$(APP_DIR)
 	# Windows: embed version info + manifest (goversioninfo) and DON'T strip
 	# symbols — both markedly reduce Defender false positives on unsigned exes.
 	# The version is stamped from the tag rather than read out of the JSON: the
 	# committed numbers rot silently otherwise, and once did — v0.55.1 shipped an
 	# exe whose Properties pane read 0.31.0. See WIN_* above for the dev case.
-	go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 $(WIN_STAMP) -o resource_windows_amd64.syso build/versioninfo.json
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$(VERSION)" -o dist-release/concord-windows-$(VERSION).exe .
-	@rm -f resource_windows_amd64.syso
+	# Run in the package dir: the .syso links only from there, and the paths
+	# inside versioninfo.json are relative to it.
+	cd $(APP_DIR) && go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 $(WIN_STAMP) -o resource_windows_amd64.syso build/versioninfo.json
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-windows-$(VERSION).exe ./$(APP_DIR)
+	@rm -f $(APP_DIR)/resource_windows_amd64.syso
+	@# The e2e suite's test methods (internal/bridge/mirror_e2e.go, build tag
+	@# e2ehooks) can send forged Discord origins. A release never carries them.
+	@if grep -l -a -F E2EForgeMirrored dist-release/*; then \
+		echo "error: a release binary was built with the e2ehooks test methods" >&2; exit 1; \
+	fi
 	@echo && echo "Release binaries in dist-release/:" && ls -lh dist-release/
+	@echo "built-in rendezvous: $(if $(RENDEZVOUS),$(RENDEZVOUS),none)"
 
 cli:
 	go build -o bin/concord ./cmd/concord
@@ -253,18 +294,62 @@ rendezvous-run:
 	CONCORD_RELAY_SEED=$${CONCORD_RELAY_SEED:-00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff} \
 		go run ./cmd/rendezvous
 
+# Browser end-to-end suite (scripts/e2e/README.md): real peers on a private
+# local rendezvous, driven by headless Chromium. Depends on `frontend` because
+# the binary it builds embeds frontend/dist. Pass a subset or flags through
+# E2E_ARGS, e.g. `make e2e E2E_ARGS="guild-join --keep"`.
+e2e: frontend
+	node scripts/e2e/run.mjs $(E2E_ARGS)
+
+# The UDP-blocked call spec in a rootless network namespace that drops every
+# UDP packet (scripts/e2e/udp-blocked.sh); touches nothing outside it.
+e2e-udp-blocked: frontend
+	scripts/e2e/udp-blocked.sh node scripts/e2e/run.mjs voice-udp-blocked $(E2E_ARGS)
+
+# The same call on a network that lets nothing out but tcp/443: the cores meet
+# the rendezvous through its guest gateway's WebSocket door.
+e2e-https-only: frontend
+	E2E_NET=https-only scripts/e2e/udp-blocked.sh node scripts/e2e/run.mjs voice-udp-blocked $(E2E_ARGS)
+
 # Remove all local test data / binaries created by `make peers`.
 dev-clean:
 	rm -rf .dev
 
 test:
-	go test ./internal/... . -count=1
+	go test ./internal/... ./$(APP_DIR) -count=1
 
 race:
-	go test -race ./internal/... . -count=1
+	go test -race ./internal/... ./$(APP_DIR) -count=1
+
+# Two tiers. TEST_PAR is how many tests marked t.Parallel run at once: they
+# wait on the network far more than they compute, so it is above the CPU count.
+TEST_PAR ?= 8
+
+# The merge gate: what CI runs on every push (ci.yml), in under five minutes.
+# -short skips the tests that stand up several nodes and wait for them
+# ("network integration test"); test-full runs those.
+test-fast:
+	go vet ./...
+	go test -short -race -count=1 -parallel $(TEST_PAR) -timeout 15m ./...
+	cd frontend && npm test
+	bash scripts/release-rendezvous.test.sh
+
+# Nightly, and before a release: every Go test under the race detector, the
+# frontend tests, and the browser suite.
+test-full: frontend
+	go vet ./...
+	go test -race -count=1 -parallel $(TEST_PAR) -timeout 60m ./...
+	cd frontend && npm test
+	node scripts/e2e/run.mjs $(E2E_ARGS)
+
+# The formal models (docs/formal/README.md): fetches the pinned tamarin-prover and
+# Maude into .formal-tools if they are not on PATH, proves every lemma, and
+# fails if one is not verified.
+formal:
+	scripts/formal.sh
 
 fmt:
-	gofmt -w *.go internal cmd
+	gofmt -w frontend/embed.go internal cmd
 
 clean:
 	rm -rf bin frontend/dist
@@ -284,6 +369,9 @@ help:
 	@echo "  make rendezvous-run run a local rendezvous/relay node"
 	@echo "  make release       build web binaries locally (smoke test only)"
 	@echo "  make test | race   run tests (optionally with the race detector)"
+	@echo "  make test-fast     the merge gate: vet, short tests with -race, frontend tests"
+	@echo "  make test-full     nightly: every test with -race, frontend tests, e2e"
+	@echo "  make e2e           run the browser end-to-end suite (scripts/e2e)"
 	@echo "  make docs          rebuild the documentation site (docs/manual/)"
 	@echo "  make dev-clean      delete local test data (.dev/)"
 	@echo "  make icons|banner  regenerate the app icons / README artwork"

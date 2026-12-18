@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Merged over src/main only in the sideloaded builds (app/build.gradle):
+     the GitHub APK and debug builds, never the store bundle, which is built
+     with -PconcordStore. A sideloaded Concord updates itself in place: it
+     downloads and verifies the signed APK and hands it to the system
+     installer through a PackageInstaller session (UpdateInstaller), which
+     needs this permission and the user's one-time "Install unknown apps"
+     grant. A store install must not install code itself, so the store
+     bundle does not ask for it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+</manifest>

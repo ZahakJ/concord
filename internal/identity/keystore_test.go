@@ -11,7 +11,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "keystore.json")
 	id, _ := Generate()
 
-	if err := SaveKeystore(path, "correct horse battery staple", id); err != nil {
+	if err := CreateKeystore(path, "correct horse battery staple", id); err != nil {
 		t.Fatalf("SaveKeystore: %v", err)
 	}
 
@@ -27,7 +27,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 func TestKeystoreFileIsEncrypted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keystore.json")
 	id, _ := Generate()
-	if err := SaveKeystore(path, "hunter2", id); err != nil {
+	if err := CreateKeystore(path, "hunter2", id); err != nil {
 		t.Fatalf("SaveKeystore: %v", err)
 	}
 
@@ -50,7 +50,7 @@ func TestKeystoreFileIsEncrypted(t *testing.T) {
 func TestWrongPassphraseFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keystore.json")
 	id, _ := Generate()
-	if err := SaveKeystore(path, "right", id); err != nil {
+	if err := CreateKeystore(path, "right", id); err != nil {
 		t.Fatalf("SaveKeystore: %v", err)
 	}
 	if _, err := LoadKeystore(path, "wrong"); err != ErrWrongPassphrase {
@@ -61,7 +61,7 @@ func TestWrongPassphraseFails(t *testing.T) {
 func TestEmptyPassphraseRejected(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keystore.json")
 	id, _ := Generate()
-	if err := SaveKeystore(path, "", id); err == nil {
+	if err := CreateKeystore(path, "", id); err == nil {
 		t.Fatal("expected error saving with empty passphrase")
 	}
 }
@@ -117,5 +117,27 @@ func TestSealWithPassphraseRoundTripsAndRejects(t *testing.T) {
 	sealed[len(sealed)-8] ^= 0xff
 	if _, err := OpenWithPassphrase("correct horse", sealed); err == nil {
 		t.Fatal("a tampered envelope opened successfully")
+	}
+}
+
+// The re-seal that records the account in the clear runs behind the unlock
+// (it is a second key derivation) and still lands. That it never writes over
+// a passphrase change is reseal_test.go's.
+func TestAccountPubResealIsBackground(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "keystore.json")
+	id, _, err := LoadOrCreate(path, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a file written before AccountPub existed.
+	stripAccountPub(t, path)
+	unlockWithReseal(t, path, "pw", nil, resealHooks{})
+	pub, err := ReadAccountPub(path)
+	if err != nil || pub == nil {
+		t.Fatalf("the account was never recorded in the clear (%v)", err)
+	}
+	if !bytes.Equal(pub, id.PublicKey()) {
+		t.Fatal("re-seal recorded the wrong account")
 	}
 }

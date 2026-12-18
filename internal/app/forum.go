@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // forum.go turns a forum channel from a list of titles into a board you can
@@ -231,8 +232,15 @@ const maxForumBannerBytes = 384 << 10
 // SetForumBanner sets (or clears, with "") a forum's own artwork. Managing a
 // channel's appearance is the same permission as managing the channel.
 func (s *Service) SetForumBanner(guildID, forumID, banner string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return fmt.Errorf("app: you don't have permission to manage channels")
+	}
+	banner, err := cleanImageURI(banner)
+	if err != nil {
+		return err
 	}
 	if banner != "" && sanitizeForumBanner(banner) == "" {
 		return fmt.Errorf("app: a forum banner must be a png/jpeg/gif/webp data URI under %d KB, or a preset", maxForumBannerBytes/1024)
@@ -247,6 +255,9 @@ func (s *Service) SetForumBanner(guildID, forumID, banner string) error {
 	if !ok {
 		return fmt.Errorf("app: unknown forum %s", forumID)
 	}
+	// Logged too, by reference (forumBannerRef): the frame reaches only who
+	// is online, and a device that was away settles from the log.
+	_ = s.issueGovOp(guildID, govOp{Type: "forum_banner", ChannelID: forumID, Name: forumBannerRef(banner)})
 	// Its own meta type for the same reason the palette has one: channel_updated
 	// publishes a bare four-field Channel, so folding the banner into it would
 	// erase it every time somebody moved the channel.
@@ -412,6 +423,9 @@ func (s *Service) mutateChannel(guildID, channelID string, mut func(*domain.Chan
 // channel announcement per post, and the client already renders an unknown id as
 // nothing. Re-adding the tag with the same id restores it everywhere.
 func (s *Service) SetForumTags(guildID, forumID string, tags []domain.ForumTag) ([]domain.ForumTag, error) {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return nil, err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return nil, fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -464,6 +478,8 @@ func (s *Service) SetForumTags(guildID, forumID string, tags []domain.ForumTag) 
 		c.ForumTags = clean
 		return true
 	})
+	// Logged too, for a device that was away (channelname.go).
+	_ = s.issueGovOp(guildID, govOp{Type: "forum_tags", ChannelID: forumID, Name: encodeForumTagsOp(clean)})
 	// Its own meta type, NOT channel_updated: channel_updated carries a bare
 	// Channel built from four fields, so folding the palette into it would make
 	// every ordinary "move this channel" announcement erase the tags.
@@ -511,6 +527,9 @@ func (s *Service) postAuthor(postID string) (string, bool) {
 // because locally we are certain we hold the palette, so an unknown id is a
 // client bug worth surfacing rather than a sync race.
 func (s *Service) SetPostTags(guildID, postID string, tagIDs []string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	_, forum, ok := s.postAndForum(guildID, postID)
 	if !ok {
 		return fmt.Errorf("app: unknown forum post %s", postID)
@@ -535,6 +554,7 @@ func (s *Service) SetPostTags(guildID, postID string, tagIDs []string) error {
 		c.Tags = clean
 		return true
 	})
+	s.logPostMeta(guildID, postID, postMetaTagsName(clean), false, true)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostTags: &clean})
 	return nil
 }
@@ -544,6 +564,9 @@ func (s *Service) SetPostTags(guildID, postID string, tagIDs []string) error {
 // It is the same permission bit that already governs pinning a message, so a
 // moderator's existing role needs no change to moderate a forum.
 func (s *Service) SetPostPinned(guildID, postID string, pinned bool) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if _, _, ok := s.postAndForum(guildID, postID); !ok {
 		return fmt.Errorf("app: unknown forum post %s", postID)
 	}
@@ -560,6 +583,7 @@ func (s *Service) SetPostPinned(guildID, postID string, pinned bool) error {
 	if !changed {
 		return nil // already in that state; publishing would be noise
 	}
+	s.logPostMeta(guildID, postID, "pinned", pinned, false)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostPinned: &pinned})
 	return nil
 }
@@ -569,6 +593,9 @@ func (s *Service) SetPostPinned(guildID, postID string, pinned bool) error {
 // and making them beg a moderator for it is how a Q&A board fills with posts
 // nobody can tell are finished.
 func (s *Service) SetPostSolved(guildID, postID string, solved bool) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if _, _, ok := s.postAndForum(guildID, postID); !ok {
 		return fmt.Errorf("app: unknown forum post %s", postID)
 	}
@@ -585,6 +612,7 @@ func (s *Service) SetPostSolved(guildID, postID string, solved bool) error {
 	if !changed {
 		return nil
 	}
+	s.logPostMeta(guildID, postID, "solved", solved, true)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostSolved: &solved})
 	return nil
 }
@@ -596,6 +624,9 @@ func (s *Service) SetPostSolved(guildID, postID string, solved bool) error {
 // keep talking, whereas locking silences other people, and those should not be
 // the same button.
 func (s *Service) SetPostLocked(guildID, postID string, locked bool) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if _, _, ok := s.postAndForum(guildID, postID); !ok {
 		return fmt.Errorf("app: unknown forum post %s", postID)
 	}
@@ -620,8 +651,22 @@ func (s *Service) SetPostLocked(guildID, postID string, locked bool) error {
 	if !changed {
 		return nil
 	}
+	s.logPostMeta(guildID, postID, "locked", locked, false)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostLocked: &locked})
 	return nil
+}
+
+// logPostMeta logs a change to a post's board state, before its frame: the
+// frame reaches only who is online, and a device that was away settles from
+// the log (channelname.go). A member who may do it only as the post's author
+// (authorArm: tags and the answered mark) says so by naming themselves, and
+// every peer checks that against the post.
+func (s *Service) logPostMeta(guildID, postID, name string, value, authorArm bool) {
+	o := govOp{Type: "post_meta", ChannelID: postID, Name: name, Add: value}
+	if authorArm && !s.hasPerm(guildID, PermManageMessages) {
+		o.Target = s.id.Fingerprint()
+	}
+	_ = s.issueGovOp(guildID, o)
 }
 
 // postIsLocked reports whether this channel is a forum post that has been
@@ -751,6 +796,13 @@ type ForumPost struct {
 	// time, for when the roster has no entry.
 	AuthorFingerprint string `json:"authorFingerprint"`
 	AuthorName        string `json:"authorName"`
+	// Mirrored: the post came from Discord through the guild's bridge. The
+	// author is then the Discord author: AuthorName and AuthorAvatar from
+	// the persona, or the archive author the owner's table matched it to
+	// (AuthorArchive), and AuthorFingerprint is empty.
+	Mirrored      bool   `json:"mirrored,omitempty"`
+	AuthorAvatar  string `json:"authorAvatar,omitempty"`
+	AuthorArchive *int   `json:"authorArchive,omitempty"`
 	// Excerpt is the opening message as one line of plain text, whitespace
 	// collapsed and cut at 240 characters. Not markdown: it is a card preview.
 	Excerpt string `json:"excerpt"`
@@ -832,6 +884,13 @@ func (s *Service) ForumBoard(guildID, forumID string) (ForumBoard, error) {
 	if err != nil {
 		return ForumBoard{}, err
 	}
+	// Imported posts: their opening message is in the archive (forumarchive.go).
+	if stats == nil {
+		stats = map[string]store.PostStats{}
+	}
+	for id, st := range s.archivePostStats(guildID, ids, stats) {
+		stats[id] = st
+	}
 
 	out := make([]ForumPost, 0, len(posts))
 	for _, p := range posts {
@@ -845,7 +904,13 @@ func (s *Service) ForumBoard(guildID, forumID string) (ForumBoard, error) {
 		if fp.LockedBy != "" {
 			fp.LockedName = s.govActorName(guildID, fp.LockedBy)
 		}
-		if len(st.AuthorKey) > 0 {
+		if v := s.mirroredOpening(guildID, st); v != nil {
+			// A post the bridge mirrored from Discord (DISCORD-BRIDGE 15.3):
+			// by its Discord author, as the rows inside it are, never by the
+			// bridge's account.
+			fp.AuthorName, fp.AuthorAvatar, fp.Mirrored = v.Name, v.Avatar, true
+			fp.AuthorArchive = v.Author
+		} else if len(st.AuthorKey) > 0 {
 			fp.AuthorFingerprint = accountFingerprintOf(st.AuthorKey)
 			// A blocked author's thread leaves the board. The card is their
 			// name, their title and an excerpt of the opening message — every
@@ -907,4 +972,32 @@ func postExcerpt(body string) string {
 		}
 	}
 	return string(out)
+}
+
+// mirroredOpening is the mirror view of a post's opening message when the
+// guild's bridge sent it with an origin that checks out, else nil.
+func (s *Service) mirroredOpening(guildID string, st store.PostStats) *MirrorView {
+	if st.OpeningID == "" || len(st.AuthorKey) == 0 {
+		return nil
+	}
+	isBridge := false
+	for net := range bridgeNets {
+		if p := s.bridgePolicy(guildID, net); p != nil {
+			if ok, _ := bridgeKey(p, st.AuthorKey); ok {
+				isBridge = true
+			}
+		}
+	}
+	if !isBridge {
+		return nil
+	}
+	m, ok, err := s.store.MessageByID(st.OpeningID)
+	if err != nil || !ok {
+		return nil
+	}
+	v := s.MirrorOf(m)
+	if v == nil || v.Unattributed || v.Name == "" {
+		return nil
+	}
+	return v
 }

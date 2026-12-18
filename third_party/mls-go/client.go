@@ -18,6 +18,7 @@ import (
 	"github.com/thomas-vilte/mls-go/framing"
 	"github.com/thomas-vilte/mls-go/group"
 	"github.com/thomas-vilte/mls-go/keypackages"
+	"github.com/thomas-vilte/mls-go/secrettree"
 	filestore "github.com/thomas-vilte/mls-go/storage/file"
 	memorystore "github.com/thomas-vilte/mls-go/storage/memory"
 	"github.com/thomas-vilte/mls-go/treesync"
@@ -63,6 +64,9 @@ type clientConfig struct {
 	// a caller-supplied basic credential + deterministic Ed25519 signing key,
 	// used so signing survives process restarts.
 	ed25519Cred *credentials.CredentialWithKey
+	// Concord-added (client_concord_pq.go).
+	advertised   []uint16
+	exporterPSKs map[string]string
 	logger      *slog.Logger
 	credentialHandlers  *CredentialHandlerRegistry
 	proposalPolicies    *ProposalPolicyRegistry
@@ -398,6 +402,11 @@ type MemberInfo struct {
 type groupEntry struct {
 	mu    sync.Mutex
 	group *group.Group // non-nil only when cacheStrategy == CacheAlways
+	// past is the out-of-order decryption window carried from one load of
+	// the group to the next when the group is not kept in memory: the stored
+	// state leaves it out, so without this every reload had none. See
+	// secrettree.PastSecrets.
+	past *secrettree.PastSecrets
 }
 
 // Client is a high-level, thread-safe facade over the low-level MLS group API.
@@ -441,6 +450,10 @@ type Client struct {
 
 	pendingKPs   map[string]*pendingEntry
 	groupEntries map[string]*groupEntry
+
+	// Concord-added (client_concord_pq.go); immutable after NewClient.
+	advertised   []uint16
+	exporterPSKs map[string]string
 }
 
 // log logs a message at the configured level if a logger is set.
@@ -500,7 +513,7 @@ func NewClient(identity []byte, cs ciphersuite.CipherSuite, opts ...ClientOption
 		if len(identity) == 0 {
 			return nil, ErrEmptyIdentity
 		}
-		credWithKey = cfg.ed25519Cred
+		credWithKey = cfg.ed25519Cred // gitleaks:allow (a variable assignment, not a key: generic-api-key false positive)
 		sigKey = cfg.sigKey
 	} else {
 		if len(identity) == 0 {
@@ -539,6 +552,8 @@ func NewClient(identity []byte, cs ciphersuite.CipherSuite, opts ...ClientOption
 		logger:             logger,
 		pendingKPs:         make(map[string]*pendingEntry),
 		groupEntries:       make(map[string]*groupEntry),
+		advertised:         append([]uint16(nil), cfg.advertised...),
+		exporterPSKs:       cfg.exporterPSKs,
 	}, nil
 }
 
@@ -567,6 +582,7 @@ func (c *Client) FreshKeyPackageBytes(ctx context.Context, opts ...keypackages.G
 		return nil, err
 	}
 
+	opts = append([]keypackages.GenerateOption{keypackages.WithCapabilityExtensions(c.advertised...)}, opts...) // Concord-added
 	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("generating key package: %w", err)
@@ -596,7 +612,7 @@ func (c *Client) CreateGroup(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generating group ID: %w", err)
 	}
-	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs)
+	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs, keypackages.WithCapabilityExtensions(c.advertised...)) // Concord-added option
 	if err != nil {
 		return nil, fmt.Errorf("generating creator key package: %w", err)
 	}
@@ -605,6 +621,50 @@ func (c *Client) CreateGroup(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("creating group: %w", err)
 	}
 	g.SetPaddingSize(c.paddingSize)
+	c.configureGroup(g) // Concord-added
+	entry := &groupEntry{}
+	if err := c.persistGroup(ctx, g, entry); err != nil {
+		return nil, err
+	}
+	c.groupEntries[groupCacheKey(groupID)] = entry
+	c.log(slog.LevelInfo, "group created", "group", groupHex(groupID.AsSlice()))
+	return cloneBytes(groupID.AsSlice()), nil
+}
+
+// ErrGroupExists is returned by CreateGroupWithID when the client already
+// holds a group under the requested id.
+var ErrGroupExists = errors.New("mls: a group with this id already exists")
+
+// CreateGroupWithID is CreateGroup with a group id the caller chooses. It
+// refuses an id the client already holds, so a new group never replaces one.
+func (c *Client) CreateGroupWithID(ctx context.Context, groupIDBytes []byte) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkOpen(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(groupIDBytes) == 0 {
+		return nil, ErrEmptyGroupID
+	}
+	groupID := group.NewGroupID(cloneBytes(groupIDBytes))
+	if _, err := c.store.LoadGroupState(ctx, groupID); err == nil {
+		return nil, ErrGroupExists
+	} else if !isGroupStateNotFound(err) {
+		return nil, fmt.Errorf("loading group state: %w", err)
+	}
+	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs, keypackages.WithCapabilityExtensions(c.advertised...)) // Concord-added option
+	if err != nil {
+		return nil, fmt.Errorf("generating creator key package: %w", err)
+	}
+	g, err := group.NewGroup(groupID, c.cs, kp, kpPriv)
+	if err != nil {
+		return nil, fmt.Errorf("creating group: %w", err)
+	}
+	g.SetPaddingSize(c.paddingSize)
+	c.configureGroup(g) // Concord-added
 	entry := &groupEntry{}
 	if err := c.persistGroup(ctx, g, entry); err != nil {
 		return nil, err
@@ -743,6 +803,28 @@ func (c *Client) InviteMember(ctx context.Context, groupID, memberKeyPackageByte
 // most recently generated pending KeyPackage — if no match is found,
 // [ErrNoPendingKeyPackage] is returned.
 func (c *Client) JoinGroup(ctx context.Context, welcomeBytes []byte) ([]byte, error) {
+	return c.joinGroup(ctx, welcomeBytes, nil, nil)
+}
+
+// ErrWrongGroup is returned by JoinGroupAs when the Welcome is for a group
+// other than the one the caller named.
+var ErrWrongGroup = errors.New("mls: the welcome is for another group")
+
+// JoinGroupAs is JoinGroup for a caller that knows which group it is joining:
+// the Welcome is processed, and if the group it is for is not want, nothing
+// is stored — no state for that group is created or replaced — and
+// ErrWrongGroup is returned. The pending KeyPackage stays pending.
+func (c *Client) JoinGroupAs(ctx context.Context, welcomeBytes, want []byte) ([]byte, error) {
+	if len(want) == 0 {
+		return nil, ErrEmptyGroupID
+	}
+	return c.joinGroup(ctx, welcomeBytes, want, nil)
+}
+
+// joinGroup's jo is Concord-added (client_concord_pq.go): a resumption
+// secret to join with, and a last word on the joined group before it is
+// stored.
+func (c *Client) joinGroup(ctx context.Context, welcomeBytes, want []byte, jo *JoinOptions) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.checkOpen(); err != nil {
@@ -766,8 +848,14 @@ func (c *Client) JoinGroup(ctx context.Context, welcomeBytes []byte) ([]byte, er
 	var matchKey string
 	var joinMatchErr error
 	for key, pe := range c.pendingKPs {
-		g, joinErr := group.JoinFromWelcomeWithContext(ctx, welcome, pe.kp, pe.kpPriv, nil)
+		g, joinErr := group.JoinFromWelcomeWithContext(ctx, welcome, pe.kp, pe.kpPriv, jo.psksFor(pe.kpBytes))
 		if joinErr != nil {
+			if errors.Is(joinErr, group.ErrWelcomeMissingPSK) || errors.Is(joinErr, group.ErrWelcomePSKNotFound) {
+				// The welcome is for this key package and names a
+				// pre-shared key we were not given: say so, instead of
+				// "no pending key package".
+				joinMatchErr = joinErr
+			}
 			continue
 		}
 		if err := c.validateGroupMembers(ctx, g); err != nil {
@@ -784,6 +872,20 @@ func (c *Client) JoinGroup(ctx context.Context, welcomeBytes []byte) ([]byte, er
 			return nil, joinMatchErr
 		}
 		return nil, ErrNoPendingKeyPackage
+	}
+	if want != nil && !bytes.Equal(joinedGroup.ID().AsSlice(), want) {
+		return nil, ErrWrongGroup
+	}
+	if jo != nil && jo.Check != nil {
+		// Nothing is stored yet, and the key package stays pending.
+		if err := jo.Check(c.pendingKPs[matchKey].kpBytes, joinedGroup); err != nil {
+			return nil, err
+		}
+	}
+	c.configureGroup(joinedGroup)
+	// A pre-shared key handed over for the welcome has done its work.
+	for id := range c.exporterPSKs {
+		joinedGroup.DropCachedPsk([]byte(id))
 	}
 	entry := &groupEntry{}
 	if err := c.persistGroup(ctx, joinedGroup, entry); err != nil {
@@ -931,6 +1033,12 @@ func (c *Client) CommitPendingProposals(ctx context.Context, groupID []byte, opt
 
 // ProcessCommit applies a commit from another existing group member.
 func (c *Client) ProcessCommit(ctx context.Context, groupID, commitBytes []byte) error {
+	return c.processCommit(ctx, groupID, commitBytes, nil)
+}
+
+// processCommit's check is Concord-added (client_concord_pq.go): a last word
+// on the moved group before it is stored.
+func (c *Client) processCommit(ctx context.Context, groupID, commitBytes []byte, check CommitCheck) error {
 	if len(commitBytes) == 0 {
 		return ErrEmptyCommit
 	}
@@ -1006,11 +1114,25 @@ func (c *Client) ProcessCommit(ctx context.Context, groupID, commitBytes []byte)
 	} else {
 		return ErrUnexpectedMessageType
 	}
+	var before []group.TreeLeaf // Concord-added
+	if check != nil {
+		before = g.TreeLeaves()
+	}
 	if err := g.ProcessReceivedCommit(ac, senderLeafIdx, g.MyLeafEncryptionKey()); err != nil {
+		c.forgetCached(entry) // Concord-added: g may be half-moved
 		c.log(slog.LevelWarn, "processing commit failed: group processing error", "group", groupHex(groupID), "error", err)
 		return fmt.Errorf("processing received commit: %w", err)
 	}
+	if check != nil {
+		// Concord-added: nothing is stored yet, and the cached group (if
+		// any) is dropped, so a refusal leaves the epoch where it was.
+		if err := check(before, g); err != nil {
+			c.forgetCached(entry)
+			return err
+		}
+	}
 	if err := c.persistGroup(ctx, g, entry); err != nil {
+		c.forgetCached(entry) // Concord-added: memory must not run ahead of storage
 		c.log(slog.LevelWarn, "processing commit failed: persist error", "group", groupHex(groupID), "error", err)
 		return err
 	}
@@ -1154,7 +1276,7 @@ func (c *Client) SendMessageWithAAD(ctx context.Context, groupID, plaintext, aut
 }
 
 // ReceiveMessage decrypts an application message for the given group.
-func (c *Client) ReceiveMessage(ctx context.Context, groupID, ciphertextBytes []byte) (*ReceivedMessage, error) {
+func (c *Client) ReceiveMessage(ctx context.Context, groupID, ciphertextBytes []byte) (received *ReceivedMessage, err error) {
 	if len(ciphertextBytes) == 0 {
 		return nil, ErrEmptyCiphertext
 	}
@@ -1178,6 +1300,21 @@ func (c *Client) ReceiveMessage(ctx context.Context, groupID, ciphertextBytes []
 	if err != nil {
 		return nil, err
 	}
+	if c.cacheStrategy != CacheAlways {
+		// Concord: carry the out-of-order window across reloads (see
+		// secrettree.PastSecrets). Handed back however the call ends; a
+		// message that failed part-way does not consume its generation.
+		before := entry.past
+		g.AdoptPastSecrets(before)
+		entry.past = nil
+		defer func() {
+			if received != nil {
+				entry.past = g.TakePastSecrets(true)
+			} else {
+				entry.past = g.TakePastSecrets(false).KeepReplaysOf(before)
+			}
+		}()
+	}
 	msg, err := framing.UnmarshalMLSMessage(ciphertextBytes)
 	if err != nil {
 		return nil, fmt.Errorf("parsing ciphertext: %w", err)
@@ -1197,7 +1334,7 @@ func (c *Client) ReceiveMessage(ctx context.Context, groupID, ciphertextBytes []
 	if err := c.persistGroup(ctx, g, entry); err != nil {
 		return nil, err
 	}
-	received := &ReceivedMessage{
+	received = &ReceivedMessage{
 		Plaintext:         cloneBytes(plaintext),
 		AuthenticatedData: cloneBytes(authenticatedData),
 		SenderIdentity:    credentialIdentityBytes(member.Credential),
@@ -1498,6 +1635,89 @@ func (c *Client) ListMembers(ctx context.Context, groupID []byte) ([]MemberInfo,
 	return out, nil
 }
 
+// VerifyCommit checks, without applying it, that commitBytes is a commit for
+// this group at the group's CURRENT epoch, framed as a PublicMessage from a
+// member, signed by that member's leaf in the current tree and carrying a valid
+// membership tag for this epoch. A commit that passes was made by a member of
+// this epoch holding that leaf's signature key, whether or not this client can
+// go on to process it (a commit whose path secrets it cannot decrypt, for
+// instance).
+func (c *Client) VerifyCommit(ctx context.Context, groupID, commitBytes []byte) error {
+	_, _, err := c.verifyCommit(ctx, groupID, commitBytes)
+	return err
+}
+
+// VerifyOwnCommit is VerifyCommit for a commit this client's own leaf made: it
+// also requires the sender to be this client's own leaf index in the current
+// tree, and that leaf's signature key to be this client's own signature key.
+// Credential bytes alone do not identify this client's leaf.
+func (c *Client) VerifyOwnCommit(ctx context.Context, groupID, commitBytes []byte) error {
+	g, pub, err := c.verifyCommit(ctx, groupID, commitBytes)
+	if err != nil {
+		return err
+	}
+	sender := group.LeafNodeIndex(pub.Content.Sender.LeafIndex)
+	if sender != g.OwnLeafIndex() {
+		return fmt.Errorf("commit sender leaf %d is not this client's leaf %d", sender, g.OwnLeafIndex())
+	}
+	own := c.credWithKey.SignatureKeyBytes
+	if len(own) == 0 || !bytes.Equal(g.MemberSigningKey(sender), own) {
+		return fmt.Errorf("commit sender leaf does not carry this client's signature key")
+	}
+	return nil
+}
+
+// verifyCommit is the shared body of VerifyCommit and VerifyOwnCommit. It
+// returns the group state it verified against and the parsed message.
+func (c *Client) verifyCommit(ctx context.Context, groupID, commitBytes []byte) (*group.Group, *framing.PublicMessage, error) {
+	if len(commitBytes) == 0 {
+		return nil, nil, ErrEmptyCommit
+	}
+	c.mu.Lock()
+	if err := c.checkOpen(); err != nil {
+		c.mu.Unlock()
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return nil, nil, err
+	}
+	entry := c.getOrCreateEntryLocked(groupCacheKeyBytes(groupID))
+	c.mu.Unlock()
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	g, err := c.loadGroupEntry(ctx, groupID, entry)
+	if err != nil {
+		return nil, nil, err
+	}
+	msg, err := framing.UnmarshalMLSMessage(commitBytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parsing commit message: %w", err)
+	}
+	pub, ok := msg.AsPublic()
+	if !ok {
+		return nil, nil, fmt.Errorf("commit is not a public message")
+	}
+	if pub.Content.ContentType() != framing.ContentTypeCommit {
+		return nil, nil, fmt.Errorf("message is not a commit")
+	}
+	if pub.Content.Sender.Type != framing.SenderTypeMember {
+		return nil, nil, fmt.Errorf("commit sender is not a member")
+	}
+	if !bytes.Equal(pub.Content.GroupID, groupID) {
+		return nil, nil, fmt.Errorf("commit is for another group")
+	}
+	if pub.Content.Epoch != g.Epoch().AsUint64() {
+		return nil, nil, fmt.Errorf("commit epoch %d is not the current epoch %d", pub.Content.Epoch, g.Epoch().AsUint64())
+	}
+	if err := g.VerifyPublicMessage(pub); err != nil {
+		return nil, nil, err
+	}
+	return g, pub, nil
+}
+
 // Export derives exporter secret material for the current epoch using the
 // MLS-Exporter (RFC 9420 §8.5).
 //
@@ -1716,6 +1936,7 @@ func (c *Client) loadGroupEntry(ctx context.Context, groupIDBytes []byte, entry 
 		return nil, fmt.Errorf("unmarshaling group state: %w", err)
 	}
 	g.SetPaddingSize(c.paddingSize)
+	c.configureGroup(g) // Concord-added
 	if c.cacheStrategy == CacheAlways {
 		entry.group = g
 	}
@@ -1726,7 +1947,13 @@ func (c *Client) loadGroupEntry(ctx context.Context, groupIDBytes []byte, entry 
 // For per-group operations this is called with entry.mu held.
 // For global-lock operations (CreateGroup, JoinGroup, ExternalJoin) it is called
 // with c.mu held exclusively, which also provides the necessary exclusion.
+//
+// Concord-added: the caller's context is not allowed to cut a persist short.
+// The three writes below are one change; a cancellation between them would
+// leave the group state stored and report an error, and a caller that reads
+// "error" as "not stored" would then act on a belief that is false.
 func (c *Client) persistGroup(ctx context.Context, g *group.Group, entry *groupEntry) error {
+	ctx = context.WithoutCancel(ctx)
 	state, err := g.MarshalState()
 	if err != nil {
 		return fmt.Errorf("marshaling group state: %w", err)

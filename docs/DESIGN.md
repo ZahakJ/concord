@@ -12,7 +12,7 @@ describes each mechanism precisely enough that you could argue with it. It is
 written to be read straight through without opening the source; a [map of the
 code](#14-map-of-the-code) is at the end for when you want to. For the short,
 plain-language account of what data exists and who can read it, see
-[PRIVACY.md](../PRIVACY.md).
+[PRIVACY.md](PRIVACY.md).
 
 ---
 
@@ -61,15 +61,16 @@ Concord ships stories, a soundboard, a meme editor, polls, events, calendars,
 more than twenty themes and a game collection for your profile. It is not a
 minimal application. It is a self-contained one: one binary, no external
 services, no runtime fetches by default, no account database. Features are built
-to hold that line rather than trimmed to avoid testing it. The soundboard
-synthesizes its sounds from oscillators instead of shipping audio files. Emoji
+to hold that line rather than trimmed to avoid testing it. The soundboard's
+sounds are compiled in too: short Opus files rendered from physical models by
+a script in the repository, played from the app's own bundle. Emoji
 and typefaces are compiled in rather than requested from a CDN. Story
 backgrounds are drawn presets, not stock images pulled down on demand.
 
 Where a feature genuinely cannot be built without reaching a third party, the
 line holds by making the reach opt-in rather than by dropping the feature or
-quietly taking it: link previews, YouTube embeds and game box art all ship off,
-and §12 explains each. That "by default" is load-bearing, and the moment it
+quietly taking it: link cards fetch nothing until you have said yes, YouTube
+embeds and game box art ship off, and §12 explains each. That "by default" is load-bearing, and the moment it
 stops being true of something, this document is wrong rather than aspirational.
 
 ### What Concord does not have
@@ -288,17 +289,63 @@ Linking a second device does not copy an identity so much as *certify* one:
   second; and a second device joining a guild does not produce a bogus "joined
   the server" notice.
 
-**The linking handshake.** The already-unlocked device shows a QR code carrying a
-single-use 32-byte secret and its own address, valid for two minutes. The new
-device dials it over a Noise-encrypted stream, and both sides prove knowledge of
-the secret with an HMAC over role-separated labels (compared in constant time),
-so neither a network attacker nor an eavesdropper on the QR can insert
-themselves. The issuer then hands over the account seed, a device certificate it
-signs for the joiner's device key, its bootstrap configuration, the list of
-fingerprints it has verified, and one invite code per guild so the new device can
-join every existing group. The joiner checks that the certificate verifies,
+**The linking handshake.** The already-unlocked device (the issuer) shows a QR
+code carrying a 32-byte secret and its own address. The new device dials the
+peer ID in the code over a Noise-encrypted stream (protocol
+`/concord/link/2.0.0`), so it reaches the issuer and nobody else, and sends a
+request: an HMAC over the secret with a role label and a fresh nonce, its device
+public key, and a device name. The issuer refuses a request whose device key is
+not the key of the connection it arrived on.
+
+The code is a bearer secret: anyone who photographs the QR code or reads the
+pasted text knows it and can send a valid request. The HMAC therefore keeps out
+only those who never saw the code; what keeps out those who did is the owner.
+The issuer handles a request in three steps:
+
+1. **It takes the code.** Under one lock it checks the proof and the code's age
+   by its own clock (the monotonic clock and the wall clock, so a code does not
+   outlive a laptop's suspend), and the first valid request removes the code. A
+   wrong proof leaves the code in place. Any later request, concurrent or not,
+   is refused: with "already used by another device" while the dialog is still
+   open, with "no active link offer" once it is closed or a new code replaced
+   it. A request past two minutes is refused with "code expired".
+2. **It asks the owner.** The issuer's dialog shows the requesting device's name
+   and a six-digit code, the SAS: HMAC-SHA256 of the secret over the issuer's
+   peer ID and the device key, reduced mod 10⁶. It sends the new device a wait
+   frame, and only on that frame does the new device compute the same six digits
+   and show them. The owner compares the two screens and presses yes or no. The
+   name is whatever the requesting device sends (Concord sends a name for its
+   platform, but any client can send any name) and proves nothing; the digits are what
+   tie the prompt to the device in the owner's hand. Someone who only saw the
+   code cannot shop for a key whose digits match, because the new device shows
+   its digits only after its own request has taken the code, and only one
+   request can. Someone who can also *replace* the code the new device receives
+   (a tampered paste or `concord://` link) is not stopped by this: it can learn
+   the digits that device will show from a code of its own, search about 10⁶
+   keys for a match under the real code, and get there first. Closing that needs
+   a commit-reveal SAS, which is future work; until then the QR scanned straight
+   off the issuer's screen is the path that resists it.
+3. **It answers.** Nothing leaves before a yes within 60 seconds. A no, a closed
+   dialog, a new code or silence turns the device away, and the code stays spent.
+
+On a yes the issuer hands over the account seed, a device certificate it signs
+for the joiner's device key, its bootstrap configuration, the list of
+fingerprints it has verified, and one invite code per guild so the new device
+can join every existing group. The joiner checks that the certificate verifies,
 that it certifies *its own* device key, and that the seed it was given derives
-the account named in the certificate, before writing anything to disk.
+the account named in the certificate, before writing anything to disk. A
+Tamarin model of this handshake proves eight lemmas about it, among them that
+someone who saw the code does not learn the seed (the owner confirms only the
+device in their hand), that a code is redeemed at most once, and that none is
+redeemed after its two minutes.
+
+Devices from before 0.61 speak `/concord/link/1.0.0`, which handed the seed to
+any valid request. The two versions refuse each other rather than link without
+the confirm step. A 0.61 issuer still answers 1.0.0, but only with a refusal
+asking for an update, does not spend the code, and its dialog says an older
+device tried. A 0.61 new device never speaks 1.0.0; an issuer that does not
+offer 2.0.0 gets "the other device runs an older Concord… update Concord on
+it". There is no fallback.
 
 ### The keystore
 
@@ -516,6 +563,14 @@ is the kind of claim that hides a lot:
 
 Known gap: this cache is plaintext on disk. See §13.
 
+**Where the first address comes from.** Nothing is compiled into the source:
+a plain build names no node, and starts with rungs 1 and 2 only until the user
+pastes an address (Settings › Connection, or the restore screen) or redeems an
+invite code, which carries the inviter's list (§4.7). Whoever builds and hands
+out a copy can stamp a node into it (`make … RENDEZVOUS=…`, docs/dev/building.md);
+that copy then starts from it, names it in `--version`, `--help` and About, and
+treats it as a starting point the user replaces, never an override.
+
 **Rung 3, the DHT.** As described above. Your rendezvous is the bootstrap node
 (the way into the network: a DHT can only refresh a routing table that already
 has somebody in it) and, in a small deployment, the DHT server that stores the
@@ -722,7 +777,11 @@ Concord uses that:
   Offering any connected stranger would let anyone who simply advertises the
   Concord rendezvous key volunteer as your relay and collect the lot.
 
-Known gap: relay privileges, once granted, are never withdrawn. See §13.
+- **A desktop in a call also relays that call's media** for a member who
+  cannot reach it directly, through the libp2p connection rather than a new
+  port (§9.3). That service rechecks membership every 30 seconds.
+
+Known gap: circuit relay privileges, once granted, are never withdrawn. See §13.
 
 ---
 
@@ -776,8 +835,9 @@ answer: a bounded, in-memory, opaque drop box.
    sender                                   rendezvous                recipient
    ──────                                   ──────────                ─────────
    tag = SHA-256(recipient account key ‖ "concord-mbx-v1")[0:16]
-   seal MLS ciphertext in a NaCl box to the recipient's X25519 mailbox key,
-   using a FRESH EPHEMERAL sender key
+   seal MLS ciphertext to the recipient device's mailbox keys, using a FRESH
+   EPHEMERAL sender key: version 2 (ML-KEM-768 + X25519) to a device that
+   advertised a hybrid key, version 1 (NaCl box, X25519) to one that has not
         │
         └── deposit(tag, sealed) ─────────►  map[tag] → []envelope
                                                     │
@@ -793,6 +853,23 @@ Each of its properties is a refusal:
 - The envelope is sealed with an **ephemeral sender key**, so the node cannot
   learn who deposited it even in principle. It learns only which peer's
   connection carried the deposit, which it needs for fair accounting.
+- It is **post-quantum where both ends allow it** (0.69). Envelope version 2 is
+  `0x02 ‖ ephemeral X25519 (32) ‖ ML-KEM-768 ciphertext (1088) ‖ nonce (12) ‖
+  AES-256-GCM`, the key `HKDF-SHA256(ML-KEM secret ‖ X25519 secret)` with a salt
+  that hashes the recipient's two keys, the ephemeral key and the ciphertext
+  (`internal/hybrid`, the combiner nod and ferry use; `internal/mbxseal`). Both
+  keys derive from the account seed and are never stored. A device announces
+  that it opens version 2 with an advert signed by its account key; the first
+  valid advert pins that (account, device) and it is sent version 2 only from
+  then on. Mailboxes are per device, so the choice is too: a phone still on an
+  older build keeps getting version 1. A classical envelope from a pinned device
+  is delivered once MLS names its sender, and recorded and logged (most often a
+  device that went back to an older build; a sender stripping the protection
+  looks the same). `require_pq` holds every classical envelope instead: the
+  message waits on disk, sealed, under Privacy & safety (or `mailbox` in the
+  console) until the owner lets it in or discards it. The records follow every
+  erase path of the conversation they belong to, go after 30 days, and are
+  capped at 200.
 - It is **memory only**: 64 KiB per envelope, 200 envelopes per box, 64 MiB
   total, 14-day expiry. Nothing is written to disk, which is also why losing the
   node loses nothing that matters. An undelivered envelope is recovered by
@@ -810,8 +887,9 @@ Each of its properties is a refusal:
 **4 · Guest gateway.** One of the node's two plain-HTTPS surfaces, the two places
 where somebody with no Concord install reaches a Concord user at all. It serves
 a single self-contained page and pipes that page's WebSocket into a libp2p
-stream to the meeting host. Fully described in §10, including the one thing it
-*can* read.
+stream to the meeting host. What crosses that pipe is sealed between the page
+and the host; the gateway's power lies in serving the page. Fully described in
+§10.
 
 **5 · Booking gateway.** The other one, sharing the same HTTPS listener. It
 serves the booking page for a `/book/<token>` link and relays each of that
@@ -852,8 +930,9 @@ the reference deployment, and why a *dead* relay is worse than no relay.
 | **That a peer runs Concord**, and its addresses | that is what a provider record says |
 | **Opaque mailbox tags**, envelope sizes, deposit times | it is the drop box |
 | **Guest search terms and the results fetched** (if the GIF proxy is on) | it makes the upstream request on your behalf |
-| **A guest's own messages in a meeting** (if a guest joins via the gateway) | the guest's leg terminates at the gateway before continuing to the host |
-| **A booking visitor's IP, and every request they make**: the link token, the slot picked, the name and note typed | the booking page's leg is plain HTTPS terminating here, and the node re-marshals the request before relaying it |
+| **A browser guest's metadata**: the host's peer id, an opaque link id, the guest's IP, timing, frame count, record sizes in 256-byte buckets, `/turn` fetches and the relay allocation | it pipes the guest's WebSocket to the host; the frames inside are sealed between the guest page and the host (§10.3) |
+| **Everything a guest sees and says, if it serves a modified guest page** | it serves the page, `no-store`, so it could serve an altered copy to one visitor once; whoever terminates its TLS can too |
+| **A booking visitor's IP, and every request they make**: the link token, the slot picked, the name and note typed; the host's display name, blurb and free/busy slots | the booking page's leg is plain HTTPS terminating here, and the node re-marshals the request before relaying it. Only the meeting link handed back is sealed to the visitor's page, against a passive node only |
 
 That list is the metadata cost of peer-to-peer. It is not a bug that can be
 patched out; onion-routed discovery is the only real answer and is future work.
@@ -865,16 +944,17 @@ patched out; onion-routed discovery is the only real answer and is future work.
 | Read any message, edit, reaction, attachment or history batch | it is not a member of any MLS group and holds no group key |
 | Read the peer-to-peer session it relays | it is not an endpoint of that Noise handshake (§5.3) |
 | Read any voice or video | media is DTLS-SRTP between browsers and never transits it (§9) |
-| Read a mailbox envelope | it is a NaCl box to a key derived from a seed it never sees |
+| Read a mailbox envelope | it is sealed to keys derived from a seed it never sees; since 0.69, between updated devices, with ML-KEM-768 and X25519 together, so a recording stays closed against a future quantum computer too |
 | Learn who is in a guild, or that a guild exists | membership lives in MLS ratchet trees on members' devices; topic names are hashes |
 | Impersonate anybody | a PeerID *is* a public key; the handshake would fail (§3) |
 | Forge, alter or reorder a message | every message is authenticated under the group key |
 | Retain your history | it stores no messages, and the mailbox is bounded, opaque and in memory |
 
-The exceptions in that table's direction are the two plain-HTTPS legs: the
-guest leg (§10), which is why guests are meeting-scoped, single-channel and
-labelled as guests, and the booking leg, which is why a booking carries a name
-and a note and nothing else.
+The exceptions in that table's direction are the two plain-HTTPS legs. The
+guest leg (§10) is sealed end to end, but the node serves the page that does
+the sealing, which is why guests are meeting-scoped, single-channel and
+labelled as guests. The booking leg is readable here except for the meeting
+link, which is why a booking carries a name and a note and nothing else.
 
 ### 6.5 The day it dies
 
@@ -909,7 +989,8 @@ Be specific, because "it degrades gracefully" is what everybody says.
 - **Guest links, completely.** The gateway *is* the door, and it is on that host.
 - **GIF search**, and **push wakes** on mobile.
 
-**What re-homing costs.** Paste a new rendezvous address on the login screen.
+**What re-homing costs.** Paste a new rendezvous address in Settings ›
+Connection (or, restoring an account from its phrase, on the restore screen).
 The peer cache carries your friends across; new invite codes carry the new node.
 Old invite codes embed the dead node's PeerID and are worthless, which is the
 argument for keeping `CONCORD_RELAY_SEED` stable forever: it is the node's
@@ -1005,7 +1086,8 @@ left the machine. See `internal/app/offdevice.go`.
 A server is something whose correct behaviour you depend on. This is not that.
 The distinction is testable: assume the node is fully malicious and enumerate the
 damage. It can refuse service, return nothing, drop bytes, count bytes,
-correlate IP addresses and timing, and read a guest's leg of a meeting. It cannot
+correlate IP addresses and timing, and serve a guest a modified meeting page
+that reads that guest's view of the meeting. It cannot
 read a member's message, forge one, join a group, learn a roster, or keep your
 history. And the system is built so that its absence is a degradation rather
 than an outage (§6.5).
@@ -1190,6 +1272,98 @@ escalation-prevention invariants are enforced during replay on every peer:
   the replay rather than in the UI that issues it, so a hand-crafted op folds to
   the same state on every peer.
 
+**Open question: what a kicked member's signature still does.** A kick
+(`remove_member`) leaves the member's roles in place, and the replay
+of the state-changing ops (`role_*`, `ban`/`unban`, `remove_member`/`readmit`,
+`mute`, `slow_mode`, `retention`) asks only whether the
+signer holds the permission (`Can`), not whether the log has put them out. So a
+kicked holder of manage-members can sign `readmit` naming themselves, and every
+peer folds it: they are back in, and their other ops count again. The
+audit-only ops that settle state (the channel, category, guild-name, forum and
+post ops) already refuse a removed or banned signer, and so does the meta lane
+(`memberHasPerm`); the enforcing ops do not. Fixing it changes the fold, and
+builds that fold the same log differently split the guild's state between
+them, which is why it is written down here and not changed in passing. The
+options:
+
+1. Refuse a removed or banned signer in every arm the owner does not sign,
+   from a point in the log the owner marks with a signed op, so every build
+   that knows the mark folds the same way and an older one is told to update.
+   The simplest rule; it needs the mark.
+2. Make a kick or ban strip the target's roles in the replay itself. This
+   closes the hole for every arm at once, but a readmitted member comes back
+   with no roles, and older builds fold the old way until they update.
+3. Leave the fold alone and refuse at ingest: a new build does not store or
+   relay an op from a signer its state has removed. Cheap, with no mark, but
+   ingest order differs between devices, so the fold would depend on arrival,
+   which the canonical order exists to rule out.
+4. Leave the protocol alone and have the kicking client also issue
+   `role_assign` removals for the target's roles. No fold change, but a
+   moderator cannot remove a role ranked above their own, so the hole stays
+   for those.
+
+Option 1 was written up and put through the design gate (`docs/IDEAS.md`);
+it did not survive, and option 4 is what is built.
+
+**Option 1 as proposed.** The owner's device signs one op, `kick_rule`, bound
+to the guild in `Color` as `door` is. From the mark's place in the canonical
+order on, one check at the head of the fold refuses any op whose signer the
+state at that point records as removed or banned, unless the signer is the
+current owner. A readmit or unban from someone entitled to sign it clears the
+tombstone and the person's signatures count again from there; a self-readmit
+is a removed signer's op and is refused; a transfer clears both marks as now;
+a removed heir cannot claim. An older build folds `kick_rule` to nothing and
+relays it, so it goes on folding a removed signer's ops, and the folds
+converge when it updates, since both hold the same log. The threat is a
+kicked role-holder with a patched client who chooses Seq and Time freely, and
+whose ops sync re-serves.
+
+**Why it was not built.** It stops no attacker that option 4 done in the
+right order does not also stop. The signer picks an op's place in the order,
+and the sync path has no backdating guard, so a kicked moderator places an op
+before the kick, where the rule never looks: a ban of the moderator who kicked
+them (the fold has no rank check, and a ban strips the banner's roles, so the
+kick then folds to nothing), or a role granted to a fresh key that is never
+removed and readmits them later. Against that, the fold change splits
+mixed-build guilds without any attacker: a moderator who grants manage-members
+as they are kicked has the grant applied on older builds and refused on newer
+ones, the grantee's commits fork the epoch, and a kicked heir's claim can make
+two owners. And the mark itself can be backdated by a former owner, who was
+the owner at any point in their own reign.
+
+**What is built (option 4, in order).** A kick now revokes *before* it kicks.
+`KickMember` revokes the heir designation if it names the target and the
+kicker is the owner, signs a `role_assign` removal for each role it may take,
+and only then signs `remove_member`. Revoked after, there was a stretch of the
+order in which the member was out and still held a role, and a self-readmit
+placed there folded everywhere; revoked first, any op placed after the kick
+meets a signer with nothing to sign with, provided every removal was signed
+(a kick whose removals failed says so and stops). A ban needs none of this, since the
+fold strips a banned member's roles in the ban itself and a banned heir cannot
+claim. A kick by a moderator who lacks manage-roles cannot strip; the owner's
+device signs the removals (and the heir revocation) when it takes the kick in,
+but only for a kick that arrived live from a kicker who outranks the member
+and is not out themselves: the fold has no rank check, so without that a
+patched client's kick of an admin would have the owner's own signature strip
+them. It lands after the kick, so it narrows that case without closing it. All of
+these are ordinary ops every build folds alike.
+
+What remains open is backdating, and it needs ops that commit to the log's
+head they were signed against (next paragraph). That is the one fold change
+worth paying the mixed-build cost for, and when it comes it should also refuse
+a removed heir's `claim_heir`, the one case only a fold rule closes.
+
+Two neighbours of this question bear on the ops that settle channel state on
+catch-up (topic, type, place, links, forum tags and banner, a post's tags and
+marks). An op does not commit to the log's head, and its sequence number is
+the signer's to choose, so a moderator who was demoted can sign one numbered
+before the demotion and have it folded as authorized; for a post's lock that
+silences people. And a build from before these ops changes the fields by frame
+alone, which the next settle on a newer build undoes, so a post an older
+client unlocked is locked again on newer ones. The first wants ops that name
+the head they were signed against; the second goes away once older builds are
+past.
+
 **Then the two halves are joined.** When a commit arrives on the control topic,
 every receiver reads the committer's identity out of the commit's *signed public
 framing*, no group secrets required, maps the leaf index to an account, and
@@ -1241,6 +1415,190 @@ so only members can derive it. But a **removed** member still knows that
 identifier, and can therefore keep subscribing and watch the roster change after
 their removal. Message content stays sealed; membership churn does not.
 
+### 7.7 Restricted channels
+
+A guild is one MLS group, so everything sealed for it is readable by every
+member. A channel that only some members may read therefore needs a second
+key. Concord gives each restricted channel one: a random 32-byte key, used
+with XChaCha20-Poly1305, under which the channel's messages, files, typing,
+receipts and call signalling are sealed *before* they enter the guild's MLS
+envelope. A member who is not allowed receives the MLS frame, opens it, and
+finds a ciphertext under a key it never held. (`CONCORD_CHANNEL_ACCESS=0` turns off issuing access ops; a build with it off still follows the ones in the log.)
+
+**Who is allowed** is a governance fact, so it lives in the signed governance
+log (section 7.4) as a `channel_access` op: a read rule and a post rule, each
+"everyone", "everyone except…" or "only…", over roles and named people, plus
+a "keep bots out" switch. A rule is evaluated in a fixed order: the owner
+always may; a banned or kicked account never may; a person denied by name is
+out, one allowed by name is in; a marked bot is out when bots are kept out; a
+denied role is out; under "only…" an allowed role is needed. Only the guild's
+current owner may write the op, following the ownership chain of section 7.4
+(`transfer_owner`, `claim_heir`); one signed by anyone else folds to nothing.
+Bots are marked by a `bot_mark` op, also the owner's alone. A bot's own
+declaration (`concord --bot` says so in its live profile) is a hint: the
+owner's client marks a declared bot when it admits it, before the commit that
+adds it, and until the owner has decided, a declared bot gets no wrap in a
+channel that keeps bots out. Every device keeps the declarations it has seen
+across restarts, and serves them with the member roster, so a member who
+joins later learns them too; a declaration is believed only from the account
+itself or from the owner or a sync host, since a false one about a person
+would shut them out until the owner decided. The owner's decision always
+wins, and a bot cannot unmark itself.
+
+Access is honoured only in guilds whose owner is pinned by the guild's group
+id (section 7.4, guilds created by 0.61 or later). An older guild takes its
+owner from a record any member could have sent, so an access op there proves
+nothing: such guilds fold no access op, and the editor says so. While a
+device cannot confirm the owner of a newer guild, every channel any access op
+names reads as closed, never open.
+
+**Distributing the key.** The sender who needs a key and holds none mints one
+and publishes a *grant*: the key wrapped once for each allowed account
+(X25519 derived from the account's Ed25519 key, HKDF, ChaCha20-Poly1305),
+signed by the minter, naming the governance head it was computed against.
+Every member computes the allowed set from its own fold of the log; a key is
+only ever used to send if its grant's recipients equal that set exactly and
+its minter is in it. A grant naming one extra account is therefore never used
+by an honest sender, and a removal changes the set, which retires every key
+minted before it. Keys also rotate after seven days. A recipient who is named
+but cannot open its wrap says so (`chan_key_bad`), and honest senders stop
+using that key. Newly allowed members are served earlier history by members
+who already hold it, each sealing under a key it minted itself, whose wraps it
+knows to be honest.
+
+**Why only the owner.** The governance log is gossiped and has no order
+beyond what signers claim, so an admin who is later demoted can still sign an
+op dated before the demotion, and every node will fold it as valid. For most
+ops that is a nuisance; for access it would be a leak, since the backdated op
+could let the attacker back in. An earlier design kept moderators as editors
+and added `seal` ops plus a second, stricter fold to void such ops. Two
+reviews found ways around it, and its fail-closed rule let a former
+moderator's junk op make honest clients delete a channel's history. It was
+removed. The owner's signature cannot be made by anyone else, so it cannot be
+backdated by anyone else, and access is judged from the ordinary fold.
+
+A former owner, though, still holds their key, and can sign an op dated
+inside their own reign after handing the guild on. So a handover is a cut.
+The fold counts only access ops and bot marks of the current owner's reign;
+everything from before it is *held*: a held channel is closed to everyone but
+the current owner, and a held bot mark still counts as a mark but not as the
+owner's decision. The new owner's client signs again, on its own, every held
+record and mark it already had, with the same value, when it folded the
+handover, and only if its copy of the log was caught up before then (a new
+device of the new owner cannot tell a record it had from one planted
+alongside the handover); this happens whether or not the build issues access ops, so an
+owner without the feature is not left with closed channels. Anything that
+arrived with the handover or after it is listed in the owner's channel access
+editor, worded, marked as having arrived after the handover, and is signed
+only when the owner keeps that one record; "keep all" never covers it, and
+Discard signs the channel open instead. The owner is told when one arrives.
+This matters because a former owner can still sign an access op dated inside
+their old reign: it folds as a held record and closes the channel, open or
+not, until the owner discards it. Each item is read
+again just before it is signed, and one that changed meanwhile is skipped.
+The ops are the guild's log, which every member folds alike, so that list is
+also every channel other members hold closed. Until the owner signs, the
+channel is closed rather than run by the last owner's word, so a former
+owner's late op changes nothing, and nothing from an earlier reign can make
+a client delete history. The transfer dialog says that private channels
+close to all but the new owner until the new owner's app confirms them. A former owner can still race their own handover:
+an op signed just before handing over is as good as one signed just after.
+That is the power they had a moment earlier, not a new one.
+
+The ownership chain itself is pinned. Once a device's copy of the log is
+caught up (a governance sync round has completed since it joined or
+started), it records each handover (`transfer_owner`, `claim_heir`) its fold
+holds, and from then on refuses, from any source and backfills included, a
+handover or `set_heir` by the same signer that would sort before it; the
+guild shows that it refused one, once per refused op. Without the pin a
+former owner could sign a second handover dated before the real one and give
+the guild to someone else. Caught up means that at least two different members have served it the log
+(one, in a guild of two), so a former owner who is the only member a fresh
+device reaches cannot have a bogus handover pinned. When a pin does refuse
+something, the device cannot tell which owner is real, so it treats access as
+it does with an unverified owner: every channel any access op names is
+closed, to everyone, the owner included, and nothing restricted is sent open.
+The banner offers one way out: keep the owner this device knew. That settles
+the pins, and from then on a rewrite against them by the same signer is
+refused without a new dispute, so a former owner cannot close the channels
+again and again. There is deliberately no "ask the members again": it would
+drop the pins and let the backdated handover win, one click away on a
+prompt the attacker can raise. A device that pinned the wrong owner leaves
+the guild and joins again. The count is of accounts, so one person with two
+accounts in the guild counts twice; and in a guild of three, a member who is
+offline holds back pinning on a fresh device until they are back. Before it is caught up a device pins nothing: a
+former owner could otherwise send a fresh joiner a bogus later handover
+before the real one reached it, and the joiner would refuse the real one for
+good; unpinned, the fold simply re-judges when the real one arrives. Pins
+already stored keep refusing after a restart. A device that meets both
+handovers before it is caught up, such as a member joining from the former
+owner's own copy, still takes the earlier one; closing that needs ops that
+name the log head they were built on.
+
+The owner's power is the owner's account key, and every device linked to that
+account holds it. A linked device the owner has lost but not unlinked can
+still sign access ops; unlinking it is what stops it.
+
+One residual is documented rather than closed. Role rules ("deny role X",
+"only these roles") read role membership from the ordinary fold, and role
+grants are moderators' ops. Someone who once could hand out roles can still
+backdate a grant of an allowed role to themselves. Naming people instead of
+roles avoids it, and the editor says so when a rule uses roles.
+
+**What deletes history.** An honest client that loses access drops the
+channel's keys, leaves its typing topic and any call, and hides it. It deletes
+the history it already holds only when the owner excluded that account by
+name, or marked it a bot in a channel that keeps bots out. An exclusion that
+comes from a role change, or from a state the node is still settling, hides
+the channel and keeps what was received, because a deletion cannot be undone.
+
+**Posting** is not cryptographic. Anyone holding the key can seal a frame;
+what stops a muted member is that every honest client drops and refuses its
+posts, exactly as with a mute, and the composer says "You can read but not
+post here". A modified client can still send one, and honest clients will
+not show it.
+
+**What it does not do.** Someone who loses access keeps what they already
+received, unless the owner excluded them by name (above); a modified client
+keeps everything. The
+channel's name, its existence and its access record are visible to the whole
+guild: what is said in it is not. Builds from before this feature cannot read
+a restricted channel at all; the editor counts the allowed members last seen
+on such a build.
+
+**Threads and forums.** A thread (a forum post, or one started from a
+message) has no access record of its own: it may be read by who may read
+every parent it has. One parent is the forum or channel its record names; but
+that record is unsigned, so a forged one could move a thread from under a
+restricted channel to an open one. A thread's id therefore names its parent:
+eight random bytes followed by the first eight bytes of a hash over the parent
+and those bytes. Every node finds a thread's restricted parent from the id
+alone, whatever the record says or whether it names a parent at all. Threads
+made before this have random ids; for those, restricting a channel has the
+owner's client sign a `thread_bind` op for each thread already under it. Only
+the owner's bindings count, and only for a thread that has no access record
+of its own, to a parent that is not itself a thread; the owner can undo one
+(`thread_unbind`). A binding by anyone else would be a way to hide a thread
+of an open channel from everyone outside some restricted one. Since a
+thread's readers are those allowed in all its parents, neither the id nor a
+binding can widen a thread. A thread has its own key, wrapped to exactly that
+set, and its opening message, which rides the guild-wide announcement of the
+new thread, travels sealed under it with the key's grant alongside. The
+thread's title is part of that announcement and is seen by the whole guild,
+like a channel's name. One case stays open for old threads the owner has not
+bound: a node that first learns of one from a forged record naming no parent
+takes it for an ordinary channel; its own posts there are then unsealed, and
+honest nodes drop them.
+
+**Waiting for the log.** A grant names the governance head its minter
+computed the set against. A node that has not folded that op holds back
+sealing in the grant's channel and in its threads for up to a minute, then
+uses a key of its own or refuses. A minter whose head never arrives is not
+waited for again for an hour, so a forged head costs at most a minute per
+hour, and a minter whose op was merely slow is waited for again later. The
+distrust is one device's judgment and is not shared: other devices wait for
+the same minter on their own.
+
 ---
 
 ## 8. The life of a message
@@ -1279,7 +1637,8 @@ is online. Carol is asleep with her laptop shut.
        │                                                     ⑦ stored, rendered
        │
        └──── ⑧ for CAROL, who is offline: the same ciphertext is sealed
-                again in a NaCl box to her mailbox key, using a fresh
+                again to her device's mailbox keys (hybrid ML-KEM-768 +
+                X25519 if her device advertised it, else a NaCl box), using a fresh
                 ephemeral sender key, and deposited at the rendezvous under
                 her opaque 16-byte tag. It sits in memory for up to 14 days.
                      │
@@ -1301,13 +1660,15 @@ Two things to underline:
   encrypted and equally authenticated. Each re-emits the updated state so every
   peer converges, and because storage is idempotent by message identifier,
   replays are harmless. Authorization is enforced where it can be checked: only
-  the original author may edit or delete, matched against the stored sender key.
+  the original author may edit, matched against the stored sender key, and only
+  the author may delete, except that in a guild a member holding Manage Messages
+  may delete anyone's message.
 
 ---
 
 ## 9. Voice and video
 
-### 9.1 Media is peer-to-peer and never touches the backend
+### 9.1 Media is peer-to-peer, and Go never holds a media key
 
 Text is small and delay-tolerant. Audio and video are large and real-time, and
 the browser already has a well-tested stack for that. So Concord splits the job:
@@ -1318,13 +1679,18 @@ the browser does the media, Go does the matchmaking.
         ▲                                                              ▲
         │  SDP / ICE "signalling": how to connect                      │
         └──── relayed as opaque blobs over a libp2p stream ────────────┘
-              presence rides gossipsub · Go never touches a media frame
+              presence rides gossipsub · Go never holds a media key
 ```
 
-There is no media code in the Go tree at all: no WebRTC stack, no track
-handling, no mixer, no forwarding unit. The claim "media never touches the
-backend" is therefore not a policy but an absence. There is nothing there that
-could.
+There is no WebRTC stack in the Go tree: no codec, no track handling, no
+mixer, and no DTLS. The keys that encrypt a call are negotiated by the two
+browsers and never leave them. Go does forward media in one case, the member
+relay of §9.3, and there it moves SRTP ciphertext between two TURN allocations
+without any key to open it. The claim is therefore "Go never holds a media
+key", which is narrower than the old "media never touches the backend". The old
+claim was an absence; this one is a property of the design, and it rests on the
+fingerprints in the SDP, which travel over the Noise-authenticated signalling
+stream and never through the relay.
 
 **What signalling is.** Two browsers cannot start a call by wishing at each
 other. Each must tell the other what codecs it supports and what network
@@ -1338,11 +1704,42 @@ signalling server for is here just another peer-to-peer message.
 
 **Topology is a full mesh**: every participant opens one connection to every
 other. Glare (both sides offering at once) is resolved deterministically by
-comparing peer IDs, so exactly one side is "polite". A session nonce rides every
+comparing peer IDs, so exactly one side is "polite" and rolls its offer back.
+A *first* offer must never be rolled back, though: in WebKit and Chromium alike
+the remote track on that transceiver then never unmutes (WebKit bug 329796),
+and in Safari that is silence. So the polite side holds its first offer to a
+peer for 0.95 s and answers the impolite side's instead. When a first offer was
+rolled back anyway, by a client that does not hold, the side whose offer won
+moves its voice to a fresh m-line, which arrives unmuted; a side that had to
+roll back asks the other to do the same. A peer that refuses to yield at all
+does not wedge the call either: once our own offer has gone unanswered, we
+answer the offer we set aside. Video tiles go away when the far side's SDP
+removes the track, never on a track's mute. A session nonce rides every
 signalling message so a page refresh is distinguishable from a heartbeat, which
 is needed because a relayed connection's allocation can outlive the tab and keep
 reporting itself healthy for minutes. A mesh is why voice targets small rooms:
 it is the bandwidth ceiling of pure peer-to-peer.
+
+**A call belongs to the person, not to one device.** Each device of an account
+hears the others in the room's presence like anyone else's, with the count of
+media connections its page reports, so a phone knows its desktop has answered:
+it stops ringing and offers "In call on *device* · Switch here". Joining from a
+second device moves the call. The new device joins first; once it is connected
+to somebody, it sends `call_take` over the Notes group, which only the
+account's own devices belong to. The device in the call then leaves, and its
+goodbye says `moved`. A device never connects to another device of its own
+account, since the two would play each other's microphones into one room.
+While both are briefly present, everyone else shows one tile for the person
+and plays one of them: the newest device that is connected, or before that
+the device that was already there. A `call_take` is honoured only if it is
+under 30 seconds old, so a copy that arrives again on catch-up hangs up
+nothing. It must also name a device of the account that this node's own roster
+shows in that call. The voice topic never carries `take`, because anyone in
+the guild can publish there. If the old device is still heard in the room a
+few seconds after the request (its clock is more than the window off, say),
+the new one says so: "Couldn't move the call from *device*". Two devices of
+one person that both stay past a switch keep one tile, which carries a
+"2 devices" mark.
 
 **Quality is tuned, not left to the default.** Browsers negotiate Opus timidly,
 around 32 kbit/s, mono, tuned for a bad phone line. Concord rewrites the Opus
@@ -1381,35 +1778,59 @@ trade is moving one piece of metadata from "any stranger with a link" to "the
 one node you already bootstrap through". Credentials are time-windowed HMACs
 derived from a shared secret, so the secret itself never ships to a client.
 
-Concord implements this. It is off on the reference deployment, and the reason is
-measured rather than theoretical:
+Concord implements this, and its history is the reason for its shape.
 
-> A TURN relay cannot work on fly.io. A TURN server hands each client an
-> ephemeral *relayed transport address* on the relay host and advertises it. When
-> two clients both relay, packets must travel to those advertised addresses,
-> which means the relay sends to its own public address and needs the platform's
-> edge to hairpin them back. Measured against the live deployment: packets
-> between two allocations on the same machine are dropped, because fly's edge
-> does not hairpin UDP back to the advertised public IP. The relay
-> authenticates, allocates, reports success, and carries nothing.
+> In July 2026 the relay on the reference deployment (fly.io) authenticated,
+> allocated, reported success, and carried nothing. An ordinary TURN server
+> hands each client a relayed transport address on the host and advertises it.
+> When both ends of a call relay through the same server, each sends to the
+> other's relayed address, so the server sends a packet from one of its own
+> ports to its own public address and needs the network in front of it to bring
+> the packet back. Fly's edge does not. Allocating involves no such packet, so
+> every check that stopped at the allocation called the relay healthy.
 
-This failed in the worst possible way before it was understood, and the shape of
-that failure is why the code now behaves as it does. With no relay address
-configured, the old default advertised `0.0.0.0`; allocation *succeeded*; clients
-were handed `0.0.0.0:port` as their relayed address, a place nothing can send
-anything. Because allocation succeeded, the credential endpoint reported a relay
-as available, so the app forced relay-only transport for guest meetings and for
-"hide my IP". Those calls then had one candidate and it was useless. Chat kept
-working, because chat is libp2p rather than WebRTC, while audio never arrived and
-shared screens stayed black.
+The relay was switched off, and calls connected directly. Before that it had
+failed once already, worse: with no relay address configured it advertised
+`0.0.0.0`, allocation succeeded, the app forced relay-only transport for guest
+meetings and "hide my IP", and those calls had one useless candidate. Chat kept
+working, because chat is libp2p rather than WebRTC; audio never arrived.
 
-So the relay now **refuses to start** unless it can produce a routable relay
-address, resolving the deployment's own public hostname when it has not been told
-its IP explicitly. The trade is stated in the code, and here:
+The relay now removes the packet that needs the hairpin
+([CALL-RELAY.md](CALL-RELAY.md)). In a Concord call both ends allocate on the
+same node, because each asks the rendezvous it bootstraps through. So an
+allocation's relayed address is a queue in the relay's own process, the in-memory
+switch the member relay already used (§9.3), and a packet from one allocation to
+another never leaves it. The addresses come from 198.18.0.0/15, which no device
+can reach any other way. The relay binds no relayed socket and has no code path
+that sends to an IP address, so "no open relay" and "no pivot into the operator's
+network" are properties of the program rather than filters that must stay
+complete. A relay on a laptop, behind a NAT, or behind a proxy edge behaves as one
+on a host with a public address.
 
-> A dead relay is worse than no relay. No relay means calls connect directly:
-> you lose IP privacy, which is a real loss, but a working call beats a private
-> one that cannot carry sound.
+Two rules carry the lesson of July. **A dead relay is worse than no relay**: no
+relay means calls connect directly, which loses IP privacy and keeps the call;
+a dead relay that is listed silences every call that needs it. And **no check
+may stop short of carrying bytes**. The node proves its relay to itself at start
+and every ten minutes, two allocations through its own listener with datagrams
+both ways, and `/turn` lists the relay only while that passes. A new relay is
+staged: it is listed only when the operator sets `CONCORD_TURN_ADVERTISE=1`,
+after `scripts/release-rendezvous.sh relay --staged` has carried bytes through
+the real edge from outside. A release with a built-in rendezvous runs the same
+probe against every relay that rendezvous lists, with no way to waive it. The
+reference deployment lists its relay since 2026-12-15, after a staged load
+probe; CALL-RELAY.md, "Listing", says what was required first and what was
+left to follow. An app asks for its call servers again every three minutes
+while a call is up, since a credential must begin within five.
+
+A credential names a room, a random token the two ends of one peer connection
+share, and the relay connects only allocations of one room, four at most. It must
+be first used within five minutes of being issued and then lasts the call, up to
+twelve hours. The relay holds each allocation to 512 kbit/s, itself to 8 Mbit/s
+and 64 allocations, each client address to eight connections and four
+allocations, and itself to a daily byte budget (10 GB by default), past which it
+takes no new allocation and leaves `/turn`. What the operator of a relaying
+rendezvous learns, and what "hide my IP" therefore means, is tabled in
+CALL-RELAY.md: hidden from the people in the call, not from the relay.
 
 When no media relay is available, calls connect directly. The privacy page
 leaves "hide my IP" as a preference — greying it out locked the switch, and
@@ -1419,23 +1840,159 @@ page, warn the same way. Joining a call does not toast "no relay". If they
 asked to hide their IP and TURN is missing, the app says so once. Nothing
 silently pretends.
 
-**If IP-private calls matter to you**, host the relay on a machine that owns its
-public IP, any small VPS, and point the TURN settings at it. That is the whole
-fix: privacy or connectivity, decided by whether your host will let a relay be a
-relay.
+One more note about outbound contact during a call. Two peers behind NAT need
+each side's external address, and a browser only learns that from a STUN server.
+The rendezvous can be that server (`cmd/rendezvous/stun.go`: UDP, Binding only,
+off unless `CONCORD_STUN_PORT` is set, independent of the relay), and when it
+is, a call asks nobody else. When it is not, a call asks nobody at all: two
+peers behind NAT then relay through the rendezvous or, with no relay, do not
+connect. The app used to add a public Google STUN server here, and the shipped
+rendezvous listed the same one, so every call start told a third party the
+caller's IP. That server is now behind a switch the user owns, **No third-party
+call servers** in Privacy & safety, on by default
+(`frontend/src/lib/callice.js`); the rendezvous never lists it. The price of the
+default is connectivity on a rendezvous that has not opened the one UDP port,
+and it is paid there rather than in telling a company who is calling.
 
-One more note about outbound contact during a call. When no rendezvous supplies
-ICE configuration, the fallback is a public Google STUN server, contacted at call
-time to learn your own external address; the configuration the shipped
-rendezvous does supply lists the same server beside its TURN relay, so a call
-reaches it either way. It fetches no assets and reveals nothing
-but your IP and the fact that you are starting a call, but it is a third party,
-it is hardcoded, and this document would be dishonest not to name it.
+**The rendezvous STUN responder is live** on the reference deployment, so calls
+between two home routers get server-reflexive candidates. What it cannot fix is
+a phone on mobile data: the carrier's NAT gives each destination its own
+external mapping, so the address STUN reports is not the one the other peer
+must use, and no candidate pair answers. That case is what §9.3 is for.
 
 **A future optional SFU**, a *selective forwarding unit*, which forwards frames
 without decoding them, could scale rooms beyond what a mesh allows while
 forwarding still-encrypted frames, so it would not become trusted. It does not
 exist yet.
+
+### 9.3 The member relay: a desktop in the call carries it
+
+A phone behind carrier NAT and a desktop behind a home router often have no
+working ICE pair at all. The relay that connects them is not a server anyone
+rents: it is the desktop, which is one of the two people in the call, reached
+through the libp2p connection the two cores already hold for chat and
+signalling (`internal/mediarelay`).
+
+```
+phone webview --TURN/TCP, loopback--> phone core --libp2p stream--> desktop core (pion/turn)
+                                                                          | in-memory switch
+desktop webview --TURN/TCP, loopback--------------------------------------+
+```
+
+The desktop runs pion's TURN server in-process. Its clients arrive as libp2p
+streams on `/concord/mediarelay/1.0.0` rather than as TCP connections, and its
+relayed addresses are in-memory queues rather than UDP sockets. Each allocation
+gets an address of its own in 192.0.2.0/24 (then 198.18.0.0/15), ranges no
+webview can reach any other way; one address per allocation matters because a
+TURN permission is granted per IP, and the relay admits a permission only
+towards a live allocation of the same call. Both webviews allocate on that one server,
+so the packets between their two allocations never leave the process. The relay
+binds no UDP port and has no code path that sends to an IP address, so it
+cannot be an open relay, an amplifier or a pivot; a test counts the process's
+UDP sockets while it relays. The phone side is a loopback TCP listener per call
+that copies bytes into the stream; it parses no TURN.
+
+**Who may use it.** Before a byte of a stream is read, its Noise-authenticated
+peer must be a member of a guild this node shares or a known contact, and not
+blocked. The first frame names a channel, and the desktop checks by its own MLS
+roster that the requester may take part in that channel's calls (`callMember`),
+that the requester is in this node's voice roster for the room, that this
+node's own page has opened a connection to it (the page is what knows who is
+past a lock), and that the desktop is itself in that call: in this first stage
+it relays only calls it is an endpoint of. The answer is a TURN credential minted for that
+peer ID and that call, refused from any other connection: the TURN
+authentication handler maps each stream's synthetic client address back to the
+peer it came from. A credential must be used within 60 seconds and then lasts
+as long as its peer keeps passing the roster check, which runs again every 30
+seconds; a removed or banned member loses the relay within one check, closing
+for this service the gap in §13. Quotas: 8 tunnelled streams per node, 4 per
+peer per call, 16 streams still in their first frame, a per-peer rate on opening
+streams, 4 credentials per peer per call (the oldest one no live connection
+uses is retired), 4 Mbit/s per allocation and 20 Mbit/s per node, datagrams of
+at most 2 KiB, all enforced by dropping, never by queueing. A connection that
+has not authenticated within 5 seconds is cut, and so is one idle for 30.
+Identify advertises the protocol to every peer it talks to; libp2p offers no
+per-peer protocol list, so a stranger learns that a desktop serves, and is
+refused at the gate.
+
+**Which relay.** Both ends must allocate on the same server, because a relayed
+address means something only inside it. Each side decides alone: whichever end
+serves (identify publishes the protocol only while the switch is on), and if
+both do, the lower peer ID. The relay is one more ICE server for that one peer
+connection (`CallRelayFor`); its candidates have the lowest priority, so it
+carries a call only when nothing direct connects. It is not a third party, so
+"No third-party call servers" does not apply to it.
+
+**Over the rendezvous circuit.** When the two cores have no direct libp2p
+connection either, the tunnel rides their circuit through the rendezvous as one
+more stream. The rendezvous then carries call ciphertext, as it already carries
+chat. The page holds video to 300 kbit/s on such a path and the relay drops whole
+media frames above 512 kbit/s each way on a connection that rides a circuit, so voice comes first and the
+rendezvous's small machine is not asked to carry video calls. The client gives
+hole punching a second before it commits a tunnel to a circuit, since a stream
+stays on the connection it was opened on. libp2p prefers QUIC where both ends
+listen on it, and the tunnel does not force a transport.
+
+The caps are for the rendezvous's sake, so they apply only to a circuit
+through a rendezvous (a hop this node bootstraps through, or one it cannot
+read; `SharedCircuit` in `internal/mediarelay`). A circuit through a member's
+machine, or a relay that is the user's own desktop on a direct connection,
+carries video uncapped.
+
+**Screen shares.** A share asks for at most 1920x1080 at 30 fps and goes out
+at up to 2.5 Mbit/s with the "balanced" degradation preference, so a starved
+encoder gives up size before smoothness (`_capVideo` in `lib/voice.js`).
+Chromium treats a screen capture as detail content and, left alone, holds its
+resolution and drops frames: on a 300 kbit/s circuit a 1080p share with a video
+playing in it went out at 4.9 fps (voice-share-framerate spec), which is what
+a phone watching a desktop's share over the rendezvous saw. On a capped circuit
+a share now goes out at most 540 lines high, at 15 fps, with
+"maintain-framerate": 15 fps at 960x540 in the same spec. "Copy call
+diagnostics" lists each video stream's codec, size, frame rate, encoder or
+decoder, and quality limit, and whether a circuit cap is on.
+
+**What it costs in delay.** A libp2p stream is reliable and ordered, so a lost
+packet on the tunnel's path stalls the stream for one retransmission rather
+than costing one audio frame. Measured with Chromium, relay-only ICE, the
+tunnel over loopback under netem (delay applied in each direction, loss on
+every packet of the tunnel's port), 30 seconds of a tone:
+
+| libp2p transport | added delay each way, loss | connect | RTCP RTT | jitter buffer | concealed | lost |
+|---|---|---|---|---|---|---|
+| QUIC | none | 100 ms | 1 ms | 31 ms | 0.00 % | 0 |
+| TCP | none | 200 ms | 1 ms | 32 ms | 0.00 % | 0 |
+| QUIC | 80 ms, 1 % | 601 ms | 160 ms | 185 ms | 0.66 % | 0 |
+| TCP | 80 ms, 1 % | 701 ms | 191 ms | 197 ms | 0.60 % | 0 |
+| QUIC | 80 ms, 5 % | 601 ms | 161 ms | 462 ms | 1.74 % | 0 |
+| TCP | 80 ms, 5 % | 701 ms | 330 ms | 410 ms | 2.02 % | 0 |
+
+No packet is lost end to end, since the stream retransmits; loss turns into
+delay instead, which the jitter buffer absorbs by growing. At 1 % loss the call
+is indistinguishable from a clean 160 ms path; at 5 % the buffer passes 400 ms
+and about 2 % of samples are concealed, which is audible as a lag rather than
+as dropouts. QUIC keeps the round trip flat under loss where TCP's doubles,
+because QUIC streams do not block each other and its loss recovery is quicker.
+The circuit through the rendezvous adds its own round trip to these; it is not
+in the table because it was not simulated here.
+
+**Settings.** "Carry my own calls through this computer" (Privacy & safety) is
+on by default on desktops; a phone never serves. Relaying for friends' calls,
+with the relay named in signalling, is the next stage and will be off by
+default.
+
+**The call log.** Each device keeps a small record of its own calls, so a call
+that would not connect can be understood afterwards from the device alone
+(internal/calllog): states, the kinds of path ICE found (a candidate's type and
+whether its address is private or public, never the address), the relay asked
+for and granted, failures and timings. Peers and calls appear as short hashes
+of their IDs keyed with a secret drawn at each start and never written, so the
+lines of one run can be followed but nobody holding the file can test it for a
+peer ID they know. Every event, from the core or the page, passes one allowlist that
+drops any event or field it does not know, keeps only short tokens, numbers and
+booleans, and strips addresses, URLs, host names and anything token-like from
+error text. The file is `calls.log` in the config directory, owner-only (0600),
+at most three files of about 1.7 MB. It is on by default and can be turned off
+or deleted in Privacy & safety. Nothing in it leaves the device.
 
 ---
 
@@ -1452,8 +2009,8 @@ bounded on every axis.
    HOST (a full Concord peer)                                 GUEST (a browser)
    ──────────────────────────                                 ─────────────────
    creates a "meeting" guild, mints a link:
-     https://<gateway>/guest#h=<host peer id>&t=<24-byte token>
-                    ▲                └──────────┬──────────┘
+     https://<gateway>/guest#h=<host peer id>&k=<32-byte secret>
+                    ▲                └───────────┬───────────┘
                     │                     in the URL FRAGMENT, which a
                     │                     browser never sends to the server
                     │
@@ -1466,32 +2023,54 @@ bounded on every axis.
               │  into a libp2p stream to the HOST  │
               └─────┬──────────────────────────────┘
                     │  Noise
-   validates token ◄┘
-   runs the whole session; is the guest's
-   crypto endpoint into the MLS group
+   finds the link ◄─┘  by its id; the frames inside are
+   sealed between the page and the host (§10.3).
+   The host runs the whole session and is the
+   guest's crypto endpoint into the MLS group
 ```
 
 The gateway is a **dumb pipe**: it dials the host (reachable because the host
 holds a relay reservation with that very node), forwards newline-delimited
-frames in both directions, and keeps no state. It does not validate the token,
-because it cannot: it has never seen one. It does not read the meeting.
+frames in both directions, and keeps no state. It never sees the link's secret
+and cannot read the frames it forwards.
 
-The token is a **24-byte bearer secret** from a cryptographic random source, not
-a signed structure. There is nothing to verify because there is nothing to
-verify against: the host looks it up in its own table. That table is persisted
-in the host's encrypted database, so a link mailed out on Monday still works on
-Wednesday after the host has restarted, and re-minting a link for the same
-meeting reuses the same token with a new lifetime, so changing a duration never
-invalidates a link somebody already has. Expiry is checked twice at connect
-time: the token's own expiry, and the meeting's. Lifetimes are a short menu (an
-hour, a day, a week, a month) with a hard ceiling, because a host picks "office
-hours all week" rather than solving a duration puzzle, and a fixed set is also
-what stops a peer talking your client into keeping a room forever.
+The secret `S` is **32 bytes** from a cryptographic random source; minting fails
+rather than fall back to anything weaker. The page derives two values from it
+with HKDF-SHA256: a 16-byte **link id**, sent in clear so the host can find the
+link, and a 32-byte **link key** `K`, which never leaves the page. The host
+keeps each link (`S`, guild, channel, expiry, history switch, guest cap, the
+guests admitted and those banned) in the `guest.links` setting. Settings are
+not encrypted at rest, so a stolen device yields `S` and a seat in the meeting
+until the link expires. A link mailed out on Monday still works on Wednesday
+after the host has restarted, and changing a meeting's lifetime keeps the same
+`S`, so a link somebody already has keeps working. Expiry is checked at the
+door and polled during the session. Lifetimes are a short menu (an hour, a day,
+a week, a month) with a hard ceiling, because a host picks "office hours all
+week" rather than solving a duration puzzle, and a fixed set is also what stops
+a peer talking your client into keeping a room forever.
+
+A link is **limited** and **revocable**. It admits at most five distinct guests
+(two for a booking room): the page keeps a random guest id per link in local
+storage, a new id is refused before the knock when the link is full, and a
+returning id does not use another slot (it still knocks if the meeting is
+locked). **Remove from call** bans that id for that link. **Revoke** deletes the
+link and ends every session in the meeting at once, including guests still
+knocking or mid-handshake, with a sealed `end`; the host's mesh closes the
+guest's peer connection. The link is re-checked after the guest's `join` and at
+admission under the same lock revoke takes, so a revoke during the handshake or
+the knock wins. For an event's room only the node that hosts it (`GuestHost`)
+can revoke, because `S` lives there; it mints a fresh link and stamps it on the
+event. Booking rooms are revoked by cancelling the booking. Links in the old
+`#t=` format are dropped on load, event rooms are re-stamped and outstanding
+booking rooms are re-minted with a note to the host that the visitor's link
+changed; the page refuses a `#t=` link without sending the token.
 
 ### 10.2 What a guest can and cannot reach
 
-**Can:** send and read chat in one channel of one meeting; see the last 30
-messages of it; join the call with audio; turn on camera; share their screen.
+**Can:** send and read chat in one channel of one meeting, from the moment they
+are let in (the last 30 messages too, if the host turned that on for the link;
+it is off by default); join the call with audio; turn on camera; share their
+screen.
 They appear in the roster explicitly labelled as a guest, under a self-asserted
 display name that is sanitized of characters that could fake formatting or a
 mention.
@@ -1501,10 +2080,12 @@ reach any other guild; read history beyond those 30 messages; hold an identity,
 a key package, or a leaf in the MLS group; be verified; appear in a member's
 contact list; or persist beyond the meeting.
 
-The bounds are explicit: at most 5 guests per meeting, 24 bytes of display name,
-2000 bytes per message, a chat rate limit of 5 messages refilling one per second,
-a separate and much larger bucket for signalling, a 20-second window to say
-hello, a 10-minute idle timeout outside a call and 3 hours inside one.
+The bounds are explicit: at most 5 guests per meeting and 5 distinct guests per
+link, 24 bytes of display name, 2000 bytes per message, a chat rate limit of 5
+messages refilling one per second, a separate and much larger bucket for
+signalling, a 20-second window to say hello, 8 handshakes in progress per link
+and 64 per node (these do not count against the guest cap), 64 KiB per frame, a
+30-minute idle timeout outside a call and 3 hours inside one.
 
 A meeting can be **locked**, in which case an arriving guest *knocks* instead of
 joining. A knocking guest is registered (and counts against the cap) but
@@ -1514,29 +2095,58 @@ is a **lease** rather than a flag, re-announced every few seconds while it is on
 so a host that crashes or reloads unlocks itself instead of leaving a door
 nobody alive can open.
 
-### 10.3 The cost
+### 10.3 The guest leg's encryption, and its cost
 
-**The guest's own leg is readable by the gateway.** A guest has no identity, so
-there is no key to encrypt to and no handshake to bind: their traffic is TLS to
-the gateway and then Noise to the host, never plaintext on the wire, but the
-gateway is an endpoint of the first hop. Member-to-member traffic in that same
-meeting stays end-to-end encrypted and unreadable to it; the guest's own
-messages, in that hop, are not.
+The frames between page and host are sealed. The page opens with
+`{"type":"hello","v":2,"link":<link id>,"gn":<16 random bytes>,"gpk":<ephemeral
+P-256 key>}`; the host always answers `{"type":"chal","hn":…,"hpk":…}` with its
+own fresh nonce and ephemeral key, for a live link, a dead one or an unknown one
+alike, so the gateway cannot tell them apart. Both sides compute `Z` by ECDH and
+derive one AES-256-GCM key per direction with HKDF over `K ‖ Z`, salted with
+`gn ‖ hn`, the info binding the version, link id, host peer id and both
+ephemeral keys. Every later frame is `{"type":"e","c":…}`: a record whose nonce
+is a per-direction counter the receiver demands in order, over JSON padded with
+spaces to a multiple of 256 bytes. The guest's first record, `join` (name and
+guest id), proves it holds `K`; if it fails to open, or the link is unknown,
+expired or revoked, the host closes the stream without a word, so every failure
+looks the same. After `chal` both sides drop any clear frame, and the page shows
+its own text for the one clear frame the gateway may send before it ("host
+unreachable"), never that frame's prose. `K` authenticates; `Z` gives forward
+secrecy, so a link that leaks later does not open a visit someone recorded.
+WebCrypto exists only in secure contexts, so the page refuses to connect
+elsewhere. The full design and its review are in `docs/dev/guest-e2e.md`.
 
-That is the price of "no install". It is not fixable without giving guests
-identities, at which point they are members, and it is why guests are
+The gateway therefore sees metadata (§6.3) and ciphertext. **What it can still
+do is serve a modified page.** The page is served `no-store` from the gateway
+and reads the secret from the fragment, so an altered copy served to one IP,
+once, would read everything that guest sees and says: members' messages in the
+meeting while the guest is present, the call, and history if the host enabled
+it. Whoever terminates TLS in front of the gateway has the same power. The
+meeting dialog says this where the link is minted. Serving the page from a
+second origin would narrow it and is future work.
+
+The host's node is the guest's only endpoint. Guest chat is MLS-encrypted onto
+the guild's topic: the host opens the guest's record and seals it on their
+behalf, with the message marked as a guest message and carrying the guest's
+self-asserted name as decoration. A member reading it should understand it as
+the UI presents it: *somebody who called themselves this, relayed by the host.*
+The host can read the guest's messages, as before, and that is why guests are
 meeting-scoped, single-channel, capped, and labelled.
 
-Guest chat *is* MLS-encrypted onto the guild's topic: the host is the guest's
-crypto endpoint and seals on their behalf, with the message marked as a guest
-message and carrying the guest's self-asserted name as decoration. A member
-reading it should understand it as the UI presents it: *somebody who called
-themselves this, relayed by the host.*
+Guest media is ordinary WebRTC between the browser and the host's app, DTLS-SRTP
+encrypted, never through the rendezvous's pipe. The DTLS fingerprints travel in
+sealed SDP, so a TURN relay cannot swap them; with a relay (meetings ask for
+it) the relay carries only SRTP ciphertext. With no relay available, the guest
+page says the call is direct in plain words rather than quietly exposing the
+guest's address.
 
-Guest media is ordinary WebRTC, direct between browser and member app, DTLS-SRTP
-encrypted, never through the rendezvous. Guest meetings are the case that most
-wants the TURN relay of §9.2, and with no relay available, the guest page says so
-in plain words rather than quietly exposing everyone.
+**Booking** (the booking gateway) gets a lighter version. The booking link is public
+by design, so the only secret is the meeting URL the host returns: the page
+sends an ephemeral P-256 key with the booking and the host seals `{meetingURL,
+ics}` under HKDF of the ECDH result, salted with both keys. The keys are not
+authenticated, so this holds against a node that only reads; one that rewrites
+the exchange gets the URL and, knowing the visitor's name, could knock as the
+visitor. The host should treat a booking knock as unauthenticated.
 
 ---
 
@@ -1558,16 +2168,38 @@ hand-waved:
   timestamps, message kinds, reply and pin state, reactions with the fingerprint
   that made them, guild and channel names, categories, profiles including
   avatars and banners, custom emoji images, nicknames, read state, the signed
-  governance log, and settings. Also outside the database: the MLS group state
+  governance log, settings, delivery and read receipts, the messages you deleted
+  for yourself, and your pinned and archived chats with their timers. The
+  conversation gallery adds one fact per
+  attachment: which message carries a photo, a video or a file, in which
+  channel and when (the attachment's name, size, blob id and key stay in the
+  sealed body). A channel panel adds, per register, the panel's anchor id,
+  the writer's account key, the slot, the revision, the kind of widget and the
+  writer's time; the item or value itself stays sealed. Also outside the database: the MLS group state
   directory. So a stolen laptop without the passphrase yields the *shape* of your
   social life, who and where and when and in which rooms, while message content
   stays sealed. §13 states this as a gap rather than leaving you to infer it.
-- **Deletion depends on where the message was.** A deleted direct message has
-  its body overwritten with a sealed empty string and leaves a tombstone row, so
-  the content is gone rather than merely flagged. A deleted guild message is
-  tombstoned but keeps its sealed body on every member's device, so a moderator
-  holding Manage Messages can reveal the original; **Empty trash** in Privacy &
-  safety overwrites those retained bodies on this device.
+- **Edits keep their history.** Each device keeps the earlier bodies of a
+  message it received, sealed like the message, up to 20 versions or 64 KiB a
+  message, so that "(edited)" can show what it used to say. A device keeps only
+  versions it received itself; there is no protocol for fetching them.
+- **Deletion depends on who may reveal it.** A deleted message leaves a
+  tombstone row. Its body is overwritten with a sealed empty string on every
+  device except those whose account holds Manage Messages in a guild that has
+  moderators: those keep the sealed body so that a moderator can reveal the
+  original, until **Empty trash** in Privacy & safety overwrites it. A direct
+  message has no moderators, so there a delete erases the body on every side.
+  The decision is made once, when the delete is applied
+  (`erasesDeletedBodies`). The earlier versions, reactions, receipts, bookmark
+  and pin go in the same transaction, and the database runs with
+  `secure_delete` on, so freed pages are zeroed rather than left readable. A
+  device on 0.60.x keeps the body of every deleted guild message; the first
+  start of 0.61 on a device that skipped 0.60.5 clears what deleted rows hold,
+  once, as 0.60.5 did.
+- **Delete for me is a hide.** It is a per-message register synced to the
+  account's own devices through the Notes group; nothing is sent to the
+  conversation, and the body and its attachment stay on the device, sealed,
+  so that Undo works.
 
 **Search is local-only and has no index.** It walks your own messages newest
 first, decrypts each body, and matches in memory, stopping as soon as it has
@@ -1667,6 +2299,19 @@ the serving member's claim and not a proof. Refusing unsigned messages outright
 becomes possible only once the field is everywhere, and that is a later
 decision, not this one.
 
+What can be refused now is refused. Every build since 0.58 signs every message,
+so an account's unsigned messages all come before its first signed one. A
+device keeps, per account, the date of the earliest message it has seen that
+account sign, on either lane. An unsigned message that another member serves
+under that account's name, dated on or after that, is not history and is
+dropped, as the live lane drops an unsigned frame from an account it has seen
+signing. What is still stored and marked is what could be honest: a message
+dated before the account began to sign, or under a key never seen signing. A
+marked message is never news whatever date it carries. It raises no
+notification, mentions nobody, is in no inbox, and reaches no bot as a new
+message. The date on it is the serving member's to choose, and all it buys is
+a marked line in the past.
+
 ### 11.3 Attachments
 
 Images and files never travel inline. Each is sealed with a fresh random key,
@@ -1683,7 +2328,120 @@ is meaningless without the key and the 256-bit identifier is unguessable. The
 payoff is that every member who has viewed an image becomes a source, which is
 what keeps pictures loadable after the sender goes offline. Caps: 5 MiB per
 inline image, 25 MiB per generic file, a 1 GiB local cache evicted
-least-recently-used.
+least-recently-used. Deleting or hiding a message does not drop its blob: the
+same blob may back other messages, so it leaves under the same eviction.
+
+**Pictures are cleaned before they are sealed.** `internal/imgmeta` walks the
+container of a PNG, JPEG, GIF or WebP and copies only the parts that make up
+the picture, so the pixels are unchanged and location, camera details, dates,
+thumbnails, XMP, IPTC and comments are left behind; the colour profile stays,
+and so does the orientation, as a 32-byte tag. Every route meets it in the
+core (`internal/app/imageclean.go`): the composer, paste, drop, share sheet,
+GIF search, profile and guild pictures, stories, emoji and an imported chat
+export. A HEIC or AVIF picture the renderer can decode is redrawn as a JPEG
+before it is sent; one it cannot decode goes as a file. Files are cleaned in
+`internal/bmffmeta` when they are ISO base media (MP4, MOV, M4A, HEIC, HEIF,
+AVIF): the index box is rebuilt without location, device details, dates and
+the tracks that are neither picture nor sound, and every chunk offset is moved
+to match, or the file is refused. A refused file, a video with text tracks, a
+video container nothing reads (Matroska, WebM, AVI, MPEG streams, ASF, FLV)
+and TIFF, raw, JPEG XL and JPEG 2000 pictures are held for the person's choice
+(`internal/app/attach.go`, `frontend/src/lib/mediastrip.js`). What is left
+(documents, other audio, unknown bytes) is sent as it is; the composer asks
+the core (`FileGoesAsIs`, from the file's first 64 KiB) and shows a line
+saying so before the send.
+
+**Pictures are made smaller, then previewed.** Right after cleaning, a chat
+picture goes through `internal/imgscale` (`internal/app/imagescale.go`). A JPEG
+or PNG longer than 2048 pixels on its long edge is scaled down to 2048 by
+averaging the area each output pixel covers, in linear light with
+premultiplied alpha, and encoded again: JPEG at quality 85, PNG for a PNG (a
+screenshot keeps its edges and its transparency). A JPEG inside the limit but
+over 1 MiB is re-encoded at quality 85 and kept only if that made it smaller.
+The colour profile and the orientation tag are copied across from the
+cleaned header, so the picture looks and stands as it did; nothing else
+survives, because the output is encoded from pixels, and the stripper runs
+over it again regardless. GIF, WebP and APNG go as they are: an animation
+stays one, and the standard library has no WebP encoder, so JPEG is what
+every target decodes. A photo may come in at up to 25 MiB to be scaled; what
+is sealed is held to the 5 MiB inline cap. "Send original" in the composer
+(`SendOriginalAttachment`) skips the scaling and the re-encode for that one
+picture, and its metadata is removed all the same.
+
+Decoding is the part that reads hostile bytes, so it is bounded before it
+starts and while it runs. The header is read first, and a picture over 16384
+pixels on a side or 50 megapixels in all is never decoded: a few kilobytes of
+PNG can claim a picture that takes gigabytes. One decode runs at a time in the
+process, so a burst of sends costs one picture's memory, not many. Each call
+has a 20-second deadline, past which its result is dropped. A decoder panic
+is recovered. Whatever goes wrong, the cleaned picture is sent as it would
+have been before this existed.
+
+A picture that is still well over the preview's size (its long edge over 720
+pixels, and over 96 KiB unless it was just scaled) gets a preview 480 pixels
+on its long edge, a JPEG at quality 72 (PNG when it has transparency), sealed
+as a blob of its own. The image token is not changed, so every build shows
+the full picture. The preview is named in a rider right after the token:
+
+    ![image](concord://attach/v1/...)[lp](concord://lp/v1/<base64url JSON>)
+    JSON: [{"pv":"<full blob id>","i":{"b":"<preview blob id>","k":"<keys>","t":"jpeg"}}]
+
+The `[lp]` rider is the retired link-preview form. Every release since v0.61
+removes it wherever a body is shown and draws nothing from it, and those
+releases' stores already read `i.b` out of it as a blob the message names
+(`store.BlobIDsIn`), so an older member keeps and serves the preview blob like
+any other while showing only the full picture. Builds before v0.61 print the
+rider as text under the picture. It is inside the same signed, MLS-encrypted
+message as the token, and the preview is content-addressed like any blob, so
+it is as authentic as the picture it stands for. Receivers
+(`frontend/src/Attachment.svelte`) draw the preview first, and fetch the full
+picture when it is opened, saved or copied, or when at least half of it is on
+screen and the frame is wider in device pixels than the preview: a fast scroll
+past a channel of photos costs only their previews. A rider whose fields do
+not have a token's shapes is no preview.
+
+Which preview stands for a picture is a claim of the message that carries
+it, and nothing else: anyone in the channel can post the same picture's
+token with a rider naming a preview of their own. So the renderer caches a
+preview under its own blob id, never under the full picture's
+(`cachedPicture` in `frontend/src/lib/attachments.js`), and a reply quote
+draws the preview only its quoted message's own token names; the media
+gallery and the composer's recent pictures draw full pictures only. A
+sender can also make a preview that shows something other than the
+picture, so reporting never relies on one: the report dialog fetches and
+shows each picture's full file, and the evidence it exports names pictures
+by their full blob ids, listing any preview apart as the sender's claim.
+The lightbox, save and copy always use the full picture.
+
+Before decoding, `imgscale` bounds memory from the header three ways: each
+side at most 16384 pixels, at most 50 million pixels, and at most 256 MiB
+for the decoded buffers, estimated from the header's colour model (16-bit
+RGBA is eight bytes a pixel) plus, for a progressive JPEG, the coefficient
+buffers the decoder holds until its last scan.
+
+**A video carries its own poster.** While a video waits in the composer, the
+renderer draws a poster from its first good frame (`frontend/src/lib/poster.js`:
+a few moments in the first seconds are tried and the first that is neither
+near-black nor flat wins), at most 960 pixels on its long edge, and measures
+the clip's size and length. `SendVideo` cleans the poster like any picture,
+holds it to 512 KiB and 1920 pixels a side from its header alone (it is never
+decoded in the core), seals it as a blob of its own and names it in a rider
+right after the unchanged file token (`internal/app/poster.go`):
+
+    [file](concord://file/v1/...)[lp](concord://lp/v1/<base64url JSON>)
+    JSON: [{"po":"<video blob id>","i":{"b":"<poster blob id>","k":"<keys>","t":"jpeg"},"w":640,"h":360,"d":6041}]
+
+The `[lp]` rider is the retired link-preview form: every release since v0.61
+removes it wherever a body is shown and draws nothing from it, and those
+releases' stores already read `i.b` out of it as a blob the message names
+(`store.BlobIDsIn`), so an older member keeps and serves the poster while
+showing the video as it always did. A video sent before the poster was ready,
+or by an older build, has none, and the player shows the clip's own first
+frame. With a poster the player fetches nothing until the video is played.
+The players themselves (`VideoAttachment.svelte`, `AudioAttachment.svelte`)
+paint playback position from a requestAnimationFrame loop that runs only
+while something plays, straight into a CSS variable, with no per-frame
+component state.
 
 ---
 
@@ -1710,11 +2468,17 @@ The same reasoning shapes four features that *could* have been remote:
   ordinary encrypted-attachment path (§11.3) and post as ordinary image
   messages. Nothing leaves the machine, and searching a pack is a local string
   match.
-- **Link previews and YouTube embeds** are off by default, and when off the
-  placeholder says why in plain words ("previews are off, this contacts
-  Google"). Turning them on is one click; so is a second click to load an embed.
-  Non-YouTube previews are fetched by the local backend behind an SSRF guard,
-  not by the browser.
+- **Link cards** are built by the sender, once, when the message is sent,
+  and only after the sender has said yes: the first link goes out bare and the
+  app asks, and Privacy & safety holds the same choice. The core fetches the
+  page, or YouTube's or Vimeo's oEmbed and the video's picture server, behind an SSRF guard with a 6-second
+  budget and a 512 KiB cap, redraws the picture as a JPEG of at most 480×270,
+  and appends the card to the message as markdown that 0.60 already renders: a
+  titled link with the domain, and the picture as an ordinary sealed
+  attachment. The author's signature covers it, and readers fetch nothing
+  (`internal/app/linkcard.go`). A YouTube link with no card is a placeholder
+  that contacts nobody until it is tapped, and playing loads from
+  `youtube-nocookie.com`.
 - **Game box art.** A profile can list the games you play, and Steam's public
   storefront has the covers. Those are images on Valve's CDN, fetched by the app
   itself, so rendering one hands Valve your IP and the time — and a profile card
@@ -1812,7 +2576,7 @@ Security claims are meaningless without a stated adversary.
 | Adversary | Why they fail |
 |---|---|
 | Network eavesdropper (Wi-Fi, ISP) | Every hop is Noise- or DTLS-encrypted; payloads are independently MLS- or SRTP-encrypted. They see ciphertext twice over. |
-| A malicious or compromised rendezvous / relay | Never a group member, never an endpoint of the peers' own session. Its worst behaviour is refusal (§6.7). |
+| A malicious or compromised rendezvous / relay | Never a group member, never an endpoint of the peers' own session. Its worst behaviour toward members is refusal (§6.7); browser guests are the exception below. |
 | "Hack the server" | There is no central store to breach, subpoena, or leak. |
 | Message forgery or tampering | Every message is MLS-authenticated under the group key and signed by the sender's leaf. |
 | Forgery by a member relaying your history | Messages carry their author's own Ed25519 signature over the message and the channel it belongs to, checked against the key the message names — no roster, so it holds years later against an author who has left. A member serving catch-up is a courier, not a witness, and a signature that fails is refused on every lane (§11.2). Unsigned history predating the field is shown as unverified rather than attributed. |
@@ -1835,15 +2599,16 @@ Security claims are meaningless without a stated adversary.
 | **A malicious member you invited** | Encryption protects the group's secrets from outsiders. It cannot stop an insider screenshotting, and it is not meant to. |
 | **A stolen device, in full** | Message bodies, attachments and the identity seed are encrypted at rest. Sender keys, timestamps, reactions, profiles, avatars, guild and channel names, the governance log, settings, and the MLS group state directory including leaf private keys, are on disk in the clear. Someone with the disk learns the shape of your social life and can decrypt captured group traffic at the current epoch; message *content* in your database still needs your passphrase. |
 | **`peers.json` is a plaintext contact list** | Remembering peers so friendships survive the rendezvous means writing peer IDs, addresses and last-seen times beside the encrypted store, readable without the passphrase. Each entry converts directly into the fingerprint the app shows for verification, so a stolen laptop or a config directory swept into a cloud backup yields the social graph, who and where and when, while every message stays sealed. Individually these addresses crossed the wire anyway; the *set* is what the encrypted store is otherwise careful never to write in the clear. It wants sealing with the same key as everything else, which means loading it after unlock rather than before, which is why it is not done yet. |
-| **Relay privileges are granted but never revoked** | Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them relay access, so until the process restarts they keep it and keep being re-dialled. |
+| **Relay privileges are granted but never revoked** | Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them circuit relay access, so until the process restarts they keep it and keep being re-dialled. The call media relay does not depend on that tag alone: it rechecks the roster every 30 seconds (§9.3). |
 | **Unsigned history cannot be told from stripped history** | A message that carries a signature is verified and refused if it fails, so forging one attributed to somebody else is closed. What remains is the absence: every message written before the field existed, and everything a peer on an older build holds, arrives unsigned, and a member serving catch-up could hand over an unsigned message with anyone's name on it. Such a row is stored and displayed as **unverified** rather than attributed, so the claim is qualified rather than believed — but it is kept, because refusing it would delete history instead of protecting anyone. Refusing unsigned messages outright is available only once the field is ubiquitous (§11.2). |
 | **A removed pack entry can come back through sync** | Injection is closed — pack and emoji records prove their author's manage-guild on both lanes (§12) — but the sync payload carries only additions, so a member holding an old copy can re-offer a record its author legitimately signed and later removed. Fixing that is a tombstone, not a signature. |
 | **A removed member watching the roster** | Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6). |
 | **The `contacts` table grows and is never pruned** | One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all. |
 | **Concurrent membership commits do not merge** | One branch loses and its members recover by re-admission (§7.5). |
-| **A call reveals your IP unless a relay carries it** | And on some hosts a relay cannot work at all (§9.2). Guest meetings are the case that most needs one. |
+| **A call reveals your IP unless a relay carries it** | The rendezvous relay (§9.2) hides it from the other party, not from the relay's operator. Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them. |
 | **Push notifications require trusting the node** | The push bridge holds Apple/Google credentials; wakes are contentless and keyed by opaque tag, but that node stops being commodity infrastructure. Self-hosting without push is fully supported. |
 | **Your passphrase is the at-rest anchor** | Configure convenience auto-unlock and at-rest encryption no longer protects you from someone who compromises that machine. |
+| **A rendezvous that serves a browser guest a modified page** | The guest leg is sealed between the guest page and the host, but the rendezvous serves that page. An altered copy could read what that guest sees and says in the meeting. Booking's seal holds only against a node that reads without rewriting (§10.3). |
 | **Public-scale spam and abuse** | This is a friend-group tool, not a public platform. |
 
 ### Concord versus a centralized platform
@@ -1881,9 +2646,9 @@ makes "one file, download and run" possible on every platform.
   ├──────────────┬──────────────────┬──────────────────────────────┤
   │ Domain       │ Storage          │ Media                        │  internal/domain
   │ pure model:  │ encrypted SQLite │ WebRTC in the browser;       │  internal/store
-  │ guilds,      │ history, search  │ Go relays signalling only    │
-  │ channels,    │                  │                              │
-  │ messages,    │                  │                              │
+  │ guilds,      │ history, search  │ Go relays signalling, and    │
+  │ channels,    │                  │ SRTP ciphertext as a member  │
+  │ messages,    │                  │ relay; never a media key     │
   │ topic hashes │                  │                              │
   ├──────────────┴──────────────────┴──────────────────────────────┤
   │ Network     libp2p host · mDNS + DHT discovery · relay ·       │  internal/net
@@ -1907,8 +2672,9 @@ makes "one file, download and run" possible on every platform.
   internal/link/        device-linking offers and HMAC proofs
   internal/app/         the Service: orchestrates everything; the shared API
   internal/bridge/      transport-agnostic bridge; signed self- and peer-update
-  main_web.go           browser-served front end (HTTP + SSE)
-  main_wails.go         native desktop window (Wails)
+  cmd/concord-app/      the app: main_web.go, the browser-served front end
+                        (HTTP + SSE), and main_wails.go, the native desktop
+                        window (Wails)
   frontend/             Svelte UI, and every bundled asset
   cmd/rendezvous/       the untrusted node: DHT, relay, mailbox, guest gateway,
                         GIF proxy, optional TURN
@@ -1924,4 +2690,4 @@ invariants; the guest framing contract (§10); and in-process multi-peer
 integration tests under Go's race detector.
 
 How to build and run all of this is in [RELEASING.md](RELEASING.md) for
-maintainers and [CONTRIBUTING.md](../CONTRIBUTING.md) for the development loop.
+maintainers and [CONTRIBUTING.md](../.github/CONTRIBUTING.md) for the development loop.

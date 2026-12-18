@@ -1,17 +1,36 @@
 // state.svelte.js — Concord's shared UI state (Svelte 5 runes) and the actions
 // that mutate it. Components import { S, ... } and read/mutate S's properties;
 // api.js stays the only transport layer underneath.
-import { tick } from "svelte";
-import { api, on, onTransportHealth } from "./api.js";
-import { notify, wantsPermissionPrompt } from "./notify.js";
-import { containsMention } from "./markdown.js";
+import { gridShown, setTimeline } from "./dashview.svelte.js";
+import { releasePhonePick } from "./phonepick.js";
+import { tick, untrack } from "svelte";
+import { buildForward, canJump } from "./forward.js";
+import { closeGuildSwitcher } from "./guildswitch.svelte.js";
+import { MOM } from "./momentsunseen.svelte.js";
+import { api, clientID, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
+import { authorName } from "./mirror.js";
+import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
+import { createPolicySync } from "./nativepolicy.js";
+import { draftIn, noteDraft } from "./drafts.svelte.js";
+import { mentionsSelf } from "./mention.js";
+import { clampAccent, resolveAccent } from "./guildaccent.js";
 import { matchedWord as matchedAlertWord, normalize as normalizeAlertWords } from "./alertwords.js";
-import { awayLongEnough, guildLastSeen, buildDigest, worthShowing } from "./digest.js";
+import {
+  awayLongEnough,
+  guildLastSeen,
+  buildDigest,
+  worthShowing,
+  digestKeys,
+  allVisited,
+  applyCleared,
+  pruneCleared,
+} from "./digest.js";
 import {
   playVoiceJoin,
   playVoiceLeave,
   playMention,
   playDM,
+  playMessage,
   playSfxTrigger,
   playNope,
   playDone,
@@ -27,10 +46,13 @@ import {
 // Per-sender soundboard rate limit (last accepted press, ms). Module-local:
 // nothing else needs to react to it.
 const sfxLast = {};
+// The received-message sound's gate (lib/notifs.js chimeGate).
+const chimeGateState = {};
 import { micReason } from "./devices.js";
 import { PERM, has } from "./perms.js";
 import { plur } from "./plural.js";
-import { fmtCount } from "./chronicle.js";
+import { fmtCount, archiveEndsEarly } from "./chronicle.js";
+import { confirmedForMe, linkedFace, liveNoticeSeed, LIVE_NOTICE_KEY } from "./chronlink.js";
 import { hash32 } from "./hash32.js";
 import { raisedFor } from "./syncflag.js";
 import { keepStable } from "./stable.js";
@@ -39,6 +61,37 @@ import { humanError } from "./errors.js";
 import { isGameToken } from "./games.js";
 import { plainSnippet } from "./snippet.js";
 import { typistsAfter } from "./typing.js";
+import { landsOnWelcome } from "./firstrun.js";
+import { isPersonDM, listedNotesCopy } from "./notes.js";
+import { momentsPlaylist } from "./moments.js";
+import { insertBySent, compareSent } from "./feedorder.js";
+import { forgetAttachments } from "./attachments.js";
+import { createFeedCache, reconcileFeed } from "./feedcache.js";
+import { dropMessage, withHidden, HIDE_TITLE, HIDE_BODY } from "./hidden.js";
+import { formatClock } from "./clockfmt.js";
+import { localeFor, setEasternDigits } from "./numerals.js";
+import { watchReceipts } from "./receipts.svelte.js";
+import { isBlankText } from "./compose.js";
+import { arrange, canPin, movePin, chatIdOf, isArchived, isGuildArchived } from "./chatlist.js";
+import { pinnedChannels, canPinChannel, movePinned } from "./channelpins.js";
+import { isReading, readThrough, attention, addressedToYou, mergeUnreadChunk } from "./readstate.js";
+import {
+  step as callStep,
+  isRinging,
+  declineBlob,
+  parseDecline,
+  callPreview,
+  sharersOf,
+  ghostsToReap,
+  ownDeviceHolds,
+  ownDevicePlacedCall,
+  callerOf,
+  oneDevicePerPerson,
+  lingeringDevices,
+  FAILED_DROP_MS,
+  shunDelay,
+} from "./callflow.js";
+import { startCallClock } from "./calltimer.svelte.js";
 import {
   LEVELS as NOTIF_LEVELS,
   normalize as normalizeNotifs,
@@ -47,8 +100,78 @@ import {
   setChannel as setChannelNotif,
   setGuild as setGuildNotif,
   wantsAlert,
+  chimeFor,
+  chimeGate,
   showsBadge,
 } from "./notifs.js";
+import { reducedMotion, motionMode, onOsMotionChange } from "./motion.js";
+import { armFx } from "./fxtoken.js";
+import { customEmojiTable } from "./customemoji.js";
+import { own, put } from "./lookup.js";
+import {
+  onPeekSignal,
+  notePeekPresence,
+  notePeekJoin,
+  notePeekLeave,
+  peekOnLock,
+  syncPeekState,
+} from "./peekroom.js";
+import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs.js";
+import { applySpeakRing } from "./speakring.js";
+import { runBackfill } from "./coverbackfill.js";
+import { mentionTable } from "./nameguard.js";
+import {
+  acct,
+  onAccountOpen,
+  onAccountChange,
+  onRefused,
+  onStoreFull,
+  openAccountStore,
+  closeAccountStore,
+  applyRemoteValues,
+  applyRemoteSnapshot,
+  DEVICE_LOCAL,
+} from "./pagestore.js";
+
+// The account's prefs are sealed in the core and arrive at unlock
+// (adoptAccountValues below). Until then the page wears the look the last
+// session left on this device (rememberLook): theme, pack, density, motion,
+// shape, font and scale, each one of a fixed set of words or a number.
+const LOOK = { theme: "theme", themePack: "pack", density: "density", motion: "motion", shape: "shape", font: "font", uiScale: "scale" };
+function deviceLook() {
+  const out = {};
+  for (const [pref, k] of Object.entries(LOOK)) {
+    try {
+      const v = localStorage.getItem(`concord.look.${k}`);
+      if (v != null && DEVICE_LOCAL[`concord.look.${k}`](v)) out[pref] = pref === "uiScale" ? Number(v) : v;
+    } catch {
+      /* storage blocked: the default look */
+    }
+  }
+  return out;
+}
+function rememberLook() {
+  for (const [pref, k] of Object.entries(LOOK)) {
+    const key = `concord.look.${k}`;
+    const v = S.prefs[pref];
+    try {
+      if (v != null && v !== "" && DEVICE_LOCAL[key](String(v))) localStorage.setItem(`concord.look.${k}`, String(v));
+      else localStorage.removeItem(`concord.look.${k}`);
+    } catch {
+      /* storage blocked: the login screen keeps the default look */
+    }
+  }
+}
+const BOOT_PREFS = migratePrefs(deviceLook());
+
+// pinvWaitTick: bumped when a personal invite starts waiting for its host,
+// so the channel list reads the waiting invites at once (ChannelList.svelte).
+export const pinvWaitTick = $state({ n: 0 });
+
+// pinvAnswered: personal invites answered on this page, by iid. The consent
+// sheet marks one as it is answered, so its nudge goes with the sheet rather
+// than with the next read of the invites (ChannelList.svelte).
+export const pinvAnswered = $state({});
 
 export const S = $state({
   ready: false,
@@ -56,6 +179,9 @@ export const S = $state({
   displayName: "",
   guilds: [],
   activeGuildId: "",
+  // The guild the side chrome still shows for the one frame of a guild switch
+  // in which the feed paints first; "" the rest of the time (chromeGuildId).
+  chromeHold: "",
   activeChannelId: "",
   messages: [], // the active channel's messages, oldest first
   // Messages this device has handed to the core but has not seen come back.
@@ -65,6 +191,11 @@ export const S = $state({
   // is a real stored message with a real id. See lib/outbox.svelte.js.
   outbox: [],
   members: [],
+  membersFor: "", // the guild S.members was fetched for: it lags a guild switch
+  // Who may read the active channel, when it is restricted:
+  // { channelId, fprs: Set } from api.channelMembers, else null (everyone in
+  // the guild). channelMembers() below is what a member list reads.
+  channelSeers: null,
   roles: [], // active guild's roles (highest position first)
   contacts: [],
   blocked: [], // account fingerprints you've blocked
@@ -83,6 +214,14 @@ export const S = $state({
   // NOT redeemed ([{ from, fromName, code, at }]). Until one is accepted the
   // sender has learned nothing about us — see internal/app/request.go.
   requests: [],
+  // Contact requests: people who used one of your contact links
+  // (docs/CONTACT-LINKS.md), waiting for Accept. And the aliases you gave
+  // people, shown on your screens only.
+  contactRequests: [],
+  pendingContactCode: "",
+  aliases: {},
+  // Pinned/archived DMs: { [chatId]: { p, k, pa, a, aa } } from the backend.
+  chatPrefs: {},
 
   replyingTo: null, // message being replied to
   editing: null, // message being edited (Message.svelte owns the draft)
@@ -98,6 +237,7 @@ export const S = $state({
   // being entered — JoinVeil.svelte renders it above everything, and the
   // joiner lands in the room mid-fade instead of context-jumping.
   joinVeil: null,
+  hiddenIds: {}, // message ids hidden with "Delete for me" (id -> true), for reply lines
   toasts: [], // [{ id, kind, text }] — kind: "info" | "success" | "error"
   quickSwitcher: false,
   // Raised by the command palette's "Set status" action; ChannelList consumes
@@ -119,6 +259,9 @@ export const S = $state({
   // which is where the composer's icon row and the header's action row have to
   // fold away instead of eating the content they sit beside.
   narrow: detectNarrow(),
+  // cramped: too little room for the member panel beside the chat at all. See
+  // detectCramped.
+  cramped: detectCramped(),
 
   // Connectivity for the connection pill: { peers, bootstrapReached,
   // hasBootstrap, outOfSyncGuilds }, refreshed on presence events + a slow poll.
@@ -137,15 +280,45 @@ export const S = $state({
   // load is only the recent window; older rows are paged in on demand.
   loadingOlder: false,
   feedReachedStart: false,
+  // historyError: the last history fetch for the open channel failed —
+  // { msg, older } where `older` says it was a page of scrollback rather than
+  // the channel's first page. A failed first page used to leave an empty feed,
+  // which drew the brand-new-channel welcome ("Say hi") over a channel that
+  // has history: the reader was told it was empty.
+  historyError: null,
   // The imported archive that sits ABOVE live history. `chronicle` is the
   // active guild's index (null when it has none); the rest is the same
   // scroll-up pagination as loadingOlder/feedReachedStart, one channel at a
   // time, and is reset by every channel switch.
   //
-  // archiveMetered is not an error state: it means a page was NOT fetched
-  // because the connection is billed by the byte, and the reader is offered
-  // the choice rather than having it made for them.
+  // archiveWaiting is not an error state either: the page above exists, but
+  // no member who holds it is connected right now. The feed says so in place
+  // and asks again when a member connects (the "presence" event bumps
+  // archiveRetry); nothing polls.
   chronicle: null,
+  // The active guild's Discord bridge: { policy, status } or null
+  // (docs/DISCORD-BRIDGE.md 9.4). Refreshed with the archive.
+  bridge: null,
+  // The archive's links by author index, the viewer's own claims, and (for
+  // the owner) the pending claims to confirm: refreshChronLinks.
+  chronLinks: {},
+  chronMine: [],
+  chronQueue: [],
+  // Names the register closes to this account's request (MIGRATION-DISCORD
+  // 2.18), by author index: their cards have nothing to press.
+  chronClosed: {},
+  chronExpired: [],
+  // Each archived author's message count and span, for the old name's card
+  // (loadChronStats): { archive, complete, authors: { [index]: { messages,
+  // first, last } } }, or null before the first card opens.
+  chronStats: null,
+  // The one-time line for members linked before links drew the live
+  // profile (chronlink.js liveNoticeSeed): the account's note on this device.
+  chronLiveNotice: "",
+  // How many archive cards are open inline in the feed. While any is, the
+  // feed does not re-pin itself to the newest message: a card opened near the
+  // bottom grows its row, and the re-pin would push the card's top out of view.
+  archiveCardHold: 0,
   // A running chat-export import, and the outcome of the last one. Both live
   // out here rather than inside the wizard because the job is asynchronous and
   // the wizard is closable while it runs: whoever started an import gets the
@@ -155,13 +328,20 @@ export const S = $state({
   archiveRows: [],
   archiveLoading: false,
   archiveReachedStart: false,
-  archiveMetered: false,
+  archiveWaiting: false,
+  archiveRetry: 0,
+  // archiveNewerGap: the archive rows on screen are a window opened at a
+  // point in the middle (jumpToArchived), and later archived messages sit
+  // between them and the live history.
+  archiveNewerGap: false,
   // restarting: a self-update restart is in flight; the app shows a full-bleed
   // "right back" curtain so the outgoing version is never visible mid-swap.
   restarting: false,
   // unread[channelId] = { count, mentions } — counts survive refresh via the
   // localStorage last-read map (recomputed on load).
   unread: {},
+  // Bumped whenever an unread count moves in place (bumpUnread).
+  unreadTick: 0,
   // How loud each channel and guild is allowed to be (see lib/notifs.js).
   // Seeded from the old per-channel mute list so an upgrade is silent about
   // itself — a channel you'd muted comes back as "Nothing", which is the same
@@ -175,11 +355,11 @@ export const S = $state({
   // The activity inbox: everything that concerns you, across every guild and
   // DM. Filled by refreshInbox() from a local query — nothing about it travels.
   inbox: { entries: [], unread: 0, readAt: 0, loading: false },
-  // The catch-up card, or null. A SNAPSHOT taken the moment a guild opens, not
-  // a derivation: the numbers it reports are about the moment you arrived, and
-  // reading the first message would otherwise start dismantling the summary of
-  // what you came back to.
-  catchUp: null,
+  // "Since you were away", one entry per guild, drawn at the top of the Inbox.
+  // SNAPSHOTS taken when you came back, not derivations: the numbers are about
+  // that moment, and reading the first message would otherwise start
+  // dismantling the summary of what you came back to.
+  catchUps: [],
   // Guild-rail layout: device-local ordering and folders (see lib/rail.js). An
   // array of { t:"g", id } / { t:"f", id, name, color, open,
   // ids }. Reconciled against the live guild list on render.
@@ -200,15 +380,20 @@ export const S = $state({
   // them with what the backend actually holds.
   offDevice: { gameSearch: false, gifSearch: true },
 
-  // Privacy + appearance prefs. linkPreviews defaults OFF: fetching a preview
-  // for a link in a message reveals your IP + online time to that link's host,
-  // so a message with a link to an attacker-controlled server is a zero-click
-  // deanonymization. Opt in only if you trust who you talk to.
+  // Privacy + appearance prefs. sendLinkCards: when true, YOUR device
+  // fetches the page of a link you send (once, when you send it), which shows
+  // that site your IP and that someone is linking to it. Readers never fetch
+  // anything. null means "not chosen yet", which lib/linkcard.js SEND_DEFAULT
+  // decides (off, ask on the first link, or on). (The old key, linkPreviews,
+  // meant the opposite — a receiver-side fetch — so it is deliberately not
+  // reused: someone who had opted in to that must not silently start fetching
+  // on send. sendLinkPreviews is not reused either: it was saved as false
+  // before anyone was asked; see CARD_PREF in lib/linkcard.js.)
   // theme: "dark" | "light" | "system"; density: "compact" | "cozy" | "comfortable";
   // accent: a preset hex, or "" to follow the profile color (the old behavior).
   // Spread over defaults so prefs saved before a key existed still get it.
   prefs: {
-    linkPreviews: false,
+    sendLinkCards: null,
     // Which sidebar categories are folded, keyed by category id. Device-local:
     // which parts of a sidebar you keep shut is a reading preference, and
     // syncing it would be one member deciding what everyone else's sidebar
@@ -220,6 +405,9 @@ export const S = $state({
     // when you were online. The generated gradient covers are the fallback and
     // were designed to stand on their own, so off costs nothing but the art.
     gameCovers: false,
+    // What an OS notification shows: "nothing" | "name" | "full"
+    // (lib/notifprivacy.js). Device-local; anything else reads as "nothing".
+    notifyShows: "nothing",
     showDeleted: false, // off = deleted messages vanish; on = leave a faint marker
     // "Not now" on the notification rationale bar. Sticky, because the whole
     // point of asking late is to ask once; Settings -> Notifications is where
@@ -234,6 +422,11 @@ export const S = $state({
     // LINKED rather than created never sets it, because the phrase for that
     // account is already written down somewhere else.
     backupPending: false,
+    // Set while the signup's "save your recovery phrase" step is on screen and
+    // cleared when it is finished. The core is already unlocked by then, so a
+    // reload used to skip the step for good; while this is set App.svelte
+    // sends an open session back through Login to finish it.
+    backupGate: false,
     // Set the one time this install is told that its Web Audio reaches nothing
     // (WebKitGTK with no GStreamer audio plugins: a context that reports
     // "running" and never renders a sample). One notice, ever — the fix is a
@@ -243,12 +436,28 @@ export const S = $state({
     // round to it.
     audioDeadNoticed: false,
     hideCallIp: false, // on = force call media through TURN (hide IP from peers)
-    theme: "dark",
+    // on (the default) = a call never asks a public STUN server for this
+    // device's address, only the rendezvous's own servers (lib/callice.js)
+    noThirdPartyIce: true,
+    peekScreen: true, // members outside a call may peek at our screen share
+    peekCamera: false, // ...and at our camera (off by default)
+    peekHover: true, // resting on a live voice channel opens its preview card
+    // A device and an account that never chose follow the system's light or
+    // dark. Settings saved before this default changed kept "dark" with them
+    // (accountPrefs below), so nobody's look flips under them.
+    theme: "system",
+    // The speaking ring, on this device (lib/speakring.js): "" for the
+    // presence green or a #rrggbb, and glow | solid | pulse.
+    speakColor: "",
+    speakStyle: "glow",
     accent: "",
     // A soft blip when a message lands in the channel already on screen. OFF:
     // a chime for something you are looking at is a notification nobody asked
     // for, and it is only right for the person who deliberately turns it on.
     soundOnArrive: false,
+    // A tick on every message you send. OFF: the plane animation already says
+    // it went, and a sound on the most frequent action in the app grates.
+    soundOnSend: false,
     themePack: "", // curated full-palette skin ("" = default palette)
     // Stackable visual effect, drawn over the app on top of whatever pack is
     // active (lib/themefx.js for the catalogue, FxOverlay.svelte for the
@@ -262,11 +471,11 @@ export const S = $state({
     // CRT roll, a heat wave, ice glinting). It is the part of a live backdrop
     // that travels OVER your text rather than sitting behind it, and it is the
     // one part some people want gone while keeping the pack's colour and its
-    // scenery moving. On by default: it is what the packs were drawn and
-    // contrast-measured with, and turning it off silently would change the
-    // appearance of every install that never asked. See applyAppearance for
-    // the stamp and the "shine off" block in app.css for what each pack drops.
-    themeShine: true,
+    // scenery moving. Off by default: an effect that crosses what you are
+    // reading is something you ask for (lib/packs.js migratePrefs turns the
+    // old default off once). See applyAppearance for the stamp and the "shine
+    // off" block in app.css for what it drops.
+    themeShine: false,
     // Shape/typeface overrides. "" = follow the active theme pack, which now
     // carries a corner radius and a UI face of its own, not just colors.
     shape: "",
@@ -277,6 +486,9 @@ export const S = $state({
     // Ctrl+= / Ctrl+- / Ctrl+0 step it; a slider lives in Appearance.
     uiScale: 1,
     clock: "system", // "system" | "12" | "24" — timestamp hour format
+    // Eastern Arabic digits (٠١٢٣) in the times, dates and counts the app
+    // prints; never in what people write. lib/numerals.js.
+    easternDigits: false,
     memberPanel: true, // show the right-hand member panel (toggle with Ctrl+U)
     // Chosen call hardware (see lib/devices.js). "" = whatever the OS picked,
     // which is also what a stored id falls back to when that device is gone.
@@ -305,17 +517,18 @@ export const S = $state({
     echoCancel: true,
     noiseSuppress: true,
     autoGain: true,
-    // Desktop side-column widths, px (drag the column edges in App.svelte).
-    // At the default value the CSS var stays unset, so the stylesheet's
-    // responsive defaults (narrower under 900px) keep deciding.
-    colChannels: 220,
-    colMembers: 260,
-    ...loadJSON("concord.prefs", {}),
+    // The composer's formatting bar (Aa, + → Formatting, Ctrl+Shift+F). Off:
+    // the box stays one quiet line until someone asks for every mark in view,
+    // and then it stays that way on this device.
+    formatBar: false,
   },
 
   typingList: [], // [{ from, label, timer }]
 
   voice: null, // { mesh, channelId }
+  // Why the current call has no STUN server and no relay to connect through,
+  // in words for the person, or "" when it has one (lib/callice.js).
+  callNoServers: "",
   joiningVoice: "", // channelId we're mid-join on (before S.voice is set)
   // The full call view is a layer, not a place. Joining a voice channel puts
   // you in the room; it does not steal the channel you were reading. Opening
@@ -353,10 +566,30 @@ export const S = $state({
   // each client (a disabled track), so the only way anyone else can know is if
   // we say so — see publishVoiceState.
   voiceStates: {},
+  // The mesh's peers (voiceMeshIds) and the ones the stage shows
+  // (voiceParticipants): one device per person (refreshParticipants).
+  voiceMeshIds: [],
   voiceParticipants: [],
+  // Shown peer -> how many devices of that person are in the room, for those
+  // whose second device stayed past a switch (lingeringDevices).
+  voiceDeviceCount: {},
+  // Names of this account's devices by peer id, for "In call on <device>".
+  ownDeviceNames: {},
+  // A call this page held that another of our devices took over ("Switch
+  // here" there): { channelId, by }. App.svelte hands it over.
+  callTaken: null,
   voiceSpeaking: [],
   talking: false, // push-to-talk key is down right now (drives the mic button)
   voicePeerFpr: {},
+  // Peeks (lib/peekroom.js). peek: this page's one watch of a room it is not
+  // in, { channelId, kind, target, fingerprint, nonce, tier, mode, state,
+  // stream, speaking }; null when it watches nothing. voicePeekers: per room,
+  // the nodes heard peeking at it, peerId -> { fingerprint, ts, since, gone }.
+  peek: null,
+  voicePeekers: {},
+  // Where the card's picture was when Watch was pressed, for the viewer to
+  // grow out of ({ x, y, w, h }), or null.
+  peekFrom: null,
   // How each connection in the call we're in is actually doing, keyed by peer
   // id: { state: "connecting"|"connected"|"reconnecting"|"failed", media }.
   // Fed by VoiceMesh's watchdog (lib/voice.js). Before this existed the stage
@@ -368,9 +601,16 @@ export const S = $state({
   voiceRosters: {},
   // peers currently screen-sharing, keyed by peerId (surfaced as a share icon).
   voiceSharing: {},
-  // DM channels whose incoming call the user dismissed (declined) — suppressed
-  // until that call ends and the roster clears.
-  dismissedCalls: [],
+  // Each DM call as this side sees it — ringing, incoming, active, ended — by
+  // channel id. The machine and why it exists: lib/callflow.js.
+  calls: {},
+  // Which page of this node holds each call it is in, { channelId: clientId }
+  // (internal/bridge/voicelife.go). A call held by another page is "in a call
+  // on another device" here: it does not ring, and it can be taken here.
+  voiceSeats: {},
+  // A DM call that ended on its own (declined, rang out, the other side hung
+  // up): the channel App.svelte should leave. App owns the mesh.
+  callEnd: "",
   muted: false,
   // Why we have no microphone in THIS call, as a getUserMedia error name, or ""
   // when we have one. A call you joined without a mic is a normal call with one
@@ -426,9 +666,32 @@ export const S = $state({
   // pendingLinkCode: a device-link code that arrived via a concord:// deep
   // link (OS camera scanned the QR). The Login screen consumes it.
   pendingLinkCode: "",
+  // pendingJoinCode: a personal invite from a concord://join link that
+  // arrived before the session was up (lib/deeplink.js). App opens the Join
+  // dialog with it once ready; the first-run screen says the invite is there.
+  pendingJoinCode: "",
+  // nameAfterInvite: this account was made on the first-run screen of an
+  // invite, which asks no name. If the persona's name never arrives (the
+  // invite failed, or the person answered No), App asks for one.
+  nameAfterInvite: false,
 });
 
-export const activeGuild = () => S.guilds.find((g) => g.id === S.activeGuildId) || null;
+
+// The guild on screen. Asked by every row of the feed, several times each,
+// so the answer is kept until the guild list or the selection changes rather
+// than found by walking the list on every call (each walk also made every
+// asker depend on every guild's id). Keyed on the list's length too: a guild
+// pushed onto the same array is a change.
+let agMemo = { list: null, len: -1, id: null, g: null };
+export const activeGuild = () => {
+  const list = S.guilds;
+  const id = S.activeGuildId;
+  const len = list.length;
+  if (agMemo.list === list && agMemo.len === len && agMemo.id === id && (!agMemo.g || agMemo.g.id === id)) return agMemo.g;
+  const g = list.find((x) => x.id === id) || null;
+  agMemo = { list, len, id, g };
+  return g;
+};
 export const activeChannel = () =>
   activeGuild()?.channels.find((c) => c.id === S.activeChannelId) || null;
 // Your own member row, synthesized from the identity when the roster doesn't
@@ -494,16 +757,15 @@ export function setVideoStream(key, stream, meta = {}) {
     videoMetaMap.delete(key);
   }
   S.videoTiles = [...videoStreams.keys()].map((k) => ({ key: k, ...videoMetaMap.get(k) }));
-  // Sidebar "sharing" icon: any live video from a remote peer marks them.
-  const sh = {};
-  for (const m of videoMetaMap.values()) if (m.peerId && !m.self) sh[m.peerId] = true;
-  S.voiceSharing = sh;
+  // Sidebar "LIVE — click to watch": a remote SCREEN share, not a camera.
+  S.voiceSharing = sharersOf(videoMetaMap.values());
 }
 
 export function clearVideoStreams() {
   videoStreams.clear();
   videoMetaMap.clear();
   S.videoTiles = [];
+  S.voiceSharing = {};
 }
 
 // faceFor: the same fallback chain nameFor walks, for the rest of the face.
@@ -527,7 +789,42 @@ export function faceFor(fpr, frozenName = "") {
     name,
     emoji: mem?.emoji || con?.emoji || "",
     image: mem?.avatar || con?.avatar || "",
-    color: mem?.color || con?.color || tintFor(name),
+    // A member's face is the one the member list draws: their own colour,
+    // or none (Avatar's own plate). Tinting a member by their name drew
+    // Bashir green on his old messages and teal beside them in the list.
+    color: mem ? mem.color || "" : con?.color || tintFor(name),
+  };
+}
+
+// personByFpr: someone's card data wherever they are known, not only in the
+// guild that happens to be open. A face in the DM list or a call belongs to a
+// person who need not be in the active guild's roster (Notes open, another
+// guild open), and the profile card used to refuse to open for them. The
+// roster row wins; then a contact's learned profile and what the person's DM
+// carries; the rest of the card's fields are empty, not missing.
+export function personByFpr(fpr) {
+  const mem = memberByFpr(fpr);
+  if (mem || !fpr) return mem;
+  const con = S.contacts.find((c) => c.fingerprint === fpr);
+  const dm = S.guilds.find((g) => g.kind === "dm" && g.dmPeer === fpr);
+  return {
+    fingerprint: fpr,
+    name: nameFor(fpr, dm?.name || ""),
+    username: "",
+    status: "",
+    emoji: con?.emoji || "",
+    color: con?.color || "",
+    avatar: con?.avatar || dm?.dmPeerAvatar || "",
+    banner: "",
+    presence: dm?.dmPeerPresence || "",
+    bio: "",
+    activity: null,
+    games: [],
+    roleIds: [],
+    perms: 0,
+    isSelf: false,
+    online: !!dm?.dmPeerOnline,
+    verified: !!con?.verified,
   };
 }
 
@@ -560,6 +857,8 @@ export function nameFor(fpr, frozenName = "") {
   // Fall back beyond the active guild's roster to the contact's learned profile
   // name, so people show their display name in contact/add/block lists (and any
   // guild they're not a current member of) instead of a cryptic fingerprint.
+  // An alias you gave them is your name for them, on your screens only.
+  if (fpr && S.aliases[fpr]) return S.aliases[fpr];
   return (
     memberByFpr(fpr)?.name ||
     (fpr && S.contacts.find((c) => c.fingerprint === fpr)?.name) ||
@@ -575,9 +874,7 @@ export function nameFor(fpr, frozenName = "") {
 // call re-rendered the body of every message on screen each time.
 const stableEmoji = keepStable();
 const emojiTable = $derived.by(() => {
-  const m = {};
-  for (const e of activeGuild()?.emoji || []) m[e.name] = e.image;
-  return stableEmoji(m);
+  return stableEmoji(customEmojiTable(activeGuild()?.emoji));
 });
 export function customEmojiMap() {
   return emojiTable;
@@ -593,19 +890,24 @@ const nameTable = $derived(
     // @everyone / @here highlight for everyone (self:true so they stand out).
     { name: "everyone", self: true },
     { name: "here", self: true },
-    ...S.members.filter((mm) => mm.name).map((mm) => ({ name: mm.name, self: mm.isSelf })),
+    ...mentionTable(S.members),
   ]),
 );
 export const mentionNames = () => nameTable;
 
-// detectMobile reports whether to use the touch/drawer layout: a coarse pointer
-// (phone/tablet) or a narrow viewport. Re-evaluated on resize/orientation via
-// the listener below so a desktop window narrowed past the breakpoint adapts too.
+// detectMobile reports whether to use the phone layout, and it asks about
+// width alone. A coarse pointer used to count too, which put a landscape tablet
+// or a touchscreen laptop on the one-column phone shell with a desktop's worth
+// of room around it; a coarse pointer now only enlarges targets (app.css).
+// Re-evaluated on resize/orientation via the listener below.
+//
+// A media query, not innerWidth divided by the app's zoom like detectNarrow:
+// every phone rule in the stylesheets is `@media (max-width: 768px)`, which
+// cannot see that zoom, and the shell must flip at exactly the width the CSS
+// does or the two disagree about which layout this is.
 function detectMobile() {
   if (typeof window === "undefined") return false;
-  const coarse = window.matchMedia?.("(pointer: coarse)")?.matches;
-  const narrow = window.matchMedia?.("(max-width: 768px)")?.matches;
-  return !!(coarse || narrow);
+  return !!window.matchMedia?.("(max-width: 768px)")?.matches;
 }
 
 // detectNarrow reports the squeezed-desktop band. The number is measured, not
@@ -627,12 +929,27 @@ function detectNarrow() {
   return window.innerWidth / zoom <= 1150;
 }
 
+// detectCramped: the member panel no longer fits beside a usable chat column.
+// Same zoom-divided measure as detectNarrow, a step further down. Turning the
+// app's own zoom up is what someone who needs bigger text does, and at 150% in
+// a 1180px laptop window the four columns kept their widths and the composer's
+// text box was left 12px wide, its placeholder drawn one letter per line. The
+// panel stands aside below this width (the setting is not changed; it comes
+// back when there is room), and the chat column gets what it freed.
+function detectCramped() {
+  if (typeof window === "undefined") return false;
+  const zoom = Number(document.documentElement.style.getPropertyValue("--ui-zoom")) || 1;
+  return window.innerWidth / zoom < 1000;
+}
+
 if (typeof window !== "undefined") {
   const sync = () => {
     const now = detectMobile();
     if (now !== S.isMobile) S.isMobile = now;
     const tight = detectNarrow();
     if (tight !== S.narrow) S.narrow = tight;
+    const cramped = detectCramped();
+    if (cramped !== S.cramped) S.cramped = cramped;
   };
   window.addEventListener("resize", sync);
   window.matchMedia?.("(orientation: portrait)")?.addEventListener?.("change", sync);
@@ -649,12 +966,15 @@ export const modalNav = { dir: 0, lateral: false };
 // openPanel navigates INTO a sub-panel of the modal that's open now, so the
 // back arrow returns there and the entrance slides the right way. The panel we
 // were on is pushed onto S.modalStack: without a stack, a three-deep path
-// (Settings → Privacy → Blocked) forgets its middle step and the second Back
+// (Settings › Privacy › Blocked) forgets its middle step and the second Back
 // has nowhere to go.
-export function openPanel(kind, from) {
+export function openPanel(kind, from, extra = null) {
   modalNav.dir = 1;
+  // A page drilled into from a phone tab's own page (You → Appearance) is a
+  // pushed page over the tab bar, with the PageBar's Back as its one way out
+  // (docs/SETTINGS-DESIGN.md, container rule); the tab's root keeps the bar.
   if (S.modal) S.modalStack = [...S.modalStack, S.modal];
-  S.modal = { kind, from };
+  S.modal = { kind, from, ...(extra || {}) };
 }
 
 // switchPanel moves BETWEEN the pages of a railed surface — the settings rail,
@@ -696,6 +1016,20 @@ export function openGuildHub() {
   S.modal = S.isMobile ? { kind: "guildHub" } : { kind: "guildSettings", hub: g.id };
 }
 
+// openGuildPage opens one page of a guild's settings from outside the hub —
+// the guild menu's Roles, Banned members, Guild emoji. On a desktop that is
+// the rail, lit on that page, so the next errand (Members after Bans) is one
+// click along it instead of close, reopen, drill in: the menu used to raise
+// each of these as its own small dialog at its own width. A phone keeps the
+// sheet it has always had.
+export function openGuildPage(kind, g = activeGuild()) {
+  if (!g) return;
+  modalNav.dir = 0;
+  modalNav.lateral = false;
+  S.modalStack = [];
+  S.modal = S.isMobile ? { kind } : { kind, hub: g.id };
+}
+
 // backPanel walks one step out, the way you came in.
 export function backPanel() {
   modalNav.dir = -1;
@@ -709,21 +1043,17 @@ export function backPanel() {
   }
 }
 
-// ---- persistence helpers (device-local UI state) ----
+// ---- persistence helpers (the account's values, sealed in the core) ----
 
 function loadJSON(key, fallback) {
   try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    return JSON.parse(acct.getItem(key)) ?? fallback;
   } catch {
     return fallback;
   }
 }
 function saveJSON(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* storage full/blocked: unread state just won't survive refresh */
-  }
+  acct.setItem(key, JSON.stringify(value));
 }
 
 const lastRead = loadJSON("concord.lastRead", {}); // channelId -> ISO time
@@ -738,11 +1068,101 @@ S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
 const lastPlace = loadJSON("concord.lastPlace", { guildId: "", channels: {} });
 if (!lastPlace.channels) lastPlace.channels = {}; // tolerate an older/partial value
 
+// The settings an account starts with; before unlock, worn under the device's
+// look.
+const PREF_DEFAULTS = { ...S.prefs };
+S.prefs = { ...PREF_DEFAULTS, ...BOOT_PREFS.prefs };
+
+// adoptAccountValues takes up the unlocked account's values (lib/pagestore.js):
+// everything above that was read at import, when there was no account yet.
+// The account's stored prefs. Every save writes the whole object, so one with
+// keys but no theme predates the theme setting, when the look was dark; it
+// stays dark rather than following the new "system" default.
+function accountPrefs() {
+  const raw = loadJSON("concord.prefs", {});
+  if (raw && typeof raw === "object" && Object.keys(raw).length && !("theme" in raw)) raw.theme = "dark";
+  return migratePrefs(raw);
+}
+function adoptAccountValues() {
+  const p = accountPrefs();
+  // The account's own settings over the defaults: the device's look was only
+  // for the login screen, and is not carried into an account that never
+  // chose it.
+  S.prefs = { ...PREF_DEFAULTS, ...p.prefs };
+  // Persist the migration, so the next build and any older one read the same
+  // thing this one does.
+  if (p.changed) saveJSON("concord.prefs", S.prefs);
+  S.notifs = migrateMutes(normalizeNotifs(loadJSON("concord.notifs", null)), loadJSON("concord.mutes", {}));
+  S.alertWords = normalizeAlertWords(loadJSON("concord.alertWords", []));
+  S.rail = loadJSON("concord.rail", []);
+  S.recentChannels = loadJSON("concord.mru", []);
+  S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
+  for (const k of Object.keys(lastRead)) delete lastRead[k];
+  Object.assign(lastRead, loadJSON("concord.lastRead", {}));
+  // Another account's away summary is not this one's.
+  for (const k of Object.keys(awayTrack)) delete awayTrack[k];
+  S.catchUps = [];
+  // Nor are the entries it cleared, or the place it left its Inbox at.
+  clearedCache = null;
+  inboxPlace = null;
+  const place = loadJSON("concord.lastPlace", { guildId: "", channels: {} });
+  lastPlace.guildId = place.guildId || "";
+  lastPlace.dm = place.dm;
+  lastPlace.channels = place.channels && typeof place.channels === "object" ? place.channels : {};
+  restoreLocks();
+  rememberLook();
+  applyAppearance();
+}
+onAccountOpen(adoptAccountValues);
+
+// Another page of this account changed some of these values (the core's
+// "page-values" announcement, merged in lib/pagestore.js): take them up the
+// same way the unlock did.
+const ADOPT = {
+  "concord.prefs": () => {
+    S.prefs = { ...PREF_DEFAULTS, ...accountPrefs().prefs };
+    rememberLook();
+    applyAppearance();
+  },
+  "concord.notifs": () => {
+    S.notifs = migrateMutes(normalizeNotifs(loadJSON("concord.notifs", null)), loadJSON("concord.mutes", {}));
+  },
+  "concord.alertWords": () => {
+    S.alertWords = normalizeAlertWords(loadJSON("concord.alertWords", []));
+  },
+  "concord.rail": () => {
+    S.rail = loadJSON("concord.rail", []);
+  },
+  "concord.hiddenMessages": () => {
+    S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
+  },
+  "concord.lastRead": () => {
+    Object.assign(lastRead, loadJSON("concord.lastRead", {}));
+  },
+};
+ADOPT["concord.mutes"] = ADOPT["concord.notifs"];
+onAccountChange((keys) => {
+  for (const fn of new Set(keys.map((k) => ADOPT[k]).filter(Boolean))) fn();
+});
+
+// The account's saved values are at the core's totals: nothing more is kept
+// until something goes. Said once, until a save lands again.
+onStoreFull(() => {
+  flash("Drafts and settings can't be saved: this account's store is full. Send or delete some long drafts.", "error");
+});
+
+// A value the core cannot keep (over its bound): said once, for a draft, so
+// nobody trusts a reload with it.
+onRefused((k) => {
+  if (k.startsWith("concord.draft.")) flash("This draft is too long to keep: it will be lost if the page reloads. Send it in parts, or attach it as a file.", "error");
+});
+
 function rememberPlace(guildId, channelId) {
   if (!guildId || !channelId) return;
-  if (lastPlace.guildId === guildId && lastPlace.channels[guildId] === channelId) return;
+  if (lastPlace.guildId === guildId && own(lastPlace.channels, guildId) === channelId) return;
   lastPlace.guildId = guildId;
   lastPlace.channels[guildId] = channelId;
+  if (S.guilds.find((g) => g.id === guildId)?.kind === "dm") lastPlace.dm = guildId;
   saveJSON("concord.lastPlace", lastPlace);
 }
 
@@ -751,7 +1171,7 @@ function rememberPlace(guildId, channelId) {
 // skipped: reopening one would look like an invitation to rejoin a call you
 // aren't in, and its chat is reachable without that ambiguity.
 function channelToResume(guild) {
-  const saved = lastPlace.channels[guild.id];
+  const saved = own(lastPlace.channels, guild.id);
   const ch = guild.channels.find((c) => c.id === saved);
   if (ch && ch.type !== "voice") return ch.id;
   return (guild.channels.find((c) => c.type !== "voice") || guild.channels[0]).id;
@@ -760,26 +1180,40 @@ function channelToResume(guild) {
 // backend re-emitting a message (edit/reaction/pin/sync) doesn't double-count.
 const countedMsgIds = new Set();
 
-// markRead marks a channel read as of now. throughTime (the newest message's
-// `sent`, when known) guards against peer clock skew: if a message we've
-// actually seen is timestamped ahead of our clock, "now" alone would leave it
-// counting as unread forever, so we advance lastRead past it.
+// markRead marks a channel read through a message: `through` is that
+// message's own `sent` (see lib/readstate.js for the rule and for why it is
+// never this device's clock). Without one — "Mark as read" from a menu or a
+// key, on a channel whose rows are not loaded — the core marks through the
+// newest message it holds there, which is the same thing by another route.
 //
-// The cursor is also pushed to the backend, which fans it out to every other
+// The cursor is pushed to the backend, which fans it out to every other
 // session and linked device (they get a "read-state" event), so reading here
-// clears the badge everywhere.
-export function markRead(channelId, throughTime = "") {
+// clears the badge everywhere. Its answer is the mark it actually holds (it
+// caps marks too far ahead of its clock), and that is the one kept here.
+export function markRead(channelId, through = "") {
   if (!channelId) return;
-  let t = new Date().toISOString();
-  if (throughTime && new Date(throughTime) > new Date(t)) t = new Date(throughTime).toISOString();
-  lastRead[channelId] = t;
-  saveJSON("concord.lastRead", lastRead);
-  if (S.unread[channelId]) {
+  if (own(S.unread, channelId)) {
     const u = { ...S.unread };
     delete u[channelId];
     S.unread = u;
   }
-  api.markRead(channelId, Date.parse(t)).catch(() => {});
+  const at = Date.parse(through);
+  if (Number.isFinite(at)) {
+    const local = own(lastRead, channelId) ? Date.parse(own(lastRead, channelId)) : 0;
+    if (at > local) {
+      lastRead[channelId] = new Date(at).toISOString();
+      saveJSON("concord.lastRead", lastRead);
+    }
+    api
+      .markRead(channelId, at)
+      .then((held) => adoptMarks({ [channelId]: held }))
+      .catch(() => {});
+  } else {
+    api
+      .markReadLatest([channelId])
+      .then(adoptMarks)
+      .catch(() => {});
+  }
   // Reading a channel retires the inbox entries it contained — that is the read
   // model, and the badge has to follow it or the bell keeps claiming a number
   // you just cleared by reading the thing. Coalesced, so scrolling a busy
@@ -787,18 +1221,64 @@ export function markRead(channelId, throughTime = "") {
   refreshInbox();
 }
 
+// adoptMarks takes the core's word for where channels are read through. It
+// can be LOWER than what this page asked for — that is the cap on a mark from
+// a fast clock doing its job — so it replaces rather than maxes.
+function adoptMarks(held) {
+  let changed = false;
+  for (const [id, at] of Object.entries(held || {})) {
+    if (typeof at !== "number" || at <= 0) continue;
+    const iso = new Date(at).toISOString();
+    if (own(lastRead, id) !== iso) {
+      lastRead[id] = iso;
+      changed = true;
+    }
+  }
+  if (changed) saveJSON("concord.lastRead", lastRead);
+}
+
 // markAllRead clears unread across every channel (Shift+Esc).
 export function markAllRead() {
-  const now = new Date().toISOString();
-  const at = Date.parse(now);
-  for (const g of S.guilds)
-    for (const c of g.channels) {
-      lastRead[c.id] = now;
-      api.markRead(c.id, at).catch(() => {});
-    }
-  saveJSON("concord.lastRead", lastRead);
+  const ids = [];
+  for (const g of S.guilds) for (const c of g.channels) ids.push(c.id);
   S.unread = {};
+  api
+    .markReadLatest(ids)
+    .then(adoptMarks)
+    .catch(() => {});
   refreshInbox();
+}
+
+// readingNow applies the read rule (lib/readstate.js) to the open channel with
+// the live inputs. The message list counts as on screen unless something
+// covers it: on a phone, Home parked over the conversation page; anywhere, the
+// call stage without its chat pane; a dashboard channel's grid, which draws
+// its panels in place of the list (the list is not mounted, and a feed that
+// is not there would otherwise count as scrolled to its end).
+export function readingNow() {
+  const covered = S.isMobile ? S.drawerOpen : false;
+  const staged = S.callStage && !S.callStageChat;
+  const grid = gridShown(activeGuild()?.channels?.find((c) => c.id === S.activeChannelId));
+  return isReading({
+    open: !!S.activeChannelId,
+    onScreen: !covered && !staged && !grid,
+    hidden: typeof document !== "undefined" && document.hidden,
+    focused: typeof document !== "undefined" && document.hasFocus(),
+    mobile: !!S.isMobile,
+    atBottom: feedNearBottom(),
+  });
+}
+
+// syncReading marks the open channel read if it is being read and anything in
+// it is past the mark. Called on every edge that can make the rule true: the
+// window coming back or gaining focus, the phone pushing the conversation
+// page, the feed reaching the bottom, a channel's history landing.
+export function syncReading() {
+  const id = S.activeChannelId;
+  if (!id || !readingNow()) return;
+  const through = readThrough(S.messages.filter((m) => m.channelId === id || !m.channelId));
+  const behind = through && (!own(lastRead, id) || Date.parse(through) > Date.parse(own(lastRead, id)));
+  if (behind || own(S.unread, id)) markRead(id, through);
 }
 
 // ---- notification levels ----
@@ -815,11 +1295,19 @@ export function guildIdOf(channelId) {
 // for every channel on every render, and callers that already know the guild
 // shouldn't pay for guildIdOf's scan to rediscover it.
 export function notifLevel(channelId, guildId) {
-  return resolveNotif(S.notifs, channelId, guildId ?? guildIdOf(channelId));
+  const gid = guildId ?? guildIdOf(channelId);
+  return resolveNotif(S.notifs, channelId, gid, levelFallback(gid));
 }
 
 export function guildNotifLevel(guildId) {
-  return S.notifs.guilds[guildId] || "all";
+  return own(S.notifs.guilds, guildId) || levelFallback(guildId);
+}
+
+// An archived guild is silent by default: with no level chosen for it, it
+// resolves to "Nothing" (no alerts, no badge). A mention or a reply still
+// lands in the Inbox, which does not read the levels.
+function levelFallback(guildId) {
+  return isGuildArchived(S.chatPrefs, guildId) ? "none" : "all";
 }
 
 // isMuted keeps the old vocabulary for the places that only ever asked the
@@ -831,7 +1319,33 @@ export function isMuted(channelId, guildId) {
 function saveNotifs(next) {
   S.notifs = next;
   saveJSON("concord.notifs", next);
+  pushNativePolicy();
 }
+
+// The Android notifier posts DMs by itself while the page is in the background
+// or gone, so it is told the levels and Do Not Disturb as they stand: when a
+// level changes, when the status changes (from this device or another), and
+// each time the page goes to the background. Never before the guild list and
+// the identity have loaded (lib/nativepolicy.js).
+const policySync = createPolicySync({
+  read: () => untrack(() => ({ guilds: S.guilds, notifs: S.notifs, identity: S.identity })),
+  send: (p) => asksLazily() && sendNativePolicy(p),
+});
+function pushNativePolicy() {
+  policySync.push();
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pushNativePolicy();
+  });
+}
+$effect.root(() => {
+  $effect(() => {
+    S.identity?.presence;
+    S.identity?.fingerprint;
+    policySync.identityChanged();
+  });
+});
 
 // level = null puts the channel back to following its guild.
 export function setChannelNotifs(channelId, level) {
@@ -840,7 +1354,7 @@ export function setChannelNotifs(channelId, level) {
 
 export function setGuildNotifs(guildId, level) {
   const ids = (S.guilds.find((g) => g.id === guildId)?.channels || []).map((c) => c.id);
-  saveNotifs(setGuildNotif(S.notifs, guildId, level, ids));
+  saveNotifs(setGuildNotif(S.notifs, guildId, level, ids, levelFallback(guildId)));
 }
 
 // The one-click version, still on the bell icon in the channel list: silence,
@@ -854,6 +1368,9 @@ export function toggleMute(channelId) {
 // clockOpts turns the clock pref into Intl options ({} = follow the locale).
 // Reading S.prefs.clock makes any $derived/template that calls it reactive.
 export function clockOpts() {
+  // Read, not used: every time format spreads clockOpts, so this makes all of
+  // them re-render when Eastern digits are switched (lib/numerals.js).
+  void S.prefs.easternDigits;
   const c = S.prefs.clock;
   if (c === "12") return { hour12: true };
   if (c === "24") return { hour12: false };
@@ -870,15 +1387,30 @@ export function clockOpts() {
 // grouped rows change height under the cursor.
 export function fmtClock(iso) {
   try {
-    return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+    return formatClock(iso, S.prefs.clock, appLocale());
   } catch {
     return "";
   }
 }
 
+// appLocale is the locales argument for every Intl call that prints one of the
+// app's own numbers: undefined (the reader's locale) unless Eastern digits are
+// on. Reading S.prefs makes any $derived/template that calls it reactive; the
+// plain libs read the same setting through numerals.js numLocale.
+export function appLocale() {
+  return localeFor(S.prefs.easternDigits === true);
+}
+
 // toggleMemberPanel flips the right-hand member panel (Ctrl/Cmd+U).
 export function toggleMemberPanel() {
   setPref("memberPanel", !S.prefs.memberPanel);
+}
+
+// The sidebar (channel or DM list) put away to a slim gutter, or back. Desktop
+// only: a phone shows one pane at a time. Device-local, like every pref.
+export function toggleSidebar() {
+  if (S.isMobile) return;
+  setPref("sidebarHidden", !S.prefs.sidebarHidden);
 }
 
 // setPeerVolume sets one call participant's LOCAL playback gain (0..1) — silence
@@ -895,7 +1427,7 @@ export function setPeerVolume(peerId, vol) {
 
 // togglePeerMute flips a participant between silenced (0) and full (1) for you.
 export function togglePeerMute(peerId) {
-  setPeerVolume(peerId, S.peerVolumes[peerId] === 0 ? 1 : 0);
+  setPeerVolume(peerId, own(S.peerVolumes, peerId) === 0 ? 1 : 0);
 }
 
 // markUnread rewinds a channel's read cursor to just before a message, so it
@@ -1050,6 +1582,19 @@ export async function patchProfile(patch) {
   S.identity = await api.identity();
 }
 
+// openMoments plays a guild's moments from the first unseen one, or opens the
+// composer when there are none to play.
+export async function openMoments(guildId) {
+  let stories = [];
+  try {
+    stories = (await api.guildStories(guildId)) || [];
+  } catch {
+    /* locked or transport down: offer to share instead of an error */
+  }
+  const { list, start } = momentsPlaylist(stories);
+  S.modal = list.length ? { kind: "storyViewer", stories: list, start } : { kind: "storyCompose", guildId };
+}
+
 // guildMenuItems: everything you can do to a guild, in one list — so the rail's
 // right-click, the header's "More" menu and the mobile sheet can never drift
 // apart. Each entry is permission-gated the same way the backend gates the op:
@@ -1061,14 +1606,32 @@ export function guildMenuItems(g) {
     g.canManage && {
       label: "Invite / add people",
       icon: "members",
-      onClick: async () => (S.modal = { kind: "invite", code: await api.inviteCode(g.id) }),
+      onClick: async () => (S.modal = { kind: "invite", code: await api.inviteCode(g.id), guildId: g.id }),
     },
     {
       label: "Mark as read",
       icon: "check",
       onClick: () => g.channels.forEach((c) => markRead(c.id)),
     },
+    // Moments used to be a tray squatting at the top of the member list; they
+    // belong to the guild, so they live in its menu. With nothing shared yet
+    // the entry goes straight to sharing one.
+    // Both, always: viewing them used to be the only way in once one existed,
+    // so a second person could never share theirs.
+    {
+      label: own(MOM.unseen, g.id) ? `View moments · ${own(MOM.unseen, g.id)} new` : "View moments",
+      icon: "imagetext",
+      onClick: () => openMoments(g.id),
+    },
+    { label: "Share a moment", icon: "plus", onClick: () => (S.modal = { kind: "storyCompose", guildId: g.id }) },
     { label: "Stats & diagnostics", icon: "poll", onClick: () => (S.modal = { kind: "stats", guildId: g.id }) },
+    // MIGRATION-DISCORD 2.2: a member finds the name they wrote under in the
+    // imported archive and asks to be linked to it. Only where there is one.
+    S.chronicle && S.activeGuildId === g.id && {
+      label: "My old messages",
+      icon: "link",
+      onClick: () => (S.modal = { kind: "chronLink", guildId: g.id }),
+    },
     { sep: true },
     // The guild-wide default every channel falls back to. Flat, with a tick on
     // the one in force — this menu has no submenus.
@@ -1080,11 +1643,12 @@ export function guildMenuItems(g) {
       onClick: () => setGuildNotifs(g.id, l.id),
     })),
     { sep: true },
-    { label: "Guild emoji", icon: "smile", onClick: () => (S.modal = { kind: "emoji" }) },
+    { label: "Guild emoji", icon: "smile", onClick: () => openGuildPage("emoji", g) },
     g.isOwner && { label: "Rename guild", icon: "edit", onClick: () => (S.modal = { kind: "rename" }) },
-    canRoles && { label: "Roles & permissions", icon: "spark", onClick: () => (S.modal = { kind: "roles" }) },
-    g.canManage && { label: "Banned members", icon: "door", onClick: () => (S.modal = { kind: "bans" }) },
+    canRoles && { label: "Roles & permissions", icon: "spark", onClick: () => openGuildPage("roles", g) },
+    g.canManage && { label: "Banned members", icon: "door", onClick: () => openGuildPage("bans", g) },
     { sep: true },
+    archiveGuildItem(g),
     {
       label: leaveGuildLabel(g),
       icon: g.isOwner ? "trash" : "door",
@@ -1092,6 +1656,17 @@ export function guildMenuItems(g) {
       onClick: () => confirmLeaveGuild(g),
     },
   ].filter(Boolean);
+}
+
+// archiveGuildItem: the one menu row that archives or unarchives a guild, for
+// every menu that offers it (the guild's menu everywhere, the settings header).
+export function archiveGuildItem(g) {
+  const archived = isGuildArchived(S.chatPrefs, g?.id);
+  return {
+    label: archived ? "Unarchive guild" : "Archive guild",
+    icon: "archive",
+    onClick: () => setGuildArchived(g, !archived),
+  };
 }
 
 // confirmLeaveGuild: leaving is destructive and irreversible for the owner, so
@@ -1188,6 +1763,38 @@ export function commitRail(items) {
 export function setPref(key, value) {
   S.prefs = { ...S.prefs, [key]: value };
   saveJSON("concord.prefs", S.prefs);
+  if (Object.hasOwn(LOOK, key)) rememberLook();
+  // Box art switched on: entries added while it was off have no cover yet.
+  if (key === "gameCovers" && value) backfillGameCovers();
+}
+
+// backfillGameCovers looks up box art for your own collection's entries that
+// were saved without it, and saves what it finds (lib/coverbackfill.js). Runs
+// only while "Game box art" AND "Game title search" are both on: the lookup is
+// a title search, so it is what the search switch discloses, through the same
+// backend proxy. One run at a time; misses are remembered for a few days.
+let coverRun = null;
+const COVER_MISSES = "concord.gameCoverMisses";
+export function backfillGameCovers() {
+  if (coverRun) return coverRun;
+  const wanted = () => !!S.prefs.gameCovers && !!S.offDevice.gameSearch;
+  if (!wanted()) return Promise.resolve(0);
+  coverRun = runBackfill({
+    wanted,
+    games: async () => (await api.identity())?.games || [],
+    search: (name) => api.searchGames(name),
+    loadMisses: () => loadJSON(COVER_MISSES, {}),
+    saveMisses: (m) => saveJSON(COVER_MISSES, m),
+    saveGames: async (next) => {
+      await api.setGames(next);
+      S.identity = await api.identity();
+      refreshRightPanel().catch(() => {});
+    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  })
+    .catch(() => 0)
+    .finally(() => (coverRun = null));
+  return coverRun;
 }
 
 // refreshOffDeviceSearch pulls both backend-held search switches. Failures are
@@ -1210,6 +1817,7 @@ export async function setOffDeviceSearch(key, on) {
   try {
     if (key === "gameSearch") await api.setGameSearchEnabled(on);
     else await api.setGifSearchEnabled(on);
+    if (key === "gameSearch" && on) backfillGameCovers();
   } catch (err) {
     S.offDevice = { ...S.offDevice, [key]: was };
     flash(err);
@@ -1225,8 +1833,12 @@ export async function setOffDeviceSearch(key, on) {
 // "# Voice drops after ~40 minutes on a flaky link". A post is not a text
 // channel and does not appear in the channel list; the honest thing to say is
 // that it lives in a forum, which is also what the back arrow beside it says.
-export const channelTypeIcon = (t) =>
-  t === "voice"
+// A text channel set to draw as a dashboard (lib/dashboard.js) has a glyph of
+// its own, so the list says which channels are walls before you open one.
+export const channelTypeIcon = (t, view = "") =>
+  view === "dashboard" && (t || "text") === "text"
+    ? "dashboard"
+    : t === "voice"
     ? "speaker"
     : t === "announcement"
       ? "megaphone"
@@ -1253,7 +1865,7 @@ export async function setChannelType(channel, type) {
 
   // Pulling the floor out from under a live call: everyone in it would be
   // talking in a channel that no longer has a call.
-  const inCall = Object.keys(S.voiceRosters[channel.id] || {}).length > 0 || S.voice?.channelId === channel.id;
+  const inCall = Object.keys(own(S.voiceRosters, channel.id) || {}).length > 0 || S.voice?.channelId === channel.id;
   if (current === "voice" && inCall) {
     flash("There's a call in this channel right now — end it first", "error");
     return;
@@ -1374,19 +1986,27 @@ export async function setChannelTopic(channel, topic) {
   }
 }
 
+// In place, one key: S.unread is deep state, so only what reads THIS channel's
+// entry re-runs — the one tile, the one row. Replacing the whole object (as
+// this did) re-ran every guild's tally on the strip, the channel list and the
+// palette for every message that arrived anywhere, which with a sidebar of
+// guilds was most of the cost of a busy guild in the background.
+// S.unreadTick is for the few readers that care that SOMETHING changed.
 function bumpUnread(channelId, mention) {
-  const cur = S.unread[channelId] || { count: 0, mentions: 0 };
-  S.unread = {
-    ...S.unread,
-    [channelId]: { count: cur.count + 1, mentions: cur.mentions + (mention ? 1 : 0) },
-  };
+  const cur = own(S.unread, channelId) || { count: 0, mentions: 0 };
+  S.unread[channelId] = { count: cur.count + 1, mentions: cur.mentions + (mention ? 1 : 0) };
+  S.unreadTick++;
 }
 
 // countChannelUnread tallies one channel's unread from its history and the
 // last-read cursor. Returns null for "nothing unread".
 async function countChannelUnread(channelId) {
-  const msgs = (await api.messages(channelId)) || [];
-  const since = lastRead[channelId] ? new Date(lastRead[channelId]) : null;
+  return tallyUnread((await api.messages(channelId)) || [], channelId);
+}
+
+// tallyUnread is countChannelUnread's arithmetic over rows already in hand.
+function tallyUnread(msgs, channelId) {
+  const since = own(lastRead, channelId) ? new Date(own(lastRead, channelId)) : null;
   let count = 0;
   let mentions = 0;
   for (const m of msgs) {
@@ -1415,8 +2035,8 @@ async function recomputeUnread() {
   const since = {};
   for (const g of S.guilds) {
     for (const c of g.channels) {
-      if (c.id === S.activeChannelId) continue;
-      since[c.id] = lastRead[c.id] || "";
+      if (c.id === S.activeChannelId && readingNow()) continue;
+      put(since, c.id, own(lastRead, c.id) || "");
     }
   }
   let counts = null;
@@ -1425,9 +2045,14 @@ async function recomputeUnread() {
   } catch {
     /* fall through to the per-channel path below */
   }
+  // The channels whose cheap count needs its exact form (own lines out,
+  // mentions counted): fetched together, a batch at a time, and only the rows
+  // past each cursor — not each channel's whole newest page, one call per
+  // channel, which after an unlock was most of the core's work for seconds.
+  const refine = [];
   for (const g of S.guilds) {
     for (const c of g.channels) {
-      if (c.id === S.activeChannelId) continue;
+      if (c.id === S.activeChannelId && readingNow()) continue;
       // With a working cheap count, skip channels that have nothing past the
       // cursor without ever touching the DB's ciphertext.
       //
@@ -1437,35 +2062,156 @@ async function recomputeUnread() {
       // that currently shows a badge falls through to the fresh per-channel
       // count instead — authoritative either way, and the fast path still
       // covers the common case (read channel, no badge).
-      if (counts && !counts[c.id] && !S.unread[c.id]) continue;
-      try {
-        const u = await countChannelUnread(c.id);
-        const next = { ...S.unread };
-        if (u) next[c.id] = u;
-        else delete next[c.id];
-        S.unread = next;
-      } catch {
-        /* channel unreadable right now — skip */
-      }
+      if (counts && !own(counts, c.id) && !own(S.unread, c.id)) continue;
+      refine.push(c.id);
+    }
+  }
+  let batched = true;
+  for (let i = 0; i < refine.length && batched; i += 40) {
+    const chunk = refine.slice(i, i + 40);
+    const ask = {};
+    for (const id of chunk) put(ask, id, own(lastRead, id) || "");
+    let rows;
+    try {
+      rows = (await api.unreadMessages(ask)) || {};
+    } catch {
+      batched = false; // an older core: the per-channel path below
+      break;
+    }
+    S.unread = mergeUnreadChunk(S.unread, chunk, rows, tallyUnread);
+  }
+  if (batched) return;
+  for (const id of refine) {
+    try {
+      const u = await countChannelUnread(id);
+      const next = { ...S.unread };
+      if (u) next[id] = u;
+      else delete next[id];
+      S.unread = next;
+    } catch {
+      /* channel unreadable right now — skip */
     }
   }
 }
 
 // syncReadState pulls the backend's account-wide read cursors (which include
-// reads from other sessions and linked devices) and merges them into the
-// local ones — newest wins per channel.
+// reads from other sessions and linked devices) and adopts them. The core's
+// mark wins even when it is LOWER than this page's copy: a page whose clock ran
+// fast stored marks hours ahead in localStorage, and merging newest-wins here
+// would have restored the very marks the core repairs (readstate.go).
+// ---- pinned and archived chats ----
+// The records live in the backend (encrypted store, synced only between this
+// account's own devices); the UI mirrors them and re-reads on the chat-prefs
+// event. Ordering rules are in lib/chatlist.js.
+async function syncChatPrefs() {
+  try {
+    S.chatPrefs = (await api.chatPrefs()) || {};
+  } catch {
+    /* backend without pins — the list just stays in activity order */
+  }
+}
+
+export function chatId(dm) {
+  return chatIdOf(dm);
+}
+
+export async function setChatPinned(dm, pinned) {
+  const id = chatIdOf(dm);
+  if (!id) return;
+  if (pinned) {
+    const can = canPin(dmList(), S.chatPrefs);
+    if (!can.ok) return flash(can.message, "error");
+  }
+  try {
+    await api.setChatPinned(id, pinned);
+    await syncChatPrefs();
+  } catch (e) {
+    flash(e);
+  }
+}
+
+export async function setChatArchived(dm, archived) {
+  const id = chatIdOf(dm);
+  if (!id) return;
+  try {
+    await api.setChatArchived(id, archived);
+    await syncChatPrefs();
+    if (archived) {
+      // Say once what brings it back.
+      flash("Archived. A new message brings it back unless the chat is muted.", "info", {
+        label: "Undo",
+        run: () => setChatArchived(dm, false),
+      });
+    }
+  } catch (e) {
+    flash(e);
+  }
+}
+
+// Archiving a guild: it leaves the rail and its folder for the Archived entry
+// at the end, and goes quiet. Only this account's devices know. Undo is one
+// press on the toast, and Unarchive is in the same menu.
+export async function setGuildArchived(g, archived) {
+  if (!g?.id) return;
+  try {
+    await api.setGuildArchived(g.id, archived);
+    await syncChatPrefs();
+    flash(
+      archived ? `${g.name} archived. Only you see this; it stays until you unarchive it.` : `${g.name} is back in your guilds.`,
+      "info",
+      { label: "Undo", run: () => setGuildArchived(g, !archived) },
+    );
+  } catch (e) {
+    flash(e);
+  }
+}
+
+export async function moveChatPin(dm, dir) {
+  const ids = movePin(arrange(dmList(), S.chatPrefs).pinned, chatIdOf(dm), dir);
+  try {
+    await api.setChatPinOrder(ids);
+    await syncChatPrefs();
+  } catch (e) {
+    flash(e);
+  }
+}
+
+// ---- pinned guild channels (the sidebar's Pinned section) ----
+// The same private record as a pinned chat, so the same home: the backend's
+// encrypted store, synced only between this account's own devices over the
+// Notes self-group. Never sent to anyone else, never in guild state.
+export const channelPins = () => pinnedChannels(S.guilds, S.chatPrefs);
+
+export async function setChannelPinned(channelId, pinned) {
+  if (!channelId) return;
+  if (pinned) {
+    const can = canPinChannel(channelPins());
+    if (!can.ok) return flash(can.message, "error");
+  }
+  try {
+    await api.setChatPinned(channelId, pinned);
+    await syncChatPrefs();
+  } catch (e) {
+    flash(e);
+  }
+}
+
+// orderChannelPins: ids is the whole pinned list in its new order.
+export async function orderChannelPins(ids) {
+  if (!ids) return;
+  try {
+    await api.setChatPinOrder(ids);
+    await syncChatPrefs();
+  } catch (e) {
+    flash(e);
+  }
+}
+
+export const moveChannelPin = (channelId, dir) => orderChannelPins(movePinned(channelPins(), channelId, dir));
+
 async function syncReadState() {
   try {
-    const remote = (await api.readState()) || {};
-    let changed = false;
-    for (const [chId, at] of Object.entries(remote)) {
-      const local = lastRead[chId] ? Date.parse(lastRead[chId]) : 0;
-      if (at > local) {
-        lastRead[chId] = new Date(at).toISOString();
-        changed = true;
-      }
-    }
-    if (changed) saveJSON("concord.lastRead", lastRead);
+    adoptMarks((await api.readState()) || {});
   } catch {
     /* backend without read-state support — local cursors still work */
   }
@@ -1483,9 +2229,19 @@ export const countsAsChat = (m) => (m.kind === "" || m.kind === "guest") && !isG
 // scroll-up pagination cursor (kept separate from S.messages so live inserts
 // can't move it).
 let feedOldest = "";
+// Which filling of the feed a history fetch is for. The channel id alone is
+// not enough: leave a channel and come back while its first page is still in
+// flight, and the old answer matches the id again and lands on the new feed,
+// with the cursor and the landing of a visit that is already over.
+let feedSeq = 0;
+// The rows of the last channels you were in, so going back to one paints in
+// the same frame as the click (lib/feedcache.js). Memory only: a reload, a
+// lock or a logout starts from the store again.
+const feedCache = createFeedCache({ max: 30, rows: 200 });
 
 // clearFeed empties everything scoped to "the channel currently on screen".
 export function clearFeed() {
+  feedSeq++;
   S.messages = [];
   feedOldest = "";
   clearArchive();
@@ -1499,11 +2255,20 @@ export function clearFeed() {
 // same "hold the reader's position" discipline as loadOlder, reached once live
 // history has run out.
 
+// archiveGen counts clears. A page asked for before the feed was cleared (a
+// channel reopened while a page was in flight) must not land in the new
+// feed: prepended above rows read after it, it put the archive's oldest page
+// BELOW its newest, so the archive seemed to end years early and joined
+// today's messages with no gap.
+let archiveGen = 0;
+
 function clearArchive() {
+  archiveGen++;
   S.archiveRows = [];
   S.archiveLoading = false;
   S.archiveReachedStart = false;
-  S.archiveMetered = false;
+  S.archiveWaiting = false;
+  S.archiveNewerGap = false;
 }
 
 // refreshChronicle loads the active guild's archive index. Absence is the
@@ -1523,6 +2288,132 @@ export async function refreshChronicle(guildID = S.activeGuildId) {
   // Another guild was opened while this was in flight.
   if (S.activeGuildId !== guildID) return;
   S.chronicle = view && view.id ? view : null;
+  refreshChronLinks(guildID);
+  refreshBridge(guildID);
+}
+
+// refreshBridge loads the active guild's bridge policy and newest status,
+// for the live chip, the read-only composer and the status page. A guild
+// without a bridge is the ordinary answer, so failures are silent.
+export async function refreshBridge(guildID = S.activeGuildId) {
+  if (!guildID) {
+    S.bridge = null;
+    return;
+  }
+  let policy = null;
+  let status = null;
+  try {
+    [policy, status] = await Promise.all([api.bridgePolicy(guildID), api.bridgeStatus(guildID)]);
+  } catch {
+    policy = null;
+  }
+  if (S.activeGuildId !== guildID) return;
+  S.bridge = policy ? { policy, status: status || null } : null;
+}
+
+// refreshChronLinks loads the archive's links and the viewer's own claims
+// (docs/MIGRATION-DISCORD.md 2.6), and the owner's queue. The rows and the
+// card read these by author index, so a link confirmed, withdrawn or
+// unlinked anywhere redraws every row without reloading a page.
+// The guild S.chronMine was last read for: a confirmation is news only
+// against a list read for the same guild.
+let chronMineFor = "";
+const chronAnnounced = new Set();
+
+export async function refreshChronLinks(guildID = S.activeGuildId) {
+  if (!guildID || !S.chronicle) {
+    S.chronLinks = {};
+    S.chronMine = [];
+    S.chronQueue = [];
+    S.chronExpired = [];
+    S.chronClosed = {};
+    return;
+  }
+  const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
+  const [links, mine, queue, closed] = await Promise.all([
+    api.chronicleLinks(guildID).catch(() => null),
+    api.chronicleLinkMine(guildID).catch(() => []),
+    isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
+    api.chronicleClosedNames(guildID).catch(() => []),
+  ]);
+  if (S.activeGuildId !== guildID) return;
+  S.chronClosed = Object.fromEntries((closed || []).map((a) => [a, true]));
+  const byAuthor = {};
+  for (const l of links || []) byAuthor[l.author] = l;
+  // A request of mine that the owner just confirmed: say so, once, where I
+  // am. Nothing on screen changed for the member before: her rows turned
+  // into her name somewhere up the feed, and only the owner was told.
+  const me = S.identity?.fingerprint || "";
+  if (me && chronMineFor === guildID) {
+    for (const a of confirmedForMe(S.chronMine, links, me)) {
+      // Once: the claim is spent a moment after the table lands, so a
+      // refresh between the two still lists it as pending.
+      const k = `${guildID}|${a.author}`;
+      if (chronAnnounced.has(k)) continue;
+      chronAnnounced.add(k);
+      const g = S.guilds.find((x) => x.id === guildID);
+      const owner = g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "The owner";
+      flash(`${owner} linked ${a.name || "your old name"} to you. Those messages now show your name.`, "success", {
+        label: "Show",
+        run: () => (S.modal = { kind: "chronLink", guildId: guildID, author: a.author, name: a.name || "", avatar: "" }),
+      });
+    }
+  }
+  chronMineFor = guildID;
+  S.chronLinks = byAuthor;
+  if (acct.ready) {
+    const seeded = liveNoticeSeed(acct.getItem(LIVE_NOTICE_KEY), guildID, links, S.identity?.fingerprint || "");
+    if (seeded) acct.setItem(LIVE_NOTICE_KEY, seeded);
+    S.chronLiveNotice = acct.getItem(LIVE_NOTICE_KEY) || "";
+  }
+  S.chronMine = mine || [];
+  // The queue holds live requests; ones that went unanswered for 90 days
+  // come flagged, shown apart for a few days and counted nowhere.
+  S.chronQueue = (queue || []).filter((q) => !q.expired);
+  S.chronExpired = (queue || []).filter((q) => q.expired);
+  // Mirrored rows carry who they are drawn as, decided by the core from the
+  // owner's table (DISCORD-BRIDGE 15.3): when it changes, the rows on screen
+  // are fetched again in place.
+  if (S.messages.some((m) => m.mirror)) catchUpChannel();
+}
+
+
+// loadChronStats reads the archive's per-author counts once a card wants
+// them. Counted by the core over the pages this device holds; while that is
+// not all of them it is read again on the next card, since pages arrive as
+// the archive is read.
+let chronStatsBusy = false;
+export async function loadChronStats(guildID = S.activeGuildId) {
+  if (!guildID || !S.chronicle || chronStatsBusy) return;
+  const have = S.chronStats;
+  if (have && have.archive === S.chronicle.id && have.complete) return;
+  chronStatsBusy = true;
+  try {
+    const v = await api.chronicleAuthorStats(guildID);
+    if (S.activeGuildId === guildID && v) S.chronStats = v;
+  } catch {
+    // The card simply says less.
+  } finally {
+    chronStatsBusy = false;
+  }
+}
+
+// archiveFace is the face an archived row draws for its author (2.10): the
+// archive's own, or, when the persona is linked and every client rule holds
+// (the core's link.look), the member's live name in this guild (the nickname
+// where one is set) and picture, with the archive's name kept beside it.
+// Resolved here, at render time, from the member list and the member's
+// profile: nothing about the face is stored with the link or the row, so a
+// change of name, nickname or picture, or a member leaving, redraws every
+// row at once.
+export function archiveFace(authorIx, name, avatar) {
+  const link = authorIx >= 0 ? S.chronLinks?.[authorIx] || null : null;
+  if (link?.look) {
+    const mem = memberByFpr(link.member);
+    const f = faceFor(link.member);
+    return linkedFace(link, { name, avatar }, { name: mem?.name || f.name, image: mem?.avatar || f.image || "", color: mem?.color || f.color });
+  }
+  return linkedFace(null, { name, avatar, color: tintFor(name || "?") }, null);
 }
 
 // archiveChannel is the archived channel whose history sits above the one on
@@ -1538,26 +2429,30 @@ export function archiveChannel() {
 // Returns how many rows were prepended, so the feed can restore scroll by the
 // exact height the content grew — the same contract loadOlder has.
 //
-// allowMetered is the reader's explicit "yes, on cellular" and is never assumed:
-// the default call reports the refusal instead of spending the data.
-export async function loadArchiveOlder(allowMetered = false) {
+// Pages are fetched as the reader scrolls, on any connection: a page is read
+// because somebody scrolled to it, which is as explicit as asking gets. (The
+// backend still refuses a billed connection unless told, hence the true.)
+export async function loadArchiveOlder(onApply) {
   const guildID = S.activeGuildId;
   const chan = archiveChannel();
   if (!guildID || !chan || S.archiveLoading || S.archiveReachedStart) return 0;
-  if (S.archiveMetered && !allowMetered) return 0;
   S.archiveLoading = true;
+  const gen = archiveGen;
   let prepended = 0;
   try {
     // The cursor is the oldest row we hold; nothing yet means "start at the
     // newest", which the backend spells 0.
     const before = S.archiveRows.length ? S.archiveRows[0].nano : 0;
-    const page = await api.chronicleMessages(guildID, chan.id, before, 100, allowMetered);
-    if (S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
-    if (page?.metered) {
-      S.archiveMetered = true;
-      return 0;
-    }
-    S.archiveMetered = false;
+    const page = await api.chronicleMessages(guildID, chan.id, before, 100, true);
+    if (gen !== archiveGen || S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
+    // Nobody connected holds this page. Not the end of history and not an
+    // error: wait in place, and ask again when a member connects.
+    // Rows may come WITH the flag: read up to a page nobody holds yet. They
+    // are drawn, and the feed waits at the missing page; a short page here
+    // is not the start of the archive.
+    const waiting = !!page?.unavailable;
+    S.archiveWaiting = waiting;
+    if (waiting && !page?.messages?.length) return 0;
     const older = page?.messages || [];
     if (older.length === 0) {
       S.archiveReachedStart = true;
@@ -1569,20 +2464,107 @@ export async function loadArchiveOlder(allowMetered = false) {
     // taken from, never enough to skip one.
     const have = new Set(S.archiveRows.map((r) => r.id).filter(Boolean));
     const fresh = older.filter((r) => !r.id || !have.has(r.id));
-    if (fresh.length) S.archiveRows = [...fresh, ...S.archiveRows];
+    if (fresh.length) {
+      onApply?.();
+      S.archiveRows = [...fresh, ...S.archiveRows];
+    }
     prepended = fresh.length;
+    // The first page is the newest the archive can give. When it ends short
+    // of the channel's last archived message (a page between could not be
+    // read), the stretch below it is not loaded: say so with the "later
+    // archived messages" line rather than join it to the live history.
+    if (before === 0 && archiveEndsEarly(S.archiveRows, chan)) S.archiveNewerGap = true;
     // A short page is the end of this channel's archive. So is a full page that
     // was entirely a repeat, which is what a cursor that failed to advance
     // looks like.
-    if (older.length < 100 || prepended === 0) S.archiveReachedStart = true;
+    if (!waiting && (older.length < 100 || prepended === 0)) S.archiveReachedStart = true;
   } catch (err) {
     // One unreachable page must not look like the end of history: say so, and
     // let the reader try again by scrolling.
-    flash(err);
+    if (gen === archiveGen) flash(err);
   } finally {
-    S.archiveLoading = false;
+    // A clear while this page was in flight reset the flag already, and a
+    // newer read may own it now.
+    if (gen === archiveGen) S.archiveLoading = false;
   }
   return prepended;
+}
+
+// loadArchiveNewer reads on below a window jumpToArchived opened: the next
+// page after the newest archive row on screen. Appended below the reader, so
+// nothing on screen moves.
+export async function loadArchiveNewer() {
+  const guildID = S.activeGuildId;
+  const chan = archiveChannel();
+  if (!guildID || !chan || S.archiveLoading || !S.archiveNewerGap || !S.archiveRows.length) return 0;
+  S.archiveLoading = true;
+  const gen = archiveGen;
+  try {
+    const after = S.archiveRows[S.archiveRows.length - 1].nano;
+    const page = await api.chronicleMessagesAfter(guildID, chan.id, after, 100, true);
+    if (gen !== archiveGen || S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
+    // Nobody connected holds the next page: the button stays, and works once
+    // its holder is back. Rows read before that page are drawn.
+    const newer = page?.messages || [];
+    const have = new Set(S.archiveRows.map((r) => r.id).filter(Boolean));
+    const fresh = newer.filter((r) => !r.id || !have.has(r.id));
+    if (fresh.length) S.archiveRows = [...S.archiveRows, ...fresh];
+    if (page?.unavailable) return fresh.length;
+    if (newer.length < 100 || fresh.length === 0) S.archiveNewerGap = false;
+    return fresh.length;
+  } catch (err) {
+    if (gen === archiveGen) flash(err);
+    return 0;
+  } finally {
+    if (gen === archiveGen) S.archiveLoading = false;
+  }
+}
+
+// jumpToArchived opens an archived message where it sits in its channel's
+// archive: a picture or file from the Media tab. The live history is paged to
+// its start (the archive sits above it), and the archive is opened as a
+// window ending at the message, with "Show later archived messages" below it
+// to read on; scrolling up pages further back as usual.
+export async function jumpToArchived(channelId, archiveId, nano) {
+  if (channelId && channelId !== S.activeChannelId && !(await jumpToChannel(channelId))) {
+    flash("You're not in that conversation");
+    return false;
+  }
+  const ch = S.activeChannelId;
+  for (let i = 0; i < 100 && S.feedLoading && S.activeChannelId === ch; i++) await sleep(50);
+  jumping = true;
+  try {
+    for (let p = 0; p < JUMP_MAX_PAGES && !S.feedReachedStart && !S.historyError; p++) {
+      await loadOlder();
+      if (S.activeChannelId !== ch) return false;
+    }
+    const chan = archiveChannel();
+    const guildID = S.activeGuildId;
+    if (!S.feedReachedStart || !chan || !guildID) {
+      flash("Scroll up in the channel to reach that message", "info");
+      return false;
+    }
+    if (!S.archiveRows.some((r) => r.id === archiveId)) {
+      for (let i = 0; i < 100 && S.archiveLoading; i++) await sleep(50);
+      // A microsecond past the message: the time crosses JSON as a double,
+      // which keeps about a quarter of a microsecond at present-day epochs.
+      const page = await api.chronicleMessages(guildID, chan.id, Number(nano) + 1000, 100, true);
+      if (S.activeChannelId !== ch) return false;
+      const rows = page?.messages || [];
+      if (!rows.some((r) => r.id === archiveId)) {
+        flash("That archived message isn't on this device yet", "info");
+        return false;
+      }
+      S.archiveRows = rows;
+      S.archiveReachedStart = rows.length < 100;
+      S.archiveNewerGap = true;
+    }
+    await tick();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return scrollToMessage(archiveId, true);
+  } finally {
+    jumping = false;
+  }
 }
 
 // isMentionOfSelf answers "does this message address me?" — the same question
@@ -1591,24 +2573,7 @@ export async function loadArchiveOlder(allowMetered = false) {
 // `.mention-self` class is close but not the same thing, since it also fires on
 // an @everyone you typed yourself.
 export function isMentionOfSelf(m) {
-  if (m.kind !== "" && m.kind !== "guest") return false;
-  // @everyone / @here ping every member — but ONLY a real member may wield them.
-  // A guest is chat-scoped; their message is relayed under the host's key, so
-  // without this guard a guest typing "@everyone" would ping the whole guild.
-  if (
-    m.kind === "" &&
-    /(^|\s)@(everyone|here)\b/.test(m.content) &&
-    m.sender !== S.identity.fingerprint
-  )
-    return true;
-  // A direct @mention of you still notifies (a guest greeting you by name is
-  // fine — it's one ping to one person, not a broadcast). A role you hold
-  // counts too — that's what a role is for — but only from a real member, for
-  // the same reason @everyone is guarded: a guest must not be able to reach a
-  // whole role by naming it.
-  const names = [S.displayName];
-  if (m.kind === "" && m.sender !== S.identity.fingerprint) names.push(...myRoleNames());
-  return containsMention(m.content, names);
+  return mentionsSelf(m, { self: S.identity.fingerprint, name: S.displayName, roles: myRoleNames });
 }
 
 // isAlertWordHit answers "does this message contain one of MY words?" — the
@@ -1620,6 +2585,9 @@ export function alertWordIn(m) {
   if (!S.alertWords.length) return "";
   if (m.kind !== "" && m.kind !== "guest") return "";
   if (m.sender === S.identity.fingerprint) return "";
+  // An unsigned copy from another member's history alerts nobody, as it
+  // mentions nobody (lib/mention.js); the inbox leaves it out too.
+  if (m.unverified) return "";
   return matchedAlertWord(m.content, S.alertWords);
 }
 
@@ -1651,17 +2619,22 @@ export function refreshInbox({ soon = false } = {}) {
       S.inbox = { ...S.inbox, loading: true };
       try {
         const page = await api.inbox(S.alertWords, 0, 50, false);
+        // Entries cleared one by one on this device are no longer unread,
+        // whatever the two timestamps say.
+        const ids = pruneCleared(clearedIds(), page?.entries);
+        if (page?.entries && ids.length !== clearedIds().length) saveCleared(ids);
+        const seen = applyCleared(page?.entries, new Set(ids));
         S.inbox = {
           ...S.inbox,
-          entries: page?.entries || [],
-          unread: page?.unread || 0,
+          entries: seen.entries,
+          unread: seen.unread,
           readAt: page?.readAt || 0,
           loading: false,
         };
-        // The catch-up card's highlights come from these entries, and the inbox
-        // lands after the counts do — so it picks them up now rather than
-        // waiting for the next guild switch.
-        settleCatchUp();
+        // The away summary's highlights come from these entries, and the inbox
+        // lands after the counts do — so it picks them up now.
+        captureCatchUps();
+        settleCatchUps();
       } catch {
         // A failed refresh leaves the last answer on screen rather than
         // emptying the panel: an inbox that blanks itself when the core hiccups
@@ -1682,6 +2655,8 @@ export async function markInboxRead() {
   } catch {
     /* the mark is a convenience; failing to move it loses nothing */
   }
+  // Everything is read now; there is nothing left for the list to single out.
+  saveCleared([]);
   S.inbox = {
     ...S.inbox,
     readAt: at,
@@ -1690,12 +2665,108 @@ export async function markInboxRead() {
   };
 }
 
+// ---- clearing one entry ----------------------------------------------------
+//
+// "I have dealt with this one", without reading its whole channel. The core's
+// unread flag is two timestamps (the inbox mark and the channel's read mark)
+// and cannot single out a message, so the cleared ids are kept here, in the
+// account's own sealed store on this device. Bounded, and pruned to what the
+// inbox still lists on every refresh (lib/digest.js).
+let clearedCache = null;
+function clearedIds() {
+  if (clearedCache) return clearedCache;
+  const v = loadJSON("concord.inboxCleared", []);
+  clearedCache = Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  return clearedCache;
+}
+function saveCleared(ids) {
+  clearedCache = ids;
+  saveJSON("concord.inboxCleared", ids);
+}
+
+// clearInboxEntry marks one entry dealt with: no longer unread here, and, in
+// a guild with an away summary, visited (it and its channel, as landing on it
+// would). Local only; nothing is sent.
+export function clearInboxEntry(entry) {
+  if (!entry?.messageId) return;
+  if (!clearedIds().includes(entry.messageId)) saveCleared([...clearedIds(), entry.messageId]);
+  const seen = applyCleared(S.inbox.entries, new Set(clearedIds()));
+  S.inbox = { ...S.inbox, entries: seen.entries, unread: seen.unread };
+  if (entry.guildId) {
+    visitCatchUp(entry.guildId, `m:${entry.messageId}`);
+    if (entry.channelId) visitCatchUp(entry.guildId, `c:${entry.channelId}`);
+  }
+}
+
+// replyToInboxEntry answers an entry from the Inbox: a real reply to that
+// message in its own channel, sent like any other. Answering it is dealing
+// with it, so the entry is cleared. Throws what the send throws.
+export async function replyToInboxEntry(entry, text) {
+  const body = String(text || "").trim();
+  if (!entry?.channelId || !entry?.messageId || !body) return false;
+  await api.sendMessage(entry.channelId, body, entry.messageId);
+  clearInboxEntry(entry);
+  return true;
+}
+
+// ---- there and back --------------------------------------------------------
+//
+// Opening an entry goes to the message in its conversation. Back from there
+// returns to the Inbox where it was left: same scroll position, same selected
+// row. The place is remembered for this session only, and only while you are
+// still in the conversation the Inbox sent you to; go anywhere else and Back
+// means what it always did.
+let inboxPlace = null; // { channelId, tab, scroll, sel, at }
+const INBOX_PLACE_MS = 30 * 60_000;
+
+// rememberInboxPlace is called by the Inbox as it sends you somewhere.
+export function rememberInboxPlace(channelId, place) {
+  inboxPlace = channelId ? { channelId, tab: S.modal?.tab === "inbox", at: Date.now(), ...place } : null;
+}
+
+// takeInboxPlace hands the Inbox the place to restore, once.
+export function takeInboxPlace() {
+  const p = S.modal?.restore || null;
+  if (p && S.modal) S.modal = { ...S.modal, restore: null };
+  return p;
+}
+
+function inboxPlaceLive() {
+  if (!inboxPlace) return null;
+  if (Date.now() - inboxPlace.at > INBOX_PLACE_MS || inboxPlace.channelId !== S.activeChannelId) {
+    inboxPlace = null;
+    return null;
+  }
+  return inboxPlace;
+}
+
+// returnToInbox is the Back step: true when it took you back to the Inbox.
+export function returnToInbox() {
+  const p = inboxPlaceLive();
+  if (!p || S.modal) return false;
+  inboxPlace = null;
+  S.modalStack = [];
+  // On a phone the Inbox is a tab's page, and the tab bar belongs to Home:
+  // leave the conversation as well, or the page would stand over it bare.
+  if (S.isMobile) S.drawerOpen = true;
+  S.modal = p.tab && S.isMobile ? { kind: "inbox", tab: "inbox", restore: p } : { kind: "inbox", restore: p };
+  refreshInbox({ soon: true });
+  return true;
+}
+
 // openInbox shows the panel and refreshes it, because the reason someone opens
 // it is to find out what they have missed. It rides the modal stack rather than
 // being a place of its own: on a phone that makes it a sheet with the app's own
 // physics, and on desktop a dialog, from one component.
-export function openInbox() {
-  S.modal = { kind: "inbox" };
+//
+// `tab` opens it as the phone's Inbox TAB: a page under the tab bar rather than
+// a sheet over it (Modal.svelte reads the stamp; MobileShell lights the tab).
+export function openInbox({ tab = false } = {}) {
+  // Opened by hand from the conversation it sent you to: the same return.
+  const restore = inboxPlaceLive();
+  inboxPlace = null;
+  S.modalStack = [];
+  S.modal = tab ? { kind: "inbox", tab: "inbox", restore } : { kind: "inbox", restore };
   refreshInbox({ soon: true });
 }
 
@@ -1704,93 +2775,161 @@ export function openInbox() {
 export async function jumpToInboxEntry(entry) {
   if (!entry?.channelId) return;
   S.modal = null;
-  await jumpToChannel(entry.channelId);
-  await tick();
-  requestAnimationFrame(() =>
-    requestAnimationFrame(() => {
-      if (!scrollToMessage(entry.messageId)) flash("That message isn't loaded yet");
-    }),
-  );
+  // On a phone the conversation may be the active one and still not on screen
+  // (Home is showing over it). jumpToMessage only opens a channel it has to
+  // switch to, so an entry in the channel you last had open used to land on
+  // the channel list.
+  if (S.isMobile) S.drawerOpen = false;
+  await jumpToMessage(entry.channelId, entry.messageId);
 }
 
-// ---- the catch-up card -----------------------------------------------------
+// ---- since you were away ---------------------------------------------------
 //
-// Armed when a guild opens after a long enough absence, and torn down when you
-// leave it or dismiss it. There is nothing persistent here: the "when did I last
-// read this" mark it needs is the one the sidebar already keeps, so a second
-// last-visited timestamp would be a second thing that can be wrong.
-// Two phases, and the split is load-bearing. The MARK has to be captured before
-// anything opens a channel, because opening one moves it — a card computed after
-// the fact would always find that you had just been here. The CONTENT has to be
-// computed afterwards, because the unread counts and the inbox are not known
-// until their own queries land. So arm captures the moment, settle fills it in.
-let pending = null;
-function armCatchUp(guildId) {
-  S.catchUp = null;
-  pending = null;
-  const g = S.guilds.find((x) => x.id === guildId);
-  if (!g || g.kind === "dm" || g.kind === "group") return;
-  const since = guildLastSeen(g, lastRead);
-  if (!awayLongEnough(since, Date.now())) return;
-  // A copy of the marks as they were, so the counts are asked for against the
-  // moment you arrived rather than against whatever reading has done since.
-  const marks = {};
-  for (const c of g.channels) marks[c.id] = lastRead[c.id] || "";
-  pending = { guildId, sinceMs: since, atMs: Date.now(), marks };
-  // Deferred by a microtask rather than called straight through. selectGuild
-  // sets S.activeGuildId immediately AFTER this returns, and settleCatchUp's
-  // first act is to check the armed guild against it — so called inline it
-  // always saw the guild being LEFT, returned at once, and left the card to
-  // whichever later caller happened to reach it. In practice that was the
-  // inbox refresh, which meant a single failed Inbox call lost the summary
-  // entirely and an arriving message could produce one minutes late.
-  queueMicrotask(settleCatchUp);
+// A section at the top of the Inbox, one entry per guild you were away from
+// long enough: what was aimed at you there, then where the unread is. It is the
+// notifications surface's job, not one channel's, so it lives here and not in
+// the feed. Everything is computed on this device from what it already has.
+//
+// Two phases, and the split is load-bearing. The MARKS have to be captured
+// before anything opens a channel, because opening one moves them, and a
+// summary computed after the fact would always find that you had just been
+// here. The CONTENT is computed afterwards, because the unread counts and the
+// inbox are not known until their own queries land. So capture takes the
+// moment, settle fills it in.
+//
+// Session-only. What you visited or cleared is kept per guild until the app
+// closes; nothing here is written down and nothing travels.
+const awayTrack = {}; // guildId -> { sinceMs, atMs, marks, seen: Set, done }
+let awaySeq = 0;
+
+// captureCatchUps takes the read marks of every guild you have been away from
+// long enough and is not already tracking. Called before anything that moves
+// marks (selectChannel), and whenever the Inbox refreshes. A guild whose
+// section was finished is tracked again only after you read in it since and
+// then stayed away long enough a second time.
+function captureCatchUps() {
+  const now = Date.now();
+  let added = false;
+  for (const g of S.guilds) {
+    if (!g || g.kind === "dm" || g.kind === "group") continue;
+    const since = guildLastSeen(g, lastRead);
+    if (!awayLongEnough(since, now)) continue;
+    const t = own(awayTrack, g.id);
+    if (t && !(t.done && since > t.atMs)) continue;
+    // A copy of the marks as they were, so the counts are asked for against
+    // the moment you came back rather than against whatever reading has done
+    // since.
+    const marks = {};
+    for (const c of g.channels) put(marks, c.id, own(lastRead, c.id) || "");
+    put(awayTrack, g.id, { sinceMs: since, atMs: now, marks, seen: new Set(), done: false });
+    added = true;
+  }
+  if (added) queueMicrotask(settleCatchUps);
 }
 
-// settleCatchUp fills in (or refreshes) the armed card. Safe to call more than
-// once — the inbox lands after the counts do, and the card should pick up its
-// highlights when it does rather than waiting for a whole page load.
-export async function settleCatchUp() {
-  const p = pending;
-  if (!p || p.guildId !== S.activeGuildId) return;
-  const g = S.guilds.find((x) => x.id === p.guildId);
-  if (!g) return;
-
-  // The counts come from the cheap SQL path, asked against the captured marks:
-  // it counts rows without decrypting one, and it cannot be thrown off by the
-  // channel this session has already opened and read.
+// settleCatchUps fills in (or refreshes) every live guild's summary: one count
+// query for all of them, against the captured marks, then a digest each. Safe
+// to call often; a later call supersedes an earlier one still in flight.
+export async function settleCatchUps() {
+  const live = Object.keys(awayTrack).filter((id) => !awayTrack[id].done);
+  if (!live.length) {
+    publishCatchUps();
+    return;
+  }
+  const seq = ++awaySeq;
+  const ask = {};
+  for (const id of live) Object.assign(ask, awayTrack[id].marks);
   let counts = null;
   try {
-    counts = await api.unreadCounts(p.marks);
+    counts = (await api.unreadCounts(ask)) || {};
   } catch {
-    return; // no counts, no card — an empty summary is worse than none
+    return; // no counts, no summary: an empty one is worse than none
   }
-  if (pending !== p || p.guildId !== S.activeGuildId) return; // moved on mid-flight
-
-  const mentions = {};
-  for (const e of S.inbox.entries) {
-    if (e.guildId !== p.guildId || e.at <= p.sinceMs) continue;
-    mentions[e.channelId] = (mentions[e.channelId] || 0) + 1;
+  if (seq !== awaySeq) return;
+  for (const id of live) {
+    const t = own(awayTrack, id);
+    const g = S.guilds.find((x) => x.id === id);
+    if (!t || t.done || !g) continue;
+    const mentions = {};
+    for (const e of S.inbox.entries) {
+      if (e.guildId !== id || e.at <= t.sinceMs) continue;
+      put(mentions, e.channelId, (own(mentions, e.channelId) || 0) + 1);
+    }
+    const unread = {};
+    for (const c of g.channels) {
+      const n = own(counts, c.id) || 0;
+      if (n > 0) unread[c.id] = { count: n, mentions: own(mentions, c.id) || 0 };
+    }
+    t.digest = buildDigest({
+      guild: g,
+      unread,
+      entries: S.inbox.entries,
+      sinceMs: t.sinceMs,
+      nowMs: t.atMs,
+      muted: (cid) => isMuted(cid, g.id),
+    });
   }
-  const unread = {};
-  for (const [id, n] of Object.entries(counts || {})) {
-    if (n > 0) unread[id] = { count: n, mentions: mentions[id] || 0 };
-  }
-
-  const d = buildDigest({
-    guild: g,
-    unread,
-    entries: S.inbox.entries,
-    sinceMs: p.sinceMs,
-    nowMs: p.atMs,
-    muted: (cid) => isMuted(cid, g.id),
-  });
-  S.catchUp = worthShowing(d) ? d : null;
+  publishCatchUps();
 }
 
-export function dismissCatchUp() {
-  pending = null;
-  S.catchUp = null;
+// publishCatchUps turns the tracked guilds into what the Inbox draws, in the
+// rail's guild order, with each one's visited keys folded in. A guild whose
+// every listed item has been visited is finished here.
+function publishCatchUps() {
+  const out = [];
+  for (const g of S.guilds) {
+    const t = own(awayTrack, g.id);
+    if (!t || t.done || !worthShowing(t.digest)) continue;
+    if (allVisited(t.digest, t.seen)) {
+      t.done = true;
+      continue;
+    }
+    out.push({
+      guildId: g.id,
+      guildName: g.name,
+      // When the summary was taken: the Inbox orders a guild's group by it.
+      at: t.atMs,
+      digest: t.digest,
+      seen: digestKeys(t.digest).filter((k) => t.seen.has(k)),
+    });
+  }
+  S.catchUps = out;
+}
+
+// visitCatchUp records that the summary took you somewhere ("m:" and a message
+// id for a highlight, "c:" and a channel id for a channel). Going somewhere is
+// using it, not finishing with it: the item is ticked and stays, and the
+// guild's section goes by itself only once nothing on it is left to visit.
+export function visitCatchUp(guildId, key) {
+  const t = own(awayTrack, guildId);
+  if (!t || t.done) return;
+  t.seen.add(key);
+  publishCatchUps();
+}
+
+// clearCatchUp puts one guild's section away; with no guild, all of them.
+export function clearCatchUp(guildId = "") {
+  for (const id of Object.keys(awayTrack)) {
+    if (!guildId || id === guildId) awayTrack[id].done = true;
+  }
+  publishCatchUps();
+}
+
+// openCatchUpChannel: a channel chip. The Inbox closes and the channel opens,
+// in whichever guild it is.
+export async function openCatchUpChannel(guildId, channelId) {
+  visitCatchUp(guildId, `c:${channelId}`);
+  S.modal = null;
+  await jumpToChannel(channelId);
+}
+
+// openCatchUpEntry: a highlight, landed on like any other Inbox row. Landing
+// on it is also a visit to its channel: the Inbox draws no chip for a channel
+// whose message is already a row, so this is how that channel gets visited.
+export async function openCatchUpEntry(guildId, entry) {
+  visitCatchUp(guildId, `m:${entry.messageId}`);
+  if (entry.channelId) visitCatchUp(guildId, `c:${entry.channelId}`);
+  await jumpToInboxEntry(entry);
 }
 
 // myRoleNames: the roles this account holds in the active guild. Roles are
@@ -1827,16 +2966,40 @@ const refTables = $derived.by(() => {
 });
 export const mentionRefs = () => refTables;
 
+// guildUnread totals a guild's (or DM's) unread. `attention` is what a badge
+// NUMBER shows — mentions in a guild, every message in a DM (lib/readstate.js)
+// — and `count` is what a quiet unread dot shows.
 export function guildUnread(g) {
+  // An archived chat is quiet on the Messages tab and in the title. A new
+  // message unmuted brings it back (resurfaceChat in the core), and its count
+  // with it. One that arrives late (stamped before the archive) does not, and
+  // is counted only inside Archived: archivedChatUnread.
+  if (g.kind === "dm" && isArchived(S.chatPrefs, g)) return { count: 0, mentions: 0, attention: 0 };
+  return unreadOf(g);
+}
+
+// archivedChatUnread is an archived chat's own unread count, for its row
+// inside Archived and the Archived row: a plain number, never a badge. A
+// muted channel counts nothing here either.
+export function archivedChatUnread(g) {
+  if (g.kind !== "dm" || !isArchived(S.chatPrefs, g)) return 0;
+  return unreadOf(g).count;
+}
+
+function unreadOf(g) {
   let count = 0;
   let mentions = 0;
+  let attn = 0;
+  const dm = isPersonDM(g);
   for (const c of g.channels) {
-    const u = S.unread[c.id];
+    const u = own(S.unread, c.id);
     if (!u || isMuted(c.id, g.id)) continue;
     count += u.count;
     mentions += u.mentions;
+    // A DM set to "Only @mentions" counts like a guild channel.
+    attn += attention(u, addressedToYou(dm, notifLevel(c.id, g.id)));
   }
-  return { count, mentions };
+  return { count, mentions, attention: attn };
 }
 
 // ---- toasts ----
@@ -1861,13 +3024,16 @@ export function flashSlot(slot, msg, kind = "info") {
   return id;
 }
 
-export function flash(msg, kind = "info") {
+// `action` ({label, run}) puts one button on the toast, for an Undo: it runs
+// once, and the toast goes with it. A toast with a button stays a little
+// longer, since it now asks to be read and reached.
+export function flash(msg, kind = "info", action = null) {
   // Back-compat: flash(err) with an Error (or anything error-shaped) reads as
   // a failure without every existing call site having to opt in.
   if (kind === "info" && (msg instanceof Error || (typeof msg === "object" && msg?.message)))
     kind = "error";
   const id = ++toastSeq;
-  S.toasts.push({ id, kind, text: humanError(msg) });
+  S.toasts.push({ id, kind, text: humanError(msg), action, at: Date.now() });
   // Every failure and every confirmation in the app comes through here, which
   // is why the sound is wired here and not at a hundred call sites: one
   // decision, and the two of them arrive everywhere at once. "info" stays
@@ -1879,7 +3045,7 @@ export function flash(msg, kind = "info") {
   while (S.toasts.length > 8) dismissToast(S.toasts[0].id);
   toastTimers.set(
     id,
-    setTimeout(() => dismissToast(id), kind === "error" ? 5000 : 3000),
+    setTimeout(() => dismissToast(id), action ? 8000 : kind === "error" ? 5000 : 3000),
   );
   return id;
 }
@@ -1920,8 +3086,22 @@ export function dismissUpdate() {
 // ---- feed scroll (MessageList registers its element) ----
 
 let feedEl = null;
+let readScrollTimer = 0;
 export function registerFeed(el) {
+  if (feedEl === el) return;
+  feedEl?.removeEventListener("scroll", onFeedScrollRead);
   feedEl = el;
+  // Reaching the newest messages is one of the edges that makes a channel
+  // read (lib/readstate.js). Trailing and coarse: the rule only needs to be
+  // asked once the reader stops.
+  el?.addEventListener("scroll", onFeedScrollRead, { passive: true });
+  // A list that has just come up (a dashboard switched to its timeline) may
+  // be shorter than its window and never scroll: ask the rule once.
+  if (el) onFeedScrollRead();
+}
+function onFeedScrollRead() {
+  clearTimeout(readScrollTimer);
+  readScrollTimer = setTimeout(syncReading, 250);
 }
 
 // focusFeed: put focus on the message list's roving tab stop.
@@ -2030,7 +3210,7 @@ function firstVisibleMsgId() {
 // Instant, flash-free — unlike scrollToMessage this is not a "look here" jump,
 // it's the reader's own place quietly coming back.
 function restoreReadingPosition(id) {
-  const anchor = scrollStash[id];
+  const anchor = own(scrollStash, id);
   if (!anchor) return false;
   delete scrollStash[id];
   if (!S.messages.some((m) => m.id === anchor)) return false;
@@ -2058,7 +3238,7 @@ function restoreReadingPosition(id) {
 let flashTimer = null;
 let flashEl = null;
 function landOn(el, instant = false) {
-  const reduceMotion = instant || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const reduceMotion = instant || reducedMotion();
   el.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
   clearTimeout(flashTimer);
   flashEl?.classList.remove("flash-highlight");
@@ -2090,8 +3270,8 @@ export function flashChannel(id) {
   return true;
 }
 
-export function scrollToMessage(id) {
-  const sel = `[data-msg-id="${CSS.escape(id)}"]`;
+export function scrollToMessage(id, archived = false) {
+  const sel = archived ? `[data-arc-id="${CSS.escape(id)}"]` : `[data-msg-id="${CSS.escape(id)}"]`;
   const el = feedEl?.querySelector(sel);
   if (el) {
     landOn(el);
@@ -2100,7 +3280,7 @@ export function scrollToMessage(id) {
   // Not rendered: it may still be loaded and simply outside the feed's window.
   // Asking the feed to bring it back answers both questions at once — false here
   // still means "that message isn't loaded yet", which is what callers report.
-  if (!feedReveal?.(id)) return false;
+  if (!feedReveal?.(archived ? `arc:${id}` : id)) return false;
   // A jump into a part of the thread that was not rendered is not a smooth
   // scroll from where we are: the distance is a spacer, there is nothing in it
   // to scroll past, and gliding across it drags the window along behind and
@@ -2130,6 +3310,56 @@ export function scrollToMessage(id) {
   return true;
 }
 
+// jumpToMessage opens a message wherever it is: in another conversation, and
+// further back than anything loaded. Search hits, pins, saved messages, the
+// inbox, replies and message links all said "That message isn't loaded yet"
+// for anything older than the newest page or two, which in a busy channel is
+// most of its history. The feed only ever holds a contiguous run ending at the
+// newest message, so reaching an old one means paging back to it — bounded,
+// with the usual "Loading older messages…" line showing while it goes.
+const JUMP_MAX_PAGES = 60; // 12,000 messages back
+let jumping = false;
+export async function jumpToMessage(channelId, id) {
+  if (!id) return false;
+  if (channelId && channelId !== S.activeChannelId) {
+    if (!(await jumpToChannel(channelId))) {
+      flash("You're not in that conversation");
+      return false;
+    }
+  }
+  const ch = S.activeChannelId;
+  // A dashboard channel's grid draws no messages: a jump shows its timeline.
+  const shown = activeGuild()?.channels?.find((c) => c.id === ch);
+  if (gridShown(shown)) setTimeline(ch, true);
+  // A channel switch is still fetching its first page.
+  for (let i = 0; i < 100 && S.feedLoading && S.activeChannelId === ch; i++) await sleep(50);
+  const have = () => S.messages.some((m) => m.id === id);
+  // Held until the feed has been told where to go: the history paged in here
+  // is exactly what the feed's at-the-bottom trim would otherwise drop again
+  // on the next scroll event, target and all.
+  jumping = true;
+  try {
+    for (let p = 0; p < JUMP_MAX_PAGES && !have() && !S.feedReachedStart && !S.historyError; p++) {
+      await loadOlder();
+      if (S.activeChannelId !== ch) return false;
+    }
+    if (!have()) {
+      flash(S.historyError ? S.historyError.msg : "That message is gone — it may have been deleted");
+      return false;
+    }
+    await tick();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const ok = scrollToMessage(id);
+    // Loaded but not drawn: a deleted row with "show deleted" off, or one you
+    // hid.
+    if (!ok) flash("That message isn't shown here — it was deleted or hidden");
+    return ok;
+  } finally {
+    jumping = false;
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // ---- floating profile popover ----
 // Single shared timer gives hover-intent: a small open delay, and a close
 // grace period so the pointer can travel from the mention into the card.
@@ -2141,7 +3371,9 @@ export function openProfilePopover(fingerprint, anchorEl, { delay = 0 } = {}) {
   const r = anchorEl.getBoundingClientRect();
   const rect = { x: r.left, y: r.top, w: r.width, h: r.height };
   const show = () => {
-    S.profilePopover = { fingerprint, rect };
+    // `hover`: opened by resting the pointer on a mention, which must not
+    // take focus away from what the keyboard is doing.
+    S.profilePopover = { fingerprint, rect, hover: !!delay };
     popOpenedAt = Date.now();
   };
   if (delay) popTimer = setTimeout(show, delay);
@@ -2300,8 +3532,14 @@ export function applyAccent(color) {
   // leave --accent-fg wherever it happened to be — including whatever the last
   // accent needed. Fall through to the CSS accent and derive from that.
   if (!color) return syncAccentFg();
-  document.documentElement.style.setProperty("--accent", color);
-  document.documentElement.style.setProperty("--accent-fg", accentForeground(color));
+  // Held legible in the theme on screen: a weak colour would make the badges
+  // that mean "this needs you" vanish into the sidebar (lib/guildaccent.js).
+  // Measured against the ground actually painted (readInkGround), not the
+  // theme attribute: a dark pack under the light theme is a dark ground.
+  if (inkGroundL == null) readInkGround();
+  const held = clampAccent(color, inkGroundDark ? "dark" : "light");
+  document.documentElement.style.setProperty("--accent", held);
+  document.documentElement.style.setProperty("--accent-fg", accentForeground(held));
 }
 
 const DENSITIES = new Set(["compact", "cozy", "comfortable"]);
@@ -2309,42 +3547,13 @@ const DENSITIES = new Set(["compact", "cozy", "comfortable"]);
 // ---- appearance (theme / accent preset / density) ----
 // Device-local prefs, stamped onto <html>: data-theme picks the palette in
 // app.css, data-density the message spacing, and a non-empty accent pref
-// overrides the profile color (--accent-hover/-soft derive from it in CSS).
+// overrides the brand teal (--accent-hover/-soft derive from it in CSS).
 
 const sysDark = window.matchMedia?.("(prefers-color-scheme: dark)");
 
-// Packs whose backdrop animates (see app.css .theme-bg + [data-anim-bg]).
-export const ANIMATED_PACKS = new Set([
-  "aurora",
-  "synthwave",
-  "cosmos",
-  "molten",
-  "prism",
-  "monsoon",
-  "fathom",
-  "skyline",
-  "eclipse",
-  "daybreak",
-  "dunes",
-  "canopy",
-  "datastream",
-  "sonar",
-  "lantern",
-  "glacier",
-  "vinyl",
-  "storm",
-  "bloom",
-  "blossom",
-  "meridian",
-  "orbit",
-  "radiant",
-  "silicon",
-  "uptime",
-  "zellige",
-  "atrium",
-]);
-// Packs with a STATIC coloured mesh behind translucent surfaces ([data-textured]).
-export const TEXTURED_PACKS = new Set(["frost", "dusk", "grape"]);
+// Which packs exist, which of them are light grounds and which animate is
+// lib/packs.js, the one table the stylesheets and the tests read as well.
+export { ANIMATED_PACKS };
 
 // The pack palettes are a fifth of the stylesheet and match nothing at all
 // unless somebody chose one, so they travel in their own file. The pack is not
@@ -2355,20 +3564,58 @@ export const TEXTURED_PACKS = new Set(["frost", "dusk", "grape"]);
 let packsCSS = null;
 let packsLoaded = false;
 export function themePacksReady() {
-  if (!S.prefs.themePack) return Promise.resolve();
+  if (!packIdOrDefault(S.prefs.themePack)) return Promise.resolve();
   if (!packsCSS) packsCSS = import("../themepacks.css").catch(() => {});
   return packsCSS;
 }
 
+// hexColour turns a computed opaque rgb() into #rrggbb, the one shape the
+// splash accepts from page storage; "" for anything else.
+function hexColour(css) {
+  const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(String(css).trim());
+  if (!m || (m[4] !== undefined && Number(m[4]) < 1)) return "";
+  return "#" + [m[1], m[2], m[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, "0")).join("");
+}
+
+// rememberBootPaint records the colours the app is painted in, for the boot
+// splash in index.html to use on the next load before any of this has run. Not
+// while a theme pack's stylesheet is still on its way: the default palette on
+// screen in that moment is not the one the user chose.
+function rememberBootPaint() {
+  if (packIdOrDefault(S.prefs.themePack) && !packsLoaded) return;
+  requestAnimationFrame(() => {
+    try {
+      // Kept as #rrggbb only: a colour the splash can use, and nothing else.
+      const bg = hexColour(getComputedStyle(document.body).backgroundColor);
+      const probe = document.createElement("i");
+      probe.style.color = "var(--accent)";
+      document.body.append(probe);
+      const fg = hexColour(getComputedStyle(probe).color);
+      probe.remove();
+      if (bg) localStorage.setItem("concord.bootBg", bg);
+      else localStorage.removeItem("concord.bootBg");
+      if (fg) localStorage.setItem("concord.bootFg", fg);
+      else localStorage.removeItem("concord.bootFg");
+    } catch {
+      /* storage full or blocked: the splash falls back to the theme choice */
+    }
+  });
+}
+
 export function applyAppearance() {
   const el = document.documentElement;
+  setEasternDigits(S.prefs.easternDigits === true);
+  // Appearance → Motion, or the OS asking: one attribute every stylesheet and
+  // every scripted animation reads (lib/motion.js).
+  el.dataset.motion = motionMode(S.prefs.motion);
   const t = S.prefs.theme || "dark";
   el.dataset.theme = t === "system" ? (sysDark && !sysDark.matches ? "light" : "dark") : t;
   // Three rungs now, and an unknown value still lands on the default rather
   // than on nothing — a pref written by a newer build must not leave the feed
   // with no density at all.
   el.dataset.density = DENSITIES.has(S.prefs.density) ? S.prefs.density : "cozy";
-  const pack = S.prefs.themePack;
+  // A pack this build does not have (a newer build's) draws as the default.
+  const pack = packIdOrDefault(S.prefs.themePack);
   if (pack && !packsLoaded) {
     // Not yet: keep the default palette on screen and come back when the pack
     // stylesheet lands. main.js waits for this before the first mount, so the
@@ -2380,21 +3627,21 @@ export function applyAppearance() {
   }
   if (pack && packsLoaded) el.dataset.themePack = pack;
   else delete el.dataset.themePack;
+  // Light or dark ground, decided once here from the pack table: the one
+  // attribute every "is this a light ground?" rule in the stylesheets keys
+  // off, so none of them has to list the light packs (lib/packs.js).
+  el.dataset.ground = groundOf(el.dataset.theme, el.dataset.themePack || "");
   // Animated packs render a live backdrop (.theme-bg) and need translucent
   // surfaces so it shows through; a single flag drives both regardless of pack.
   if (packsLoaded && ANIMATED_PACKS.has(pack)) el.dataset.animBg = "1";
   else delete el.dataset.animBg;
-  // Textured packs use the same translucent-surface trick over a STATIC mesh.
-  if (packsLoaded && TEXTURED_PACKS.has(pack)) el.dataset.textured = "1";
-  else delete el.dataset.textured;
   // The shine pref, stamped as ONE attribute the pack CSS keys off, so a pack
   // that has a specular pass needs a single extra rule and every pack that
-  // doesn't needs none. Only the literal `false` turns it off — a value from a
-  // newer build or a hand-edited prefs file can never stamp an attribute no
-  // stylesheet matches, so an unrecognised pref reads as the default look
-  // rather than as some half-painted third state (same contract as validFx).
-  if (S.prefs.themeShine === false) el.dataset.themeShine = "off";
-  else delete el.dataset.themeShine;
+  // doesn't needs none. Only the literal `true` turns it on — a value from a
+  // newer build or a hand-edited prefs file reads as the default (off) rather
+  // than as some half-painted third state (same contract as validFx).
+  if (S.prefs.themeShine === true) delete el.dataset.themeShine;
+  else el.dataset.themeShine = "off";
   // Shape and typeface: stamped ONLY when explicitly chosen, so the empty
   // value means "whatever this pack asked for" rather than "override it with
   // the base look" (app.css puts these last so they win when present).
@@ -2402,6 +3649,7 @@ export function applyAppearance() {
   else delete el.dataset.shape;
   if (S.prefs.font) el.dataset.font = S.prefs.font;
   else delete el.dataset.font;
+  applySpeakRing(el, S.prefs);
   // Accent precedence: explicit preset > theme pack's own accent (CSS) >
   // profile color. An inline --accent would defeat the pack's palette, so
   // clear it when the pack should win.
@@ -2420,15 +3668,22 @@ export function applyAppearance() {
   // whatever the last window resize decided.
   const tight = detectNarrow();
   if (tight !== S.narrow) S.narrow = tight;
+  const cramped = detectCramped();
+  if (cramped !== S.cramped) S.cramped = cramped;
   // The ground the name colours are measured against has just changed.
   readInkGround();
-  if (S.prefs.accent) applyAccent(S.prefs.accent);
-  else if (S.prefs.themePack) {
+  // The default ("" = teal) and a theme pack both leave the stylesheet's
+  // --accent alone; only an explicit preset, or the opt-in "match my profile
+  // colour", stamps one (lib/guildaccent.js resolveAccent).
+  const chosen = resolveAccent(S.prefs.accent, S.identity.color);
+  if (chosen) applyAccent(chosen);
+  else {
     document.documentElement.style.removeProperty("--accent");
     document.documentElement.style.removeProperty("--accent-fg");
-    // Let the pack's --accent apply, then derive a legible foreground from it.
+    // Let the theme's or pack's --accent apply, then derive a legible foreground from it.
     syncAccentFg();
-  } else applyAccent(S.identity.color);
+  }
+  rememberBootPaint();
 }
 
 // setAppearance persists one appearance pref and applies it under a brief
@@ -2448,6 +3703,8 @@ sysDark?.addEventListener?.("change", () => {
   if (S.prefs.theme === "system") setAppearance("theme", "system");
 });
 
+onOsMotionChange(() => applyAppearance());
+
 // Stamp saved theme/density at import time, so even the login screen (before
 // onLogin runs) honors them instead of flashing dark.
 applyAppearance();
@@ -2455,18 +3712,23 @@ applyAppearance();
 // ---- session / navigation ----
 
 export async function onLogin() {
+  // The account's drafts, failed sends and settings, sealed in the core: open
+  // them before anything reads them (lib/pagestore.js).
+  await openAccountStore({ read: api.pageValues, write: api.writePageValues, writeNow: api.writePageValuesNow, key: api.pageKey });
   S.identity = await api.identity();
   S.displayName = S.identity.displayName || "";
-  applyAppearance(); // profile color, unless an accent preset overrides it
+  applyAppearance(); // the profile colour matters only if the accent follows it
   await refreshGuilds();
   await refreshBlocked();
   await refreshRequests();
   await refreshOffDeviceSearch();
+  backfillGameCovers(); // in the background; on with entries still uncovered
   S.ready = true;
   initEvents();
   // Adopt reads that happened in other sessions/devices BEFORE counting, so
   // badges cleared elsewhere stay cleared here.
   await syncReadState();
+  await syncChatPrefs();
   recomputeUnread();
   refreshInbox({ soon: true });
   refreshNetStatus();
@@ -2495,6 +3757,13 @@ export async function refreshNetStatus() {
 // The transport's own verdict on whether anything is listening, raised into the
 // reconnecting bar. Coming back is worth a refresh: whatever happened while we
 // were blind (messages, members, presence) never reached this page.
+// While in a call, keep asking the core whether it is alive: a hung one is
+// otherwise invisible (see probeCore). Only in a call, because that is where
+// a silent core turns into a false statement about other people.
+setInterval(() => {
+  if (S.voice) probeCore().catch(() => {});
+}, 5000);
+
 onTransportHealth((up) => {
   const wasOffline = S.offline;
   S.offline = !up;
@@ -2503,11 +3772,115 @@ onTransportHealth((up) => {
   // the stage will go on rendering everybody's faces. The banner says it in
   // words; this says it to someone who is looking at the person, not the app.
   if (!up && !wasOffline && S.voice) playCallDropped();
+  // With the core gone nobody's presence is known — including our own — and
+  // dots frozen at their last colour told the reader everyone was still there.
+  // Shown as offline until the refresh below brings the truth back.
+  if (!up && !wasOffline) {
+    S.members = S.members.map((m) => ({ ...m, online: false }));
+    S.guilds = S.guilds.map((g) => (g.dmPeerOnline ? { ...g, dmPeerOnline: false } : g));
+  }
   if (up && wasOffline) {
     refreshGuilds().catch(() => {});
+    refreshRightPanel().catch(() => {});
     refreshNetStatus();
+    catchUpChannel();
   }
 });
+
+// The stream back after a gap (a core restart, a network drop, or a page the
+// phone froze and lib/resume.js redialled): nothing said meanwhile reached this
+// page, so fetch it — the open channel's rows, the rail, the panel, the reads
+// other devices made and the badges they imply.
+// The App Lock gate opening is the same: behind it the core sent the page
+// nothing (see App.svelte's gate).
+export function catchUpAfterGap() {
+  if (!S.ready) return;
+  catchUpChannel();
+  refreshGuilds()
+    .then(() => syncReadState())
+    .then(() => recomputeUnread())
+    .catch(() => {});
+  refreshRightPanel().catch(() => {});
+  refreshNetStatus();
+}
+onStreamReopen(catchUpAfterGap);
+// And the gap between loading the page and its stream's first open: a message
+// that landed in it was in neither. After a core restart that is the common
+// case, not a corner one: the page reloads onto the new run just as the core
+// meets the network again and the messages sent meanwhile pour in.
+onStreamFirstOpen(catchUpAfterGap);
+
+// The core this page is talking to, by run (api.bootId). A self-update
+// restarts the core in place — same address, same PID, the open page's token
+// carried over — and the page that was open carried on as the old version,
+// or sat on "Installing update" for good. A stream that comes back from a
+// different run reloads the page into whatever is serving now.
+let bootSeen = "";
+export function noteBoot() {
+  api
+    .bootId()
+    .then((id) => (bootSeen ||= id || ""))
+    .catch(() => {});
+}
+onStreamReopen(() => {
+  api
+    .bootId()
+    .then((id) => {
+      if (bootSeen && id && id !== bootSeen) location.reload();
+    })
+    .catch(() => {});
+  refreshSeats();
+});
+
+// refreshSeats asks the core who holds each call now: after the stream was
+// away, or when a call this page offered to take turned out to be over.
+export function refreshSeats() {
+  api
+    .voiceSeats()
+    .then((v) => applySeats(v))
+    .catch(() => {});
+}
+
+// ---- which page holds the call ----
+
+// heldOnOtherPage: this node is in the call on a channel for ANOTHER page of
+// it (a second tab or window). That page has the
+// call's media; here it is "in a call on another device".
+export function heldOnOtherPage(channelId) {
+  const id = own(S.voiceSeats, channelId);
+  return !!id && id !== seatID();
+}
+
+// The call another page of this node holds, for the card that offers to take
+// it here; "" when there is none.
+export function callOnOtherPage() {
+  for (const ch of Object.keys(S.voiceSeats)) if (heldOnOtherPage(ch)) return ch;
+  return "";
+}
+
+// applySeats takes the core's "voice-seat" event (or its VoiceSeats answer).
+function applySeats(v) {
+  S.voiceSeats = { ...(v?.seats || {}) };
+  for (const ch of Object.keys(S.voiceSeats)) {
+    // Answered on another page: the ring here stops, and does not come back
+    // when that page hangs up while the caller is still on their way out.
+    if (heldOnOtherPage(ch)) {
+      callEvent(ch, { type: "elsewhere" });
+      // Another window of this node is in it: the call is ours from now on,
+      // and is not one to ring for when that window lets go of it.
+      oursAlready[ch] = true;
+    }
+  }
+  for (const ch of v?.lost || []) {
+    // The page holding it stopped answering and the core gave the call up —
+    // it was never answered by anybody who is here. If the caller is still in
+    // the room, ring the pages that are.
+    if (S.voice?.channelId === ch) continue;
+    delete oursAlready[ch];
+    callEvent(ch, { type: "reset" });
+    dmRosterChanged(ch);
+  }
+}
 
 // ---- notification permission, asked late ----
 
@@ -2586,11 +3959,14 @@ export function isBlocked(fingerprint) {
 // know which sender each row belongs to once it is a view, and re-asking is one
 // call against local SQLite.
 async function repaintAfterBlockChange() {
+  // The kept channels were filtered under the old list too.
+  feedCache.clear();
   const ch = S.activeChannelId;
+  const seq = feedSeq;
   if (ch) {
     try {
       const msgs = (await api.messages(ch)) || [];
-      if (S.activeChannelId === ch) S.messages = msgs;
+      if (S.activeChannelId === ch && seq === feedSeq) S.messages = msgs;
     } catch {
       /* channel unreadable right now — the next open will be correct */
     }
@@ -2643,6 +4019,22 @@ export async function refreshRequests() {
   } catch {
     /* older backend or locked — the tray just stays empty */
   }
+  try {
+    S.contactRequests = (await api.contactRequests()) || [];
+    S.aliases = (await api.contactAliases()) || {};
+  } catch {
+    /* older backend */
+  }
+}
+export async function acceptContact(nonce) {
+  await api.acceptContactRequest(nonce);
+  await refreshRequests();
+  await refreshGuilds();
+}
+export async function declineContact(nonce, block = false) {
+  await api.declineContactRequest(nonce, block);
+  await refreshRequests();
+  if (block) await refreshBlocked();
 }
 export async function acceptRequest(fingerprint) {
   const dm = await api.acceptMessageRequest(fingerprint);
@@ -2684,8 +4076,20 @@ export function browsingGuild() {
   return browsing;
 }
 
+// carryDraft writes a draft into another conversation's slot (the composer's
+// storage key and the sidebar's index), reporting whether it took.
+function carryDraft(channelId, text) {
+  if (!acct.ready) return false;
+  acct.setItem(`concord.draft.${channelId}`, text);
+  noteDraft(channelId, text);
+  return true;
+}
+
 export async function refreshGuilds() {
-  S.guilds = (await api.guilds()) || [];
+  const before = S.guilds;
+  const list = await api.guilds();
+  S.guilds = list || [];
+  if (Array.isArray(list)) policySync.guildsLoaded();
   if (!S.activeGuildId && S.guilds.length) {
     // Pick up where you left off — the guild you had open when you closed the
     // app, and inside it the channel you were reading. Only when that place
@@ -2694,6 +4098,9 @@ export async function refreshGuilds() {
     // No memory yet: land on the top GUILD in the rail rather than Notes/DMs,
     // which sort first in the raw list because they're usually the oldest.
     const first = resume || S.guilds.find((g) => g.kind !== "dm") || S.guilds[0];
+    // Nothing here but Notes: leave the welcome showing (lib/firstrun.js).
+    // The phone's Home list carries the same welcome, so it browses as before.
+    if (!resume && !S.isMobile && landsOnWelcome(S.guilds)) return;
     // With nothing remembered, a phone lands on its Home page (the guild's
     // channel list) rather than inside whichever channel the guild resumes to:
     // a first launch that opens straight into a conversation nobody chose is
@@ -2709,11 +4116,28 @@ export async function refreshGuilds() {
   // strand the user in a phantom channel that still renders + sends messages.
   const g = S.guilds.find((x) => x.id === S.activeGuildId);
   if (S.activeChannelId && !g?.channels?.some((c) => c.id === S.activeChannelId)) {
+    // Say so. The view used to swap to another channel with no word at all,
+    // and whatever was half-typed went with the channel.
+    const goneId = S.activeChannelId;
+    const gone = before.find((x) => x.id === S.activeGuildId)?.channels?.find((c) => c.id === goneId);
+    const unsent = draftIn(goneId);
     // A replacement nobody chose: browse to it, so a phone sitting on Home
     // when a channel is deleted remotely is not pushed into another one.
     if (g?.channels?.length) {
-      await raisedFor(setBrowsing, true, () => selectChannel(g.channels[0].id));
+      const next = g.channels[0];
+      // The unsent text moves with you when the channel you land in has none
+      // of its own; the composer reads it on the switch below.
+      const carried = !!unsent && !draftIn(next.id) && carryDraft(next.id, unsent);
+      await raisedFor(setBrowsing, true, () => selectChannel(next.id));
+      if (gone) {
+        flash(
+          carried
+            ? `#${gone.name} was deleted — your unsent message is in #${next.name}`
+            : `#${gone.name} was deleted`,
+        );
+      }
     } else {
+      if (gone) flash(`#${gone.name} was deleted`);
       S.activeChannelId = "";
       clearFeed();
     }
@@ -2721,15 +4145,29 @@ export async function refreshGuilds() {
 }
 
 export async function selectGuild(id, { browse = false } = {}) {
-  // Before anything opens a channel and starts marking things read: the card is
-  // about the moment you arrived, and selectChannel below moves the read marks
-  // it is computed from.
-  armCatchUp(id);
+  // Rows first, chrome second. When the channel this guild resumes to is in
+  // the feed cache, its rows can be on screen in the frame after the click,
+  // but rebuilding the sidebar for the new guild in the same task (every
+  // channel row, the place header, the strip's marks) pushed that frame back
+  // past where v0.59.0 got its rows. The side chrome keeps showing the guild
+  // being left (chromeGuildId) until the frame with the rows has been
+  // painted, then follows — one frame later, in a task of its own.
+  const g0 = S.guilds.find((x) => x.id === id);
+  const prevGuild = S.activeGuildId;
+  if (g0 && prevGuild && prevGuild !== id && g0.channels.length && hasCachedFeed(channelToResume(g0))) {
+    S.chromeHold = prevGuild;
+    afterPaint(() => {
+      if (S.activeGuildId === id) S.chromeHold = "";
+    });
+  } else {
+    S.chromeHold = "";
+  }
   S.activeGuildId = id;
   // Drop the previous guild's archive index before anything renders: the feed
   // matches archived channels by mapped id, and two guilds' ids do not collide
   // but "no archive yet" briefly reading as "the last guild's archive" would.
   S.chronicle = null;
+  S.bridge = null;
   const g = S.guilds.find((x) => x.id === id);
   if (g && g.channels.length) {
     await raisedFor(setBrowsing, browse, () => selectChannel(channelToResume(g)));
@@ -2746,14 +4184,34 @@ export async function selectGuild(id, { browse = false } = {}) {
   await refreshRightPanel();
 }
 
-// selectNotes ensures the personal self-DM exists, then opens it.
-export async function selectNotes({ browse = false } = {}) {
+// selectNotes ensures the personal self-DM exists, then opens it, and says
+// whether it did.
+//
+// Opening Notes can take a while on a device that does not hold one yet: it
+// joins the Notes another of the account's devices offered, a round trip that
+// can run to the dial timeout. A quiet "Opening Notes…" says so if it is not
+// instant. For a few seconds after unlocking, a linked device that has heard
+// nothing from its other devices answers "notes-arriving" rather than start a
+// second Notes; that is not a failure, so it is told without the error sound,
+// and `quiet` leaves the telling to the caller.
+export async function selectNotes({ browse = false, quiet = false } = {}) {
+  let pending = null;
+  const slow = setTimeout(() => (pending = flashSlot("notes-open", "Opening Notes…")), 700);
   try {
     const notes = await api.notesDM();
     if (!S.guilds.some((g) => g.id === notes.id)) await refreshGuilds();
     await selectGuild(notes.id, { browse });
+    return { ok: true };
   } catch (err) {
+    if (err?.code === "notes-arriving") {
+      if (!quiet) flashSlot("notes-open", err.message);
+      return { ok: false, arriving: err.message };
+    }
     flash(err);
+    return { ok: false };
+  } finally {
+    clearTimeout(slow);
+    if (pending !== null) dismissToast(pending);
   }
 }
 
@@ -2768,22 +4226,34 @@ export async function selectNotes({ browse = false } = {}) {
 export function dmList() {
   // Hide empty pending DMs — a freshly-created invite nobody has joined yet
   // (just you) is noise until a peer redeems it and it gets a name/avatar.
-  const list = S.guilds.filter((x) => x.kind === "dm" && (x.dmNotes || (x.dmMembers ?? 2) >= 2));
+  // Another copy of Notes holding notes stays listed, under its own name, so
+  // those notes are never out of reach; an empty one is not.
+  const list = S.guilds.filter((x) => x.kind === "dm" && (x.dmNotes || listedNotesCopy(x) || (isPersonDM(x) && (x.dmMembers ?? 2) >= 2)));
   list.sort(
     (a, b) => (a.dmNotes ? -1 : b.dmNotes ? 1 : 0) || (b.lastActivity || 0) - (a.lastActivity || 0),
   );
   return list;
 }
 
-// openDMs lands where you actually were: the DM you last had open, else the one
-// with the newest message, else Notes. Anything else means the button takes you
-// to a conversation you did not ask for and were not looking at.
+// openDMs lands where you actually were: the DM you last had open, else Notes.
+// It used to fall back to the conversation with the newest message — which is
+// usually the one that just arrived, so pressing Home opened it and marked it
+// read before you had chosen to read it, and the list you came to triage no
+// longer showed what was new. For the same reason the DM you were in is only
+// resumed while nothing new is waiting in it; Notes is yours and never unread.
 export async function openDMs({ browse = false } = {}) {
   const list = dmList();
-  const resume = list.find((d) => d.id === lastPlace.guildId);
-  const target = resume || list.find((d) => !d.dmNotes) || list[0];
+  const resume = list.find((d) => d.id === (lastPlace.dm || lastPlace.guildId) && !guildUnread(d).count);
+  const target = resume || list.find((d) => d.dmNotes);
   if (!target || target.id === "__notes__") {
-    await selectNotes({ browse });
+    const r = await selectNotes({ browse, quiet: true });
+    if (r.ok || !r.arriving) return;
+    // This device's Notes has not come from the account's other device yet.
+    // Entering the DM area must not hinge on it: the newest conversation
+    // with somebody instead, and only with none at all, a quiet word.
+    const other = list.find((d) => isPersonDM(d));
+    if (other) await selectGuild(other.id, { browse });
+    else flashSlot("notes-open", r.arriving);
     return;
   }
   await selectGuild(target.id, { browse });
@@ -2805,10 +4275,13 @@ export async function startDM(fingerprint, text = "") {
 // no account anywhere. The modal owns the link's lifetime from there.
 // The rendezvous question is asked BEFORE anything is created. A meeting whose
 // guest link cannot be minted is still a usable room, but "guest links need a
-// rendezvous — set one in Settings → Connection" said at the point of SHARING,
+// rendezvous — set one in Settings › Connection" said at the point of SHARING,
 // after the guild, the channel and the call already exist, is the answer
 // arriving after the question stopped mattering. See ModalMeetingReady.
 export async function startMeeting() {
+  // Started from the switcher's menu, the switcher stayed open, dimmed,
+  // behind the meeting's dialog: a second, stale layer to get out of.
+  closeGuildSwitcher();
   let hasRendezvous = false;
   try {
     hasRendezvous = ((await api.getBootstrap()) || []).some((l) => l && l.trim());
@@ -2847,6 +4320,51 @@ async function openMeeting() {
   } catch (err) {
     flash(err);
   }
+}
+
+// The meeting's guest link again, after its dialog was closed. Asking the core
+// for a meeting's link with no lifetime returns the SAME url and leaves its
+// expiry alone, so this never mints a second link or shortens the first.
+export async function meetingGuestLink(guildId) {
+  return api.createGuestLink(guildId, 0);
+}
+// The meeting guild the call you are in belongs to, or null when the call is
+// not a meeting's.
+export function callMeetingGuild() {
+  const id = S.voice?.channelId;
+  if (!id) return null;
+  return S.guilds.find((g) => g.kind === "meeting" && (g.channels || []).some((c) => c.id === id)) || null;
+}
+export async function copyMeetingGuestLink(guildId) {
+  try {
+    const link = await meetingGuestLink(guildId);
+    await navigator.clipboard?.writeText(link);
+    flash("Guest link copied — anyone with it can join from a browser", "success");
+  } catch (err) {
+    flash(
+      /rendezvous|bootstrap/i.test(String(err?.message || err))
+        ? "Guest links need a rendezvous — add one in Settings › Connection"
+        : err,
+    );
+  }
+}
+export async function openMeetingDetails(guildId) {
+  let code = "";
+  let guestLink = "";
+  let expires = 0;
+  try {
+    code = await api.inviteCode(guildId);
+  } catch (err) {
+    flash(err);
+    return;
+  }
+  try {
+    guestLink = await meetingGuestLink(guildId);
+    expires = await api.meetingExpiry(guildId);
+  } catch {
+    /* no rendezvous: the dialog says so and offers the invite code */
+  }
+  S.modal = { kind: "meeting", code, guestLink, guildId, expires, reopened: true };
 }
 
 // Joining is App's lifecycle (it owns the mesh), so it registers the door and
@@ -2959,6 +4477,9 @@ export function closePost() {
 }
 
 export async function selectChannel(id) {
+  // Before anything marks a channel read: the away summary is about the moment
+  // you came back, and this is what moves the marks it is computed from.
+  captureCatchUps();
   // Walking to another channel puts the stage away. Opening the voice room's
   // own chat while the stage is up (the side pane) is not walking away.
   if (S.callStage) {
@@ -2983,6 +4504,9 @@ export async function selectChannel(id) {
   if (prev && prev !== id) {
     if (!feedNearBottom()) scrollStash[prev] = firstVisibleMsgId();
     else delete scrollStash[prev];
+    // Only a feed that finished loading is worth keeping: a half-loaded or
+    // failed one is not what that channel looks like.
+    if (!S.feedLoading && !S.historyError) feedCache.put(prev, S.messages);
   }
   S.activeChannelId = id;
   // Selecting a channel means "take me there". On a phone that is the page
@@ -2997,8 +4521,7 @@ export async function selectChannel(id) {
   rememberPlace(S.activeGuildId, id);
   // Snapshot where we left off BEFORE marking read, to place the "new messages"
   // divider for this viewing session.
-  S.readAnchor = lastRead[id] || "";
-  markRead(id);
+  S.readAnchor = own(lastRead, id) || "";
   S.typingList.forEach((t) => clearTimeout(t.timer));
   S.typingList = [];
   S.replyingTo = null;
@@ -3007,43 +4530,149 @@ export async function selectChannel(id) {
   // Clear the outgoing channel's rows right away — they must not linger under
   // the new channel's header while history loads.
   clearFeed();
-  S.feedLoading = true;
+  const seq = feedSeq;
+  const current = () => seq === feedSeq && S.activeChannelId === id;
   S.loadingOlder = false;
-  S.feedReachedStart = false;
+  S.historyError = null;
+  // A channel you were just in paints from memory in this same frame; the
+  // fetch below still runs and reconciles it with the store.
+  const cached = feedCache.get(id);
+  if (cached) {
+    S.messages = cached;
+    feedOldest = cached[0].sent;
+    S.feedLoading = false;
+    S.feedReachedStart = cached.length < 200;
+    // After the flush, not now: the feed resets its window when the channel
+    // changes, and that reset (in the same flush) would wipe a reveal placed
+    // before it — a channel landing on its NEW divider came up blank.
+    // Since Svelte 5.61 a frame can paint before that tick resolves, so the
+    // feed is told now where this landing goes and builds its first window
+    // around the NEW divider itself (feedLandsOnNew), rather than painting
+    // the bottom screenful first: 63 rows and the divider out of view.
+    pendingNewLanding = hasUnreadHistory() ? id : "";
+    tick().then(() => current() && landFeed(id));
+  } else {
+    S.feedLoading = true;
+    S.feedReachedStart = false;
+  }
   let msgs;
   try {
     msgs = (await api.messages(id)) || [];
   } catch (err) {
-    if (S.activeChannelId === id) {
+    if (current()) {
       S.feedLoading = false;
-      flash(err);
+      // Rows already on screen from memory stay readable; the error is only
+      // the feed's to show when there is nothing else to show.
+      if (!cached) S.historyError = { msg: humanError(err), older: false };
     }
     return;
   }
   // Guard against a stale fetch: if the user switched channels while this was in
   // flight, don't overwrite the now-active channel's messages/read-cursor.
-  if (S.activeChannelId !== id) return;
+  if (!current()) return;
+  if (cached) {
+    const merged = reconcileFeed(S.messages, msgs, compareSent, new Set(cached.map((m) => m.id)));
+    if (merged !== S.messages) S.messages = merged;
+    // The cursor is the oldest row actually held, whichever side it came from;
+    // history paged in meanwhile keeps its own answer about the start.
+    const paged = S.messages.length && msgs.length && compareSent(S.messages[0], msgs[0]) < 0;
+    feedOldest = S.messages.length ? S.messages[0].sent : "";
+    if (!paged) S.feedReachedStart = msgs.length < 200;
+    return;
+  }
   S.messages = msgs;
+  // Which replies point at a hidden message (the reply line says so).
+  api
+    .hiddenMessages(id)
+    .then((ids) => {
+      if (ids?.length) for (const x of ids) S.hiddenIds = withHidden(S.hiddenIds, x, true);
+    })
+    .catch(() => {});
   feedOldest = msgs.length ? msgs[0].sent : "";
   S.feedLoading = false;
   // A short first page means there's nothing older to page back to.
   S.feedReachedStart = msgs.length < 200;
-  // Advance the read mark past the newest message actually loaded, so a peer's
-  // clock-skewed (future-dated) message we've now seen can't keep the badge lit.
-  let newest = "";
-  for (const m of S.messages) if (m.sent > newest) newest = m.sent;
-  if (newest) markRead(id, newest);
+  landFeed(id);
+}
+
+// Whether the loaded history holds something someone else wrote after the
+// read anchor: a landing then goes to the NEW divider.
+function hasUnreadHistory() {
+  return (
+    !!S.readAnchor &&
+    S.messages.some((m) => m.kind === "" && m.sender !== S.identity.fingerprint && m.sent > S.readAnchor)
+  );
+}
+
+// The channel whose cached rows are about to land on their NEW divider, for
+// the feed's first window (see the cached path in selectChannel).
+let pendingNewLanding = "";
+export function feedLandsOnNew(id) {
+  return !!id && pendingNewLanding === id;
+}
+
+// landFeed puts a freshly filled feed where the reader should start.
+function landFeed(id) {
+  pendingNewLanding = "";
   // Land on the "NEW" divider when there's unread history, instead of dumping
   // the reader at the bottom past everything they missed.
-  const hasUnread =
-    S.readAnchor &&
-    S.messages.some(
-      (m) => m.kind === "" && m.sender !== S.identity.fingerprint && m.sent > S.readAnchor,
-    );
+  const hasUnread = hasUnreadHistory();
   // Unread beats the stash: catching up on what you missed outranks resuming
   // an old scrollback session.
   if (hasUnread) scrollToNewDivider();
   else if (!restoreReadingPosition(id)) scrollSoon();
+  // Whether this counts as reading depends on where the feed lands, so ask
+  // once it has (the feed's own scroll listener covers the reader moving on).
+  tick().then(() => requestAnimationFrame(syncReading));
+}
+
+// retryHistory answers the feed's "Try again" after a failed history fetch.
+// The channel's first page goes through selectChannel again, so everything it
+// sets up (the NEW divider, the landing) happens as it would have; a failed
+// page of scrollback just clears, and the feed asks for it again.
+export async function retryHistory() {
+  const e = S.historyError;
+  if (!e) return;
+  S.historyError = null;
+  if (!e.older && S.activeChannelId) await selectChannel(S.activeChannelId);
+}
+
+// catchUpChannel brings the open channel up to date in place: the newest page
+// is fetched and merged into what is on screen, without clearing the feed or
+// moving the reader. For a stream that was down — events said in the gap are
+// never replayed — and for a page coming back after the phone froze it.
+export async function catchUpChannel() {
+  const id = S.activeChannelId;
+  if (!id) return;
+  let fresh;
+  try {
+    fresh = (await api.messages(id)) || [];
+  } catch {
+    return; // the next reopen or channel switch tries again
+  }
+  if (S.activeChannelId !== id || !fresh.length) return;
+  const byId = new Map(S.messages.map((m) => [m.id, m]));
+  // More was missed than one page holds: the rows on screen and the fresh
+  // ones no longer touch, so the fresh page replaces them, gap and all.
+  const touches = S.messages.length && fresh[0].sent <= S.messages[S.messages.length - 1].sent;
+  let merged;
+  if (!touches) {
+    merged = fresh;
+    feedOldest = fresh[0].sent;
+    S.feedReachedStart = fresh.length < 200;
+  } else {
+    for (const m of fresh) byId.set(m.id, m);
+    merged = [...byId.values()].sort((a, b) => (a.sent < b.sent ? -1 : a.sent > b.sent ? 1 : 0));
+  }
+  for (const m of fresh) if (m.id) countedMsgIds.add(m.id);
+  const nearBottom = feedNearBottom();
+  S.messages = merged;
+  if (readingNow()) {
+    let newest = "";
+    for (const m of fresh) if (m.sent > newest) newest = m.sent;
+    if (newest) markRead(id, newest);
+  }
+  if (nearBottom) scrollSoon();
 }
 
 // loadOlder pages in the messages just before the oldest row currently loaded.
@@ -3054,21 +4683,29 @@ export async function selectChannel(id) {
 // runs out), bounded so overlapping pages can't spin it forever.
 const OLDER_PAGE_TRIES = 5;
 
-export async function loadOlder() {
+// onApply, if given, runs synchronously right before the older rows go in:
+// the moment the caller must read where the reader is (MessageList pageBack).
+export async function loadOlder(onApply) {
   const id = S.activeChannelId;
-  if (!id || S.loadingOlder || S.feedReachedStart) return 0;
+  if (!id || S.loadingOlder || S.feedReachedStart || S.historyError) return 0;
   if (!feedOldest) return 0;
+  const seq = feedSeq;
   S.loadingOlder = true;
   let prepended = 0;
   for (let attempt = 0; attempt < OLDER_PAGE_TRIES && !prepended; attempt++) {
     let older;
     try {
       older = (await api.messagesBefore(id, feedOldest, 200)) || [];
-    } catch {
+    } catch (err) {
+      // Said in the feed with a retry, and it stops the scroll handler asking
+      // again on every frame until the reader does.
+      if (S.activeChannelId !== id || seq !== feedSeq) return prepended;
+      S.historyError = { msg: humanError(err), older: true };
       break;
     }
-    // Bail if the channel changed while the fetch was in flight.
-    if (S.activeChannelId !== id) break;
+    // Bail if the feed was refilled while the fetch was in flight (another
+    // channel, or this one opened afresh: its loading flag is no longer ours).
+    if (S.activeChannelId !== id || seq !== feedSeq) return prepended;
     if (older.length === 0) {
       S.feedReachedStart = true;
       break;
@@ -3076,7 +4713,10 @@ export async function loadOlder() {
     feedOldest = older[0].sent;
     const have = new Set(S.messages.map((m) => m.id));
     const fresh = older.filter((m) => !have.has(m.id));
-    if (fresh.length) S.messages = [...fresh, ...S.messages];
+    if (fresh.length) {
+      onApply?.();
+      S.messages = [...fresh, ...S.messages];
+    }
     prepended = fresh.length;
     if (older.length < 200) {
       S.feedReachedStart = true;
@@ -3103,7 +4743,7 @@ export async function loadOlder() {
 const MAX_LOADED_ROWS = 600;
 
 export function trimLoadedHistory() {
-  if (S.messages.length <= MAX_LOADED_ROWS) return false;
+  if (S.messages.length <= MAX_LOADED_ROWS || jumping) return false;
   if (S.loadingOlder || S.feedLoading || S.archiveLoading) return false;
   const keep = S.messages.slice(-MAX_LOADED_ROWS);
   if (S.editing && !keep.some((m) => m.id === S.editing.id)) return false;
@@ -3122,6 +4762,17 @@ export function trimLoadedHistory() {
 function scrollToNewDivider() {
   feedReveal?.("new");
   let waited = 0;
+  // The divider is usually in the DOM as soon as the reveal's rows are: put
+  // it in view before the first paint rather than a frame after it, when the
+  // reader would see the top of the window flash past.
+  // Two ticks: the reveal's own measure-and-pad pass lands in between, and a
+  // scroll taken before it would be undone by the padding moving.
+  tick()
+    .then(() => tick())
+    .then(() => {
+      const el = S.activeChannelId && feedEl?.querySelector(".new-divider");
+      if (el) el.scrollIntoView({ block: "center" });
+    });
   afterRender(() => {
     const el = feedEl?.querySelector(".new-divider");
     if (el) {
@@ -3162,9 +4813,11 @@ export async function refreshRightPanel() {
       const members = (await api.members(forGuild)) || [];
       if (S.activeGuildId !== forGuild) return; // moved on: this answer is stale
       S.members = members;
+      S.membersFor = forGuild;
     } catch {
       if (S.activeGuildId !== forGuild) return;
       S.members = [];
+      S.membersFor = forGuild;
     }
     const g = activeGuild();
     if (g && g.kind !== "dm") {
@@ -3186,6 +4839,38 @@ export async function refreshRightPanel() {
     /* the contact list is a convenience; an empty one is not a reason to
        refuse to open the app */
   }
+}
+
+// refreshChannelSeers asks the core who may read the active channel. Only a
+// restricted channel has members other than the guild's; the core answers
+// with the set its key is wrapped to (app ChannelMembers), never a rule
+// re-evaluated here.
+let seersSeq = 0;
+export async function refreshChannelSeers() {
+  const gid = S.activeGuildId;
+  const cid = S.activeChannelId;
+  const ch = activeChannel();
+  const mine = ++seersSeq;
+  if (!gid || !cid || !ch?.restricted) {
+    S.channelSeers = null;
+    return;
+  }
+  try {
+    const fprs = (await api.channelMembers(gid, cid)) || [];
+    if (mine !== seersSeq) return;
+    S.channelSeers = { channelId: cid, fprs: new Set(fprs) };
+  } catch {
+    if (mine === seersSeq) S.channelSeers = null;
+  }
+}
+
+// channelMembers: the members of the active channel. For a restricted one,
+// only who may read it: a bot kept out of #general is not drawn as one of its
+// members, counted in its header, or offered for an @-mention there.
+export function channelMembers() {
+  const seers = S.channelSeers;
+  if (!seers || seers.channelId !== S.activeChannelId) return S.members;
+  return S.members.filter((m) => seers.fprs.has(m.fingerprint));
 }
 
 // roleColorFor: the color of a member's highest-ranked colored role (roles come
@@ -3254,21 +4939,66 @@ export function scheduleRefresh({ guilds = false, panel = false } = {}) {
 export async function jumpToChannel(channelId) {
   for (const g of S.guilds) {
     if (g.channels.some((c) => c.id === channelId)) {
-      if (S.activeGuildId !== g.id) {
-        S.activeGuildId = g.id;
-        await refreshRightPanel();
-      }
-      await selectChannel(channelId);
+      // Guild and channel move in the same breath. Switching the guild and
+      // then waiting on its member list before selecting the channel left a
+      // gap as long as that fetch: the header and sidebar on the new guild
+      // while the old channel (a forum post, say) stayed active with its rows
+      // in the feed, and a composer that found no such channel in this guild
+      // and read "Select a channel". selectChannel moves the channel and
+      // empties the feed before its first await.
+      const moved = S.activeGuildId !== g.id;
+      S.activeGuildId = g.id;
+      const opened = selectChannel(channelId);
+      if (moved) await refreshRightPanel();
+      await opened;
       return true;
     }
   }
   return false;
 }
 
+// chromeGuildId: the guild the side chrome (channel list, place header, the
+// strip's "current" mark) is drawing. The same as activeGuildId except for the
+// one frame of a guild switch in which the feed paints first (selectGuild).
+export const chromeGuildId = () => S.chromeHold || S.activeGuildId;
+export const chromeGuild = () => {
+  const id = chromeGuildId();
+  return id === S.activeGuildId ? activeGuild() : S.guilds.find((g) => g.id === id) || null;
+};
+
+// afterPaint runs fn in a task of its own once the next frame has been drawn.
+function afterPaint(fn) {
+  requestAnimationFrame(() => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => fn();
+    ch.port2.postMessage(0);
+  });
+}
+
+// hasCachedFeed: would opening this channel paint from memory?
+export const hasCachedFeed = (channelId) => !!channelId && feedCache.has(channelId);
+
+// guildOfChannel: the guild (or DM) a channel belongs to. Asked for every
+// arriving message, so it is a lookup in an index rebuilt only when the guild
+// list itself is replaced, not a walk over every channel of every guild. A
+// miss falls back to the walk (a channel added in place since the rebuild).
+let chIndex = { list: null, map: null };
+function guildOfChannel(channelId) {
+  if (!channelId) return undefined;
+  if (chIndex.list !== S.guilds) {
+    const map = new Map();
+    for (const g of S.guilds) for (const c of g.channels || []) map.set(c.id, g);
+    chIndex = { list: S.guilds, map };
+  }
+  const hit = chIndex.map.get(channelId);
+  if (hit && hit.channels?.some((c) => c.id === channelId)) return hit;
+  return S.guilds.find((g) => g.channels.some((c) => c.id === channelId));
+}
+
 // isDMChannel reports whether a channel belongs to a kind=dm guild (a direct
 // message), so incoming DMs can ping even without an @mention.
 export function isDMChannel(channelId) {
-  return S.guilds.some((g) => g.kind === "dm" && g.channels.some((c) => c.id === channelId));
+  return guildOfChannel(channelId)?.kind === "dm";
 }
 
 export function channelName(chId) {
@@ -3316,23 +5046,24 @@ export async function react(m, emoji) {
   }
 }
 
-// sourceLabelFor: a human label for where a message lives (for forward
-// attribution), e.g. "axioms #general" or "a direct message".
-export function sourceLabelFor(channelId) {
-  for (const g of S.guilds) {
-    const c = g.channels.find((x) => x.id === channelId);
-    if (c) return g.kind === "dm" ? "a direct message" : `${g.name} #${c.name}`;
-  }
-  return "another channel";
+// forwardMessage sends a copy of a message's content to another channel. The
+// body opens with a forward token (lib/forward.js) naming the author and time,
+// and — only when the destination is in the source's own guild — the ids that
+// let a reader jump back to the original. Attachment tokens forward with the
+// content (the blob is served P2P by anyone who holds it, the forwarder too).
+export async function forwardMessage(m, destChannelId) {
+  const author = m.kind === "guest" ? m.senderName : authorName(m, nameFor);
+  const src = { guildId: guildOfChannel(m.channelId)?.id || "", channelId: m.channelId };
+  const dest = { guildId: guildOfChannel(destChannelId)?.id || "" };
+  await api.sendMessage(destChannelId, buildForward(m, src, dest, author), "");
 }
 
-// forwardMessage sends a copy of a message's content to another channel, with
-// a quoted attribution line. Attachment tokens forward too (the blob is served
-// P2P by anyone who holds it, including the forwarder).
-export async function forwardMessage(m, destChannelId) {
-  const attribution = `↪ Forwarded from ${sourceLabelFor(m.channelId)}`;
-  const body = `> ${attribution}\n${m.content}`;
-  await api.sendMessage(destChannelId, body, "");
+// forwardTarget: where a forward card leads for this viewer — the original's
+// channel name when they hold it in the guild the card names, else null (the
+// card is then not a link).
+export function forwardTarget(meta) {
+  if (!canJump(meta, (c) => guildOfChannel(c)?.id || "")) return null;
+  return { channelId: meta.c, messageId: meta.m, name: channelShort(meta.c) };
 }
 
 // deleteMsg asks first, and the asking is where the privacy fact belongs.
@@ -3347,15 +5078,24 @@ export async function forwardMessage(m, destChannelId) {
 // A confirmation is also what every other destructive action here already does
 // — channel, category, kick, ban — and the hover bar's Delete is one stray
 // click from a message that is gone for everyone.
-export function deleteMsg(m) {
+// opts.now: Shift held on the delete button — the fast path deletes without
+// asking. opts.emptied: an edit cleared the whole text, and an empty message is
+// not something the core will store, so the honest offer is to delete it.
+export function deleteMsg(m, opts = {}) {
   const g = activeGuild();
   const isDM = g?.kind === "dm";
+  if (opts.now) {
+    api.deleteMessage(m.channelId, m.id).catch((err) => flash(err));
+    return;
+  }
   S.modal = {
     kind: "confirm",
-    title: "Delete this message?",
-    body: isDM
+    title: opts.emptied ? "Delete this message instead?" : "Delete this message?",
+    body: opts.emptied
+      ? "A message can't be empty. Deleting it removes it from the conversation."
+      : isDM
       ? "It is erased for both of you — the content is gone, not hidden."
-      : "It is hidden from members here, but moderators can still read the original. In a DM, deleting erases it for both people.",
+      : "It is hidden from members here, but moderators can still read the original.",
     confirmLabel: "Delete",
     onConfirm: async () => {
       S.modal = null;
@@ -3368,6 +5108,38 @@ export function deleteMsg(m) {
   };
 }
 
+// hideMsg is "Delete for me": the message disappears from this account's
+// devices only; nobody else is told. Asks first (the wording says what it is
+// not), then offers a short Undo. The "message-hidden" event does the actual
+// removal on every open window and linked device, this one included.
+export function hideMsg(m, opts = {}) {
+  const run = async () => {
+    try {
+      await api.hideMessage(m.channelId, m.id);
+      flash("Message deleted for you", "info", {
+        label: "Undo",
+        run: () => api.unhideMessage(m.channelId, m.id).catch((err) => flash(err)),
+      });
+    } catch (err) {
+      flash(err);
+    }
+  };
+  if (opts.now) {
+    run();
+    return;
+  }
+  S.modal = {
+    kind: "confirm",
+    title: HIDE_TITLE,
+    body: HIDE_BODY,
+    confirmLabel: "Delete for me",
+    onConfirm: async () => {
+      S.modal = null;
+      await run();
+    },
+  };
+}
+
 // `dir` is the edit's instruction about the message's base direction: "rtl",
 // "ltr", "auto" for back-to-per-line, or "" for "unchanged". An edit that only
 // changes the direction is still an edit worth sending, so the no-op test asks
@@ -3375,7 +5147,13 @@ export function deleteMsg(m) {
 export async function saveEdit(m, text, dir = "") {
   S.editing = null;
   text = text.trim();
-  if (!m || !text) return;
+  if (!m) return;
+  // Emptied (or left holding only invisible characters): the editor used to
+  // just close with the message unchanged and nothing said.
+  if (isBlankText(text)) {
+    deleteMsg(m, { emptied: true });
+    return;
+  }
   if (text === m.content && !dir) return;
   try {
     await api.editMessage(m.channelId, m.id, text, dir);
@@ -3391,7 +5169,30 @@ function initEvents() {
   if (eventsWired) return;
   eventsWired = true;
 
+  // The account's values another open page wrote (lib/pagestore.js).
+  on("page-values", (c) => applyRemoteValues(c, clientID));
+  // The desktop's scheme handler gave the core a concord://join link; the
+  // event carries nothing, and the page takes the code once.
+  on("join-link", () => import("./deeplink.js").then((m) => m.takeHeldJoin()));
+  // What was written between the unlock's read and the stream opening, or
+  // while it was down, came with no announcement this page heard.
+  const rereadValues = () => {
+    api
+      .pageValues()
+      .then(applyRemoteSnapshot)
+      .catch(() => {});
+  };
+  onStreamFirstOpen(rereadValues);
+  onStreamReopen(rereadValues);
+
+  // Coming back to a hidden window, or bringing a desktop window to the front,
+  // is an edge that makes the open channel read again (lib/readstate.js).
+  document.addEventListener("visibilitychange", syncReading);
+  window.addEventListener("focus", syncReading);
+
   on("message", (m) => {
+    // Deleted or expired: its words leave the notification shade as well.
+    if (m.deleted) retract(m);
     // Is this the FIRST time we've seen this message id? The backend re-emits the
     // whole message on every edit/reaction/pin and on sync backfill, all reusing
     // the original id + `sent`. Deduping by id is what keeps those from inflating
@@ -3403,24 +5204,29 @@ function initEvents() {
     // re-fetch. Bumping it here is what makes "most recent first" true while
     // you are sitting there watching it. Stored in UnixNano to match what the
     // backend sends.
+    //
+    // A field write, not a new S.guilds array: the guild objects are deep
+    // state, so dmList()'s sort already re-runs on this property. Reassigning
+    // the whole list here re-ran everything that reads S.guilds — the rail,
+    // the channel list, every unread and ordering derivation — for every
+    // message that arrived anywhere, which in a busy guild is most of the
+    // main thread.
     const arrivedAt = m.sent ? new Date(m.sent).getTime() * 1e6 : Date.now() * 1e6;
-    const owner = S.guilds.find((g) => g.channels.some((c) => c.id === m.channelId));
-    if (owner && arrivedAt > (owner.lastActivity || 0)) {
-      owner.lastActivity = arrivedAt;
-      S.guilds = [...S.guilds]; // reassign so dmList()'s sort re-runs
-    }
+    const owner = guildOfChannel(m.channelId);
+    if (owner && arrivedAt > (owner.lastActivity || 0)) owner.lastActivity = arrivedAt;
     // The DM row's preview line has the same problem: it is the backend's
     // answer as of the last guild fetch, and the unread badge beside it is
     // live. A conversation whose first messages arrived after that fetch read
     // "No messages yet" next to a badge of 2. The newest message wins, by its
     // own timestamp, so a backfilled older one never overwrites a newer line.
-    if (owner?.kind === "dm" && countsAsChat(m)) {
+    // A call record is a line too, worded the way the backend words it.
+    const callLine = callPreview(m.kind, m.content, m.sender === S.identity.fingerprint);
+    if (owner?.kind === "dm" && (countsAsChat(m) || callLine)) {
       const at = m.sent ? new Date(m.sent).getTime() : Date.now();
       if (at >= (owner.dmPreviewAt || 0)) {
-        owner.dmPreview = m.deleted ? "" : plainSnippet(m.content || "", 160);
-        owner.dmPreviewMine = m.sender === S.identity.fingerprint;
+        owner.dmPreview = m.deleted ? "" : callLine || plainSnippet(m.content || "", 160);
+        owner.dmPreviewMine = !callLine && m.sender === S.identity.fingerprint;
         owner.dmPreviewAt = at;
-        S.guilds = [...S.guilds];
       }
     }
 
@@ -3441,19 +5247,39 @@ function initEvents() {
     // to be sure about a row whose author's clock is wrong.
     const isLive = !m.backfill && Date.now() - new Date(m.sent).getTime() < 60000;
 
+    // A message deleted or disappeared takes its decrypted pictures out of
+    // memory, read from the copy shown before the update.
+    if (m.deleted) {
+      const prev =
+        m.channelId === S.activeChannelId
+          ? S.messages.find((x) => x.id === m.id)
+          : feedCache.peek(m.channelId, m.id);
+      if (prev && !prev.deleted) forgetAttachments(prev.content);
+    }
+    // A channel kept for a fast return hears the same news the open one does.
+    if (m.channelId !== S.activeChannelId) feedCache.apply(m);
     if (m.channelId === S.activeChannelId) {
       const i = S.messages.findIndex((x) => x.id === m.id);
       if (i >= 0) {
         S.messages = S.messages.map((x) => (x.id === m.id ? m : x)); // update (edit/delete/react)
       } else {
-        S.messages = [...S.messages, m];
+        // A send effect (/hearts …) plays once, on live arrival, as its row
+        // mounts — armed here, before the row exists (lib/fxtoken.js).
+        if (firstSeen && isLive && !m.deleted) armFx(m.id, m.content);
+        // In the store's order, not arrival order — see lib/feedorder.js.
+        S.messages = insertBySent(S.messages, m);
         // A sound for something already on screen. Off by default and it has
         // to be — but in a quiet room some people want to hear the room, and
         // the app had nothing at all for a message arriving in the channel you
         // are looking at. Live, from somebody else, and never for the
         // bookkeeping a game move is.
+        // In the foreground only: in the background the channel on screen gets
+        // the received-message sound (chimeFor), or on Android the tray's, and
+        // the blip on top of it would be the same news twice.
         if (
           S.prefs.soundOnArrive &&
+          !document.hidden &&
+          (S.isMobile || document.hasFocus()) &&
           firstSeen &&
           isLive &&
           countsAsChat(m) &&
@@ -3468,22 +5294,24 @@ function initEvents() {
         } else {
           S.newBelow = true;
         }
-        // Mark read when the channel is on-screen. Use visibility, not
-        // document.hasFocus(): the latter tracks keyboard focus and is unreliable
-        // in a mobile WebView (often false while you're actively reading), which
-        // left the unread badge stuck on the channel you were looking at.
-        if (!document.hidden) markRead(m.channelId, m.sent);
+        // The open channel is read only while someone is reading it (the
+        // rule is in lib/readstate.js). Otherwise this message is unread like
+        // any other — it falls through to the badge below — and syncReading
+        // marks it the moment the window, page or scroll comes back.
+        if (readingNow()) markRead(m.channelId, readThrough([m, ...S.messages]));
       }
-    } else if (
+    }
+    if (
       firstSeen &&
       m.channelId &&
       countsAsChat(m) &&
       !m.deleted &&
       // Our own key signs relayed guest messages, but a guest is not us.
-      (m.sender !== S.identity.fingerprint || m.kind === "guest")
+      (m.sender !== S.identity.fingerprint || m.kind === "guest") &&
+      !(m.channelId === S.activeChannelId && readingNow())
     ) {
       // Genuinely-new (first-seen) message in an unread channel bumps the badge.
-      const since = lastRead[m.channelId];
+      const since = own(lastRead, m.channelId);
       // An alert word counts towards the mention badge as well as the plain
       // count: the point of the setting is that those messages reach you the way
       // your own name does, and a badge that stayed grey would be the first
@@ -3516,20 +5344,40 @@ function initEvents() {
     const alert =
       genuinelyNew &&
       wantsAlert(notifLevel(m.channelId), {
-        mention: isMention || isDMChannel(m.channelId),
+        // ...unless that DM was set to "Only @mentions", which then means it.
+        mention: isMention || addressedToYou(isDMChannel(m.channelId), notifLevel(m.channelId)),
         dnd: S.identity.presence === "dnd",
       });
+    // The sound: in another channel or DM, or with the app in the background,
+    // and never for the channel on screen (lib/notifs.js chimeFor has the rule).
+    const chime = chimeFor({
+      alert,
+      dm: isDMChannel(m.channelId),
+      mention: isMention,
+      onScreen: m.channelId === S.activeChannelId,
+      background: document.hidden || (!S.isMobile && !document.hasFocus()),
+      trayCarries: document.hidden && trayPosts(),
+    });
+    // A burst (a sync catching up, a lively channel) is one sound, not ten,
+    // and a louder kind is never swallowed by a quieter one before it.
+    if (chime && chimeGate(chimeGateState, chime, m.channelId, Date.now())) {
+      if (chime === "dm") playDM();
+      else if (chime === "mention") playMention();
+      else playMessage();
+    }
     if (alert) {
-      // A direct message gets its own chime (unless you're already looking at
-      // it); an @mention elsewhere gets the mention ping.
-      if (isDMChannel(m.channelId) && (m.channelId !== S.activeChannelId || !document.hasFocus())) {
-        playDM();
-      } else if (isMention) {
-        playMention();
-      }
+      const direct = isMention || addressedToYou(isDMChannel(m.channelId), notifLevel(m.channelId));
+      const where =
+        owner?.kind === "dm"
+          ? { kind: owner.dmPeer ? "dm" : "group", place: owner.name || "" }
+          : { channel: owner?.channels.find((c) => c.id === m.channelId)?.name || "", place: owner?.name || "" };
       notify(m, {
         selfFpr: S.identity.fingerprint,
+        direct,
         mention: isMention,
+        where,
+        mobile: !!S.isMobile,
+        nameOf: (f) => nameFor(f),
         onClick: () => jumpToChannel(m.channelId),
       });
       // ...and if that notification went nowhere because the OS grant was never
@@ -3546,9 +5394,16 @@ function initEvents() {
     // DM/rail dots stale — "right in the guild, wrong in the DM".
     scheduleRefresh({ panel: true, guilds: true });
     refreshNetStatus();
+    // A member who connected may hold the archive page the feed is waiting on.
+    if (S.archiveWaiting && !S.archiveLoading) S.archiveRetry++;
   });
 
-  on("guild-updated", () => scheduleRefresh({ guilds: true, panel: true }));
+  on("guild-updated", () => {
+    scheduleRefresh({ guilds: true, panel: true });
+    // A personal invite that started or stopped waiting for its host says so
+    // this way too; the channel list reads them again.
+    pinvWaitTick.n++;
+  });
 
   // A chat-export import reports itself every few hundred messages. The wizard
   // draws the bar from S.chronImport; this handler exists so that the run
@@ -3558,6 +5413,7 @@ function initEvents() {
     if (!p) return;
     S.chronImport = p;
     if (p.phase !== "done" && p.phase !== "failed") return;
+    releasePhonePick(); // the phone's copy of the export has been read
     let st = null;
     try {
       st = await api.chronicleImportStatus(p.jobId);
@@ -3569,29 +5425,38 @@ function initEvents() {
     else if (st?.result)
       // fmtCount, not plural(): a seven-digit import reads as gibberish
       // without the thousands separators.
-      flash(
-        `Archive imported — ${fmtCount(st.result.imported)} message${plur(st.result.imported)}`,
-        "success",
-      );
+      // Not over the wizard: it says the same thing on its own last step,
+      // and a toast there sat on top of its Done button.
+      if (!(S.modal?.kind === "chronicleImport" && (p.guildId || S.activeGuildId) === S.activeGuildId))
+        flash(
+          `Archive imported — ${fmtCount(st.result.imported)} message${plur(st.result.imported)}`,
+          "success",
+        );
     // An import creates channels and attaches the archive, so both the sidebar
     // and the index above the feed are stale the moment it finishes.
     await refreshGuilds();
     refreshChronicle(p.guildId || S.activeGuildId);
   });
 
+  // Delivery / read ticks under our own DM messages (lib/receipts.svelte.js).
+  watchReceipts(() => S.activeChannelId);
+
   // Another session (a second window) or another linked device advanced a
   // channel's read cursor: adopt it and re-count that channel's badge, so a
   // message read anywhere clears (or trims) the badge here immediately.
+  on("chat-prefs", (m) => {
+    S.chatPrefs = m || {};
+  });
   on("read-state", async (r) => {
     if (!r?.channelId || !r?.at) return;
-    const local = lastRead[r.channelId] ? Date.parse(lastRead[r.channelId]) : 0;
+    const local = own(lastRead, r.channelId) ? Date.parse(own(lastRead, r.channelId)) : 0;
     if (r.at <= local) return; // we already know a newer read
     lastRead[r.channelId] = new Date(r.at).toISOString();
     saveJSON("concord.lastRead", lastRead);
     // A channel read on the phone retires its inbox entries here too — the mark
     // the inbox consults is the account's, not this session's.
     refreshInbox();
-    if (r.channelId === S.activeChannelId) return; // on-screen: nothing to badge
+    if (r.channelId === S.activeChannelId && readingNow()) return; // being read: nothing to badge
     try {
       const u = await countChannelUnread(r.channelId);
       const next = { ...S.unread };
@@ -3603,8 +5468,54 @@ function initEvents() {
     }
   });
 
+  // "Delete for me" on this window, another one, or another linked device.
+  on("message-hidden", async (h) => {
+    if (!h?.messageId) return;
+    S.hiddenIds = withHidden(S.hiddenIds, h.messageId, h.hidden);
+    feedCache.drop(h.channelId);
+    if (h.channelId === S.activeChannelId) {
+      if (h.hidden) {
+        const next = dropMessage(S.messages, h.messageId);
+        if (next !== S.messages) S.messages = next;
+      } else {
+        // Undo: the row is back in the store; fetch it into the open feed.
+        try {
+          const msgs = (await api.messages(h.channelId)) || [];
+          if (h.channelId === S.activeChannelId) {
+            const have = new Set(S.messages.map((x) => x.id));
+            const back = msgs.find((x) => x.id === h.messageId);
+            if (back && !have.has(back.id)) S.messages = insertBySent(S.messages, back);
+          }
+        } catch {
+          /* the next channel load picks it up */
+        }
+      }
+    }
+    // The badge, the DM preview line and the inbox all derive from the store.
+    refreshInbox();
+    refreshGuilds();
+    try {
+      const u = await countChannelUnread(h.channelId);
+      const next = { ...S.unread };
+      if (u) next[h.channelId] = u;
+      else delete next[h.channelId];
+      S.unread = next;
+    } catch {
+      /* badge stays until the next recount */
+    }
+  });
+
   on("typing", (t) => {
     if (t.channelId !== S.activeChannelId) return;
+    // An explicit stop: they emptied the draft or left the channel.
+    if (t.stop) {
+      const gone = S.typingList.find((x) => x.from === t.from);
+      if (gone) {
+        clearTimeout(gone.timer);
+        S.typingList = S.typingList.filter((x) => x.from !== t.from);
+      }
+      return;
+    }
     // Your own typing, relayed from another of your devices, IS shown — typing
     // on your phone lighting up your name on your desktop is the proof the
     // devices are talking (suppressing it read as breakage; the user overruled
@@ -3634,6 +5545,23 @@ function initEvents() {
   // Voice presence is now guild-wide: every peer hears join/leave heartbeats for
   // every voice channel, so the sidebar can show who's in each call.
   on("voice-presence", (v) => {
+    // Which page of this node holds a call is the seat table's news
+    // ("voice-seat"), never a presence: one that claims it came from elsewhere.
+    if (v.action === "held" || v.action === "unheld") return;
+    // Another device of this account is taking our call ("Switch here"). The
+    // core raises it only for a request from one of our own devices, over the
+    // account's own sync (app/calltake.go); nothing on the voice topic can.
+    if (v.action === "take") {
+      if (S.voice?.channelId === v.channelId) S.callTaken = { channelId: v.channelId, by: v.from || "" };
+      return;
+    }
+    // Somebody outside the room watching what is shared in it (the guild's
+    // peek topic, app/voicepeek.go). Never a participant: it returns before
+    // the roster and the mesh.
+    if (v.action === "peek" || v.action === "unpeek") {
+      notePeekPresence(v);
+      return;
+    }
     // Soundboard: a ~30-byte trigger; every client synthesizes locally
     // (lib/sounds.js). `target` is either one of the six built-in ids or a
     // whole recipe (lib/sfxrecipe.js) — playSfxTrigger looks up both and plays
@@ -3647,7 +5575,7 @@ function initEvents() {
     //
     // Two of those gates were written down here and did not work. The volume
     // slider is keyed by PEER ID — setPeerVolume(peerId, …), read as
-    // S.peerVolumes[pid] everywhere else — and this read it by fingerprint, so
+    // own(S.peerVolumes, pid) everywhere else — and this read it by fingerprint, so
     // "Mute <name> for me" silenced their voice and left their airhorns at full
     // level for everyone except a guest (whose two ids happen to be the same
     // string). And deafen lives inside the mesh, which a soundboard press never
@@ -3660,7 +5588,7 @@ function initEvents() {
         S.peerVolumes[v.from] !== 0
       ) {
         const now = Date.now();
-        if (now - (sfxLast[v.fingerprint] || 0) >= 1000) {
+        if (now - (own(sfxLast, v.fingerprint) || 0) >= 1000) {
           sfxLast[v.fingerprint] = now;
           playSfxTrigger(v.target);
         }
@@ -3687,6 +5615,7 @@ function initEvents() {
       S.callLocks = locks;
       if (v.fingerprint) S.callLockBy = { ...S.callLockBy, [v.channelId]: v.fingerprint };
       persistLocks();
+      peekOnLock(v.channelId);
       if (S.voice?.channelId === v.channelId) S.turnedAway = v.channelId;
       else if (!S.knocking) {
         S.knocking = v.channelId;
@@ -3735,7 +5664,13 @@ function initEvents() {
       // Someone in a call is asking us to come. Only for us, only from someone
       // we share this guild with (they're on its voice topic, which is proof
       // enough for an invitation — it opens a prompt, it doesn't move anyone).
-      if (v.target === S.identity.fingerprint && !S.voice && v.fingerprint !== S.identity.fingerprint) {
+      // Not for a call one of our devices is already in: that one is ours.
+      if (
+        v.target === S.identity.fingerprint &&
+        !S.voice &&
+        v.fingerprint !== S.identity.fingerprint &&
+        !callOnOwnDevice(v.channelId)
+      ) {
         const guild = S.guilds.find((g) => g.channels?.some((c) => c.id === v.channelId));
         const ch = guild?.channels?.find((c) => c.id === v.channelId);
         if (ch) {
@@ -3765,12 +5700,16 @@ function initEvents() {
     if (v.action === "join" && S.voice?.channelId === v.channelId && v.fingerprint !== S.identity.fingerprint) {
       publishVoiceState();
     }
-    if (v.action === "leave" && S.voiceStates[v.fingerprint]) {
+    if (v.action === "leave" && own(S.voiceStates, v.fingerprint)) {
       const next = { ...S.voiceStates };
       delete next[v.fingerprint];
       S.voiceStates = next;
     }
-    updateVoiceRoster(v.channelId, v.from, v.fingerprint, v.action);
+    if (v.action === "leave") delete shunned[v.from];
+    if (v.action === "join") notePeekJoin(v);
+    else if (v.action === "leave") notePeekLeave(v);
+    updateVoiceRoster(v.channelId, v.from, v.fingerprint, v.action, v.links, v.live, v.eyes);
+    dmRosterChanged(v.channelId, v);
 
     // A browser guest joined the call from their invite link. If we're not in
     // the call yet they'd be sitting there alone, so say so — one nudge per
@@ -3787,56 +5726,7 @@ function initEvents() {
     }
 
     // Additionally drive the WebRTC mesh + sounds for the room we're actually in.
-    if (S.voice && v.channelId === S.voice.channelId) {
-      if (v.action === "join") {
-        // THE DOOR. We are inside a locked room and somebody has announced
-        // themselves who is not on the admitted set — a walk-in. Their client
-        // may have skipped the knock for any reason, honest or not; it does not
-        // matter, because the thing they came for is on this side of the
-        // refusal. We do not create a peer connection for them, we put them on
-        // the door card so somebody can let them in, and we tell them once that
-        // that is what happened.
-        if (
-          isCallLocked(v.channelId) &&
-          v.fingerprint &&
-          v.fingerprint !== S.identity.fingerprint &&
-          !isAdmitted(v.channelId, v.fingerprint) &&
-          // Not somebody we are already connected to. Presence is a HEARTBEAT:
-          // everyone in the room re-announces "join" every few seconds, so
-          // without this the gate would turn on the people already inside and
-          // the room would throw itself out one beat at a time.
-          !S.voicePeerFpr[v.from] &&
-          // And not while we are the new arrival ourselves. A peer that has
-          // just walked into a room is in no position to police its door: its
-          // roster is seconds old, and every established peer's next heartbeat
-          // would look to it like a walk-in. See noteCallJoined.
-          isDoorkeeper()
-        ) {
-          noteKnock(v.channelId, v.fingerprint);
-          // Not for a browser guest: a guest's socket is held by ONE node and
-          // that node's own guest door (voice.go noteGuestDoor / decideGuest)
-          // is what admits or refuses them. Telling them twice, through two
-          // mechanisms, is how they end up refused by one and let in by the
-          // other. The mesh refusal above still applies to them.
-          if (!isGuestFpr(v.fingerprint) && !refusedRecently(v.channelId, v.fingerprint)) {
-            api.signalCall(v.channelId, "door", v.fingerprint).catch(() => {});
-          }
-          return;
-        }
-        // A chime per ARRIVAL, not per person present. Presence is a heartbeat:
-        // walking into a room of five means five "join" announcements land in
-        // the first second, and each one was a fresh fingerprint, so the fifth
-        // person in heard five chimes and the ruder the room the ruder the
-        // entrance. The first roster is a baseline. `callSettled()` is the same
-        // grace the door already stands down for — everyone visible in those
-        // four seconds was there before we were.
-        if (!S.voicePeerFpr[v.from] && callSettled()) playVoiceJoin();
-        S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
-        S.voice.mesh.handlePresence(v.from, v.action);
-      } else {
-        dropVoicePeer(v.from);
-      }
-    }
+    if (S.voice && v.channelId === S.voice.channelId) meshPresence(v);
   });
   // A verified contact is offering to add us to their guild. We show it; we
   // never join on their say-so.
@@ -3845,9 +5735,38 @@ function initEvents() {
     playDM();
     S.modal = { kind: "guildInvite", invite: inv };
   });
+  on("voice-seat", (v) => applySeats(v));
   on("voice-signal", (v) => {
-    if (S.voice) S.voice.mesh.handleSignal(v.from, v.data);
+    // A peek, as the core decided, goes to its own doors and never reaches the
+    // mesh's (lib/peekroom.js). Everything below is unchanged.
+    if (v.kind === "peek") return onPeekSignal(v);
+    const declined = parseDecline(v.data);
+    // v.channelId: the call the node checked this sender's membership for.
+    // A decline is for that call or it is nothing.
+    if (declined) return declined === v.channelId ? onDeclineSignal(declined, v.data) : undefined;
+    if (S.voice) {
+      // Signalling from a peer we had given up on is a page that is running:
+      // it is welcome back at once.
+      if (shunned[v.from]) {
+        delete shunned[v.from];
+        const fpr = own(own(S.voiceRosters, S.voice.channelId) || {}, v.from)?.fingerprint;
+        if (fpr) S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: fpr };
+      }
+      // THE DOOR, signal side. A peer connection carries our microphone, so
+      // one is made only for a peer the presence handler let in: on our
+      // roster for this room and past the lock (voicePeerFpr is set only
+      // there). Anything else is held for a moment, since an offer can land
+      // just before the presence that goes with it, and replayed when that
+      // presence is let in; otherwise it lapses. Before this, any member could
+      // skip the room and the door and offer straight in.
+      if (!signalLetIn(v.from, v.channelId)) return holdSignal(v);
+      S.voice.mesh.handleSignal(v.from, v.data, v.channelId);
+    }
   });
+  // Who is in which call right now, as the node has been hearing it. A page
+  // that has just loaded would otherwise learn it a heartbeat at a time: a
+  // call still live after a reload showed nothing for seconds, and then rang.
+  loadVoiceRosters();
 
   // Expire voice-roster entries whose heartbeat stopped (missed ~3 beats = 9s),
   // covering peers that crashed or dropped without a clean "leave". Skipped
@@ -3871,7 +5790,17 @@ function initEvents() {
       if (Object.keys(kept).length) next[ch] = kept;
       else if (Object.keys(peers).length) changed = true;
     }
-    if (changed) S.voiceRosters = next;
+    if (changed) {
+      S.voiceRosters = next;
+      for (const ch of Object.keys(S.calls)) if (!next[ch]) dmRosterChanged(ch);
+    }
+    // In a DM call, the other side's heartbeat stopping with nobody of theirs
+    // left is a departure without a goodbye: the call holds behind
+    // "Reconnecting…" and ends after LOST_MS (lib/callflow.js), so a lone call
+    // does not keep the microphone open in the background.
+    if (gone.length && S.voice && own(S.calls, S.voice.channelId) && !otherAccounts(S.voice.channelId).size) {
+      callEvent(S.voice.channelId, { type: "depart", goodbye: false, remaining: 0, now });
+    }
     // A peer whose heartbeat stopped has left the call, whatever their
     // RTCPeerConnection still believes. This is the third of three layers that
     // clear a departed participant — the beacon on their side, the node
@@ -3880,6 +5809,27 @@ function initEvents() {
     // it a crashed tab stayed on the stage as a healthy tile until WebRTC
     // finally gave up on the connection, which took eighteen seconds.
     for (const pid of gone) dropVoicePeer(pid);
+    // …and a connection to somebody presence has never listed, or stopped
+    // listing, goes too. The mesh opens one for any signalling blob from a
+    // peer it does not hold, so a window that closed while another window of
+    // the same account kept negotiating left a nameless "Joining…" tile on
+    // everybody's stage, and it never left: no heartbeat was ever going to
+    // expire for it, because none had ever arrived.
+    if (S.voice) {
+      const r = ghostsToReap(
+        [...S.voice.mesh.peers.keys()],
+        own(S.voiceRosters, S.voice.channelId) || {},
+        ghostSeen,
+        now,
+      );
+      ghostSeen = r.firstSeen;
+      for (const pid of r.reap) dropVoicePeer(pid);
+      dropFailedPeers(now);
+    } else {
+      ghostSeen = {};
+      failedSince = {};
+      shunned = {};
+    }
   }, 3000);
 }
 
@@ -3899,6 +5849,68 @@ export const guestName = (fpr = "") => {
   return (cut > 0 ? s.slice(0, cut) : s) || "Guest";
 };
 const announcedGuests = new Set();
+// Mesh peers presence does not list, and since when. See ghostsToReap.
+let ghostSeen = {};
+// Peers whose connection the watchdog gave up on: since when each has been
+// "failed", and the ones taken off the stage ({ until, n }, see shunDelay).
+let failedSince = {};
+let shunned = {};
+
+// dropFailedPeers takes a peer off the stage once every offer to it has gone
+// unanswered for FAILED_DROP_MS on top of the watchdog's own ~30 s. Presence
+// still lists such a peer — a node in the room with no page behind it, or one
+// no path reaches — and the tile used to sit there for the whole call. It is
+// tried again after shunDelay, or at once if it signals us.
+function dropFailedPeers(now) {
+  const ch = S.voice?.channelId;
+  if (!ch) return;
+  const next = {};
+  let dropped = false;
+  for (const [pid, st] of Object.entries(S.voicePeerStatus)) {
+    if (st?.state !== "failed") continue;
+    const at = own(failedSince, pid) ?? now;
+    if (now - at < FAILED_DROP_MS) {
+      next[pid] = at;
+      continue;
+    }
+    const n = shunned[pid]?.n || 0;
+    shunned[pid] = { until: now + shunDelay(n), n: n + 1 };
+    dropVoicePeer(pid, { quiet: true });
+    dropped = true;
+  }
+  failedSince = next;
+  // A 1:1 whose only other person is now off the stage is not a call any
+  // more: hold it behind "Reconnecting…" like a heartbeat that stopped.
+  if (dropped && own(S.calls, ch)?.phase === "active" && dmOf(ch) && !othersConnected()) {
+    callEvent(ch, { type: "depart", goodbye: false, unreachable: true, remaining: 0, now });
+  }
+}
+
+// connectedPeers counts the media connections of the call we are in.
+export function connectedPeers() {
+  return Object.values(S.voicePeerStatus).filter((st) => st?.state === "connected").length;
+}
+
+// Whether any connection is to a device of ANOTHER account.
+function othersConnected() {
+  const self = S.identity?.fingerprint;
+  const roster = own(S.voiceRosters, S.voice?.channelId) || {};
+  return Object.entries(S.voicePeerStatus).some(([pid, st]) => {
+    if (st?.state !== "connected") return false;
+    const fpr = own(S.voicePeerFpr, pid) || own(roster, pid)?.fingerprint;
+    return !!fpr && fpr !== self;
+  });
+}
+
+// notePeerStatus: the mesh reported a connection's state. A connection to
+// somebody else's device is what answers a DM call; their node's presence in
+// the room is not (lib/callflow.js).
+export function notePeerStatus(peerId, st) {
+  const ch = S.voice?.channelId;
+  if (!ch || st?.state !== "connected" || !dmOf(ch)) return;
+  if (othersConnected()) callEvent(ch, { type: "arrive", now: Date.now() });
+}
+
 // Knocking guests we have already nudged about, so a knock re-announced every
 // few seconds rings once rather than every tick.
 const announcedKnocks = new Set();
@@ -3907,43 +5919,139 @@ const announcedKnocks = new Set();
 // media connection, forgets their name and their connection state, and says so
 // out loud. The single exit for a departing peer, whether they said goodbye or
 // simply stopped answering.
-function dropVoicePeer(peerId) {
+// The signal-side door (see the voice-signal handler): a signal makes or feeds
+// a peer connection only from a peer the presence handler has let in.
+const HELD_SIGNAL_MS = 10000;
+const HELD_SIGNAL_MAX = 64;
+const heldSignals = {}; // peerId -> [{ v, at }]
+function signalLetIn(peerId, channelId) {
+  if (!S.voice || channelId !== S.voice.channelId) return false;
+  if (own(S.voicePeerFpr, peerId) || S.voice.mesh.peers.has(peerId)) return true;
+  // Already on this room's roster (the node heard them join) and the door
+  // would let them in: in now, not at their next heartbeat. Waiting for that
+  // beat added seconds to every answered call, since the caller offers the
+  // moment we join and its last "join" was heard before we were in the room.
+  const fpr = own(own(S.voiceRosters, channelId) || {}, peerId)?.fingerprint;
+  if (!fpr) return false;
+  // The presence handler's door, same terms (our own other device passes).
+  if (
+    isCallLocked(channelId) &&
+    fpr !== S.identity?.fingerprint &&
+    !isAdmitted(channelId, fpr) &&
+    isDoorkeeper()
+  ) return false;
+  S.voicePeerFpr = { ...S.voicePeerFpr, [peerId]: fpr };
+  return true;
+}
+function holdSignal(v) {
+  const now = Date.now();
+  const list = (own(heldSignals, v.from) || []).filter((h) => now - h.at < HELD_SIGNAL_MS);
+  if (list.length >= HELD_SIGNAL_MAX) return;
+  if (!list.length && Object.keys(heldSignals).length >= HELD_SIGNAL_MAX) {
+    for (const [p, hs] of Object.entries(heldSignals)) {
+      if (now - hs[hs.length - 1].at >= HELD_SIGNAL_MS) delete heldSignals[p];
+    }
+    if (Object.keys(heldSignals).length >= HELD_SIGNAL_MAX) return;
+  }
+  list.push({ v, at: now });
+  heldSignals[v.from] = list;
+}
+function replayHeldSignals(peerId) {
+  const list = own(heldSignals, peerId);
+  if (!list) return;
+  delete heldSignals[peerId];
+  const now = Date.now();
+  for (const { v, at } of list) {
+    if (now - at < HELD_SIGNAL_MS && signalLetIn(v.from, v.channelId)) {
+      S.voice.mesh.handleSignal(v.from, v.data, v.channelId);
+    }
+  }
+}
+
+function dropVoicePeer(peerId, { quiet = false } = {}) {
   if (!S.voice) return;
   // "Did we know them" decides whether anything audible happens: the roster
   // expiry and a stray goodbye can both name someone we never had, and a chime
   // for a person who was never on the stage is a noise with no referent.
-  const knew = !!S.voicePeerFpr[peerId] || S.voice.mesh.peers.has(peerId);
-  if (S.voicePeerFpr[peerId]) {
+  const knew = !!own(S.voicePeerFpr, peerId) || S.voice.mesh.peers.has(peerId);
+  const fpr = own(S.voicePeerFpr, peerId);
+  if (fpr) {
     const c = { ...S.voicePeerFpr };
     delete c[peerId];
     S.voicePeerFpr = c;
+    // The person is still here on another device: their call moved.
+    if (Object.values(c).includes(fpr)) quiet = true;
   }
-  if (S.voicePeerStatus[peerId]) {
+  if (own(S.voicePeerStatus, peerId)) {
     const st = { ...S.voicePeerStatus };
     delete st[peerId];
     S.voicePeerStatus = st;
   }
   S.voice.mesh.handlePresence(peerId, "leave");
-  if (knew) playVoiceLeave();
+  if (knew && !quiet) playVoiceLeave();
+}
+
+// loadVoiceRosters asks the node who it has heard in every voice room and
+// folds that into the roster. What arrived by heartbeat meanwhile is newer and
+// wins.
+export async function loadVoiceRosters() {
+  let seen;
+  try {
+    seen = await api.voiceRosters();
+  } catch {
+    return; // an older core: the heartbeats fill the roster as before
+  }
+  if (!Array.isArray(seen) || !seen.length) return;
+  const now = Date.now();
+  const rosters = { ...S.voiceRosters };
+  const touched = new Set();
+  for (const e of seen) {
+    if (!e?.channelId || !e.from || e.from === S.identity?.peerId) continue;
+    // A call one of our devices has been in is one to go back to, not to ring for.
+    if (e.ours) oursAlready[e.channelId] = true;
+    const room = { ...(own(rosters, e.channelId) || {}) };
+    if (own(room, e.from)) continue;
+    room[e.from] = {
+      fingerprint: e.fingerprint,
+      ts: now - (e.ageMs || 0),
+      since: now - (e.sinceMs || 0),
+      links: e.links ?? undefined,
+      live: typeof e.live === "string" ? e.live : "",
+    };
+    rosters[e.channelId] = room;
+    touched.add(e.channelId);
+  }
+  if (!touched.size) return;
+  S.voiceRosters = rosters;
+  for (const ch of touched) dmRosterChanged(ch);
 }
 
 // updateVoiceRoster folds one presence heartbeat into the guild-wide roster.
-function updateVoiceRoster(channelId, peerId, fingerprint, action) {
+function updateVoiceRoster(channelId, peerId, fingerprint, action, links, live, eyes) {
   if (!channelId || !peerId) return;
   const rosters = { ...S.voiceRosters };
-  const room = { ...(rosters[channelId] || {}) };
+  const room = { ...(own(rosters, channelId) || {}) };
   if (action === "leave") {
     delete room[peerId];
   } else {
-    room[peerId] = { fingerprint, ts: Date.now() };
+    // `since` survives the heartbeats, so "who was in the room first" — the
+    // person calling, on a ring card — is answerable.
+    // `links` is that node's count of media connections, when it reports one
+    // (voice.go): what tells a node with a page behind it from one without.
+    room[peerId] = {
+      fingerprint,
+      ts: Date.now(),
+      since: room[peerId]?.since || Date.now(),
+      links: links ?? room[peerId]?.links,
+      // What it shares for peeks and whom it serves: every join says it in
+      // full, so absent means nothing (lib/peekroom.js).
+      live: typeof live === "string" ? live : "",
+      eyes: Array.isArray(eyes) ? eyes.filter((f) => typeof f === "string").slice(0, 8) : [],
+    };
   }
   if (Object.keys(room).length) rosters[channelId] = room;
   else {
     delete rosters[channelId];
-    // The call ended — a future call to this DM should ring again.
-    if (S.dismissedCalls.includes(channelId)) {
-      S.dismissedCalls = S.dismissedCalls.filter((c) => c !== channelId);
-    }
     // …but the lock survives if WE are the ones in the room. The roster counts
     // only other peers, so "empty" here also describes a host sitting alone in a
     // locked meeting waiting for people to knock — which is exactly office
@@ -3964,7 +6072,7 @@ function updateVoiceRoster(channelId, peerId, fingerprint, action) {
 // few seconds), and a client that quits or crashes never sends one at all.
 // Tying the lock's lifetime to the roster makes every one of those self-heal.
 export function forgetLock(channelId) {
-  if (S.callLocks[channelId]) {
+  if (own(S.callLocks, channelId)) {
     const locks = { ...S.callLocks };
     delete locks[channelId];
     S.callLocks = locks;
@@ -3974,7 +6082,7 @@ export function forgetLock(channelId) {
     S.callLockBy = { ...S.callLockBy, [channelId]: "" };
     persistLocks();
   }
-  if (S.callKnocks[channelId]) {
+  if (own(S.callKnocks, channelId)) {
     const k = { ...S.callKnocks };
     delete k[channelId];
     S.callKnocks = k;
@@ -4121,15 +6229,36 @@ export const CALL_STATE = {
   connecting: { label: "Connecting…", tone: "warn" },
   reconnecting: { label: "Reconnecting…", tone: "warn" },
   failed: { label: "Call not connected", tone: "bad" },
+  ringing: { label: "Calling…", tone: "warn" },
+  unreachable: { label: "They're offline", tone: "warn" },
 };
 export function callHealth() {
   if (!S.voice) return { state: "idle", ...CALL_STATE.connected, live: false };
   // Our own node is gone: nothing else we could say about the far side is
   // worth more than that.
   if (S.offline) return { state: "reconnecting", ...CALL_STATE.reconnecting, live: false };
+  // A DM call nobody has answered is not a connected call, and the clock does
+  // not run for it. "Voice connected" in green with ring time counting up was
+  // what every surface but the stage said while the other phone was ringing.
+  const dial = own(S.calls, S.voice.channelId);
+  if (dial?.phase === "reconnecting") return { state: "reconnecting", ...CALL_STATE.reconnecting, live: false };
+  // In the room with their node, and no media connection to anyone yet: not a
+  // connected call, whatever the stage has or has not drawn so far.
+  if (dial?.phase === "joining") return { state: "connecting", ...CALL_STATE.connecting, live: false };
+  if (isRinging(dial)) {
+    return { state: "ringing", ...(dial.phase === "unreachable" ? CALL_STATE.unreachable : CALL_STATE.ringing), live: false };
+  }
   const others = S.voiceParticipants;
   // Alone in the room is not a fault. The mesh is up; there is nobody on it.
-  if (!others.length) return { state: "connected", ...CALL_STATE.connected, live: true };
+  // In a DM's room that is somebody to wait for, and the bar says who.
+  if (!others.length) {
+    const g = dmOf(S.voice.channelId);
+    if (g) {
+      const label = isGroupDM(g) ? "Waiting for the others…" : `Waiting for ${g.name || "them"}…`;
+      return { state: "connected", label, tone: "ok", live: true, waiting: true };
+    }
+    return { state: "connected", ...CALL_STATE.connected, live: true };
+  }
   const st = (p) => S.voicePeerStatus[p]?.state;
   if (others.some((p) => st(p) === "connected")) {
     return { state: "connected", ...CALL_STATE.connected, live: true };
@@ -4145,6 +6274,73 @@ export function callHealth() {
 
 // Everyone on the stage, self first — the ONE list the tiles are drawn from and
 // the one "N in call" counts, so the number and the picture cannot disagree.
+// How long two devices of one person may both be in a room before the others
+// are told (a switch takes a few seconds; this is well past one).
+const LINGER_MS = 15000;
+
+// refreshParticipants recomputes who the stage shows from the mesh's peers:
+// one device per person, the others silenced (lib/callflow.js).
+export function refreshParticipants() {
+  const ids = S.voiceMeshIds || [];
+  const room = own(S.voiceRosters, S.voice?.channelId) || {};
+  const conn = {};
+  const since = {};
+  const fprOf = {};
+  for (const id of ids) {
+    conn[id] = own(S.voicePeerStatus, id)?.state === "connected";
+    since[id] = own(room, id)?.since;
+    fprOf[id] = own(S.voicePeerFpr, id) || "";
+  }
+  const { shown, hidden } = oneDevicePerPerson(ids, fprOf, conn, since);
+  if (shown.join() !== S.voiceParticipants.join()) S.voiceParticipants = shown;
+  const counts = lingeringDevices(shown, ids, fprOf, since, Date.now(), LINGER_MS);
+  if (JSON.stringify(counts) !== JSON.stringify(S.voiceDeviceCount)) S.voiceDeviceCount = counts;
+  const mesh = S.voice?.mesh;
+  if (mesh?.setHidden) for (const id of ids) mesh.setHidden(id, hidden.includes(id));
+}
+
+// callOnOwnDevice is the call one of this account's OTHER devices is in right
+// now, as the rooms' heartbeats say (the same rule that keeps a ring quiet,
+// ownDeviceHolds): { channelId, peerId, name } or null. Not the call this page
+// is in.
+export function callOnOwnDevice(onlyChannel = "") {
+  const self = S.identity?.fingerprint;
+  const me = S.identity?.peerId;
+  if (!self) return null;
+  const now = Date.now();
+  for (const [ch, room] of Object.entries(S.voiceRosters)) {
+    if (ch === S.voice?.channelId || (onlyChannel && ch !== onlyChannel)) continue;
+    const entries = Object.entries(room || {});
+    const others = entries.filter(([, e]) => e.fingerprint !== self).map(([, e]) => e.since || e.ts);
+    const otherSince = others.length ? Math.min(...others) : undefined;
+    for (const [pid, e] of entries) {
+      if (pid === me || e.fingerprint !== self || !ownDeviceHolds(e, otherSince, now)) continue;
+      const name = own(S.ownDeviceNames, pid);
+      if (name === undefined) loadOwnDeviceNames();
+      return { channelId: ch, peerId: pid, name: name || "" };
+    }
+  }
+  return null;
+}
+
+// loadOwnDeviceNames fills S.ownDeviceNames from the core's device list, at
+// most once every half minute.
+let ownNamesAt = 0;
+export async function loadOwnDeviceNames(force = false) {
+  const now = Date.now();
+  if (!force && now - ownNamesAt < 30000) return;
+  ownNamesAt = now;
+  let list;
+  try {
+    list = await api.linkedDevices();
+  } catch {
+    return;
+  }
+  const names = {};
+  for (const d of Array.isArray(list) ? list : []) if (d?.peerId) names[d.peerId] = d.name || "";
+  S.ownDeviceNames = names;
+}
+
 export function callRoster() {
   return ["self", ...S.voiceParticipants];
 }
@@ -4174,6 +6370,98 @@ export function publishVoiceState() {
 // back. Module-level rather than per-call: it is only ever read between a
 // deafen and the undeafen that follows it.
 let mutedBeforeDeafen = false;
+
+// copyCallDiagnostics puts the live call's recent SDPs and connection states
+// on the clipboard, for a call that went one-way with another client. It is
+// read from memory on request; nothing is sent anywhere.
+export async function copyCallDiagnostics() {
+  const mesh = S.voice?.mesh;
+  if (!mesh?.diagnostics) return;
+  try {
+    await navigator.clipboard.writeText(mesh.diagnostics());
+    flash("Call diagnostics copied", "success");
+  } catch {
+    flash("Couldn't copy the call diagnostics", "error");
+  }
+}
+
+// meshPresence drives the WebRTC mesh and its sounds from one presence event
+// of the room we are in.
+function meshPresence(v) {
+  // Another device of ours in the same room is the call moving between
+  // them, never someone to connect to: the two would play each other's
+  // microphones into one room.
+  if (v.action === "join" && v.fingerprint && v.fingerprint === S.identity?.fingerprint) return;
+  if (v.action === "join") {
+    // THE DOOR. We are inside a locked room and somebody has announced
+    // themselves who is not on the admitted set — a walk-in. Their client
+    // may have skipped the knock for any reason, honest or not; it does not
+    // matter, because the thing they came for is on this side of the
+    // refusal. We do not create a peer connection for them, we put them on
+    // the door card so somebody can let them in, and we tell them once that
+    // that is what happened.
+    if (
+      isCallLocked(v.channelId) &&
+      v.fingerprint &&
+      v.fingerprint !== S.identity.fingerprint &&
+      !isAdmitted(v.channelId, v.fingerprint) &&
+      // Not somebody we are already connected to. Presence is a HEARTBEAT:
+      // everyone in the room re-announces "join" every few seconds, so
+      // without this the gate would turn on the people already inside and
+      // the room would throw itself out one beat at a time.
+      !S.voicePeerFpr[v.from] &&
+      // And not while we are the new arrival ourselves. A peer that has
+      // just walked into a room is in no position to police its door: its
+      // roster is seconds old, and every established peer's next heartbeat
+      // would look to it like a walk-in. See noteCallJoined.
+      isDoorkeeper()
+    ) {
+      noteKnock(v.channelId, v.fingerprint);
+      // Not for a browser guest: a guest's socket is held by ONE node and
+      // that node's own guest door (voice.go noteGuestDoor / decideGuest)
+      // is what admits or refuses them. Telling them twice, through two
+      // mechanisms, is how they end up refused by one and let in by the
+      // other. The mesh refusal above still applies to them.
+      if (!isGuestFpr(v.fingerprint) && !refusedRecently(v.channelId, v.fingerprint)) {
+        api.signalCall(v.channelId, "door", v.fingerprint).catch(() => {});
+      }
+      return;
+    }
+    // A chime per ARRIVAL, not per person present. Presence is a heartbeat:
+    // walking into a room of five means five "join" announcements land in
+    // the first second, and each one was a fresh fingerprint, so the fifth
+    // person in heard five chimes and the ruder the room the ruder the
+    // entrance. The first roster is a baseline. `callSettled()` is the same
+    // grace the door already stands down for — everyone visible in those
+    // four seconds was there before we were.
+    // A peer every offer to failed is off the stage for a while (see the
+    // roster ticker below); its heartbeat alone does not bring it back.
+    if (shunned[v.from] && Date.now() < shunned[v.from].until) return;
+    // …and none for a person already here on another device: that is
+    // their call moving to this one, not an arrival.
+    const sameAccount = Object.values(S.voicePeerFpr).includes(v.fingerprint);
+    if (!S.voicePeerFpr[v.from] && callSettled() && !sameAccount) playVoiceJoin();
+    S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
+    refreshParticipants();
+    replayHeldSignals(v.from);
+    S.voice.mesh.handlePresence(v.from, v.action);
+  } else {
+    dropVoicePeer(v.from);
+  }
+}
+
+// meetRoster connects, at once, to everyone the roster already shows in the
+// room we have just joined, instead of waiting for each one's next heartbeat
+// (or its reaction to ours): the side whose turn it is to offer can then offer
+// in the first moment, which is most of a call's time to first audio. The same
+// gates apply as for a heartbeat (meshPresence).
+export function meetRoster(channelId) {
+  if (!S.voice || S.voice.channelId !== channelId) return;
+  for (const [pid, info] of Object.entries(own(S.voiceRosters, channelId) || {})) {
+    if (pid === S.identity?.peerId || S.voice.mesh.peers?.has(pid)) continue;
+    meshPresence({ channelId, from: pid, fingerprint: info.fingerprint, action: "join" });
+  }
+}
 
 // retryMic re-asks for the microphone from inside a live call. It is the whole
 // answer to "I plugged the headset in / I allowed it, now what" — without it
@@ -4266,24 +6554,24 @@ function persistLocks() {
   try {
     const out = {};
     for (const ch of Object.keys(S.callLocks)) {
-      if (!S.callLocks[ch]) continue;
-      out[ch] = { by: S.callLockBy[ch] || "", admitted: S.callAdmitted[ch] || [] };
+      if (!own(S.callLocks, ch)) continue;
+      out[ch] = { by: own(S.callLockBy, ch) || "", admitted: own(S.callAdmitted, ch) || [] };
     }
-    if (Object.keys(out).length) localStorage.setItem(LOCK_KEY, JSON.stringify(out));
-    else localStorage.removeItem(LOCK_KEY);
+    if (Object.keys(out).length) acct.setItem(LOCK_KEY, JSON.stringify(out));
+    else acct.removeItem(LOCK_KEY);
   } catch {
     /* storage blocked: the lock still holds for this session */
   }
 }
 function restoreLocks() {
   try {
-    const raw = JSON.parse(localStorage.getItem(LOCK_KEY) || "{}");
+    const raw = JSON.parse(acct.getItem(LOCK_KEY) || "{}");
     const locks = {}, by = {}, adm = {};
     for (const [ch, v] of Object.entries(raw)) {
       if (!ch || !v) continue;
-      locks[ch] = true;
-      by[ch] = String(v.by || "");
-      adm[ch] = Array.isArray(v.admitted) ? v.admitted.map(String) : [];
+      put(locks, ch, true);
+      put(by, ch, String(v.by || ""));
+      put(adm, ch, Array.isArray(v.admitted) ? v.admitted.map(String) : []);
     }
     S.callLocks = locks;
     S.callLockBy = by;
@@ -4292,7 +6580,7 @@ function restoreLocks() {
     /* nothing stored, or unreadable */
   }
 }
-restoreLocks();
+// Restored when the account's values arrive (adoptAccountValues).
 
 // A restored lock describes a call that may well be over. The invariant
 // forgetLock exists for — a lock with nobody inside is a door that can never
@@ -4304,20 +6592,20 @@ if (typeof window !== "undefined") {
   setTimeout(() => {
     for (const ch of Object.keys(S.callLocks)) {
       if (S.voice?.channelId === ch) continue;
-      if (!Object.keys(S.voiceRosters[ch] || {}).length) forgetLock(ch);
+      if (!Object.keys(own(S.voiceRosters, ch) || {}).length) forgetLock(ch);
     }
   }, 12000);
 }
 
 export function isCallLocked(channelId) {
-  return !!S.callLocks[channelId];
+  return !!own(S.callLocks, channelId);
 }
 
 // Who locked it, as a name. The fingerprint comes off the authenticated sender
 // of the lock signal (voice.go stamps it; the body never carries it), so this
 // is the same class of claim as a message's author.
 export function callLockedBy(channelId) {
-  const fpr = S.callLockBy[channelId];
+  const fpr = own(S.callLockBy, channelId);
   if (!fpr) return "";
   if (fpr === S.identity.fingerprint) return "you";
   return nameFor(fpr);
@@ -4345,11 +6633,11 @@ export function canLockCall(channelId) {
 // admittedIn / isAdmitted — the guest list, and the question the join gate asks.
 export function isAdmitted(channelId, fpr) {
   if (!fpr) return false;
-  return (S.callAdmitted[channelId] || []).includes(fpr);
+  return (own(S.callAdmitted, channelId) || []).includes(fpr);
 }
 function admit(channelId, fpr) {
   if (!channelId || !fpr) return;
-  const list = S.callAdmitted[channelId] || [];
+  const list = own(S.callAdmitted, channelId) || [];
   if (list.includes(fpr)) return;
   S.callAdmitted = { ...S.callAdmitted, [channelId]: [...list, fpr] };
   persistLocks();
@@ -4357,8 +6645,8 @@ function admit(channelId, fpr) {
 // Everyone in the room when the lock goes on is in it. A lock that threw out
 // the people already talking would be a kick with extra steps.
 function seedAdmitted(channelId) {
-  const room = S.voiceRosters[channelId] || {};
-  const fprs = new Set(S.callAdmitted[channelId] || []);
+  const room = own(S.voiceRosters, channelId) || {};
+  const fprs = new Set(own(S.callAdmitted, channelId) || []);
   fprs.add(S.identity.fingerprint);
   for (const p of Object.values(room)) if (p?.fingerprint) fprs.add(p.fingerprint);
   S.callAdmitted = { ...S.callAdmitted, [channelId]: [...fprs] };
@@ -4372,7 +6660,7 @@ export function toggleCallLock() {
     flash("You don't have permission to lock this call", "error");
     return;
   }
-  const locking = !S.callLocks[ch];
+  const locking = !own(S.callLocks, ch);
   api.signalCall(ch, locking ? "lock" : "unlock").catch(() => {});
   const locks = { ...S.callLocks };
   if (locking) locks[ch] = true;
@@ -4386,6 +6674,9 @@ export function toggleCallLock() {
     S.callAdmitted = a;
   }
   persistLocks();
+  // A locked room has no peeks: every one in progress ends now.
+  if (locking) peekOnLock(ch);
+  else syncPeekState();
   // The transition, said out loud once. The stage carries the standing state
   // in a pill (VoicePanel's header); this is the moment it changed, which the
   // pill alone can't distinguish from "it was already like that".
@@ -4400,7 +6691,7 @@ export function toggleCallLock() {
     // One-off gossip is missable, so re-announce the lock every few seconds
     // while it's on, so late watchers (and knockers) learn the call is locked.
     lockRebroadcast = setInterval(() => {
-      if (S.voice?.channelId === ch && S.callLocks[ch]) api.signalCall(ch, "lock").catch(() => {});
+      if (S.voice?.channelId === ch && own(S.callLocks, ch)) api.signalCall(ch, "lock").catch(() => {});
       else clearInterval(lockRebroadcast);
     }, 3000);
   }
@@ -4446,6 +6737,8 @@ async function applyLockSignal(v) {
   // admitted since must not be dropped by the next beat.
   if (v.action === "lock" && S.voice?.channelId === v.channelId) seedAdmitted(v.channelId);
   persistLocks();
+  if (v.action === "lock") peekOnLock(v.channelId);
+  else if (S.voice?.channelId === v.channelId) syncPeekState();
 }
 async function applyAdmitSignal(v) {
   if (!(await lockAuthority(v.channelId, v.fingerprint))) return;
@@ -4492,7 +6785,7 @@ export function noteCallLeft() {
 // noteKnock puts a fingerprint on the door card, once.
 function noteKnock(channelId, fpr) {
   if (!fpr) return;
-  const list = S.callKnocks[channelId] || [];
+  const list = own(S.callKnocks, channelId) || [];
   if (list.includes(fpr)) return;
   S.callKnocks = { ...S.callKnocks, [channelId]: [...list, fpr] };
 }
@@ -4512,7 +6805,7 @@ function refusedRecently(channelId, fpr) {
 }
 
 function dropKnock(channelId, fpr) {
-  const list = (S.callKnocks[channelId] || []).filter((f) => f !== fpr);
+  const list = (own(S.callKnocks, channelId) || []).filter((f) => f !== fpr);
   const k = { ...S.callKnocks };
   if (list.length) k[channelId] = list;
   else delete k[channelId];
@@ -4541,21 +6834,261 @@ export function clearCallState(channelId) {
   if (S.turnedAway === channelId) S.turnedAway = "";
 }
 
-// incomingCall reports a DM whose other member is in the voice channel while we
-// are not — i.e. someone is ringing us. Returns { guildId, channelId, name } or
-// null. Dismissed (declined) calls stay suppressed until the roster clears.
-export function incomingCall() {
-  for (const g of S.guilds) {
-    if (g.kind !== "dm" || g.name === "Notes") continue;
-    const ch = g.channels?.[0];
-    if (!ch) continue;
-    if (S.voice?.channelId === ch.id) continue; // already in this call
-    if (S.joiningVoice === ch.id) continue; // mid-join — stop ringing immediately
-    if (S.dismissedCalls.includes(ch.id)) continue;
-    const roster = S.voiceRosters[ch.id];
-    if (roster && Object.keys(roster).length > 0) {
-      return { guildId: g.id, channelId: ch.id, name: g.name };
+// ---- DM calls: the state machine in lib/callflow.js, wired to the app ----
+
+// DM rooms one of our devices has been in since the room last emptied: a call
+// already answered, which does not ring again while it lasts.
+const oursAlready = {};
+
+// The DM (or group DM) that owns a channel, or null for a guild channel.
+function dmOf(channelId) {
+  const g = S.guilds.find((x) => x.channels?.some((c) => c.id === channelId));
+  return isPersonDM(g) && g.name !== "Notes" ? g : null;
+}
+const isGroupDM = (g) => (g?.dmMembers ?? 2) > 2;
+
+// Distinct OTHER accounts in a room, from presence. Our own other devices do
+// not make a call answered, and do not ring us.
+function otherAccounts(channelId) {
+  const self = S.identity?.fingerprint;
+  const out = new Set();
+  for (const info of Object.values(own(S.voiceRosters, channelId) || {})) {
+    if (info.fingerprint && info.fingerprint !== self) out.add(info.fingerprint);
+  }
+  return out;
+}
+
+// callEvent feeds one event to a DM call's machine and carries out what it
+// says. The machine decides; this only has the hands.
+export function callEvent(channelId, ev) {
+  if (!channelId) return;
+  const prev = own(S.calls, channelId);
+  const { st, fx } = callStep(prev, ev);
+  if (st !== prev) S.calls = { ...S.calls, [channelId]: st };
+  for (const f of fx) {
+    if (f.leave && S.voice?.channelId === channelId) S.callEnd = channelId;
+    if (f.clock === "start") startCallClock(ev.now);
+    if (f.wire) api.sendCallNotice(channelId, "call-missed", f.wire).catch(() => {});
+    if (f.local) api.noteCall(channelId, f.local).catch(() => {});
+    if (f.sendDecline) {
+      const blob = declineBlob(channelId);
+      for (const pid of Object.keys(own(S.voiceRosters, channelId) || {})) {
+        if (pid !== S.identity?.peerId) api.relaySignal(pid, blob).catch(() => {});
+      }
     }
+    if (f.say) sayCallOutcome(channelId, f.say, ev.by);
+  }
+}
+
+function sayCallOutcome(channelId, what, by) {
+  const g = dmOf(channelId);
+  const who = (by && nameFor(by)) || (g && !isGroupDM(g) ? g.name : "") || "They";
+  if (what === "declined") flash(`${who} declined the call`, "info");
+  else if (what === "missed") flash(`No answer from ${g?.name || "them"}`, "info");
+  else if (what === "unreachable") flash(`${who} is offline — they'll see a missed call`, "info");
+  else if (what === "ended") flash(`${who} ended the call`, "info");
+  else if (what === "left") flash(`${who} left the call`, "info");
+  else if (what === "alone") flash("Call ended — nobody came back", "info");
+  else if (what === "failed") flash(`Couldn't connect the call with ${g?.name || "them"}`, "info");
+}
+
+// The roster of a DM's room changed: tell its call. Called after every
+// presence update and every roster expiry.
+function dmRosterChanged(channelId, v = null) {
+  const g = dmOf(channelId);
+  if (!g) return;
+  const now = Date.now();
+  const others = otherAccounts(channelId);
+  if (S.voice?.channelId === channelId) {
+    if (!v || v.fingerprint === S.identity?.fingerprint) return;
+    if (v.action === "join") {
+      // Their node is in the room. Only a connection answers the call
+      // (notePeerStatus); one that is already up counts now that we know
+      // whose it is.
+      // Not from a node we gave up on: its heartbeat is what it was sending
+      // while every offer to it failed.
+      if (!(shunned[v.from] && now < shunned[v.from].until)) callEvent(channelId, { type: "present", now });
+      if (othersConnected()) callEvent(channelId, { type: "arrive", now });
+    } else if (v.action === "leave") {
+      const remaining = others.has(v.fingerprint) ? 1 : 0;
+      // A goodbye from a page that was reloaded or closed says so; a 1:1 holds
+      // the call for that one behind "Reconnecting…" (lib/callflow.js).
+      callEvent(channelId, { type: "depart", goodbye: true, unload: v.reason === "unload" || v.reason === "moved", remaining, now });
+    }
+    return;
+  }
+  if (S.joiningVoice === channelId) return;
+  const roster = own(S.voiceRosters, channelId) || {};
+  if (!Object.keys(roster).length) {
+    delete oursAlready[channelId];
+    callEvent(channelId, { type: "gone", now });
+    return;
+  }
+  // One of OUR devices is in the room: that call is ours already, and the
+  // desktop ringing for the call the phone placed is a ring at yourself.
+  // …if that device really holds it. A node of ours that sits in the room
+  // with no connection to anyone has nobody behind it, and deferring to it
+  // meant a call that rang on none of our devices (ownDeviceHolds).
+  // Another page of this very node holding it is the same thing as a device
+  // of ours holding it: that page has the call (see heldOnOtherPage). A page
+  // that stopped answering holds nothing for long: the core gives its call up.
+  const entries = Object.values(roster);
+  const self = S.identity?.fingerprint;
+  const otherSince = Math.min(...entries.filter((i) => i.fingerprint !== self).map((i) => i.since || i.ts));
+  const selfIn = entries.some((i) => i.fingerprint === self && ownDeviceHolds(i, otherSince, now));
+  // Our own outgoing call, placed from another device: never a ring here.
+  const ourCall = ownDevicePlacedCall(entries, self);
+  const st = own(S.calls, channelId);
+  // Answered on another of our devices, or in another window of this node:
+  // stop ringing here now, not when the ring times out.
+  if ((selfIn || ourCall || heldOnOtherPage(channelId)) && st?.phase === "incoming") {
+    callEvent(channelId, { type: "reset" });
+    return;
+  }
+  // …and a call one of our devices is really in (connected to somebody, or
+  // an older build that does not say) is ours from then on. A device merely
+  // sitting in the room is not: that is the ghost again.
+  if (selfIn && others.size && entries.some((i) => i.fingerprint === self && (i.links === undefined || i.links > 0))) {
+    oursAlready[channelId] = true;
+  }
+  if (selfIn || ourCall || heldOnOtherPage(channelId) || !others.size) return;
+  // A 1:1 stays up for the person still in it when the other leaves. That is
+  // a call to go back to (the header's "Live · Join"), not one to ring for:
+  // one of our devices has already been in it.
+  if (own(oursAlready, channelId)) return;
+  if (!st || st.phase === "idle") {
+    // The caller is whoever of the others was in the room first, as far as
+    // we heard it: never ourselves.
+    callEvent(channelId, {
+      type: "ring",
+      now,
+      group: isGroupDM(g),
+      caller: callerOf(entries, self) || [...others][0],
+      answeredElsewhere: others.size > 1,
+    });
+  } else if (others.size > 1) {
+    callEvent(channelId, { type: "seen-answer" });
+  }
+}
+
+// A callee said no. Only the decline blob's channel is trusted: the libp2p
+// sender is authenticated, but this event names it by peer id alone, and in a
+// 1:1 there is only one person it can be.
+function onDeclineSignal(channelId, raw) {
+  const g = dmOf(channelId);
+  if (!g || S.voice?.channelId !== channelId) return;
+  let by = g.dmPeer || "";
+  if (isGroupDM(g)) {
+    try {
+      by = JSON.parse(raw).by || "";
+    } catch {
+      by = "";
+    }
+  }
+  const st = own(S.calls, channelId);
+  const declined = new Set([...(st?.declinedBy || []), by]);
+  const everyone = !isGroupDM(g) || declined.size >= (g.dmMembers ?? 2) - 1;
+  callEvent(channelId, { type: "declined", by, everyone, now: Date.now() });
+}
+
+// Ring clocks. One tick a second while any DM call is ringing either way; a
+// caller ringing a 1:1 also re-reads whether the other side is reachable, so
+// "they're offline" turns into "ringing" the moment they come online.
+setInterval(() => {
+  const now = Date.now();
+  for (const [ch, st] of Object.entries(S.calls)) {
+    if (isRinging(st)) {
+      const g = dmOf(ch);
+      // dmPeerOnline is omitted when false (omitempty), so dmPeer is what says
+      // the view knows who the other side is at all.
+      if (g && !isGroupDM(g) && g.dmPeer) {
+        if ((st.phase === "unreachable") !== !g.dmPeerOnline) callEvent(ch, { type: "reach", reachable: !!g.dmPeerOnline });
+      }
+      callEvent(ch, { type: "tick", now });
+    } else if (st.phase === "incoming" || st.phase === "reconnecting" || st.phase === "joining") {
+      callEvent(ch, { type: "tick", now });
+    }
+  }
+}, 1000);
+
+// joinedDMCall: we are now in a DM's room. Either somebody was there (we
+// answered, or rejoined a call in progress) or we are ringing them. Returns
+// the call's phase, or false for a room that is not a DM's.
+export function joinedDMCall(channelId) {
+  const g = dmOf(channelId);
+  if (!g) return false;
+  oursAlready[channelId] = true;
+  const now = Date.now();
+  const answered = now - (answering[channelId] || 0) < 15000;
+  delete answering[channelId];
+  if (otherAccounts(channelId).size) {
+    callEvent(channelId, { type: "join-existing", now, group: isGroupDM(g) });
+  } else if (answered) {
+    // We pressed Answer as they hung up: the room is empty. That is a missed
+    // call, and walking into the room must not ring them back as a new one.
+    callEvent(channelId, { type: "reset" });
+    flash(`${isGroupDM(g) ? "They" : g.name || "They"} hung up`, "info");
+    S.callEnd = channelId;
+    return "gone";
+  } else {
+    const reachable = isGroupDM(g) || !g.dmPeer ? true : !!g.dmPeerOnline;
+    // A fresh dial: a previous call in this DM that ended is history.
+    callEvent(channelId, { type: "reset" });
+    callEvent(channelId, { type: "dial", now, group: isGroupDM(g), reachable });
+  }
+  return own(S.calls, channelId)?.phase || "active";
+}
+
+// leavingDMCall: we are hanging up. The machine decides what record that
+// leaves (a missed-call line if it never connected, our own "Call ended").
+export function leavingDMCall(channelId) {
+  if (!dmOf(channelId)) return;
+  callEvent(channelId, { type: "hangup", now: Date.now() });
+  // Nobody else is in the room, so the call is over and the next one is a new
+  // call. The roster emptied while we were still in it, which is the one
+  // moment nothing told the machine: it stayed "ended", and the next call from
+  // the same person did not ring here.
+  if (!Object.keys(own(S.voiceRosters, channelId) || {}).length) {
+    delete oursAlready[channelId];
+    callEvent(channelId, { type: "gone", now: Date.now() });
+  }
+}
+
+export function declineCall(channelId) {
+  callEvent(channelId, { type: "decline" });
+}
+export function acceptingCall(channelId) {
+  answering[channelId] = Date.now();
+  callEvent(channelId, { type: "accept" });
+}
+// When each DM call was answered here, so joining a room the caller has just
+// left reads as the missed call it is, not as us placing a new one.
+const answering = {};
+
+// The DM call our own side is ringing out on, if any — for the stage's pill.
+export function outgoingRing() {
+  const ch = S.voice?.channelId;
+  const st = ch && own(S.calls, ch);
+  return isRinging(st) ? { channelId: ch, phase: st.phase } : null;
+}
+
+// incomingCall: the DM call ringing us right now, or null. The card names the
+// person calling, and the conversation separately when it is a group — "Ada,
+// Ben, Dov is calling you…" named two people who were not in the call.
+export function incomingCall() {
+  for (const [ch, st] of Object.entries(S.calls)) {
+    if (st.phase !== "incoming") continue;
+    if (S.voice?.channelId === ch || S.joiningVoice === ch) continue;
+    const g = dmOf(ch);
+    if (!g) continue;
+    return {
+      guildId: g.id,
+      channelId: ch,
+      name: g.name,
+      caller: st.caller ? nameFor(st.caller) : g.name,
+      callerFpr: st.caller || "",
+      group: isGroupDM(g),
+    };
   }
   return null;
 }
@@ -4581,7 +7114,7 @@ export function voiceMembersFor(channelId) {
   // versa) whenever you joined the same call from both — the audio was flowing
   // the whole time, the roster just refused to admit the second device existed.
   // Only our own peer id is skipped, because we added it above.
-  for (const [pid, info] of Object.entries(S.voiceRosters[channelId] || {})) {
+  for (const [pid, info] of Object.entries(own(S.voiceRosters, channelId) || {})) {
     if (pid === S.identity.peerId) continue;
     out.push({
       peerId: pid,
@@ -4592,10 +7125,37 @@ export function voiceMembersFor(channelId) {
       otherDevice: info.fingerprint === S.identity.fingerprint,
       muted: !!S.voiceStates[info.fingerprint]?.muted,
       deafened: !!S.voiceStates[info.fingerprint]?.deafened,
-      // Speaking is only known for the room we're in (from the local mesh).
-      speaking: S.voiceSpeaking.includes(pid),
-      sharing: !!S.voiceSharing[pid],
+      // Speaking is known for the room we're in (from the local mesh), and
+      // for one we are peeking at, from the sharer's voice-activity booleans.
+      speaking:
+        S.voiceSpeaking.includes(pid) ||
+        (S.peek?.channelId === channelId && !!S.peek.nonce && (S.peek.speaking || []).includes(info.fingerprint)),
+      sharing: !!own(S.voiceSharing, pid),
+      // What it shares for people outside the call to peek at (lib/peekroom.js).
+      live: info.live || "",
     });
   }
-  return out;
+  // …but somebody else's two devices are one person: that is their call
+  // moving from one to the other, for the moment both are in the room. In the
+  // room we are in, the one the stage shows (refreshParticipants); elsewhere,
+  // the one that was there first.
+  const keep = {};
+  for (const m of out) {
+    if (m.self || m.fingerprint === S.identity.fingerprint || !m.fingerprint) continue;
+    const cur = keep[m.fingerprint];
+    const shown = S.voice?.channelId === channelId && S.voiceParticipants.includes(m.peerId);
+    const since = own(own(S.voiceRosters, channelId) || {}, m.peerId)?.since ?? 0;
+    if (!cur || (shown && !cur.shown) || (shown === cur.shown && since < cur.since)) {
+      keep[m.fingerprint] = { peerId: m.peerId, shown, since };
+    }
+  }
+  return out.filter((m) => m.self || !keep[m.fingerprint] || keep[m.fingerprint].peerId === m.peerId);
+}
+
+// signOut ends the session: what the account has pending goes to its sealed
+// store first, and nothing of it stays in this page.
+export async function signOut() {
+  await closeAccountStore();
+  await api.logout();
+  await releasePhonePick();
 }

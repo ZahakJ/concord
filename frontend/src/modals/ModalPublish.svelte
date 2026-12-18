@@ -43,7 +43,7 @@
     busy = false;
     flash(
       sent === targets.length
-        ? `Published to ${plural(sent, "channel")} 📣`
+        ? `Published to ${plural(sent, "channel")}`
         : `Published to ${sent}/${targets.length} channels`,
       sent ? "success" : "error",
     );
@@ -76,8 +76,8 @@
   </div>
 
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
-    <button onclick={publish} disabled={busy || !targets.length}>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
+    <button class="primary" onclick={publish} disabled={busy || !targets.length}>
       <Icon name="megaphone" size={14} /> Publish
     </button>
   </div>

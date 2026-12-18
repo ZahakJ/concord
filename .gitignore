@@ -3,12 +3,11 @@
 /rendezvous
 frontend/dist/
 
-# build/ is NOT ignored wholesale: it also holds committed packaging inputs the
-# release needs (appicon.svg, windows/icon.ico, windows/installer.nsi,
-# versioninfo.json — see scripts/publish-release.sh). Only the generated
-# subtrees go: wails output, and the patched libc module fork `make
-# android-core` materializes.
-/build/bin/
+# cmd/concord-app/build/ is NOT ignored wholesale: it holds committed packaging
+# inputs the release needs (appicon.svg, windows/icon.ico, windows/installer.nsi,
+# versioninfo.json — see scripts/publish-release.sh). Only its wails output goes.
+/cmd/concord-app/build/bin/
+# The patched libc module fork `make android-core` materializes.
 /build/libc-fork/
 
 # Node
@@ -31,7 +30,7 @@ frontend/public/twemoji/
 # Coding-agent state (sessions, worktrees, local settings, skills) is
 # per-machine and per-person, and none of it is documentation a contributor
 # should have to know to look for. What was worth keeping out of .claude/skills/
-# lives in CONTRIBUTING.md instead, under the multi-peer dev loop.
+# lives in .github/CONTRIBUTING.md instead, under the multi-peer dev loop.
 /.claude/
 
 # Bundled meme templates: third-party images with real rightsholders. Kept out
@@ -49,3 +48,7 @@ frontend/public/memes/*
 # Drafts of posts that are sent by hand to places outside this repository.
 /docs/launch/
 scratchpad/
+node_modules
+
+# Pinned provers fetched by scripts/formal.sh
+/.formal-tools/

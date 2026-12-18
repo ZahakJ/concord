@@ -2,9 +2,10 @@
   // MobileShell is the phone layout: a navigation STACK instead of the desktop
   // 4-column grid. Two places, one on top of the other:
   //
-  //   HOME  — the guild rail beside the active guild's channel list (or the DM
-  //           list), full width, with a tab bar along the bottom edge under the
-  //           thumb: Home / Messages / Inbox / You.
+  //   HOME  — the sidebar at full width: the place header, the shortcut
+  //           strip, the jump field and the place's list (channels, or your
+  //           conversations), with a tab bar along the bottom edge under the
+  //           thumb: Guilds / Messages / Inbox / You.
   //   PAGE  — the conversation, pushed in over Home from the right edge.
   //
   // Back (the chevron, the hardware gesture, or a rightward swipe that drags
@@ -40,33 +41,51 @@
     openCallStage,
     toggleCallStageChat,
     channelShort,
-    accentForeground,
     confirmLeaveGuild,
     leaveGuildLabel,
     openGuildHub,
     openInbox,
+    returnToInbox,
     guildUnread,
     dmList,
+    syncReading,
+    isMuted,
+    toggleMute,
+    notifLevel,
+    setChannelNotifs,
+    markRead,
+    voiceMembersFor,
+    memberByFpr,
   } from "./lib/state.svelte.js";
+  import { mayCreatePanel } from "./lib/panels.js";
+  import { headerLine, mirrorOnlyNote } from "./lib/bridgechip.js";
+  import { dmCallButton } from "./lib/callbg.js";
+  import { LEVELS } from "./lib/notifs.js";
+  import { isNotesLike, isPersonDM } from "./lib/notes.js";
   import { untrack } from "svelte";
   import { pushLayer, syncLayer } from "./lib/navstack.svelte.js";
-  import { guildAccent } from "./lib/guildaccent.js";
+  import { openGuildSwitcher } from "./lib/guildswitch.svelte.js";
   import { api } from "./lib/api.js";
-  import { haptic } from "./lib/touch.js";
+  import { haptic, longpress } from "./lib/touch.js";
   import { focusOnMount } from "./lib/focus.js";
   import { runSearch, closeSearch, queueSearch, registerSearchInput } from "./lib/search.js";
-  import GuildRail from "./GuildRail.svelte";
   import ChannelList from "./ChannelList.svelte";
   import MessageList from "./MessageList.svelte";
-  import SetupCard from "./SetupCard.svelte";
+  import DashboardView from "./DashboardView.svelte";
+  import ViewToggle from "./ViewToggle.svelte";
+  import PanelsButton from "./PanelsButton.svelte";
+  import { gridShown } from "./lib/dashview.svelte.js";
   import PostHeader from "./PostHeader.svelte";
   import Composer from "./Composer.svelte";
-  import MemberPanel from "./MemberPanel.svelte";
+  import TransfersStrip from "./TransfersStrip.svelte";
+  import Inspector from "./Inspector.svelte";
   import Welcome from "./Welcome.svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import Badge from "./Badge.svelte";
   import { pointOf, viewport } from "./lib/place.js";
   import { voiceStage, forumBoard, searchTakeover, islandFailed } from "./lib/islands.svelte.js";
+  import { reducedMotion } from "./lib/motion.js";
 
   let {
     composer = $bindable(null),
@@ -78,24 +97,39 @@
     onToggleCamera,
   } = $props();
 
-  // Per-guild accent, same stamp and precedence as the desktop grid in
-  // App.svelte: explicit user preset > guild banner hue > pack/profile.
-  const guildAccentVars = $derived.by(() => {
-    if (S.prefs.accent || S.prefs.guildAccents === false) return "";
-    const g = activeGuild();
-    if (!g || g.kind === "dm") return "";
-    const c = guildAccent(g.banner);
-    return c ? `--accent:${c};--accent-fg:${accentForeground(c)};` : "";
-  });
 
   const isDM = $derived(activeGuild()?.kind === "dm");
+  // The call, one tap from the conversation's top bar (0.69). It was in the ⋯
+  // sheet, two taps and a read away, which is not where a phone keeps "call".
+  const callBtn = $derived.by(() => {
+    const g = activeGuild();
+    const ch = S.activeChannelId;
+    if (!g || !ch) return null;
+    return dmCallButton({
+      kind: g.kind,
+      notes: isNotesLike(g),
+      evicted: !!g.evicted,
+      hasChannel: true,
+      activeChannelId: ch,
+      voiceChannelId: S.voice?.channelId || "",
+      joiningVoice: S.joiningVoice || "",
+      peerLive: (voiceMembersFor(ch) || []).some((m) => !m.self),
+    });
+  });
+  function startCall() {
+    haptic("light");
+    onJoinVoice();
+  }
   const hasChannel = $derived(!!S.activeChannelId && !!activeGuild());
   // Forum channels swap the chat feed for the post board.
   const activeChannelObj = $derived(
     activeGuild()?.channels.find((c) => c.id === S.activeChannelId) || null,
   );
+  // A dashboard channel showing its grid (lib/dashview.svelte.js).
+  const dashObj = $derived(gridShown(activeChannelObj) ? activeChannelObj : null);
   // The tiles are a layer, same as the desktop shell. Joining does not open them.
-  const canRight = $derived(hasChannel && !isDM);
+  // A DM has a page on the right too: its Media tab (Inspector.svelte).
+  const canRight = $derived(hasChannel);
   // A forum POST is a channel nested under its board. ChatHeader's breadcrumb
   // says so on desktop, but ChatHeader never renders here — and ChannelList
   // filters posts out of the list — so without this the top-left button is the
@@ -108,6 +142,9 @@
   // The panel presentation, mirroring App.svelte: a post slides in over the
   // board, which stays mounted behind it.
   const postObj = $derived(activeChannelObj?.parent ? activeChannelObj : null);
+  // The search results are covering the conversation column (SearchPanel draws
+  // whenever any of these is set).
+  const searchCovers = $derived(!!searchTakeover.C && (S.searchResults !== null || S.searchLoading || !!S.searchHint));
   const boardObj = $derived(
     activeChannelObj?.type === "forum"
       ? activeChannelObj
@@ -129,12 +166,26 @@
     if (S.callStage) return channelShort(S.voice?.channelId || S.joiningVoice) || ch?.name || "Call";
     return ch ? ch.name : g.name;
   });
+  // Where this conversation lives. Who can be reached is the guild header's
+  // dot (ChannelList), said once, not again under every channel's name.
+  const subtitle = $derived.by(() => {
+    const g = activeGuild();
+    if (!g || g.kind === "dm" || !hasChannel || S.callStage) return "";
+    // A mirrored channel whose copy is not healthy says so here, under the
+    // title, in place of the guild's name (MIGRATION-DISCORD 2.18).
+    if (S.bridge) {
+      const who = g.isOwner ? "you" : memberByFpr(S.bridge.policy?.signer)?.name || "The owner";
+      const line = headerLine(S.bridge.policy, S.bridge.status, S.activeChannelId, Date.now(), who);
+      if (line) return line;
+    }
+    return g.name;
+  });
   const titleIcon = $derived.by(() => {
     const g = activeGuild();
     if (!g || g.kind === "dm") return "";
     if (S.callStage) return "speaker";
     const ch = g.channels?.find((c) => c.id === S.activeChannelId);
-    return ch ? channelTypeIcon(ch.type) : "";
+    return ch ? channelTypeIcon(ch.type, ch.view) : "";
   });
 
   // ---- the stack ----
@@ -164,7 +215,39 @@
     moveTimer = setTimeout(() => (moving = false), ms);
   }
 
-  const rightW = $derived(Math.min(vw * 0.82, 300));
+  // The inspector is a pushed page of its own on a phone (§2.6), the full
+  // width, with the same swipe-back as the conversation.
+  const rightW = $derived(vw);
+
+  // Landscape with the keyboard up. A phone on its side is about 390 CSS px
+  // tall, and a tall IME (a half-open foldable reaches 336px) leaves the page
+  // less than its own chrome: the top bar alone took most of what was left,
+  // and the composer — the thing being typed into — was barely on screen.
+  // While the keyboard is up and the page has less room than the bar, one
+  // message and the composer need, the bar folds away to its status-bar inset,
+  // the way the bar of a phone messenger scrolls off while you type. It comes
+  // back the moment the keyboard goes. Gated on the keyboard because without
+  // one a short page is a split screen, where the bar's back button is the
+  // only way out.
+  // Measured on the page, not computed from the viewport: the page's box is
+  // what the shell's --kb padding actually left, whatever the zoom. The page
+  // is inset into the stack, so folding its own bar never changes its height
+  // and cannot feed back into the observer.
+  const CRAMPED_BELOW = 160;
+  let pageEl = $state();
+  let cramped = $state(false);
+  $effect(() => {
+    if (!pageEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([entry]) => {
+      const css = getComputedStyle(document.documentElement);
+      // The keyboard or the composer's dock in its place: either one leaves
+      // the page this short.
+      const kb = Math.max(parseFloat(css.getPropertyValue("--kb")) || 0, parseFloat(css.getPropertyValue("--dock-h")) || 0);
+      cramped = kb > 0 && entry.contentRect.height < CRAMPED_BELOW;
+    });
+    ro.observe(pageEl);
+    return () => ro.disconnect();
+  });
 
   // External opens/closes (the chevron, the back gesture, a row picked) sync
   // the fractions — but never mid-drag, where the finger owns them.
@@ -181,6 +264,13 @@
       rightFrac = open ? 1 : 0;
       untrack(holdLayer);
     }
+  });
+
+  // The conversation page settling over Home is the moment its channel starts
+  // being read (lib/readstate.js): while Home covers it, messages that land in
+  // the open channel stay unread — that is the phone's landing state.
+  $effect(() => {
+    if (!S.drawerOpen) untrack(syncReading);
   });
 
   // Pushing the page is selectChannel's job (state.svelte.js): every
@@ -205,10 +295,19 @@
     if (!hasChannel && !S.drawerOpen) S.drawerOpen = true;
   });
 
-  // The members drawer unmounts in DMs — also clear its state, or a stale
-  // membersOpen=true pops the drawer unbidden on the next guild channel.
+  // No conversation, no right page: clear its state too, or a stale
+  // membersOpen=true pops it unbidden on the next channel.
   $effect(() => {
     if (!canRight) S.membersOpen = false;
+  });
+  // A DM's right page is its media, a guild channel's the inspector: moving
+  // between the two closes it rather than carrying it across.
+  let wasDM = untrack(() => isDM);
+  $effect(() => {
+    if (isDM !== wasDM) {
+      wasDM = isDM;
+      untrack(() => (S.membersOpen = false));
+    }
   });
 
   // Toasts pin themselves to --mchrome, so it has to describe the chrome that
@@ -224,7 +323,7 @@
     const rows = (searchOpen ? 46 : 0) + (conn.show ? 30 : 0);
     document.documentElement.style.setProperty(
       "--mchrome",
-      `calc(52px + var(--safe-top) + ${rows}px)`,
+      `calc(56px + var(--safe-top) + ${rows}px)`,
     );
     return () => document.documentElement.style.removeProperty("--mchrome");
   });
@@ -237,9 +336,43 @@
 
   // ---- the tab bar ----
   // Which tab is lit is a fact about where you are, not a second piece of
-  // state to keep in step: the DM area is the Messages tab, anything else is
-  // Home. Inbox and You open sheets and light nothing.
-  const tab = $derived(isDM ? "messages" : "home");
+  // state to keep in step: an open Inbox or You page is that tab, the DM area
+  // is the Messages tab, anything else is Home. Inbox and You used to open a
+  // sheet and a dialog OVER the tab bar, lighting nothing, with a × where the
+  // tab should have been — four tabs, two navigation models. They are pages
+  // now: the dialog is stamped `tab`, Modal draws it as a page that stops at
+  // the tab bar, and the bar stays visible and says where you are.
+  const tab = $derived(S.modal?.tab || (isDM ? "messages" : "home"));
+  function openTab(which) {
+    // The tab you are on: back to its own first page from wherever you
+    // drilled to inside it, the way Guilds scrolls its list back to the top.
+    if (S.modal?.tab === which) {
+      const root = S.modalStack.find((m) => m.tab === which);
+      if (root && S.modal !== root) {
+        S.modal = root;
+        S.modalStack = [];
+      }
+      return;
+    }
+    if (which === "inbox") openInbox({ tab: true });
+    else {
+      S.modalStack = [];
+      S.modal = { kind: "settings", tab: "you" };
+    }
+  }
+  // Leaving a tab page for Guilds or Messages closes it; it is not a layer
+  // the next tab should be opened on top of.
+  function leaveTabPage() {
+    if (!S.modal?.tab) return false;
+    S.modal = null;
+    S.modalStack = [];
+    return true;
+  }
+  // The tab bar's measured height, for Modal's tab pages to stop above.
+  let tabbarH = $state(0);
+  $effect(() => {
+    document.documentElement.style.setProperty("--tabbar-h", `${tabbarH}px`);
+  });
   // The guild to go back to from Messages: the last non-DM one you stood in,
   // else the first in the rail. Remembered here, not persisted — the app's
   // own last-place memory already decides where a launch lands.
@@ -249,11 +382,21 @@
     if (g && g.kind !== "dm") lastGuildId = g.id;
   });
   function goHome() {
-    if (tab === "home") return;
+    if (leaveTabPage() && !isDM) return;
+    // Tapping the tab you are on takes its list back to the top, as tab bars
+    // do; the switcher is the long-press.
+    if (tab === "home") {
+      document.querySelector(".home-list .scroll")?.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
+      return;
+    }
     const g = S.guilds.find((x) => x.id === lastGuildId) || S.guilds.find((x) => x.kind !== "dm");
     if (g) selectGuild(g.id, { browse: true });
+    // No guild to go to yet: the tab is where you would make or join one, and
+    // a tap that did nothing at all was the first thing a new account met.
+    else openGuildSwitcher(null);
   }
   function goMessages() {
+    if (leaveTabPage() && isDM) return;
     if (tab === "messages") return;
     openDMs({ browse: true });
   }
@@ -274,12 +417,11 @@
   const dmUnread = $derived.by(() => {
     let count = 0;
     for (const d of dmList()) {
-      if (d.dmNotes) continue;
+      if (!isPersonDM(d)) continue;
       count += guildUnread(d).count;
     }
     return count;
   });
-  const badgeText = (n) => (n > 99 ? "99+" : String(n));
 
   // ---- "⋯" top-bar menu ----
   // Everything ChatHeader offers on desktop (search, pins, call, invite, guild
@@ -306,30 +448,48 @@
     if (!g) return;
     const dm = g.kind === "dm";
     const inCall = S.voice && S.voice.channelId === S.activeChannelId;
+    const chan = g.channels?.find((c) => c.id === S.activeChannelId);
+    const muted = isMuted(S.activeChannelId, g.id);
     haptic("light"); // the sheet slides up from the far end of the screen; say it opened
     openContextMenu(
       e,
       [
-        // The fuzzy palette (every channel, DM and global action) was reachable
-        // only by Ctrl+K, i.e. never on a phone. It is the fastest way to move
-        // around once there are more than a handful of conversations.
-        { label: "Jump to…", icon: "search", onClick: () => (S.quickSwitcher = true) },
-        { label: "Your calendar", icon: "calendar", onClick: () => (S.modal = { kind: "myCalendar" }) },
+        // The channel sheet (§2.6): the quick row above is what it is opened
+        // for; this is the long tail. Jump to… is the field on the Guilds page.
+        { label: "Notifications", header: true },
+        ...LEVELS.map((l) => ({
+          label: l.label,
+          icon: l.id === "none" ? "bellOff" : "bell",
+          active: notifLevel(S.activeChannelId, g.id) === l.id,
+          onClick: () => setChannelNotifs(S.activeChannelId, l.id),
+        })),
+        { sep: true },
+        { label: "Scheduled messages", icon: "clock", onClick: () => (S.modal = { kind: "scheduled" }) },
+        { label: "Events", icon: "calendar", onClick: () => (S.modal = { kind: "events" }) },
         { label: "Disappearing messages", icon: "clock", onClick: () => (S.modal = { kind: "disappear", channelId: S.activeChannelId }) },
-        S.voice &&
-          !S.callStage && {
-            label: "Open the call",
-            icon: "screen",
-            onClick: () => openCallStage(),
-          },
+        !dm && g.canManage && chan && chan.type !== "voice" && {
+          label: "Channel settings",
+          icon: "gear",
+          onClick: () => (S.modal = { kind: "channelTopic", channel: chan }),
+        },
+        { label: "Mark as read", icon: "check", onClick: () => markRead(S.activeChannelId) },
+        // A panel's anchor is a message: offered where this account may post,
+        // never to a bot-marked one (docs/CHANNEL-PANELS.md §4, §7).
+        mayCreatePanel({
+          guild: g,
+          channel: chan,
+          bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
+          mirrorNote: S.bridge && chan ? mirrorOnlyNote(S.bridge.policy, chan.id, !!g?.isOwner) : "",
+        }) && { label: "New panel", icon: "list", onClick: () => (S.modal = { kind: "newPanel", channelId: chan.id }) },
+        S.voice && !S.callStage && { label: "Open the call", icon: "screen", onClick: () => openCallStage() },
+        !isNotesLike(g) &&
+          (inCall
+            ? { label: dm ? "End call" : "Leave the call", icon: "door", onClick: () => onLeaveVoice() }
+            : { label: dm ? "Start a call" : "Join voice", icon: dm ? "phone" : "speaker", onClick: () => onJoinVoice() }),
         !dm && { sep: true },
-        // One door to the guild. Emoji, roles and bans used to be three more
-        // rows here, and every one of them is a page inside the hub this row
-        // opens (lib/guildnav.js) — the sheet was listing a menu's contents
-        // beside the menu, and scrolling for it.
         !dm && { label: "Guild settings", icon: "gear", onClick: openGuildHub },
-        !g.dmNotes && { sep: true },
-        !g.dmNotes && {
+        !isNotesLike(g) && { sep: true },
+        !isNotesLike(g) && {
           label: leaveGuildLabel(g),
           icon: g.isOwner ? "trash" : "door",
           danger: true,
@@ -338,21 +498,17 @@
       ],
       {
         title,
-        // The tile row: the four or five things this sheet is opened FOR. The
-        // list underneath is the long tail.
         actions: [
           { label: "Search", icon: "search", onClick: () => (searchOpen = true) },
           { label: "Pins", icon: "pin", onClick: () => (S.showPins = !S.showPins) },
-          // Every room has a calendar now: guilds share theirs, a DM's belongs
-          // to its people, Notes' is private (a group of one).
-          { label: "Events", icon: "calendar", onClick: () => (S.modal = { kind: "events" }) },
-          !g.dmNotes &&
-            (inCall
-              ? { label: dm ? "End call" : "Leave", icon: "door", danger: true, onClick: () => onLeaveVoice() }
-              : { label: dm ? "Call" : "Voice", icon: "speaker", onClick: () => onJoinVoice() }),
+          {
+            label: muted ? "Unmute" : "Mute",
+            icon: muted ? "bell" : "bellOff",
+            onClick: () => toggleMute(S.activeChannelId),
+          },
           !dm && g.canManage && {
             label: "Invite",
-            icon: "members",
+            icon: "personPlus",
             onClick: async () => (S.modal = { kind: "invite", code: await api.inviteCode(S.activeGuildId) }),
           },
         ],
@@ -380,6 +536,18 @@
 
   function onTouchStart(e) {
     if (e.touches.length !== 1) return;
+    // A lone finger means any earlier gesture is over, even if its touchend
+    // never reached the shell (its target re-rendered away mid-drag). Drop the
+    // old start point whether or not that drag was claimed: a touch that begins
+    // in a textarea or sheet returns below before replacing it, and a stale
+    // start would let its sideways move claim the page. A claimed drag is also
+    // stood down, so the sync effects settle the page instead of leaving it
+    // mid-slide.
+    drag = null;
+    if (dragging) {
+      dragging = false;
+      holdLayer();
+    }
     // Don't hijack swipes that start in text inputs or overlays (sheets,
     // profile card, emoji picker) or on the floating call window, which runs its
     // own pointer drag — touch-action:none stops the BROWSER panning, not an
@@ -546,6 +714,18 @@
     };
   });
 
+  // Neither the shell nor the stack scrolls (both clip; see .stack). On an
+  // engine without overflow:clip a script's scrollIntoView can still scroll
+  // them sideways mid-slide, which offsets both pages from where their
+  // transforms put them: snap it back the moment it happens.
+  function onStrayScroll(e) {
+    const el = e.currentTarget;
+    if (el.scrollLeft || el.scrollTop) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+  }
+
   // Settled states, for the two things a transform cannot say: an element
   // that is entirely off screen or entirely covered should be invisible to
   // assistive tech and to focus, and — the containing-block trap — an element
@@ -561,14 +741,14 @@
 <div
   class="mshell"
   class:offline-shift={S.offline}
-  style={guildAccentVars}
+  onscroll={onStrayScroll}
   ontouchstart={onTouchStart}
   ontouchmove={onTouchMove}
   ontouchend={onTouchEnd}
   ontouchcancel={onTouchEnd}
   onclickcapture={onClickCapture}
 >
-  <div class="stack">
+  <div class="stack" onscroll={onStrayScroll}>
     <!-- HOME: the rail and the list, under the page. It slides a little the
          other way and dims as the page covers it — the parallax every native
          stack draws, and what makes the page read as ON TOP rather than
@@ -582,10 +762,9 @@
       class:covered={homeCovered}
       style:transform={home === 1 && !dragging ? "none" : `translateX(${-(1 - home) * 22}%)`}
       inert={homeCovered}
-      aria-label="Home"
+      aria-label="Guilds"
     >
       <div class="home-body">
-        <div class="home-rail"><GuildRail /></div>
         {#if activeGuild()}
           <div class="home-list">
             <ChannelList
@@ -602,34 +781,54 @@
           <div class="home-list"><Welcome /></div>
         {/if}
       </div>
-      <nav class="tabbar" aria-label="Sections">
-        <button class="tab" class:on={tab === "home"} aria-current={tab === "home" ? "page" : undefined} onclick={goHome}>
+      <nav class="tabbar" aria-label="Sections" bind:offsetHeight={tabbarH}>
+        <!-- A long-press on Guilds opens the switcher sheet, within thumb
+             reach (§2.6). -->
+        <button
+          class="tab"
+          class:on={tab === "home"}
+          aria-current={tab === "home" ? "page" : undefined}
+          onclick={goHome}
+          use:longpress={{ handler: () => openGuildSwitcher(null) }}
+        >
+          <span class="tab-pill">
           <span class="tab-ic">
             <Icon name="hash" size={22} />
-            {#if homeUnread.mentions > 0}<span class="tab-badge">{badgeText(homeUnread.mentions)}</span>
-            {:else if homeUnread.count > 0}<span class="tab-dot"></span>{/if}
+            {#if homeUnread.mentions > 0}<span class="tab-badge"><Badge count={homeUnread.mentions} ring="var(--bg-1)" /></span>
+            {:else if homeUnread.count > 0}<span class="tab-dot"><Badge dot ring="var(--bg-1)" /></span>{/if}
           </span>
-          <span class="tab-lbl">Home</span>
+          <span class="tab-lbl">Guilds</span></span>
         </button>
         <button class="tab" class:on={tab === "messages"} aria-current={tab === "messages" ? "page" : undefined} onclick={goMessages}>
+          <span class="tab-pill">
           <span class="tab-ic">
             <Icon name="bubble" size={22} />
-            {#if dmUnread > 0}<span class="tab-badge">{badgeText(dmUnread)}</span>{/if}
+            {#if dmUnread > 0}<span class="tab-badge"><Badge count={dmUnread} ring="var(--bg-1)" /></span>{/if}
           </span>
-          <span class="tab-lbl">Messages</span>
+          <span class="tab-lbl">Messages</span></span>
         </button>
         <button
           class="tab"
+          class:on={tab === "inbox"}
+          aria-current={tab === "inbox" ? "page" : undefined}
           aria-label={S.inbox.unread > 0 ? `Inbox — ${S.inbox.unread} unread` : "Inbox"}
-          onclick={() => openInbox()}
+          onclick={() => openTab("inbox")}
         >
+          <span class="tab-pill">
           <span class="tab-ic">
             <Icon name="bell" size={22} />
-            {#if S.inbox.unread > 0}<span class="tab-badge">{badgeText(S.inbox.unread)}</span>{/if}
+            {#if S.inbox.unread > 0}<span class="tab-badge"><Badge count={S.inbox.unread} ring="var(--bg-1)" /></span>{/if}
           </span>
-          <span class="tab-lbl" aria-hidden="true">Inbox</span>
+          <span class="tab-lbl" aria-hidden="true">Inbox</span></span>
         </button>
-        <button class="tab" aria-label="You — profile and settings" onclick={() => (S.modal = { kind: "settings" })}>
+        <button
+          class="tab"
+          class:on={tab === "you"}
+          aria-current={tab === "you" ? "page" : undefined}
+          aria-label="You — profile and settings"
+          onclick={() => openTab("you")}
+        >
+          <span class="tab-pill">
           <span class="tab-ic tab-me">
             <Avatar
               name={S.displayName}
@@ -639,7 +838,7 @@
               size={24}
             />
           </span>
-          <span class="tab-lbl" aria-hidden="true">You</span>
+          <span class="tab-lbl" aria-hidden="true">You</span></span>
         </button>
       </nav>
       <div class="home-dim" style:opacity={(1 - home) * 0.45}></div>
@@ -652,6 +851,8 @@
       class:moving
       class:drag={dragging}
       class:parked={pageParked}
+      class:cramped
+      bind:this={pageEl}
       style:transform={home === 0 && !dragging ? "none" : `translateX(${home * 100}%)`}
       inert={pageParked}
     >
@@ -667,7 +868,7 @@
           <button
             class="icon-btn"
             aria-label={isDM ? "Back to messages" : "Back to channels"}
-            onclick={() => (S.drawerOpen = true)}
+            onclick={() => returnToInbox() || (S.drawerOpen = true)}
           >
             <Icon name="back" size={20} />
           </button>
@@ -676,10 +877,35 @@
              The chevron is the only thing that says so before you tap it. -->
         <button class="mtitle" onclick={hasChannel ? moreMenu : undefined} disabled={!hasChannel}>
           {#if titleIcon}<span class="mtitle-ic"><Icon name={titleIcon} size={13} /></span>{/if}
-          <span class="mtitle-text">{title}</span>
-          {#if hasChannel}<span class="chev-down"><Icon name="chevron" size={12} /></span>{/if}
+          <span class="mtitle-block">
+            <span class="mtitle-line">
+              <span class="mtitle-text">{title}</span>
+              {#if hasChannel}<span class="chev-down"><Icon name="chevron" size={12} /></span>{/if}
+            </span>
+            {#if subtitle}<span class="mtitle-sub">{subtitle}</span>{/if}
+          </span>
         </button>
-        {#if canRight}
+        {#if callBtn === "start"}
+          <button class="icon-btn call-btn" aria-label="Call {title}" onclick={startCall}>
+            <span class="call-disc"><Icon name="phone" size={20} /></span>
+          </button>
+        {:else if callBtn === "join"}
+          <!-- They are on already: the same one tap, saying so. -->
+          <button class="call-join" aria-label="Join the call with {title}, it's live" onclick={startCall}>
+            <span class="live-dot" aria-hidden="true"></span>
+            <Icon name="phone" size={16} />
+            <span>Join</span>
+          </button>
+        {/if}
+        {#if hasChannel && activeChannelObj && !S.callStage}<ViewToggle channel={activeChannelObj} compact />{/if}
+        {#if hasChannel && activeChannelObj && !S.callStage}<PanelsButton channel={activeChannelObj} compact />{/if}
+        {#if canRight && isDM}
+          <!-- A DM's page from the right is its media; a guild channel's is
+               the whole inspector. -->
+          <button class="icon-btn" aria-label="Media and files" onclick={() => (S.membersOpen = true)}>
+            <Icon name="image" />
+          </button>
+        {:else if canRight}
           <button class="icon-btn" aria-label="Members" onclick={() => (S.membersOpen = true)}>
             <Icon name="members" />
           </button>
@@ -768,6 +994,9 @@
             </div>
           {/if}
           <div class="pane-body">
+            <!-- The covered view in its own stacking context, under the search
+                 results: see the desktop shell. -->
+            <div class="pane-view" inert={searchCovers}>
             {#if boardObj && forumBoard.C}
               {@const ForumView = forumBoard.C}
               <ForumView forum={boardObj} />
@@ -782,13 +1011,19 @@
               >
                 {#if postObj}
                   <PostHeader channel={postObj} />
-                {:else}
-                  <SetupCard />
                 {/if}
-                <MessageList {onJoinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
-                <Composer bind:this={composer} />
+                {#if dashObj}
+                  <!-- One column of panel rows, each opening its sheet: see
+                       the desktop shell. -->
+                  <DashboardView channel={dashObj} />
+                {:else}
+                  <MessageList {onJoinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+                {/if}
+                <TransfersStrip />
+              <Composer bind:this={composer} />
               </div>
             {/if}
+            </div>
             {#if searchTakeover.C}
               {@const SearchPanel = searchTakeover.C}
               <SearchPanel />
@@ -837,7 +1072,13 @@
       aria-label="Members"
       aria-hidden={rightFrac === 0}
     >
-      <MemberPanel />
+      <header class="mtopbar insp-bar">
+        <button class="icon-btn" aria-label="Back to the conversation" onclick={() => (S.membersOpen = false)}>
+          <Icon name="back" size={20} />
+        </button>
+        <span class="mtitle static"><span class="mtitle-text">{title}</span></span>
+      </header>
+      <Inspector docked={true} onClose={() => (S.membersOpen = false)} />
     </aside>
   {/if}
 </div>
@@ -868,6 +1109,8 @@
     flex-direction: column;
     height: 100%;
     overflow: hidden;
+    /* clip, not just hidden: see .stack. */
+    overflow: clip;
     background: var(--bg-2);
     /* Sit above the animated theme backdrop (App.svelte .theme-bg). */
     position: relative;
@@ -882,18 +1125,39 @@
        was a 24px strip of the shell's --bg-2 under Home's --bg-1 tab bar, a
        seam where the bar visibly stopped short of the screen's edge. */
     --inset-b: max(var(--safe-bottom), var(--sa-bottom, 0px));
-    padding-bottom: var(--kb, 0px);
+    /* The keyboard, or the composer's dock panel in its place
+       (ComposerDock.svelte), whichever is taller: the swap between the two
+       then moves nothing above them. */
+    padding-bottom: max(var(--kb, 0px), var(--dock-h, 0px));
     padding-left: max(var(--safe-left), var(--sa-left, 0px));
     padding-right: max(var(--safe-right), var(--sa-right, 0px));
   }
   /* The two pages fill THIS, not the shell: an absolutely positioned child
      of the shell would stretch over the shell's own padding — the keyboard
      and the gesture bar — and the composer would be back under the IME. */
+  /* While the dock is up it pays the gesture bar inside itself, as the
+     keyboard does; the page paying it again would sit the composer that much
+     higher over the panel than over the keyboard. */
+  :global(:root[data-dock]) .mshell {
+    --inset-b: 0px;
+  }
   .stack {
     position: relative;
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    /* overflow:hidden still makes a scroll container — one a user cannot
+       scroll but a script can, and scrollIntoView scrolls every ancestor
+       sideways as well as down. Opening a channel with unread messages lands
+       the feed on its NEW divider while the page is still sliding in, from a
+       box translated most of a screen to the right; the stack was scrolled
+       that far to bring the divider into view. Desktop Chromium unwound it as
+       the slide shrank the overflow; the Android WebView, running the slide
+       on the compositor, left the page short of the left edge with Home
+       showing beside it and the feed unpainted. clip makes the stack no
+       scroll container at all, so there is nothing to scroll; `hidden` above
+       stays for any engine without clip, where onStrayScroll snaps it back. */
+    overflow: clip;
   }
   /* Press feedback for lib/touch.js's longpress action: until the sheet opens
      ~400ms later there is otherwise no sign the press registered, and on
@@ -905,16 +1169,13 @@
     transform: scale(0.985);
     filter: brightness(1.18);
   }
-  @media (prefers-reduced-motion: reduce) {
-    :global(.lp-press) {
-      transform: none;
-    }
+  :global(:root[data-motion="reduced"]) :global(.lp-press) {
+    transform: none;
   }
   /* Under an animated pack, let the backdrop show through: the outer shell goes
      transparent so only the inner panels (translucent bg-*) tint it — no
      double-dark stacking. */
-  :global(:root[data-anim-bg]) .mshell,
-  :global(:root[data-textured]) .mshell {
+  :global(:root[data-anim-bg]) .mshell {
     background: transparent;
   }
 
@@ -946,8 +1207,7 @@
       -1px 0 4px rgba(0, 0, 0, 0.28),
       -12px 0 40px rgba(0, 0, 0, 0.45);
   }
-  :global(:root[data-anim-bg]) .page,
-  :global(:root[data-textured]) .page {
+  :global(:root[data-anim-bg]) .page {
     background: transparent;
   }
   /* A page at rest off screen and a Home at rest covered are gone, not
@@ -982,13 +1242,11 @@
     pointer-events: none;
     z-index: 3;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .home,
-    .page,
-    .page.parked,
-    .home.covered {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .home,
+  :global(:root[data-motion="reduced"]) .page,
+  :global(:root[data-motion="reduced"]) .page.parked,
+  :global(:root[data-motion="reduced"]) .home.covered {
+    transition: none;
   }
 
   /* ---- Home ------------------------------------------------------------ */
@@ -1039,86 +1297,108 @@
      own ground is opaque so the list scrolls under it cleanly, and it runs
      on under the gesture-bar inset to the screen's edge: the bar owns the
      strip beneath it rather than leaving it to whatever is behind. Content
-     box, so the inset adds to the 58px rather than coming out of the tabs. */
+     box, so the inset adds to the 62px rather than coming out of the tabs. */
   .tabbar {
     flex: none;
     display: flex;
     align-items: stretch;
     box-sizing: content-box;
-    height: 58px;
+    /* 62: room for the pill (icon over label, 50 high) with air above and
+       below it, inside the bar. */
+    height: 62px;
     background: var(--bg-1);
     border-top: 1px solid var(--border);
     padding: 0 var(--sp-1) var(--inset-b);
   }
+  /* Each tab is the full quarter of the bar (the touch target); what is drawn
+     is the icon over its label, centred. The current section is told by ink
+     and weight: its symbol and its word turn accent and the word goes to 650.
+     Nothing is drawn round it. It used to sit in a filled, edged box, which
+     is the box-round-the-selection the rest of the app no longer draws
+     (Segmented, lib/flat.test.mjs). `.tab-pill` is only the layout box now;
+     the name stays because the spec addresses it. */
   .tab {
     flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--fs-micro);
+    font-weight: 500;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tab:focus-visible {
+    outline: none;
+  }
+  .tab-pill {
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 3px;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius-md);
-    background: transparent;
-    color: var(--text-muted);
-    font-size: var(--fs-tiny);
-    font-weight: 600;
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-tap-highlight-color: transparent;
-    transition: color var(--dur-quick) ease;
+    box-sizing: border-box;
+    /* One width for every pill, so moving between sections does not change
+       the shape; it narrows only on a screen whose tabs are narrower. */
+    width: 84px;
+    max-width: calc(100% - 6px);
+    padding: 6px 8px;
+    border-radius: var(--radius-lg);
+    transition:
+      color var(--dur-quick) ease,
+      transform var(--dur-quick) ease;
   }
-  .tab:active {
+  .tab:active .tab-pill {
     color: var(--text);
+    transform: scale(var(--press-scale));
   }
-  .tab.on {
+  .tab.on .tab-pill {
     color: var(--accent-hover);
+    font-weight: 650;
+  }
+  .tab:focus-visible .tab-pill {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  :global(:root[data-motion="reduced"]) .tab-pill {
+    transform: none;
+    transition: none;
   }
   .tab-ic {
     position: relative;
     display: grid;
     place-items: center;
     width: 28px;
-    height: 26px;
+    height: 24px;
   }
   .tab-lbl {
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    line-height: 1;
+    line-height: 1.1;
+    letter-spacing: 0.01em;
   }
-  /* Same red, same shape as the rail's mention badge, ringed with the bar's
-     own ground so it reads as a sticker on the icon rather than a shape in
-     the layout. */
+  /* Where the unread mark sits on a tab's icon; the mark itself is <Badge>,
+     an accent count (never red) or the quiet dot, cut out of the bar's own
+     ground so it reads as a sticker on the icon. */
   .tab-badge {
     position: absolute;
     top: -4px;
     left: 16px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: var(--danger);
-    color: #fff;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    line-height: 18px;
-    text-align: center;
-    border: 2px solid var(--bg-1);
-    box-sizing: content-box;
+    display: flex;
   }
   .tab-dot {
     position: absolute;
     top: 0;
     right: 0;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--text);
-    border: 2px solid var(--bg-1);
+    display: flex;
   }
 
   /* ---- the page's chrome ---------------------------------------------- */
@@ -1126,15 +1406,14 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: 52px;
+    /* Kit's bar: 56. */
+    height: 56px;
     flex-shrink: 0;
     padding: 0 6px;
     padding-top: max(var(--safe-top), var(--sa-top, 0px));
     box-sizing: content-box;
     background: var(--bg-1);
-    border-bottom: 1px solid var(--border);
-    /* Faint drop under the bar: reads as elevation over the feed. */
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+    border-bottom: 1px solid var(--hairline);
     position: relative;
     z-index: 5;
   }
@@ -1159,7 +1438,31 @@
     flex-shrink: 0;
     color: var(--text-faint);
   }
+  .mtitle-block {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .mtitle-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .mtitle-sub {
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mtitle.static {
+    pointer-events: none;
+  }
   .mtitle-text {
+    font-family: var(--display-font);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1193,7 +1496,85 @@
   .icon-btn:active {
     background: var(--bg-3);
   }
+  /* The call: a 48px target around a 40px accent disc. The one tinted thing on
+     the bar, because it is the one thing on it a phone is for; the accent ink
+     on its own soft fill clears 4.5:1 in both themes. */
+  .icon-btn.call-btn {
+    width: max(48px, var(--tap-min));
+    height: max(48px, var(--tap-min));
+    flex-shrink: 0;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--accent);
+  }
+  .icon-btn.call-btn:active {
+    background: transparent;
+  }
+  .call-disc {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    transition: scale var(--dur-quick) var(--ease-out), background var(--dur-quick) ease;
+  }
+  .icon-btn.call-btn:active .call-disc {
+    scale: var(--press-scale);
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  /* They are already on: the live red the desktop's "Live · Join" wears. */
+  .call-join {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    position: relative;
+    height: 36px;
+    padding: 0 14px;
+    margin: 0 2px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+    color: var(--danger-text);
+    font-size: var(--fs-compact);
+    font-weight: 600;
+    background-clip: padding-box;
+  }
+  /* A 36px pill on the bar, a 48px target under the thumb. */
+  .call-join::after {
+    content: "";
+    position: absolute;
+    inset: -6px -2px;
+  }
+  .call-join:active {
+    scale: var(--press-scale);
+  }
+  .call-join .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--danger);
+    animation: m-live-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes m-live-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  :global(:root[data-motion="reduced"]) .call-join .live-dot {
+    animation: none;
+  }
   .pane-body {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .pane-view {
     position: relative;
     isolation: isolate;
     display: flex;
@@ -1214,8 +1595,8 @@
     inset: 0;
     /* Above everything the board paints, including its own sticky toolbar and
        floating controls — a panel that a search field shows through is not a
-       panel. The pane isolates so this number stays local. */
-    z-index: 60;
+       panel. .pane-view isolates so this stays local. */
+    z-index: var(--z-raised);
     background: var(--bg-1);
     animation: post-in 0.32s var(--ease-spring) both;
   }
@@ -1237,11 +1618,9 @@
       transform: translateX(22px);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .feedwrap.aspanel,
-    .feedwrap.aspanel.folding {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .feedwrap.aspanel,
+  :global(:root[data-motion="reduced"]) .feedwrap.aspanel.folding {
+    animation: none;
   }
   /* Mobile search row (under the top bar): feeds the shared search pipeline;
      results render in the SearchPanel inside the feed. */
@@ -1275,6 +1654,14 @@
   .msearch input:focus {
     outline: none;
     box-shadow: none;
+  }
+  /* type="search" draws the engine's own clear glyph — a blue × beside the
+     row's ×, two crosses with two meanings in one field. The row's × closes
+     the search and clears it with it, so it is the only one. */
+  .msearch input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
   }
   .mchat {
     flex: 1;
@@ -1378,10 +1765,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Kit's status mark, 12px: the shape carries the meaning, so colour never
+     does alone. Working is a ring with a gap in ink2 that steps round at ten a
+     second; a fault is a danger square. */
   .conn-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
+    width: 12px;
+    height: 12px;
+    box-sizing: border-box;
     flex-shrink: 0;
   }
   .conn.connecting,
@@ -1390,18 +1780,23 @@
   }
   .conn.connecting .conn-dot,
   .conn.syncing .conn-dot {
-    background: var(--accent);
-    animation: conn-pulse 1.1s ease-in-out infinite;
+    border: 2px solid var(--text-muted);
+    border-top-color: transparent;
+    border-radius: var(--radius-pill);
+    animation: conn-tick 1s steps(10) infinite;
   }
   .conn.offline {
     background: color-mix(in srgb, var(--danger, #d9534f) 24%, var(--bg-1));
   }
   .conn.offline .conn-dot {
+    width: 10px;
+    height: 10px;
+    margin: 1px;
     background: var(--danger, #d9534f);
   }
-  @keyframes conn-pulse {
-    50% {
-      opacity: 0.35;
+  @keyframes conn-tick {
+    to {
+      rotate: 1turn;
     }
   }
 
@@ -1466,7 +1861,7 @@
      gesture nav bar. */
   .drawer {
     padding-top: max(var(--safe-top), var(--sa-top, 0px));
-    padding-bottom: calc(max(var(--safe-bottom), var(--sa-bottom, 0px)) + var(--kb, 0px));
+    padding-bottom: calc(max(var(--safe-bottom), var(--sa-bottom, 0px)) + max(var(--kb, 0px), var(--dock-h, 0px)));
   }
   /* A hairline edge highlight so the panel's rim catches the light. */
   .drawer.right {
@@ -1474,6 +1869,15 @@
     padding-right: max(var(--safe-right), var(--sa-right, 0px));
     border-left: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   }
+  .drawer.right {
+    flex-direction: column;
+    border-left: none;
+  }
+  /* The drawer pads the status bar itself (above); its bar must not again. */
+  .drawer .insp-bar {
+    padding-top: 0;
+  }
+  .drawer.right > :global(.insp),
   .drawer.right > :global(.panel) {
     flex: 1;
     min-width: 0;
@@ -1483,7 +1887,7 @@
      composer's two-row tray already claim half. Trim the chrome rather than
      leave two messages visible. (The app doesn't lock orientation — people
      rotate to read a wide code block or watch a shared screen.) */
-  @media (pointer: coarse) and (max-height: 500px) {
+  @media (max-width: 768px) and (max-height: 500px) {
     .mtopbar {
       height: 44px;
     }
@@ -1502,6 +1906,35 @@
       flex-direction: row;
       gap: 6px;
     }
+  }
+  /* See `cramped`. Folded to the status-bar inset, not removed: in landscape
+     the status bar is usually still drawn, and the page has no inset of its
+     own above the feed. */
+  .page.cramped .mtopbar {
+    height: 0;
+    border-bottom-width: 0;
+    box-shadow: none;
+  }
+  .page.cramped .mtopbar > * {
+    display: none;
+  }
+  /* The rest of what stands between the feed and the composer goes with it:
+     the connection bar is still one tap away once the keyboard is down, and the
+     typing line reserves its height even when nobody is typing. */
+  .page.cramped .conn,
+  .page.cramped :global(.typing-line) {
+    display: none;
+  }
+  /* What is left can still be shorter than the composer itself. Overflow then
+     spills off the top — the history — instead of off the bottom, where the
+     text being typed is. */
+  .page.cramped .feedwrap {
+    justify-content: flex-end;
+  }
+  /* And the composer's own bottom gutter, which sits on the keyboard here:
+     those 8px are what the input box was missing to fit a 336px keyboard. */
+  .page.cramped :global(.composer.mobile) {
+    padding-bottom: 0;
   }
   /* The narrow floor: at 360px a guild channel shows back/title/members/⋯, and
      at an 8px gap the title ellipsises to about two words.

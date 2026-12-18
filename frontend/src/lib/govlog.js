@@ -13,6 +13,7 @@
 // the app gets.
 
 import { PERM_LIST, has } from "./perms.js";
+import { muteHasNoEnd } from "./muteend.js";
 
 // The filter groups. Order is the order the chips appear in.
 export const GOV_FILTERS = [
@@ -20,7 +21,7 @@ export const GOV_FILTERS = [
   {
     id: "members",
     label: "Members",
-    types: ["ban", "unban", "mute", "unmute", "remove_member", "readmit"],
+    types: ["ban", "unban", "mute", "unmute", "remove_member", "readmit", "bot_mark"],
   },
   { id: "roles", label: "Roles", types: ["role_upsert", "role_delete", "role_assign"] },
   {
@@ -36,16 +37,35 @@ export const GOV_FILTERS = [
       "channel_rename",
       "channel_delete",
       "channel_move",
+      "channel_topic",
+      "channel_view",
+      "channel_type",
+      "channel_links",
+      "forum_tags",
+      "forum_banner",
+      "post_meta",
       "category_create",
       "category_rename",
       "category_delete",
+      "channel_access",
+      "thread_bind",
+      "thread_unbind",
     ],
   },
-  { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove"] },
+  {
+    id: "guild",
+    label: "Guild",
+    types: ["guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove", "persona_hold", "persona_open", "persona_offer", "persona_mode"],
+  },
   { id: "ownership", label: "Ownership", types: ["transfer_owner", "set_heir", "claim_heir"] },
 ];
 
+// Ops the log keeps for devices that were away but that are not worth a row:
+// a drag within a category logs a place for every channel it moves.
+const QUIET = new Set(["channel_position"]);
+
 export function matchesFilter(entry, filterId) {
+  if (QUIET.has(entry?.type)) return false;
   const f = GOV_FILTERS.find((x) => x.id === filterId);
   if (!f || !f.types) return true;
   return f.types.includes(entry?.type);
@@ -98,9 +118,21 @@ const role = (e) => ({ k: "role", v: e.roleName || "a role", color: e.color || "
 // The hash rides in the value rather than in the markup, so the sentence the
 // screen shows and the sentence the accessible name reads are the same string.
 const channel = (e) => ({ k: "channel", v: e.channelName ? `#${e.channelName}` : "a channel" });
+// A rename names what THAT op set, not what the channel is called today: a
+// later rename would otherwise rewrite every earlier row ("renamed #a to #a").
+const renamedTo = (e) => (e.name ? { k: "channel", v: `#${e.name}` } : channel(e));
 
 // govSentence returns the sentence as parts, so the panel can style a name, a
 // role and a channel differently without this file emitting markup.
+// What a channel_type op names, in the article a sentence wants.
+const CHANNEL_KINDS = {
+  text: "a text",
+  voice: "a voice",
+  announcement: "an announcement",
+  forum: "a forum",
+  thread: "a thread",
+};
+
 export function govSentence(e) {
   const parts = baseSentence(e);
   // The moderator's note, when there is one. Appended rather than woven in:
@@ -132,6 +164,7 @@ function baseSentence(e) {
     case "readmit":
       return [who, text(" allowed "), whom(), text(" back in")];
     case "mute":
+      if (muteHasNoEnd(e.until)) return [who, text(" muted "), whom(), text(" until unmuted")];
       return e.until > 0
         ? [who, text(" muted "), whom(), text(" until "), { k: "time", v: e.until * 1000 }]
         : [who, text(" muted "), whom()];
@@ -167,10 +200,43 @@ function baseSentence(e) {
       // whose channels predate this record has nothing to recover, and inventing
       // a former name would be the one thing an audit trail must never do.
       return e.prevName
-        ? [who, text(" renamed "), { k: "channel", v: `#${e.prevName}` }, text(" to "), channel(e)]
-        : [who, text(" renamed a channel to "), channel(e)];
+        ? [who, text(" renamed "), { k: "channel", v: `#${e.prevName}` }, text(" to "), renamedTo(e)]
+        : [who, text(" renamed a channel to "), renamedTo(e)];
     case "channel_move":
       return [who, text(" moved "), channel(e), text(" to another category")];
+    case "channel_topic":
+      return e.name
+        ? [who, text(" set the topic of "), channel(e), text(` to “${e.name}”`)]
+        : [who, text(" cleared the topic of "), channel(e)];
+    case "channel_view":
+      return [who, text(" set "), channel(e), text(e.name === "dashboard" ? " to show as a dashboard" : " to show as a timeline")];
+    case "channel_type":
+      return [who, text(" turned "), channel(e), text(` into ${CHANNEL_KINDS[e.name || "text"] || "another kind of"} channel`)];
+    case "channel_position":
+      return [who, text(" moved "), channel(e), text(" within its category")];
+    case "channel_links":
+      return [who, text(" changed where "), channel(e), text(" publishes")];
+    case "forum_tags":
+      return [who, text(" changed the tags of "), channel(e)];
+    case "forum_banner":
+      return e.name
+        ? [who, text(" set the banner of "), channel(e)]
+        : [who, text(" removed the banner of "), channel(e)];
+    case "post_meta":
+      switch (e.name) {
+        case "tags":
+          return [who, text(" retagged the post "), channel(e)];
+        case "pinned":
+          return [who, text(e.add ? " pinned the post " : " unpinned the post "), channel(e)];
+        case "solved":
+          return e.add
+            ? [who, text(" marked the post "), channel(e), text(" answered")]
+            : [who, text(" marked the post "), channel(e), text(" unanswered")];
+        case "locked":
+          return [who, text(e.add ? " closed the post " : " reopened the post "), channel(e)];
+        default:
+          return [who, text(" changed the post "), channel(e)];
+      }
     // A category names itself in the same field a channel does, but it is not
     // a channel and must not wear the # sigil — that sigil is the thing you
     // type to link a room.
@@ -190,6 +256,39 @@ function baseSentence(e) {
       return [who, text(` added the emoji :${e.name}:`)];
     case "emoji_remove":
       return [who, text(` removed the emoji :${e.name}:`)];
+    // Archive links (MIGRATION-DISCORD 2.10): the owner linked or unlinked a
+    // member to an archived author's messages.
+    case "link_add":
+      return [who, text(" linked "), whom(), text(` to the archived author ${e.name || "an author"}`)];
+    case "link_remove":
+      return [who, text(" unlinked "), whom(), text(` from the archived author ${e.name || "an author"}`)];
+    // The register (MIGRATION-DISCORD 2.18): who may ask for which name.
+    case "persona_hold":
+      return [who, text(` held back the name ${e.name || "a name"}`)];
+    case "persona_open":
+      return [who, text(` released the name ${e.name || "a name"}`)];
+    case "persona_offer":
+      return [who, text(` reserved the name ${e.name || "a name"}`)];
+    case "persona_mode":
+      return e.name === "handed"
+        ? [who, text(" chose to hand out old messages")]
+        : [who, text(" let members ask for their old messages")];
+    // Channel access (app/chanaccess.go). The record arrives already in words,
+    // with role and member names resolved by the node.
+    case "channel_access":
+      return e.name && e.name !== "everyone"
+        ? [who, text(" set who can see "), channel(e), text(`: ${e.name}`)]
+        : [who, text(" opened "), channel(e), text(" to everyone")];
+    // Written by apps when a thread starts in a restricted channel: the
+    // signed tie that keeps the thread as closed as its channel.
+    case "thread_bind":
+      return [who, text(" kept the thread "), channel(e), text(" as private as its channel")];
+    case "thread_unbind":
+      return [who, text(" untied the thread "), channel(e), text(" from a channel")];
+    case "bot_mark":
+      return e.add
+        ? [who, text(" marked "), whom(), text(" as a bot")]
+        : [who, text(" unmarked "), whom(), text(" as a bot")];
     default:
       // Not an error and not a blank row: a member on a newer build did
       // something this one has no words for, and saying so is more honest than

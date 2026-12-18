@@ -1,11 +1,16 @@
 <script>
-  import AvatarRing from "./AvatarRing.svelte";
-  import AvatarDecoration from "./AvatarDecoration.svelte";
-  import { wornRing } from "./lib/wornrings.js";
+  import PresenceGlyph from "./PresenceGlyph.svelte";
+  import { presenceGlyph, dotGeometry } from "./lib/presence.js";
+
   // The one avatar. Renders, in priority order: uploaded image, profile emoji,
   // name/fingerprint initials — tinted by the member's accent color, with an
   // optional presence dot or custom-status emoji. Replaces five copy-pasted
   // implementations.
+  //
+  // Nothing is drawn around it. Rings, decorations and profile effects were
+  // removed; a peer on an older build may still send their ids (`frame`,
+  // `effect`, `style.dec`), and nothing here reads them, so such a profile
+  // draws exactly like one without them.
   let {
     name = "",
     emoji = "",
@@ -14,21 +19,6 @@
     size = 32,
     online = null, // null hides the dot; true/false shows connection state
     presence = "", // "" | online | idle | dnd | invisible — shades the dot when connected
-    frame = "", // gradient ring id — see lib/rings.js (snow, comet, orbit-cow…)
-    style = null, // ring dials: { speed, dir, glow, width, sat } (lib/rings.js)
-    color2 = "", // second theme color — the "theme" ring spins between the two
-    // Anything worn on the avatar — ears, a crown, wings, a band of runes.
-    // See lib/decorations.js. Independent of `frame`: a decoration composes
-    // WITH a gradient ring rather than replacing it.
-    decoration = "",
-    // The colourway the decoration is painted in — a bounded id out of
-    // lib/decorations.js COLORWAYS. Given as a prop for the call sites that
-    // hand this component nothing but a member row, and read off `style`
-    // otherwise, which is where it travels.
-    dc = "",
-    // Passed straight through to the decoration painter: let a picker tile
-    // animate even at thumbnail size.
-    preview = false,
     // Custom-status emoji, as a badge on the corner. A voice tile is where this
     // earns its keep: "I'm gaming" has to read at a glance, and the presence
     // dot yields to it because they share the same corner and the emoji is the
@@ -43,141 +33,125 @@
   // recycles these) does not inherit the last one's failure.
   let failedSrc = $state("");
   const imageFailed = $derived(!!image && failedSrc === image);
-  const cw = $derived(dc || style?.dc || "");
 
-  // The drawn RINGS used to be their own library and used to travel in `frame`.
-  // They are decorations now, but the ids never changed, so a `frame` naming
-  // one is painted through the decoration painter. Anyone already wearing one
-  // keeps it, with no migration and no rewrite of what they broadcast.
-  //
-  // `wornRing` and not a plain lookup, because only those twenty-one were ever
-  // reachable from `frame`. Matching the whole decoration table here means a
-  // figure that happens to share a name with a gradient ring takes that ring's
-  // wearers with it — "comet" is in both libraries, and for a while the
-  // gradient one could not be worn at all.
-  const legacy = $derived(!!frame && wornRing(frame));
-
-  // A circle around a squircle reads as a rendering bug, so app.css keeps the
-  // circular silhouette for `.ringed` avatars only. That has to hold however
-  // the ring arrived: as a gradient ring in `frame`, as a legacy drawn ring in
-  // `frame`, or — now that the libraries are one — as a decoration in `dec`.
-  const ringed = $derived(!!frame || wornRing(decoration));
-
-  // Dot color: hidden when online is null; grey when disconnected or invisible;
-  // otherwise the chosen availability (default online = green).
-  const dotColor = $derived(
-    online === null
-      ? null
-      : !online || presence === "invisible"
-        ? "var(--text-faint)"
-        : presence === "idle"
-          ? "#f0b232"
-          : presence === "dnd"
-            ? "#f04747"
-            : "var(--ok)",
-  );
+  // The dot and the hole cut around it: see dotGeometry. The mood badge takes
+  // the same corner with its own, larger hole. The hole, not a border painted
+  // in a guess at the surface colour, is what rings the dot: that guess was
+  // --bg-1 everywhere, so the ring showed as a dark band on every other ground
+  // (the DM list, a hovered or selected row, a dialog, a light pack), and in
+  // the rail the active pill's ring was drawn straight across the dot.
+  const state = $derived(mood ? null : presenceGlyph(online, presence));
+  const geo = $derived(dotGeometry(size, moodSize));
+  const cut = $derived(mood || state ? geo.cut : null);
 </script>
 
 <span
   class="avatar"
-  class:ringed={ringed}
   class:pictured={!!image && !imageFailed}
-  style="width:{size}px;height:{size}px;font-size:{Math.max(10, Math.round(size * 0.38))}px;{color &&
-  (!image || imageFailed)
-    ? `background:${color};`
-    : ''}"
+  style="width:{size}px;height:{size}px;font-size:{Math.max(10, Math.round(size * 0.38))}px"
 >
-  <!-- A `frame` saved before the two libraries merged may name a drawn ring;
-       it paints through the decoration painter. Anything else is a gradient
-       ring (lib/rings.js). Both may be on at once — someone who set a drawn
-       ring AND a decoration chose to wear two, and wears two. -->
-  {#if legacy}
-    <AvatarDecoration id={frame} {size} {color} {color2} {cw} {preview} />
-  {:else if frame}
-    <AvatarRing ring={frame} {size} {style} {color} {color2} />
-  {/if}
-  {#if decoration}
-    <AvatarDecoration id={decoration} {size} {color} {color2} {cw} {preview} />
-  {/if}
-  {#if image && !imageFailed}
-    <!-- A picture that will not decode falls back to the initials underneath
-         it rather than to the browser's broken-image glyph. Ordinary profile
-         pictures are validated on the way in, but an ARCHIVE carries author
-         portraits copied straight out of somebody else's export: the importer
-         checks the size and the declared type, never the pixels, so a truncated
-         or mislabelled file reaches this img and there is nothing to be done
-         about it after the fact — the manifest is signed. -->
-    <img src={image} alt="" onerror={() => (failedSrc = image)} />
-  {:else}
-    {glyph}
-  {/if}
+  <span
+    class="face"
+    class:cut={!!cut}
+    style="{color ? `background:${color};` : ''}{cut ? `--cut-c:${cut.c}px;--cut-r:${cut.r}px` : ''}"
+  >
+    {#if image && !imageFailed}
+      <!-- A picture that will not decode falls back to the initials underneath
+           it rather than to the browser's broken-image glyph. Ordinary profile
+           pictures are validated on the way in, but an ARCHIVE carries author
+           portraits copied straight out of somebody else's export: the importer
+           checks the size and the declared type, never the pixels, so a truncated
+           or mislabelled file reaches this img and there is nothing to be done
+           about it after the fact — the manifest is signed. -->
+      <img src={image} alt="" onerror={() => (failedSrc = image)} />
+    {:else}
+      {glyph}
+    {/if}
+  </span>
   {#if mood}
     <span class="mood" style="--mood:{moodSize}px" title={moodTitle || undefined} aria-hidden="true"
       >{mood}</span
     >
-  {:else if dotColor}
-    <span
-      class="dot"
-      class:live={online && (!presence || presence === "online")}
-      style="background:{dotColor}"
-    ></span>
+  {:else if state}
+    <span class="dot"><PresenceGlyph {state} size={geo.dot} /></span>
   {/if}
 </span>
 
 <style>
+  /* The box: size, shape, and the corner the dot sits in. It draws nothing
+     itself, so a caller's border or opacity on .avatar still lands on it. */
   .avatar {
     position: relative;
-    isolation: isolate; /* the ring sits behind the avatar, not the page */
+    isolation: isolate; /* the mood badge stacks within the avatar, not the page */
     overflow: visible;
     border-radius: 50%;
-    /* The tint is the backdrop for INITIALS and an emoji — see .pictured below,
-       which takes it away again once there is a picture to show. A picture that
-       FAILED to load is not one: the initials come back, so the colour has to
-       come back with them (an archived author whose manifest avatar 404s was
-       drawn on the default accent while everyone beside them wore their own). */
+    display: grid;
+    flex-shrink: 0;
+    user-select: none;
+  }
+  /* The face. The tint is the backdrop for INITIALS and an emoji — see
+     .pictured below, which takes it away again once there is a picture to
+     show. A picture that FAILED to load is not one: the initials come back, so
+     the colour has to come back with them (an archived author whose manifest
+     avatar 404s was drawn on the default accent while everyone beside them
+     wore their own). */
+  .face {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     background: var(--accent);
     color: var(--accent-fg);
     display: grid;
     place-items: center;
     font-weight: 600;
     text-transform: uppercase;
-    flex-shrink: 0;
-    user-select: none;
+  }
+  /* The hole the dot (or mood badge) sits in. Half a pixel of feather each
+     side of the radius, so the cut edge is anti-aliased like the glyph's. */
+  .face.cut {
+    mask: radial-gradient(
+      circle at calc(100% - var(--cut-c)) calc(100% - var(--cut-c)),
+      transparent calc(var(--cut-r) - 0.5px),
+      #000 calc(var(--cut-r) + 0.5px)
+    );
   }
   /* A picture gets no backplate. object-fit:cover fills the circle, so for an
      opaque image the tint was merely invisible — but a logo or avatar saved as a
      PNG with transparency showed the accent through its gaps, which reads as the
      app colouring in someone's picture. A guild icon on an announcement is the
      obvious case: it should look like a profile picture, not a badge. */
-  .avatar.pictured {
+  /* …except the person's OWN colour, when they have one: a picture with a
+     transparent cut-out (a crescent moon cut from its tile) showed whatever
+     theme surface was behind it, so the same avatar was a moon in dark and an
+     empty ring in light. On their own colour it is the same picture in both
+     themes, and it is their colour, not the app's. */
+  .pictured .face {
     background: transparent;
   }
   img {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    border-radius: 50%;
+    border-radius: inherit;
     /* Avatars fade in instead of popping — lists feel settled while loading. */
-    animation: img-in 0.18s ease;
+    animation: img-in var(--dur-move) ease;
   }
   @keyframes img-in {
     from {
       opacity: 0;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    img {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) img {
+    animation: none;
   }
+  /* In the corner, inside the box: its centre is on a round avatar's rim. Above
+     the face and anything a caller lays over the avatar's own box. */
   .dot {
     position: absolute;
-    bottom: -1px;
-    right: -1px;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    border: 2px solid var(--bg-1);
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    line-height: 0;
   }
   .mood {
     position: absolute;
@@ -192,36 +166,6 @@
     font-weight: 400;
     line-height: 1;
     text-transform: none;
-    background: var(--bg-1);
-    box-shadow: 0 0 0 2px var(--bg-1);
     z-index: 2;
-  }
-  /* Online friends breathe: a slow soft glow on the green dot. The glow lives
-     on a pseudo-element whose OPACITY animates — animating box-shadow itself
-     re-paints the layer sixty times a second for every visible dot (a real
-     cost on phones, where a member list can hold dozens), while an opacity
-     fade composites on the GPU for free. */
-  .dot.live::after {
-    content: "";
-    position: absolute;
-    inset: -2px;
-    border-radius: 50%;
-    box-shadow: 0 0 6px 1.5px color-mix(in srgb, var(--ok) 45%, transparent);
-    animation: dot-breathe 3.2s ease-in-out infinite;
-  }
-  @keyframes dot-breathe {
-    0%,
-    100% {
-      opacity: 0;
-    }
-    50% {
-      opacity: 1;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .dot.live::after {
-      animation: none;
-      opacity: 0;
-    }
   }
 </style>

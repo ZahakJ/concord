@@ -33,6 +33,7 @@
     topBarCentre,
     fitWidthAt,
     searchTemplates,
+    mergeTemplates,
     resolve,
     newLayer,
     layerBox,
@@ -165,20 +166,120 @@
   }
 
   // ---- templates -------------------------------------------------------
-  // The bundled pack is optional: if public/memes/manifest.json isn't present
-  // the gallery simply shows the bring-your-own card, so the editor still works
-  // in a build without the assets.
+  // Two sources, merged (mergeTemplates). The bundled pack is optional: if
+  // public/memes/manifest.json isn't present — and in a release build it never
+  // is — there is simply nothing from it. The user's own templates live in the
+  // data directory (internal/memepack), so they survive updates; the core
+  // lists them and hands each image over as a data URL. With neither, the
+  // gallery shows the bring-your-own card and the editor still works.
   let templates = $state([]);
   let manifestDone = $state(false);
+  let bundled = [];
+  // Data URLs of the user's template images, by file name, filled in as they
+  // arrive so the grid paints card by card.
+  let userSrc = $state({});
+  const userCount = $derived(templates.filter((t) => t.user).length);
+
+  async function loadUserTemplates() {
+    let mine = [];
+    try {
+      mine = (await api.userMemes()) || [];
+    } catch {
+      /* an unreadable folder is the same as no folder */
+    }
+    templates = mergeTemplates(bundled, mine);
+    const want = mine.map((t) => t.file).filter((f) => !userSrc[f]);
+    // A few at a time: a pack is a hundred small calls, and the grid should
+    // fill from the top rather than all at once at the end.
+    const next = async () => {
+      for (let f = want.shift(); f; f = want.shift()) {
+        try {
+          userSrc[f] = await api.userMemeImage(f);
+        } catch {
+          /* that one card stays blank */
+        }
+      }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+  }
+
   (async () => {
     try {
       const r = await fetch("/memes/manifest.json");
-      if (r.ok) templates = await r.json();
+      if (r.ok) bundled = await r.json();
     } catch {
       /* no bundled pack in this build */
     }
+    templates = mergeTemplates(bundled, []);
     manifestDone = true;
+    await loadUserTemplates();
   })();
+
+  async function openTemplate(t) {
+    if (!t.user) return load(`/memes/${t.file}`, t);
+    let url = userSrc[t.file];
+    if (!url) {
+      try {
+        url = userSrc[t.file] = await api.userMemeImage(t.file);
+      } catch {
+        flash("Couldn't open that template", "error");
+        return;
+      }
+    }
+    return load(url, t);
+  }
+
+  // ---- importing a pack ------------------------------------------------
+  // A .zip, or several images with an optional manifest.json (the format in
+  // public/memes/README.md). The core checks every file — names, types, sizes,
+  // the zip's own shape — and writes what passes into the data directory.
+  let packInput;
+  let importing = $state(false);
+  let confirmRemove = $state(false);
+
+  function readBase64(file) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).replace(/^data:[^,]*,/, ""));
+      r.onerror = () => rej(new Error("read"));
+      r.readAsDataURL(file);
+    });
+  }
+
+  async function importPack(files) {
+    if (!files?.length || importing) return;
+    importing = true;
+    try {
+      const uploads = [];
+      for (const f of files) uploads.push({ name: f.name, data: await readBase64(f) });
+      const r = await api.importMemes(uploads);
+      await loadUserTemplates();
+      const n = (r?.added || 0) + (r?.replaced || 0);
+      const skipped = r?.skipped ? ` · ${r.skipped} file${r.skipped === 1 ? "" : "s"} skipped` : "";
+      flash(
+        r?.replaced
+          ? `Added ${r.added}, updated ${r.replaced} template${n === 1 ? "" : "s"}${skipped}`
+          : `Added ${r?.added || 0} template${r?.added === 1 ? "" : "s"}${skipped}`,
+        "success",
+      );
+    } catch (e) {
+      flash(String(e?.message || "Couldn't import that pack").replace(/^memepack: /, ""), "error");
+    } finally {
+      importing = false;
+    }
+  }
+
+  async function removeMine() {
+    confirmRemove = false;
+    try {
+      await api.removeUserMemes();
+      userSrc = {};
+      await loadUserTemplates();
+      flash("Removed your templates", "success");
+    } catch (e) {
+      flash(String(e?.message || "Couldn't remove your templates"), "error");
+    }
+  }
 
   const shown = $derived(searchTemplates(templates, query));
 
@@ -760,7 +861,10 @@
 
 <svelte:window onpaste={onPaste} onkeydown={onKey} />
 
-<Modal title={edit ? "Edit meme" : "Meme"} {onClose} size="xl">
+<!-- The workspace is the XL box; the opening picker, when it holds nothing
+     but "Your own image" (no template library on this build), is not a
+     workspace yet, and a 900x700 frame round one 130px tile read as empty. -->
+<Modal title={edit ? "Edit meme" : "Meme"} {onClose} size={browsing && manifestDone && !templates.length ? "m" : "xl"}>
   <div
     class="wrap"
     class:dropping
@@ -787,6 +891,33 @@
               {templates.length ? `${templates.length} classics, or bring` : "Bring"} your own picture — drop it here or just
               paste.
             </p>
+            {#if manifestDone && !templates.length}
+              <p class="packhint">
+                Got a template pack? Import a .zip, or a few pictures, and they stay on this device for next time.
+              </p>
+            {/if}
+          </div>
+          <div class="packbar">
+            <button
+              class="ghostbtn"
+              onclick={() => packInput.click()}
+              disabled={importing}
+              title="Add templates from a .zip, or from pictures with an optional manifest.json. They're kept on this device and survive updates."
+            >
+              <Icon name="folder" size={14} /> <span class="btxt">{importing ? "Importing…" : "Import pack"}</span>
+            </button>
+            {#if userCount}
+              {#if confirmRemove}
+                <button class="ghostbtn danger" onclick={removeMine}>
+                  <Icon name="trash" size={14} /> <span class="btxt">Remove {userCount}?</span>
+                </button>
+                <button class="ghostbtn" onclick={() => (confirmRemove = false)}>Keep</button>
+              {:else}
+                <button class="ghostbtn" onclick={() => (confirmRemove = true)} title="Delete every template you imported">
+                  <Icon name="trash" size={14} /> <span class="btxt">Remove all my templates</span>
+                </button>
+              {/if}
+            {/if}
           </div>
           {#if templates.length}
             <label class="find">
@@ -811,9 +942,13 @@
           {#each shown as t (t.file)}
             <!-- the whole manifest entry, not just its captions: load() also
                  reads topBar and the label off it -->
-            <button class="card" onclick={() => load(`/memes/${t.file}`, t)}>
+            <button class="card" onclick={() => openTemplate(t)}>
               <span class="thumb">
-                <img src={`/memes/${t.file}`} alt="" loading="lazy" />
+                {#if !t.user}
+                  <img src={`/memes/${t.file}`} alt="" loading="lazy" />
+                {:else if userSrc[t.file]}
+                  <img src={userSrc[t.file]} alt="" />
+                {/if}
               </span>
               <span class="name">{t.label}</span>
             </button>
@@ -1150,6 +1285,18 @@
 />
 <input
   type="file"
+  accept=".zip,application/zip,image/webp,image/png,image/jpeg,image/gif,.json,application/json"
+  multiple
+  bind:this={packInput}
+  style="display:none"
+  aria-label="Import a template pack"
+  onchange={(e) => {
+    importPack([...(e.target.files || [])]);
+    e.target.value = "";
+  }}
+/>
+<input
+  type="file"
   accept="image/*"
   bind:this={layerInput}
   style="display:none"
@@ -1205,21 +1352,17 @@
     align-items: center;
     gap: 7px;
     padding: 0 10px;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    background: var(--field);
+    border-radius: var(--radius-md);
     color: var(--text-muted);
     min-width: 210px;
-    transition:
-      border-color var(--dur-standard) ease,
-      box-shadow var(--dur-standard) ease;
+    transition: box-shadow var(--dur-standard) ease;
   }
   /* The input strips its own border and background, which is exactly what the
      app-wide focus rule paints — so without a ring on the pill that holds it,
      a keyboard lands here and nothing on screen changes. */
   .find:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: var(--field-ring);
   }
   .find input {
     flex: 1;
@@ -1294,13 +1437,27 @@
     color: var(--text-muted);
   }
   .name {
-    font-size: 12px;
+    font-size: var(--fs-small);
     line-height: 1.25;
     color: var(--text);
     padding: 0 2px;
   }
   .back-to-edit {
     align-self: center;
+  }
+  .gtitle p.packhint {
+    margin-top: var(--sp-1);
+  }
+  .packbar {
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .packbar .ghostbtn {
+    max-width: none;
+  }
+  .ghostbtn.danger {
+    color: var(--danger);
   }
 
   /* ---- editor ---- */
@@ -1398,10 +1555,9 @@
     padding-right: 2px;
   }
   .lbl {
-    font-size: var(--fs-tiny);
-    font-weight: 700;
+    font-size: var(--fs-small);
+    font-weight: 600;
     letter-spacing: 0.4px;
-    text-transform: uppercase;
     color: var(--text-muted);
   }
   .caphead {
@@ -1417,7 +1573,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    font-size: 12px;
+    font-size: var(--fs-small);
     padding: var(--sp-1) var(--sp-2);
     border-radius: var(--radius-sm);
     background: var(--bg-3);
@@ -1470,36 +1626,34 @@
   textarea {
     width: 100%;
     resize: vertical;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-sm);
     color: var(--text);
     padding: var(--sp-2);
     font: inherit;
     font-size: var(--fs-ui);
   }
+  /* Words, the chosen one inked and underlined: Segmented's look. */
   .seg {
     display: flex;
-    background: var(--bg-3);
-    border-radius: var(--radius-sm);
-    padding: 2px;
-    gap: 2px;
+    gap: var(--sp-2);
   }
   .seg button {
     flex: 1;
-    font-size: 12px;
-    padding: 5px 4px;
-    border-radius: calc(var(--radius-sm) - 2px);
+    font-size: var(--fs-small);
+    font-weight: 500;
+    padding: 5px 2px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
   }
   .seg button.sel {
-    background: var(--bg-1);
     color: var(--text);
     font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .seg.tight button {
-    font-size: 11px;
+    font-size: var(--fs-micro);
     padding: 3px 2px;
   }
   /* Each chip is set in the face it selects — the only honest preview of a
@@ -1510,7 +1664,7 @@
     gap: var(--sp-1);
   }
   .font {
-    font-size: 12px;
+    font-size: var(--fs-small);
     padding: 6px 2px;
     border-radius: var(--radius-sm);
     background: var(--bg-3);
@@ -1546,14 +1700,14 @@
   .row em {
     font-style: normal;
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: var(--fs-micro);
     min-width: 24px;
     text-align: right;
   }
   .em-btn {
     background: transparent;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-micro);
     font-variant-numeric: tabular-nums;
     padding: 2px 4px;
     min-width: 34px;
@@ -1605,7 +1759,7 @@
   /* Phone: one column with the picture on top and the controls scrolling under
      it. The template gallery keeps its grid — on a 390px screen that is two
      named columns, which still beats a nameless strip. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     /* The bottom sheet is the scroll container here, and it has no height of
        its own, so nothing inside may claim a share of it: `flex: 1` against an
        auto-height parent resolves to nothing and collapses the picture to a

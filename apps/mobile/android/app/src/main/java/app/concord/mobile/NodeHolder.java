@@ -19,7 +19,10 @@ import concord.Node;
  * came in through, so delivery doesn't depend on a live WebView.
  */
 final class NodeHolder {
-    private static Node node;
+    // Volatile, and read without the monitor (get): ensureStarted holds it for
+    // a whole cold boot and stop for a whole shutdown, and get() is called on
+    // the main thread (AppLockTimer), which must not wait on either.
+    private static volatile Node node;
 
     private NodeHolder() {}
 
@@ -27,6 +30,8 @@ final class NodeHolder {
     static synchronized Node ensureStarted(Context ctx) throws Exception {
         if (node == null) {
             Context app = ctx.getApplicationContext();
+            // What 0.68.0's launcher bridge stored: gone before anything starts.
+            Retired.sweep(app);
             File dataDir = new File(app.getFilesDir(), "concord");
             node = Concord.start(dataDir.getAbsolutePath());
             NativeNotifier.attach(app, node);
@@ -40,7 +45,7 @@ final class NodeHolder {
     }
 
     /** The running core, or null. Never boots. */
-    static synchronized Node get() {
+    static Node get() {
         return node;
     }
 

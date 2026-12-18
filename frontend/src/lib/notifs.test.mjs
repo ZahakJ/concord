@@ -10,6 +10,13 @@ import {
   showsBadge,
   isLevel,
   levelLabel,
+  shouldNotify,
+  notificationTitle,
+  chimeFor,
+  chimeGate,
+  nativePolicy,
+  CHIME_GAP_MS,
+  CHATTER_GAP_MS,
 } from "./notifs.js";
 
 let failures = 0;
@@ -91,6 +98,90 @@ assert(!wantsAlert("all", { mention: false, dnd: true }), "DND silences everythi
 // …but it must not hide where you'd got to.
 assert(showsBadge("all") && showsBadge("mentions"), "unread still shows at 'all' and 'mentions'");
 assert(!showsBadge("none"), "'none' hides the badge, exactly as muting used to");
+
+// ---- when an allowed alert becomes an OS notification ----
+const desk = { hidden: false, focused: true, mobile: false };
+assert(shouldNotify({ ...desk, hidden: true }), "hidden: chatter notifies");
+assert(shouldNotify({ ...desk, hidden: true, direct: true }), "hidden: a DM notifies");
+assert(!shouldNotify({ ...desk, focused: false }), "unfocused: chatter waits for the badge");
+assert(shouldNotify({ ...desk, focused: false, direct: true }), "unfocused: a DM notifies, exactly like a mention");
+assert(!shouldNotify({ ...desk, direct: true }), "focused: never — the app is in front of them");
+assert(!shouldNotify({ ...desk, focused: false, mobile: true, direct: true }), "a visible phone counts as focused");
+assert(shouldNotify({ hidden: true, focused: false, mobile: true }), "a backgrounded phone notifies");
+
+eq(notificationTitle({ sender: "Ada", kind: "dm" }), "Ada (direct message)", "a DM says so");
+eq(notificationTitle({ sender: "Ada", kind: "group", place: "Book club" }), "Ada in Book club", "a group DM names the group");
+eq(
+  notificationTitle({ sender: "Ada", channel: "general", place: "Dee Guild" }),
+  "Ada in #general · Dee Guild",
+  "a guild message names channel and guild",
+);
+eq(
+  notificationTitle({ sender: "Ada", mention: true, channel: "general", place: "Dee Guild" }),
+  "@ Ada in #general · Dee Guild",
+  "a mention keeps its lead",
+);
+assert(
+  notificationTitle({ sender: "Ada", kind: "dm" }) !== notificationTitle({ sender: "Ada", channel: "general", place: "G" }),
+  "a DM and a guild message are told apart",
+);
+
+// ---- the received-message sound ----
+// Another channel or DM, or the app in the background: a sound. The channel on
+// screen: none. A plain message in an "All messages" channel used to make none.
+const here = { alert: true, onScreen: true };
+const away = { alert: true, onScreen: false };
+eq(chimeFor({ ...away }), "message", "a plain message in another channel sounds");
+eq(chimeFor({ ...away, mention: true }), "mention", "a mention elsewhere pings");
+eq(chimeFor({ ...away, dm: true }), "dm", "a DM elsewhere chimes");
+eq(chimeFor({ ...away, dm: true, mention: true }), "dm", "a DM keeps its own chime when it also names you");
+eq(chimeFor({ ...here }), null, "the channel on screen stays silent");
+eq(chimeFor({ ...here, dm: true }), null, "the DM on screen stays silent");
+eq(chimeFor({ ...here, mention: true }), null, "a mention on screen stays silent: you are reading it");
+eq(chimeFor({ ...here, background: true }), "message", "the open channel sounds once the app is in the background");
+eq(chimeFor({ ...away, alert: false }), null, "nothing a level silenced makes a sound");
+eq(chimeFor({ ...here, alert: false, background: true }), null, "nor in the background");
+eq(chimeFor({ ...away, background: true, trayCarries: true }), null, "the Android tray's own sound is not doubled");
+eq(chimeFor({ ...away, background: false, trayCarries: true }), "message", "a tray in the foreground does not silence the app");
+
+// ---- the gate: one sound per burst, the louder kind wins, chatter is paced ----
+{
+  const g = {};
+  assert(chimeGate(g, "message", "c1", 0), "the first note plays");
+  assert(chimeGate(g, "dm", "d1", 100), "a DM right after a note still chimes");
+  assert(!chimeGate(g, "mention", "c2", 200), "a mention inside the DM's burst does not");
+  assert(!chimeGate(g, "dm", "d1", 300), "nor a second DM in the same burst");
+  assert(chimeGate(g, "dm", "d1", 300 + CHIME_GAP_MS), "after the gap a DM chimes again");
+  const h = {};
+  assert(chimeGate(h, "message", "busy", 0), "a busy channel's first note plays");
+  assert(!chimeGate(h, "message", "busy", 2000), "the same channel two seconds later is quiet");
+  assert(chimeGate(h, "message", "other", 4000), "another channel is not held back by it");
+  assert(chimeGate(h, "message", "busy", CHATTER_GAP_MS + 1), "the busy channel sounds again after the chatter gap");
+  assert(chimeGate(h, "mention", "busy", CHATTER_GAP_MS + 100), "a mention in it is not paced as chatter");
+  assert(!chimeGate({}, null, "x", 0), "no kind, no sound");
+}
+
+// ---- what the Android notifier is told ----
+{
+  const notifs = { channels: { d2: "none", d3: "mentions" }, guilds: { gdm4: "none" } };
+  const dms = [
+    { channelId: "d1", guildId: "gdm1" },
+    { channelId: "d2", guildId: "gdm2" },
+    { channelId: "d3", guildId: "gdm3" },
+    { channelId: "d4", guildId: "gdm4" },
+  ];
+  eq(nativePolicy({ notifs, dms }), { dnd: false, quiet: ["d2", "d3", "d4"] }, "DMs at Nothing or Only @mentions, set or inherited, are left to the page");
+  eq(nativePolicy({ notifs: EMPTY, dms, dnd: true }), { dnd: true, quiet: [] }, "Do Not Disturb travels");
+}
+
+// An archived guild falls back to "none": silent by default, a chosen level
+// still holds, and choosing "All messages" there is stored (it is no longer
+// the default), while "Nothing" is the one left unstored.
+eq(resolve(EMPTY, "c", "g", "none"), "none", "an archived guild with no level is silent");
+eq(resolve({ channels: {}, guilds: { g: "mentions" } }, "c", "g", "none"), "mentions", "a chosen guild level holds when archived");
+eq(resolve({ channels: { c: "all" }, guilds: {} }, "c", "g", "none"), "all", "a chosen channel level holds when archived");
+eq(setGuild(EMPTY, "g", "all", [], "none").guilds, { g: "all" }, "'all' is stored for an archived guild");
+eq(setGuild({ channels: {}, guilds: { g: "all" } }, "g", "none", [], "none").guilds, {}, "'none' is an archived guild's default");
 
 if (failures) {
   console.error(`\n${failures} notifs test(s) failed`);

@@ -1,0 +1,153 @@
+# fly.io deployment for Concord's rendezvous/relay node.
+# Deploy from the repo root:  fly deploy -c infra/rendezvous/fly.rendezvous.toml
+#
+# The node is untrusted infrastructure: it relays end-to-end-encrypted traffic
+# and serves the DHT; it never sees plaintext or media.
+
+# Rename to your own app before deploying — fly app names are globally unique.
+# Whatever you pick becomes the host friends paste as a bootstrap multiaddr
+# (/dns/<your-app>.fly.dev/tcp/4001/p2p/…), so keep it short and memorable.
+app = "your-app"
+primary_region = "iad"
+
+[build]
+  # flyctl resolves this path against the directory of this file; the build
+  # context is still the directory fly is run from, which must be the repo root.
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "4001"
+  # Guest gateway (browser guests joining a meeting — see cmd/rendezvous/guest.go).
+  CONCORD_GUEST_PORT = "8080"
+  # Call relay (TURN over TCP, cmd/rendezvous/turn.go, docs/CALL-RELAY.md):
+  # what connects a call when the two networks allow no direct path, and what
+  # hides a caller's address. It runs when CONCORD_TURN_SECRET is set as a fly
+  # SECRET and the TCP 3478 service at the end of this file is uncommented:
+  #   fly secrets set -a <your-app> CONCORD_TURN_SECRET=$(openssl rand -hex 32)
+  # Running is not listed: /turn hands it to apps only with
+  # CONCORD_TURN_ADVERTISE = "1" below, set after the staged probe has carried
+  # media from outside (the steps are with the service). It sends to no
+  # address at all: a call's two ends both allocate on this node and their
+  # packets cross inside the process, so there is no peer address to filter.
+  # A call tries its direct paths as well and uses the relay when none works.
+  # CONCORD_TURN_ADVERTISE = "1"
+  # CONCORD_TURN_DAILY_GB = "10"
+  CONCORD_TURN_PORT = "3478"
+  # STUN responder (cmd/rendezvous/stun.go): gives callers their public address
+  # without asking a third party. fly delivers UDP only on fly-global-services.
+  CONCORD_STUN_PORT = "3478"
+  CONCORD_STUN_LISTEN = "fly-global-services"
+  # GIF search proxy (see cmd/rendezvous/gifsearch.go). Off until a key is set:
+  # with none, peers are simply told it is unavailable, which the picker explains.
+  # The provider is pluggable because hardcoding one burned us — Google
+  # decommissioned the public Tenor API on 30 June 2026 and the whole feature
+  # died with it. Giphy is the default; sign up at developers.giphy.com and:
+  #   fly secrets set -a <your-app> CONCORD_GIF_KEY=...
+  # CONCORD_GIF_PROVIDER = "giphy"      # giphy | tenor (tenor = your own mirror only)
+  # CONCORD_GIF_CONTENTFILTER = "g"     # y|g|pg|pg-13|r (default g, the strictest useful)
+  # CONCORD_GIF_BASE = "https://api.giphy.com"   # override for a self-hosted mirror
+  # (CONCORD_GIF_KEY is a SECRET — never in this file.)
+  #
+  # The legacy CONCORD_TENOR_* variables still work and still select Tenor, but
+  # the public API they point at no longer answers. Migrate to CONCORD_GIF_*.
+
+  # (CONCORD_PUBLIC_HOST is set as a fly SECRET on the app — not here.)
+
+# A single always-on machine is plenty for a personal/small deployment.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+# libp2p needs both TCP and UDP (QUIC) on the same port, exposed directly
+# (no HTTP handler / TLS termination — this is a raw libp2p endpoint).
+[[services]]
+  internal_port = 4001
+  protocol = "tcp"
+  auto_stop_machines = false
+  min_machines_running = 1
+  [[services.ports]]
+    port = 4001
+
+[[services]]
+  internal_port = 4001
+  protocol = "udp"
+  [[services.ports]]
+    port = 4001
+
+# HTTPS for the guest gateway: fly terminates TLS and forwards to :8080.
+# This is the ONLY plain-web surface Concord has — it serves the guest page
+# and pipes each guest's WebSocket to the meeting host. It cannot read the
+# meeting (member traffic stays end-to-end encrypted).
+# It is also the node's door for networks that pass only HTTPS: a WebSocket
+# upgrade for "/" is handed to the node's loopback libp2p listener
+# (cmd/rendezvous/p2pws.go), and devices dial
+# /dns/<your-app>.fly.dev/tcp/443/tls/ws/p2p/<id>. Put that address in the
+# built-in list after the tcp/4001 one (CONCORD_RENDEZVOUS, comma-separated).
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = false
+  min_machines_running = 1
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+# STUN responder on UDP 3478 (env above). UDP on fly needs a dedicated IPv4
+# (fly ips allocate-v4). Tested on fly 2026-12-15: a Binding request to
+# <your-app>.fly.dev:3478 is answered with the caller's mapped address, and
+# GET /turn lists stun:<host>:3478.
+[[services]]
+  internal_port = 3478
+  protocol = "udp"
+  [[services.ports]]
+    port = 3478
+
+# Call relay (TURN over TCP 3478, cmd/rendezvous/turn.go). Off until this
+# block is uncommented and CONCORD_TURN_SECRET is set as a secret.
+#
+# In July 2026 an ordinary TURN relay here authenticated, allocated and
+# carried nothing: its relayed addresses were ports on this machine, so a
+# packet between the two ends of a call went from the machine to its own
+# public address, and fly's edge does not bring that packet back. The relay
+# now carries a call between two allocations inside the process (relayed
+# addresses are queues in memory, 198.18.0.0/15), so that packet does not
+# exist and the relay needs only this one inbound TCP port. See
+# docs/CALL-RELAY.md.
+#
+# The edge is the socket peer of every connection here, so the service
+# declares the PROXY protocol (v2): the edge opens each connection with a
+# header naming the client, which the relay reads (behind fly only) for its
+# per-address limits. Without the handler every connection from outside is
+# refused, and the staged probe says so.
+#
+# Bring it up staged, in this order (docs/RENDEZVOUS.md):
+#   1. uncomment, fly secrets set CONCORD_TURN_SECRET=$(openssl rand -hex 32),
+#      deploy with CONCORD_TURN_ADVERTISE unset: the log says "carries bytes
+#      but is not listed" and GET /turn is unchanged;
+#   2. scripts/release-rendezvous.sh relay --staged <rendezvous> from outside;
+#   3. only then CONCORD_TURN_ADVERTISE = "1" in [env], and deploy.
+# CONCORD_TURN_DAILY_GB (default 10) bounds what it writes to clients in a day.
+#
+# The relay holds 256 connections itself; the edge is told a little more, so
+# that a flood of connections is turned away before it reaches a machine with
+# 256 MB. No health check is declared on this service: one would connect
+# without the header and be refused. The relay's health is its own self-check
+# and the probe from outside.
+#
+# [[services]]
+#   internal_port = 3478
+#   protocol = "tcp"
+#   auto_stop_machines = false
+#   min_machines_running = 1
+#   [services.concurrency]
+#     type = "connections"
+#     soft_limit = 280
+#     hard_limit = 320
+#   [[services.ports]]
+#     port = 3478
+#     handlers = ["proxy_proto"]
+#     proxy_proto_options = { version = "v2" }

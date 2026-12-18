@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -29,12 +30,61 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 
+	"github.com/ZahakJ/concord/internal/cli"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mailbox"
 	cnet "github.com/ZahakJ/concord/internal/net"
 )
 
+const usage = `Usage: rendezvous [--version | --help]
+
+Runs a Concord rendezvous node: DHT server, circuit relay, encrypted mailbox
+and guest gateway, with an optional STUN responder, TURN relay and GIF search
+proxy. It never sees message plaintext. Configured entirely by environment.
+
+Flags:
+  --version  print the version and exit
+  --help     print this help and exit
+
+Environment:
+  PORT                       libp2p TCP and QUIC port (default 4001)
+  CONCORD_RELAY_SEED         32-byte hex seed for a stable PeerID (default: a
+                             random identity per run)
+  CONCORD_PUBLIC_HOST        public hostname; prints the address to share and
+                             names the TURN realm and guest gateway origin
+  CONCORD_GUEST_PORT         guest gateway HTTP port (default 8080)
+  CONCORD_P2P_WS_PORT        loopback port of the libp2p WebSocket listener
+                             the guest gateway hands "/" upgrades to, for
+                             HTTPS-only networks (default 4002)
+  CONCORD_P2P_WS_PUBLIC_PORT port of the TLS front devices dial for it
+                             (default 443)
+  CONCORD_P2P_WS_ADDR        the whole address to announce for it instead
+  CONCORD_STUN_PORT          UDP port of the STUN responder (off when unset)
+  CONCORD_STUN_LISTEN        address the STUN responder binds
+  CONCORD_TURN_SECRET        turns the TURN relay on (off when unset)
+  CONCORD_TURN_PORT          TURN TCP port (default 3478)
+  CONCORD_TURN_ADVERTISE     set to 1 to list the relay at /turn; unset, it
+                             answers only /turn?staged=1 (the release probe)
+  CONCORD_TURN_DAILY_GB      relayed gigabytes a UTC day (default 10); past it
+                             no new allocation and the relay leaves /turn
+  CONCORD_RELAY_CIRCUIT_BYTES, CONCORD_RELAY_CIRCUIT_DURATION,
+  CONCORD_RELAY_MAX_CIRCUITS, CONCORD_RELAY_MAX_RESERVATIONS,
+  CONCORD_RELAY_MAX_RESERVATIONS_PER_PEER, CONCORD_RELAY_MAX_RESERVATIONS_PER_IP
+                             tighten the relay's limits (default: Concord's own)
+  CONCORD_GIF_PROVIDER       giphy or tenor (default giphy)
+  CONCORD_GIF_KEY            GIF provider API key (search is off without one)
+  CONCORD_GIF_BASE, CONCORD_GIF_CONTENTFILTER
+                             provider API base and content rating
+  APNS_AUTH_KEY_P8, APNS_KEY_ID, APNS_TEAM_ID, APNS_TOPIC, APNS_PRODUCTION,
+  FCM_SERVICE_ACCOUNT_JSON   push wake credentials (push is off without them)
+  CONCORD_PUSH_TOKENS        push token store file (default push-tokens.json)
+`
+
 func main() {
+	if done, code := cli.Parse(flag.NewFlagSet("rendezvous", flag.ContinueOnError), os.Args[1:],
+		"rendezvous node", usage, os.Stdout, os.Stderr); done {
+		os.Exit(code)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "rendezvous:", err)
 		os.Exit(1)
@@ -52,6 +102,8 @@ func run() error {
 	listen := []string{
 		"/ip4/0.0.0.0/tcp/" + port,
 		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
+		// libp2p over the guest gateway's HTTPS port (p2pws.go).
+		p2pWSListen(p2pWSPort()),
 	}
 
 	id, err := relayIdentity()
@@ -79,6 +131,7 @@ func run() error {
 	h, err := libp2p.New(
 		libp2p.Identity(priv),
 		libp2p.ListenAddrStrings(listen...),
+		libp2p.AddrsFactory(p2pWSAddrs(p2pWSPublic(os.Getenv("CONCORD_PUBLIC_HOST")))),
 		libp2p.Security(noise.ID, noise.New),
 		libp2p.EnableRelayService(relay.WithResources(relayRes)),
 		libp2p.EnableNATService(),
@@ -143,6 +196,17 @@ func run() error {
 	// set. Its credential endpoint is served on the guest gateway below.
 	ts := serveTURN(ctx)
 
+	// This node's own STUN responder (see stun.go): lets two callers behind
+	// home routers find a direct path without asking a third party for their
+	// address. Off unless CONCORD_STUN_PORT is set. It does not need the relay;
+	// with the relay off, /turn lists the responder alone.
+	if stunPort := serveSTUN(ctx, os.Getenv("CONCORD_STUN_LISTEN"), os.Getenv("CONCORD_STUN_PORT")); stunPort != "" {
+		if ts == nil {
+			ts = &turnServer{public: os.Getenv("CONCORD_PUBLIC_HOST")}
+		}
+		ts.stunPort = stunPort
+	}
+
 	// Guest gateway: plain-HTTPS door for browser guests joining a meeting
 	// (see guest.go). It relays their WebSocket to the meeting host and never
 	// reads the meeting itself; it also serves TURN credentials when TURN is on.
@@ -163,7 +227,8 @@ func run() error {
 	if host := os.Getenv("CONCORD_PUBLIC_HOST"); host != "" {
 		fmt.Println("\n>>> SHARE THIS ADDRESS WITH YOUR FRIENDS <<<")
 		fmt.Printf("  /dns/%s/tcp/%s/p2p/%s\n", host, port, h.ID())
-		fmt.Printf("  /dns/%s/udp/%s/quic-v1/p2p/%s\n\n", host, port, h.ID())
+		fmt.Printf("  /dns/%s/udp/%s/quic-v1/p2p/%s\n", host, port, h.ID())
+		fmt.Printf("  %s/p2p/%s   (HTTPS-only networks)\n\n", p2pWSPublic(host), h.ID())
 	}
 
 	fmt.Println("Local bootstrap addresses:")

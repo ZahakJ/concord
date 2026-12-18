@@ -35,8 +35,9 @@ Unless noted, a stream carries one request frame and one response frame, each a 
 | `/concord/dm-invite/1.0.0` | `internal/net/dm.go` | Pushes a DM invitation to a peer. Starting a DM creates a new MLS group and this stream hands the recipient the invite code, which its client redeems over `invite` |
 | `/concord/sync/2.0.0` | `internal/net/sync.go` | History catch-up (below). v2 added commit backfill and state snapshots and is not wire-compatible with v1 |
 | `/concord/hello/1.0.0` | `internal/net/hello.go` | Identity introduction: a device presents the account-signed certificate for the key its PeerID is built on, so the other side can map the device to an account |
-| `/concord/link/1.0.0` | `internal/net/link.go`, `internal/link/link.go` | Device linking: the new device proves knowledge of the linking secret from the QR code or link code and receives the account material |
-| `/concord/signal/1.0.0` | `internal/net/signal.go` | WebRTC signaling (SDP offers and answers, ICE candidates) for voice and video. One frame, no response. Media itself flows between the webviews over WebRTC and never touches Go |
+| `/concord/link/2.0.0` | `internal/net/link.go`, `internal/link/link.go`, `internal/app/link.go` | Device linking: the new device proves knowledge of the linking secret from the QR code or link code; the issuer takes the code (first request wins), sends a wait frame while its owner compares six digits shown on both devices, and sends the account material only on the owner's yes |
+| `/concord/link/1.0.0` | `internal/net/link.go`, `internal/app/link.go` | Pre-0.61 device linking, which needed no confirmation. Answered only with a refusal asking the older device to update; never dialled |
+| `/concord/signal/1.0.0` | `internal/net/signal.go` | WebRTC signaling (SDP offers and answers, ICE candidates) for voice and video. One frame, no response. Media itself flows between the webviews over WebRTC; Go never holds a media key |
 | `/concord/attach/1.0.0` | `internal/net/attach.go` | Attachment blobs. A message carries only a content-addressed reference; the blob is secretbox ciphertext whose key rides inside the MLS-encrypted message |
 | `/concord/chronicle/1.0.0` | `internal/net/chronicle.go` | Chunks of a guild's history archive (the chronicle), up to 1 MiB each. Served to anyone who asks, because a chunk is ciphertext whose key travels only inside the MLS-encrypted manifest |
 | `/concord/release/1.0.0` | `internal/net/release.go` | Peer-to-peer updates: a peer on a newer release serves its binary in offset-addressed 1 MiB chunks. The receiver installs nothing until the release signature verifies |
@@ -44,6 +45,7 @@ Unless noted, a stream carries one request frame and one response frame, each a 
 | `/concord/guest/1.0.0` | `internal/net/guest.go` | Rendezvous to meeting host. One long-lived stream per browser guest, relaying the guest's WebSocket. Newline-delimited JSON both ways |
 | `/concord/booking/1.0.0` | `internal/net/booking.go` | Rendezvous to host. One booking request from a public booking page and one reply, as newline-delimited JSON |
 | `/concord/gifsearch/1.0.0` | `internal/net/gifsearch.go` | Client to rendezvous. GIF search, with results and media bytes both proxied through the node so the client never contacts the GIF provider |
+| `/concord/mediarelay/1.0.0` | `internal/mediarelay`, `internal/app/mediarelay.go` | Call media relay, client to a desktop in the call (DESIGN §9.3). Registered only while the desktop's switch is on, so identify advertises it. The first frame (2-byte length, JSON) is `{"op":"grant","channel":…}`, answered with a TURN credential bound to the caller's peer ID, or `{"op":"turn","channel":…}`, after whose `{"ok":true}` the stream carries TURN over TCP to the desktop's embedded pion/turn server. Gated on guild membership or a known contact before anything is read, on the channel's MLS roster at the first frame and every 30 s after |
 
 A change to any of these needs a plan for an older peer meeting a newer one. The convention in the tree is to add optional JSON fields that an older peer ignores, and to bump the protocol version only when that cannot work, as `sync` did for v2. `scripts/interop.sh` runs an older release against your build (see [Testing](testing.md)).
 
@@ -62,6 +64,21 @@ The life of a message through MLS is in [§8 of DESIGN.md](../DESIGN.md#8-the-li
 ### Messages
 
 A chat message is a JSON-encoded `domain.Message` (`internal/domain/model.go`): ID, channel ID, sender account key, display name, `Kind`, `ReplyTo`, content, send time, and flags for edited, deleted and pinned. The author signs it (`Sig`) before it is MLS-encrypted and published to the channel topic. A sealed copy is also deposited in the mailbox of each member who is offline.
+
+### Mailbox envelopes
+
+The deposit's plaintext is JSON `{"g": group id, "c": MLS ciphertext, "q": sender's advert}` (`q` from 0.69; older builds ignore it). It is sealed per recipient device (`internal/mbxseal`):
+
+| Version | Layout | Sent to |
+|---|---|---|
+| 2 | `0x02` ‖ ephemeral X25519 (32) ‖ ML-KEM-768 ciphertext (1088) ‖ nonce (12) ‖ AES-256-GCM ciphertext and tag | a device whose advert we pinned |
+| 1 | ephemeral X25519 (32) ‖ nonce (24) ‖ NaCl box | a device that never advertised |
+
+Version 2: `key = HKDF-SHA256(ikm = ML-KEM secret ‖ X25519(E, recipient), salt = T, info = "concord mailbox v2")`, where `T = SHA-256` over the 4-byte length-prefixed parts `"concord mailbox v2"`, recipient X25519 key, recipient ML-KEM key, E, ML-KEM ciphertext (`hybrid.Transcript`); `AAD = "concord mbox v2" 0x00 ‖ header (1133 bytes)`. The receiver tries version 2 when the first byte is `0x02` and the length allows, and falls back to version 1 (one version 1 envelope in 256 starts with `0x02`).
+
+Keys: X25519 private key `HKDF-SHA256(account seed, info "concord-mbx-enc-v1")` (unchanged from version 1); ML-KEM-768 seed `HKDF-SHA256(account seed, info "concord-mbx-mlkem-v1")`, 64 bytes. Neither is stored.
+
+Advert (1345 bytes, in profile field `mbxpq` as a list, and in `q`): `0x01` ‖ account Ed25519 key (32) ‖ device key (32) ‖ X25519 key (32) ‖ ML-KEM-768 key (1184) ‖ Ed25519 signature by the account key over `"concord mbx-pq advert v1" 0x00` ‖ the first 1281 bytes. Accepted only when the account key's fingerprint is the profile's (or the MLS sender's) account. Pinned per (account, device), one way; a different key for a pinned device is refused. A version 1 envelope whose MLS sender is a pinned device, and whose `q` does not hold that device's own advert, is delivered and recorded (`mbx_refused`, delivered). A version 1 envelope that does carry it makes the receiver announce its profile to the group (at most once per ten minutes per group), so the sender learns the receiver's advert. With `require_pq` on, every version 1 envelope is held (`mbx_refused`, the message sealed at rest) until the owner releases or discards it. A sender drops `q` only from a version 2 envelope that would exceed 64 KiB. `CONCORD_DEBUG_MAILBOX=1` logs the version and first byte of each envelope sealed and drained; `scripts/interop-pqmail.py` uses it. Vectors: `internal/mbxseal/testdata` (`vector.py` is an independent Python implementation).
 
 Message actions are messages too. A `Kind` of `edit`, `delete`, `reaction` or `pin` acts on the message named in `ReplyTo`, and `system` marks a notice. An edit carries `RowSig`, the author's signature over the row as it will read after the edit.
 

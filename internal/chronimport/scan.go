@@ -3,6 +3,7 @@ package chronimport
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/bits"
 	"os"
@@ -228,6 +229,9 @@ type ChannelStats struct {
 	Category   string `json:"category,omitempty"`
 	CategoryID string `json:"categoryId,omitempty"`
 	Topic      string `json:"topic,omitempty"`
+	// Position is the channel's place in the source sidebar where the export
+	// recorded one; Stats.Channels is in that order (see orderChannels).
+	Position *int `json:"position,omitempty"`
 	// Files are the export files this channel's history came from, relative to
 	// the export directory, sorted.
 	Files []string `json:"files"`
@@ -310,6 +314,9 @@ type EmojiStat struct {
 type FileError struct {
 	File   string `json:"file"`
 	Reason string `json:"reason"`
+	// Partial is a file that broke off partway: what came before the break
+	// was read and counts, so it is not a file that could not be opened.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // TopAuthorsLimit is how many names the report's author table carries. The full
@@ -329,6 +336,8 @@ type Stats struct {
 	// Guild is the community name the export recorded, used as the default
 	// source label on the manifest.
 	Guild string `json:"guild"`
+	// GuildID is the Discord server id the export's files name, or "".
+	GuildID string `json:"guildId,omitempty"`
 
 	Files      int         `json:"files"`
 	FileErrors []FileError `json:"fileErrors,omitempty"`
@@ -337,9 +346,13 @@ type Stats struct {
 
 	Messages  int64 `json:"messages"`
 	Malformed int64 `json:"malformed"`
-	Notices   int64 `json:"notices"`
-	Replies   int64 `json:"replies"`
-	Reactions int64 `json:"reactions"`
+	// Duplicates counts messages a second file of the same channel repeats
+	// (two exports whose date ranges overlap). Excluded from Messages, and
+	// never imported twice.
+	Duplicates int64 `json:"duplicates"`
+	Notices    int64 `json:"notices"`
+	Replies    int64 `json:"replies"`
+	Reactions  int64 `json:"reactions"`
 
 	FirstNano    int64 `json:"firstNano"`
 	LastNano     int64 `json:"lastNano"`
@@ -376,6 +389,12 @@ type Stats struct {
 	// of a very large export is a wait somebody should be told about, and
 	// because it is the honest input to "this import will take a while".
 	Elapsed int64 `json:"elapsedMs"`
+
+	// Clone is what the export's guild sidecar describes beyond its messages,
+	// for the import's dry run, or nil when the export has no sidecar.
+	Clone *CloneSummary `json:"clone,omitempty"`
+	// Sidecar is the decoded sidecar itself, for the importer. Not on the wire.
+	Sidecar *Sidecar `json:"-"`
 }
 
 // ChannelByID finds a channel's stats.
@@ -413,6 +432,19 @@ func ScanChatExport(dir string) (*Stats, error) {
 	}
 
 	st := &Stats{Dir: dir, Key: key, Files: len(files)}
+	// One file on its own is one channel: the guild sidecar that may sit
+	// beside it describes the whole export, and is not read for it.
+	root, single := ExportRoot(dir), IsSingleFile(dir)
+	assets := AssetRoot(dir)
+	var sidecar *Sidecar
+	var scErr error
+	if !single {
+		sidecar, scErr = LoadSidecar(dir)
+	}
+	if scErr != nil {
+		st.FileErrors = append(st.FileErrors, FileError{File: SidecarName, Reason: scErr.Error()})
+	}
+	st.Sidecar = sidecar
 
 	// Channels keyed by the export's own channel id, falling back to the name
 	// when a tool wrote none — two files of the same nameless channel must still
@@ -427,16 +459,22 @@ func ScanChatExport(dir string) (*Stats, error) {
 
 	authors := map[string]*AuthorStat{}
 	emoji := map[string]*EmojiStat{}
+	// ids already counted, per channel; see Stats.Duplicates.
+	seenIDs := map[string]map[string]struct{}{}
 
 	for _, path := range files {
-		rel, _ := filepath.Rel(dir, path)
+		rel, _ := filepath.Rel(root, path)
 		var cur *ChannelStats
 		var curMonths map[int64]*MonthStat
 		var curTallies map[int64]map[int64]*AttachTally
+		var curSeen map[string]struct{}
 
 		head := func(h Header) error {
 			if st.Guild == "" {
 				st.Guild = strings.TrimSpace(h.Guild.Name)
+			}
+			if st.GuildID == "" && discordSnowflake(h.Guild.ID) {
+				st.GuildID = h.Guild.ID
 			}
 			ckey := h.Channel.ID
 			if ckey == "" {
@@ -454,6 +492,9 @@ func ScanChatExport(dir string) (*Stats, error) {
 				if c.Name == "" {
 					c.Name = "channel-" + shortHash(ckey)
 				}
+				if pos, ok := h.Channel.SidebarPosition(); ok {
+					c.Position = &pos
+				}
 				byChannel[ckey] = c
 				order = append(order, ckey)
 				months[ckey] = map[int64]*MonthStat{}
@@ -461,10 +502,19 @@ func ScanChatExport(dir string) (*Stats, error) {
 			}
 			c.Files = append(c.Files, rel)
 			cur, curMonths, curTallies = c, months[ckey], tallies[ckey]
+			if seenIDs[ckey] == nil {
+				seenIDs[ckey] = map[string]struct{}{}
+			}
+			curSeen = seenIDs[ckey]
 			return nil
 		}
 
 		msg := func(m *Message) error {
+			if _, dup := curSeen[m.ID]; dup {
+				st.Duplicates++
+				return nil
+			}
+			curSeen[m.ID] = struct{}{}
 			nano, _ := m.At() // Walk guarantees this parses
 			if m.Skippable() {
 				cur.Notices++
@@ -497,7 +547,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				cur.Reactions++
 				ms.Reactions++
 				if r.Emoji.Custom() {
-					tallyEmoji(emoji, dir, r.Emoji, int64(max64(int64(r.Count), 1)))
+					tallyEmoji(emoji, assets, r.Emoji, int64(max64(int64(r.Count), 1)))
 				}
 			}
 
@@ -509,7 +559,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				// Resolved once per author, never per message: a portrait lookup
 				// stats a file, and doing it a million times for four faces is
 				// how a scan becomes an hour.
-				if p, ok := localAssetPath(dir, a.AvatarURL); ok {
+				if p, ok := localAssetPath(assets, a.AvatarURL); ok {
 					if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
 						as.HasAvatar = true
 						as.AvatarBytes = manifestAvatarCost(fi.Size())
@@ -523,7 +573,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				at := m.Attachments[i]
 				size := at.FileSizeBytes
 				kind := KindOf(at)
-				p, local := localAssetPath(dir, at.URL)
+				p, local := localAssetPath(assets, at.URL)
 				if local {
 					// The recorded size can disagree with the file (a tool that
 					// re-encoded, a truncated download). The file on disk is what
@@ -566,7 +616,8 @@ func ScanChatExport(dir string) (*Stats, error) {
 			// channel of real history is worth more than a report that pretends
 			// the file was empty, and the reason is named so somebody can go and
 			// look at it.
-			st.FileErrors = append(st.FileErrors, FileError{File: rel, Reason: err.Error()})
+			st.FileErrors = append(st.FileErrors, FileError{File: rel, Reason: err.Error(),
+				Partial: errors.Is(err, ErrTruncated)})
 		}
 	}
 
@@ -596,6 +647,10 @@ func ScanChatExport(dir string) (*Stats, error) {
 		}
 	}
 
+	st.Channels = overlaySidecar(st.Channels, sidecar)
+	st.Channels = orderChannels(st.Channels)
+	st.Clone = summarizeSidecar(root, sidecar, st.Channels)
+
 	st.Authors = len(authors)
 	st.TopAuthors = topAuthors(authors)
 	for _, a := range authors {
@@ -607,6 +662,9 @@ func ScanChatExport(dir string) (*Stats, error) {
 	st.Emoji = foldEmoji(emoji)
 	if st.Guild == "" {
 		st.Guild = filepath.Base(strings.TrimRight(dir, string(filepath.Separator)))
+		if single {
+			st.Guild = strings.TrimSuffix(st.Guild, filepath.Ext(st.Guild))
+		}
 	}
 	st.Elapsed = time.Since(started).Milliseconds()
 	return st, nil
@@ -741,6 +799,13 @@ func dirKey(dir string, files []string) (string, error) {
 		}
 		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", filepath.Base(f), fi.Size(), fi.ModTime().UnixNano())
 	}
+	// The sidecar is not a channel file but changes what an import makes.
+	if IsSingleFile(dir) {
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, SidecarName)); err == nil {
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", SidecarName, fi.Size(), fi.ModTime().UnixNano())
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -777,4 +842,17 @@ func max64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+// discordSnowflake reports whether id looks like a Discord id.
+func discordSnowflake(id string) bool {
+	if len(id) < 15 || len(id) > 21 {
+		return false
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

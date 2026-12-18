@@ -1,9 +1,21 @@
+// First: page storage is swept to its allowlist before any other module runs
+// (lib/pagesweep.js).
+import "./lib/pagesweep.js";
+// The one writer of --kb and the --sa-* insets, registered before anything can
+// report them (lib/kbinset.js).
+import "./lib/kbinset.js";
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
-import { configureTransport } from "./lib/api.js";
+import { configureTransport, reopenEvents, storedKey, storeKey } from "./lib/api.js";
+import { appRendered, installResume } from "./lib/resume.js";
 import { themePacksReady } from "./lib/state.svelte.js";
 import { loadAnimatedEmoji } from "./lib/markdown.js";
+import { installInputMode } from "./lib/inputmode.js";
+import { tradeLaunchCode, showLaunchSpent } from "./lib/launch.js";
+
+// Focus rings answer the keyboard, not the mouse (lib/inputmode.js).
+installInputMode();
 
 // Which emoji have an animated version is needed by the FIRST message that
 // renders, and the answer must not arrive later: markup that changes once the
@@ -11,26 +23,60 @@ import { loadAnimatedEmoji } from "./lib/markdown.js";
 // let it lose the race harmlessly — an emoji that misses it simply stays still.
 loadAnimatedEmoji();
 
-// The browser build's bearer token (main_web.go). It arrives once on the URL
-// the binary opens, then lives in localStorage so a reload — or a second tab
-// the user opens by hand — still authenticates. localStorage is the right
-// place precisely because the threat this token exists for is ANOTHER LOCAL
-// PROCESS curling 127.0.0.1, which cannot read this origin's storage.
-const TOKEN_KEY = "concord.apiToken";
-function browserToken() {
+// A Twemoji file that is missing falls back to the character itself. This was
+// an inline onerror= on each <img>, which the page's CSP blocks, so it never
+// ran and left a broken image. Error events don't bubble; capture does.
+window.addEventListener(
+  "error",
+  (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLImageElement) || !t.classList.contains("emoji")) return;
+    // A missing animation goes back to the still that loaded (anemoji.js),
+    // not to the character.
+    if (t.dataset.playing === "1" && t.dataset.still) {
+      delete t.dataset.anim;
+      delete t.dataset.playing;
+      t.setAttribute("src", t.dataset.still);
+    } else if (t.alt) t.replaceWith(t.alt);
+  },
+  true,
+);
+
+// The browser build's bearer token (main_web.go). The binary never hands it
+// out directly: the URL it opens (and the one its launch socket hands out, see
+// .github/CONTRIBUTING.md) carries a single-use launch code, ?c=, which this trades
+// once for the token over POST /launch (lib/launch.js). The token then lives
+// in localStorage so a reload, or a second tab the user opens by hand, still
+// authenticates. localStorage is the right place precisely because the threat
+// this token exists for is ANOTHER LOCAL PROCESS curling 127.0.0.1, which
+// cannot read this origin's storage. ?t= (a token outright) is still read:
+// the dev scripts and the test harness pin a token and open with it.
+// Resolves to LAUNCH_SPENT when someone else redeemed this page's code first.
+const LAUNCH_SPENT = Symbol("launch code spent");
+let launchFresh = ""; // the command that prints a new code, when there is one
+async function browserToken() {
   let token = "";
   try {
     const url = new URL(window.location.href);
+    const code = url.searchParams.get("c") || "";
     token = url.searchParams.get("t") || "";
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-      // Strip it from the address bar so it stays out of history, bookmarks,
-      // and any screenshot of the window.
-      url.searchParams.delete("t");
-      history.replaceState(null, "", url.pathname + url.search + url.hash);
-    } else {
-      token = localStorage.getItem(TOKEN_KEY) || "";
+    // Strip both from the address bar first, so neither stays in history,
+    // bookmarks or a screenshot of the window, whatever the trade does.
+    url.searchParams.delete("c");
+    url.searchParams.delete("t");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+    if (code && !token) {
+      const r = await tradeLaunchCode(code);
+      if (r.spent) {
+        // The server has changed the token, so the stored one is dead too.
+        storeKey("");
+        launchFresh = r.fresh || "";
+        return LAUNCH_SPENT;
+      }
+      token = r.token || "";
     }
+    if (token) storeKey(token);
+    else token = storedKey();
   } catch {
     /* file:// or a locked-down storage policy: fall through unauthenticated
        and let the API surface the 401 rather than failing silently here. */
@@ -65,18 +111,37 @@ async function boot() {
       /* older Capacitor without getPlatform — the native push is the only path */
     }
   }
+  // The Linux desktop shell (Wails over WebKitGTK; the only build with the
+  // Wails runtime injected). app.css drops backdrop blurs and overlay
+  // entrances under it, because there it may be compositing in software.
+  if (typeof window !== "undefined" && window.runtime && typeof window.runtime.EventsOn === "function") {
+    document.documentElement.dataset.shell = "desktop";
+  }
   if (cap?.Plugins?.ConcordCore) {
     const { port, token } = await cap.Plugins.ConcordCore.start();
     configureTransport({ baseURL: `http://127.0.0.1:${port}`, authToken: token });
   } else {
     // Browser build: same origin, but the RPC surface now wants the token the
     // binary handed us. Empty is tolerated so a dev server still mounts.
-    configureTransport({ baseURL: "", authToken: browserToken() });
+    const token = await browserToken();
+    if (token === LAUNCH_SPENT) {
+      showLaunchSpent(document, launchFresh);
+      return null;
+    }
+    configureTransport({ baseURL: "", authToken: token });
   }
   await packs;
   return mount(App, { target: document.getElementById("app") });
 }
 
 const app = boot();
+
+// A page the phone froze comes back with a dead event stream, or with nothing
+// rendered at all; lib/resume.js deals with both. "Nothing rendered" only
+// counts once boot has finished one way or the other: a phone's core can take
+// a while to start, and that is not a page to throw away.
+let booted = false;
+app.finally(() => (booted = true)).catch(() => {});
+installResume({ reopen: reopenEvents, rendered: () => !booted || appRendered() });
 
 export default app;

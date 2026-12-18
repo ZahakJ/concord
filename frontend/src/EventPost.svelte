@@ -8,6 +8,7 @@
   // purely so a peer whose event lane has not caught up yet can still say what
   // the announcement was about instead of drawing an empty box.
   import Icon from "./Icon.svelte";
+  import { listFor } from "./lib/lookup.js";
   import EventCard from "./EventCard.svelte";
   import { S, activeGuild, joinVoiceChannel } from "./lib/state.svelte.js";
   import { EV, loadEvents } from "./lib/events.svelte.js";
@@ -15,7 +16,7 @@
   let { token } = $props();
 
   const g = $derived(activeGuild());
-  const ev = $derived((EV.byGuild[S.activeGuildId] || []).find((e) => e.id === token.id) || null);
+  const ev = $derived(listFor(EV.byGuild, S.activeGuildId).find((e) => e.id === token.id) || null);
 
   // The calendar is loaded lazily by whichever panel opens it, so a channel
   // carrying an announcement is often the FIRST thing to want it. One fetch
@@ -32,7 +33,7 @@
 {#if ev}
   <div class="ep">
     <span class="ep-head"><Icon name="calendar" size={12} /> New event</span>
-    <EventCard {ev} {g} onJoinVoice={joinVoiceChannel} bubble="time" inFeed />
+    <EventCard {ev} {g} onJoinVoice={joinVoiceChannel} inFeed />
   </div>
 {:else}
   <!-- The record has not arrived (or was deleted). Say which of the two, and
@@ -57,10 +58,7 @@
     align-items: center;
     gap: 5px;
     font-size: var(--fs-small);
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--accent-hover);
+    color: var(--text-muted);
   }
   .ghost {
     padding: 10px var(--sp-3);

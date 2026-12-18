@@ -14,6 +14,7 @@ import (
 // fingerprint, and the linked device joins the existing guild and receives the
 // issuer's messages.
 func TestDeviceLinkingEndToEnd(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -39,7 +40,7 @@ func TestDeviceLinkingEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LinkOffer: %v", err)
 	}
-	res, err := RedeemLink(ctx, joinerDir, code, "test-pass")
+	res, err := RedeemLink(ctx, joinerDir, code, "test-pass", "")
 	if err != nil {
 		t.Fatalf("RedeemLink: %v", err)
 	}

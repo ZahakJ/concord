@@ -19,6 +19,8 @@
 # The relay itself (its embedded guest page lives in cmd/rendezvous/guestpage,
 # so it rides along here).
 !cmd
+# ...but not the desktop app's packaging inputs or Wails output.
+cmd/concord-app/build
 
 # Packages the relay imports.
 !internal

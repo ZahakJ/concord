@@ -32,6 +32,15 @@ for (const g of SETTINGS_GROUPS) {
     if (!it.title) fail(`${it.kind} has no title`);
     if (!it.icon) fail(`${it.kind} has no icon`);
     if (!it.sub) fail(`${it.kind} has no sub`);
+    // The colour its tile wears on the overview, in the rail and in search.
+    if (!/^#[0-9a-f]{6}$/i.test(it.hue || "")) fail(`${it.kind} has no hue (#rrggbb)`);
+    // A colour, not a grey: one grey glyph among coloured ones reads as a
+    // page somebody forgot (Agents was #7c8a9e).
+    {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt((it.hue || "#000000").slice(i, i + 2), 16));
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      if (max === 0 || (max - min) / max < 0.45) fail(`${it.kind}'s hue ${it.hue} is a grey among colours`);
+    }
     // The sub is the phone list's second line and the rail's tooltip. A sub
     // that merely repeats the title tells nobody anything.
     if (it.sub && it.title && it.sub.toLowerCase() === it.title.toLowerCase()) {
@@ -76,7 +85,9 @@ for (const g of SETTINGS_GROUPS) {
 // ---- the lookups ----------------------------------------------------------
 check("settingsItem finds a known kind", settingsItem("appearance")?.title === "Appearance");
 check("settingsItem returns null for a stranger", settingsItem("emoji") === null);
-check("inSettings knows the account page is one of ours", inSettings("settings"));
+check("inSettings knows the overview is one of ours", inSettings("settings"));
+check("inSettings knows the account page is one of ours", inSettings("account"));
+check("the overview is not a page in the table", !settingsItem("settings"));
 check("inSettings says no to a dialog that is not", !inSettings("poll"));
 
 // ---- the rail follows the trail, not the dialog ---------------------------

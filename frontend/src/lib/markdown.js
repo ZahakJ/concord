@@ -7,6 +7,10 @@
 // - / 1. lists, bare + [masked](url) links, ![image](data:image/...) attachments,
 // @mentions.
 
+import { hasRtl, lineDir } from "./bidi.js";
+import { own } from "./lookup.js";
+import { deceptiveText, sameAsURL, linkDomain } from "./regdomain.js";
+
 // Named colors for {name|text}, mapped to fixed hex values so nothing but a
 // vetted color string ever reaches an inline style. Chosen to read on both the
 // dark and light themes.
@@ -86,6 +90,46 @@ export function animatedEmojiSrc(seq) {
   return animated.has(code) ? `/anemoji/${code}.webp` : "";
 }
 
+// A web address inside already-escaped text. It ends at whitespace or at an
+// escaped bracket or quote: `<https://x.org>` arrives as `&lt;https://x.org&gt;`
+// and used to link to "https://x.org&gt;", a page that does not exist.
+const URL_TAIL = "(?:(?!&lt;|&gt;|&quot;)[^\\s<\\x00-\\x03])*";
+const URL_SRC = `https?:\\/\\/(?:(?!&lt;|&gt;|&quot;)[^\\s<\\x00-\\x03])+`;
+const URL_RE = new RegExp(URL_SRC, "g");
+
+// The sentence's own punctuation is not part of the address: "see
+// www.example.org." links the site, not "www.example.org.". A closing bracket
+// stays when it closes one the address opened (a wiki-style path) and goes
+// otherwise.
+const count = (s, c) => s.split(c).length - 1;
+function splitTrail(url) {
+  let end = url.length;
+  for (;;) {
+    const c = url[end - 1];
+    if (/[.,;:!?'"]/.test(c)) end--;
+    else if (c === ")" && count(url.slice(0, end), ")") > count(url.slice(0, end), "(")) end--;
+    else break;
+  }
+  return [url.slice(0, end), url.slice(end)];
+}
+
+// unescapeHtml undoes escapeHtml, for reading a value back out of escaped text.
+function unescapeHtml(s) {
+  return s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e]);
+}
+
+// plainOf: the words a reader sees in a fragment of renderInline's working
+// string — backslash-escaped literals restored, our own tags dropped (an emoji
+// image reads as its alt text), entities decoded.
+function plainOf(html, literals) {
+  return unescapeHtml(
+    html
+      .replace(/\x03(\d+)\x03/g, (_, i) => literals[+i] ?? "")
+      .replace(/<img[^>]*\salt="([^"]*)"[^>]*>/g, "$1")
+      .replace(/<[^>]*>/g, ""),
+  );
+}
+
 // Inline rules applied to already-escaped text (code spans are cut out first
 // so *bold* inside backticks stays literal).
 function renderInline(s, mentionNames, customEmoji, refs, opts) {
@@ -94,6 +138,21 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     codeSpans.push(code);
     return `\x00${codeSpans.length - 1}\x00`;
   });
+
+  // The shrug is the one kaomoji whose arms are markdown: `_(ツ)_` read as
+  // emphasis and ate them, so /shrug posted "¯\(ツ)/¯" on every screen. It is
+  // held whole before any pass can see it.
+  const literals = [];
+  const keep = (text) => {
+    literals.push(text);
+    return `\x03${literals.length - 1}\x03`;
+  };
+  s = s.replace(/¯\\_\(ツ\)_\/¯/g, keep);
+  // Backslash escapes: \*not italic\*, \_\_init\_\_, \# not a header. The
+  // character after the backslash is printed as itself and the backslash is
+  // dropped. The input is already HTML-escaped, so `>` and `<` arrive as
+  // entities and are matched as such.
+  s = s.replace(/\\(&gt;|&lt;|&amp;|[\\`*_~|#+\-.!()[\]{}:@])/g, (_, c) => keep(c));
 
   // Unicode emoji render as bundled Twemoji images — uniform squares on every
   // OS — instead of native font glyphs (whose size and baseline wobble per
@@ -114,7 +173,7 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     // appear. This markup never changes.
     const anim = animatedEmojiSrc(m);
     const data = anim ? ` data-anim="${anim}"` : "";
-    return `<img class="emoji" draggable="false" src="/twemoji/${twemojiCode(m)}.svg" alt="${m}"${data} onerror="this.replaceWith(this.alt)" />`;
+    return `<img class="emoji" draggable="false" src="/twemoji/${twemojiCode(m)}.svg" alt="${m}"${data} />`;
   });
 
   // Custom guild emoji: :name: -> <img>. The image is a backend-validated
@@ -123,7 +182,7 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // attribute and inject script. The name charset ([a-z0-9_]) can't break out.
   if (customEmoji) {
     s = s.replace(/:([a-z0-9_]{2,32}):/g, (whole, name) => {
-      const img = customEmoji[name];
+      const img = own(customEmoji, name);
       return img
         ? `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`
         : whole;
@@ -144,7 +203,10 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // https://ex.dev/_draft_/notes gets an <em> spliced into the middle of it and
   // the link pass then builds an href around a fragment of a tag.
   const urls = [];
-  s = s.replace(/https?:\/\/[^\s<]+/g, (u) => {
+  // <https://example.org> is the standard way to write a link on its own; the
+  // brackets are punctuation, not part of the address.
+  s = s.replace(new RegExp(`&lt;(${URL_SRC})&gt;`, "g"), "$1");
+  s = s.replace(URL_RE, (u) => {
     urls.push(u);
     return `\x02${urls.length - 1}\x02`;
   });
@@ -152,7 +214,10 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // first so it can never be read as two nested italics.
   s = s.replace(/~~(.+?)~~/g, "<s>$1</s>");
   s = s.replace(/__(.+?)__/g, "<u>$1</u>");
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+  // Bold may hold an italic inside it (**bold *and italic* bold**); it may not
+  // hold another **, which is what keeps two bold runs on a line apart.
+  s = s.replace(/\*\*((?:[^*\n]|\*(?!\*))+?)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   // _italic_ as well as *italic*, because both halves of the dialect are in
   // everyone's fingers. Emphasis only counts at a word boundary, which is what
@@ -166,7 +231,7 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // rest of this file relies on). Runs after emphasis so **bold** inside a
   // color still works. The text is already HTML-escaped.
   s = s.replace(/\{(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[a-z]{3,10})\|([^{}]+)\}/g, (whole, color, text) => {
-    const hex = COLOR_NAMES[color.toLowerCase()] || (/^#[0-9a-fA-F]{3,6}$/.test(color) ? color : null);
+    const hex = own(COLOR_NAMES, color.toLowerCase()) || (/^#[0-9a-fA-F]{3,6}$/.test(color) ? color : null);
     return hex ? `<span style="color:${hex}">${text}</span>` : whole;
   });
   // Every span generated below is stashed as a placeholder and only restored at
@@ -183,13 +248,58 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     held.push(html);
     return `\x01${held.length - 1}\x01`;
   };
+  // A message link — what "Copy message link" puts on the clipboard, and what
+  // a thread's opening post carries back to its source. It was plain text that
+  // nothing could follow; it is now a chip the feed turns into a jump. Ids are
+  // a fixed alphabet, so they are safe in an attribute as they stand; the
+  // label names the channel when it is one of this guild's.
+  s = s.replace(/concord:\/\/msg\/([A-Za-z0-9_-]{4,128})\/([A-Za-z0-9_-]{4,128})/g, (_, ch, id) => {
+    const c = (refs?.channels || []).find((x) => x.id === ch);
+    const label = c ? `message in #${escapeHtml(c.name)}` : "linked message";
+    return stash(
+      `<span class="msg-link" role="link" tabindex="0" data-jump-channel="${ch}" data-jump-msg="${id}">${label}</span>`,
+    );
+  });
   // Masked links first, then bare URLs.
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text, url) =>
-    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`),
-  );
-  s = s.replace(/(https?:\/\/[^\s<]+)/g, (url) =>
-    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`),
-  );
+  //
+  // A masked link's words can say anything, so where they are not simply the
+  // address itself, the address's real registrable domain is printed beside
+  // them (lib/regdomain.js — computed from the URL, never from the words). And
+  // words that name a DIFFERENT site — "[paypal.com](https://evil.example)" —
+  // are not allowed to be the link's face at all: they print as plain text and
+  // the real address is the link.
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text, url) => {
+    const plain = plainOf(text, literals);
+    const dest = unescapeHtml(url);
+    const a = (face) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${face}</a>`;
+    if (sameAsURL(plain, dest)) return stash(a(text));
+    if (deceptiveText(plain, dest)) return `${text} ${stash(a(url))}`;
+    const dom = linkDomain(dest);
+    return stash(`${a(text)}${dom ? `<span class="link-dom" dir="ltr">${escapeHtml(dom)}</span>` : ""}`);
+  });
+  s = s.replace(URL_RE, (whole) => {
+    const [url, after] = splitTrail(whole);
+    // The link a card under these words already stands for (opts.cardUrl):
+    // printed short, as its registrable domain, instead of a URL that wraps
+    // over two lines of a phone. The address is still the link's target, and
+    // Copy and the menu still give the whole thing.
+    if (opts?.cardUrl && unescapeHtml(url) === opts.cardUrl) {
+      const dom = linkDomain(opts.cardUrl);
+      if (dom)
+        return (
+          stash(
+            `<a href="${url}" class="link-short" dir="ltr" target="_blank" rel="noopener noreferrer">${escapeHtml(dom)}</a>`,
+          ) + after
+        );
+    }
+    return stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + after;
+  });
+  // A bare www. address is a link everyone means; it gets the https scheme
+  // rather than a guess at http.
+  s = s.replace(new RegExp(`(^|[\\s(])(www\\.[a-z0-9-]+\\.[a-z]${URL_TAIL})`, "gi"), (_, pre, whole) => {
+    const [url, after] = splitTrail(whole);
+    return pre + stash(`<a href="https://${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + after;
+  });
 
   // @everyone / @here: the synthetic broadcast mention — no member or role
   // backs it, so it can't come from the tables below. It wears the self style
@@ -197,8 +307,8 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // pass so a member who happens to be named "everyone" can't turn a broadcast
   // into a single ping — matching isMentionOfSelf (state.svelte.js), which
   // counts these as a broadcast regardless of any same-named member.
-  s = s.replace(/@(everyone|here)(?![\w])/g, (_, name) =>
-    stash(`<span class="mention mention-self" data-mention="${name}">@${name}</span>`),
+  s = s.replace(/@(everyone|here)(?![\w])/g, (whole, name, at, str) =>
+    standsAlone(str, at) ? stash(`<span class="mention mention-self" data-mention="${name}">@${name}</span>`) : whole,
   );
 
   // People. Longest name first so "@Ann Lee" wins over "@Ann". Names arrive
@@ -207,8 +317,14 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   for (const n of byLongest(mentionNames)) {
     // data-mention carries the raw name so the click handler can resolve the
     // member; it's escaped, so it's inert as an attribute value.
-    s = s.replace(new RegExp(`@(${n.esc})(?![\\w])`, "g"), (_, name) =>
-      stash(`<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}</span>`),
+    s = s.replace(new RegExp(`@(${n.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
+      standsAlone(str, at)
+        ? stash(
+            `<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}${
+              n.mark ? `<span class="name-mark">${escapeHtml(n.mark)}</span>` : ""
+            }</span>`,
+          )
+        : whole,
     );
   }
 
@@ -221,11 +337,13 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     // check, because this is the one place a user-supplied string would reach
     // a style attribute. Anything else renders uncoloured rather than raw.
     const hex = /^#[0-9a-fA-F]{3,6}$/.test(r.color || "") ? r.color : "";
-    s = s.replace(new RegExp(`@(${r.esc})(?![\\w])`, "g"), (_, name) =>
-      stash(
-        `<span class="mention mention-role${r.self ? " mention-self" : ""}"` +
-          `${hex ? ` style="color:${hex}"` : ""} data-role="${name}">@${name}</span>`,
-      ),
+    s = s.replace(new RegExp(`@(${r.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
+      standsAlone(str, at)
+        ? stash(
+            `<span class="mention mention-role${r.self ? " mention-self" : ""}"` +
+              `${hex ? ` style="color:${hex}"` : ""} data-role="${name}">@${name}</span>`,
+          )
+        : whole,
     );
   }
 
@@ -239,6 +357,7 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
 
   // Restore the stashed spans (after every pass) and code spans.
   s = s.replace(/\x01(\d+)\x01/g, (_, i) => held[+i]);
+  s = s.replace(/\x03(\d+)\x03/g, (_, i) => literals[+i]);
   return s.replace(/\x00(\d+)\x00/g, (_, i) => `<code>${codeSpans[+i]}</code>`);
 }
 
@@ -283,15 +402,31 @@ export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs
   return out;
 }
 
+// A line that holds a right-to-left letter reads the way most of its letters
+// do (lib/bidi.js), not the way its first letter does, which is all the
+// `.body` / `.md` rule in app.css (unicode-bidi: plaintext) can do. The line's
+// content goes in an isolate carrying that direction. Lines with no
+// right-to-left letter are left alone: they read left to right either way.
+// opts.lineDir === false leaves every line to the CSS rule, for a body whose
+// author chose one direction for the whole message (domain.Message.Dir).
+function dirLine(raw, html, opts) {
+  if (opts?.lineDir === false || !hasRtl(raw)) return html;
+  const d = lineDir(raw);
+  return d ? `<span class="bidi-ln" dir="${d}">${html}</span>` : html;
+}
+
 // Block rules (quotes, lists) over escaped text, line by line.
 function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
   const lines = s.split("\n");
   let out = "";
-  let list = null; // "ul" | "ol" | null
-  const closeList = () => {
-    if (list) out += `</${list}>`;
-    list = null;
+  // Open lists, outermost first: { kind: "ul"|"ol", indent }. A list item
+  // indented past its parent's marker opens a list inside that item; every
+  // item used to land at the top level, flattening an outline into a column.
+  const lists = [];
+  const closeTo = (depth) => {
+    while (lists.length > depth) out += `</li></${lists.pop().kind}>`;
   };
+  const closeList = () => closeTo(0);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     // Multi-line blockquote: >>> turns the rest of the message into one quote.
@@ -304,27 +439,47 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
     }
     // Headers # / ## / ### (mapped to h3–h5 so they stay chat-sized).
     const hdr = /^(#{1,3}) (.+)$/.exec(line);
-    const ul = /^\s*[-*] (.*)$/.exec(line);
-    const ol = /^\s*\d+[.)] (.*)$/.exec(line);
+    const ul = /^(\s*)[-*] (.*)$/.exec(line);
+    const ol = /^(\s*)\d+[.)] (.*)$/.exec(line);
     const quote = /^&gt; ?(.*)$/.exec(line);
     if (hdr) {
       closeList();
       const tag = ["h3", "h4", "h5"][hdr[1].length - 1];
-      out += `<${tag} class="md-h">${renderInline(hdr[2], mentionNames, customEmoji, refs, opts)}</${tag}>`;
+      out += `<${tag} class="md-h">${dirLine(hdr[2], renderInline(hdr[2], mentionNames, customEmoji, refs, opts), opts)}</${tag}>`;
     } else if (ul || ol) {
       const kind = ul ? "ul" : "ol";
-      if (list !== kind) {
-        closeList();
+      const [, lead, body] = ul || ol;
+      const indent = lead.replace(/\t/g, "  ").length;
+      // Leave the lists this item is outdented past. Indents are loose in
+      // practice (two spaces, three, a tab), so an item belongs to the deepest
+      // open list whose indent it reaches, not only to one it matches exactly.
+      while (
+        lists.length > 1 &&
+        lists[lists.length - 1].indent > indent &&
+        lists[lists.length - 2].indent >= indent
+      )
+        closeTo(lists.length - 1);
+      const top = lists[lists.length - 1];
+      if (top && indent <= top.indent) {
+        if (top.kind === kind) {
+          out += "</li>";
+        } else {
+          // Same level, other kind: a new list beside the old one.
+          closeTo(lists.length - 1);
+          out += `<${kind}>`;
+          lists.push({ kind, indent: top.indent });
+        }
+      } else {
         out += `<${kind}>`;
-        list = kind;
+        lists.push({ kind, indent });
       }
-      out += `<li>${renderInline((ul || ol)[1], mentionNames, customEmoji, refs, opts)}</li>`;
+      out += `<li>${dirLine(body, renderInline(body, mentionNames, customEmoji, refs, opts), opts)}`;
     } else if (quote) {
       closeList();
-      out += `<blockquote>${renderInline(quote[1], mentionNames, customEmoji, refs, opts)}</blockquote>`;
+      out += `<blockquote>${dirLine(quote[1], renderInline(quote[1], mentionNames, customEmoji, refs, opts), opts)}</blockquote>`;
     } else {
       closeList();
-      out += renderInline(line, mentionNames, customEmoji, refs, opts);
+      out += dirLine(line, renderInline(line, mentionNames, customEmoji, refs, opts), opts);
       if (i < lines.length - 1) out += "\n";
     }
   }
@@ -333,8 +488,20 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
 }
 
 // containsMention: does this message body @-mention one of the given names?
+// The "@" must stand alone, so x@ada.com mentions nobody (standsAlone).
 export function containsMention(text, names) {
-  return names.some(
-    (n) => n && new RegExp(`@${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`).test(text),
-  );
+  return names.some((n) => {
+    if (!n) return false;
+    const re = new RegExp(`@${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`, "g");
+    for (const m of text.matchAll(re)) if (standsAlone(text, m.index)) return true;
+    return false;
+  });
+}
+
+// standsAlone: is the "@" at index at not glued to a word before it? A letter,
+// digit or underscore there makes it an address (x@ada.com), not a mention.
+// The core's mentionsWord (internal/app/inbox.go) draws the same edge.
+const WORD_BEFORE = /[\p{L}\p{N}_]$/u;
+function standsAlone(str, at) {
+  return !WORD_BEFORE.test(str.slice(Math.max(0, at - 2), at));
 }

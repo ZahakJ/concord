@@ -1,10 +1,49 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
+// Every dynamic import goes through the gate in src/lib/lazygate.js, which
+// api.js closes while it cannot prove the port is still its core: a lazy
+// chunk fetched from a squatter on the port would run inside the page, next
+// to the key. Applied after Svelte has compiled, so components are covered.
+// The gate is called as a property of globalThis so the minifier keeps its
+// name, and keydoor.test.mjs can check the build for any import() outside it;
+// a gate that is missing at run time throws, so the import fails closed.
+function lazyGate() {
+  return {
+    name: "concord-lazy-gate",
+    transform(code, id) {
+      if (id.startsWith("\0") || !code.includes("import(")) return null;
+      let ast;
+      try {
+        ast = this.parse(code);
+      } catch {
+        return null;
+      }
+      const edits = []; // [offset, text]
+      const walk = (node) => {
+        if (!node || typeof node.type !== "string") return;
+        if (node.type === "ImportExpression") edits.push([node.start, "globalThis.__concordLazyGate(() => "], [node.end, ")"]);
+        for (const k in node) {
+          const v = node[k];
+          if (Array.isArray(v)) v.forEach(walk);
+          else if (v && typeof v === "object" && k !== "parent") walk(v);
+        }
+      };
+      walk(ast);
+      if (!edits.length) return null;
+      // Last offset first, so the earlier offsets stay where they were.
+      edits.sort((x, y) => y[0] - x[0]);
+      let out = code;
+      for (const [at, text] of edits) out = out.slice(0, at) + text + out.slice(at);
+      return { code: out, map: null };
+    },
+  };
+}
+
 // Wails serves the built assets from frontend/dist and injects its runtime
 // bindings at window.go / window.runtime.
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), lazyGate()],
   build: {
     // Emit assets Wails embeds; keep it self-contained.
     outDir: "dist",

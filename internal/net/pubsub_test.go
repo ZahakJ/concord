@@ -20,6 +20,7 @@ import (
 // must not poison the topic for a later Subscribe (gossipsub refuses a second
 // Join of the same name, so the handle bookkeeping has to survive the cycle).
 func TestUnsubscribeStopsDeliveryAndAllowsResubscribe(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

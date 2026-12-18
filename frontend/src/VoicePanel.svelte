@@ -1,15 +1,24 @@
 <script>
+  import { speakLevel } from "./lib/speaklevel.js";
+  import CallHero from "./CallHero.svelte";
+  import { own } from "./lib/lookup.js";
   // The call stage: one big square per participant (avatar, or their live
   // camera), animated speaking rings, plus wide tiles for any screen shares.
   // Dynamic and animated, and the same in a DM call or a guild voice room.
   import { scale } from "svelte/transition";
   import { flip } from "svelte/animate";
   import Avatar from "./Avatar.svelte";
+  import { profileLink } from "./lib/profilelink.js";
+  import AudioRoutePicker from "./AudioRoutePicker.svelte";
   import Icon from "./Icon.svelte";
   import {
+    callMeetingGuild,
+    copyMeetingGuestLink,
+    openMeetingDetails,
     S,
     memberByFpr,
     nameFor,
+    setPref,
     activeGuild,
     isCallLocked,
     toggleCallLock,
@@ -27,6 +36,7 @@
     callRoster,
     flash,
     retryMic,
+    copyCallDiagnostics,
     keySurface,
     closeCallStage,
     toggleCallStageChat,
@@ -35,20 +45,21 @@
   import { setSelfViewCovered } from "./lib/selfview.svelte.js";
   import { api } from "./lib/api.js";
   import { tooltip } from "./lib/tooltip.js";
+  import { roomEyes, peekAllowChanged, peekEnabled, ordinaryVoiceRoom } from "./lib/peekroom.js";
   import { bindLabel } from "./lib/keybind.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
   import { bestFit, columnsFor } from "./lib/tilefit.js";
   import { bindStream } from "./lib/bindstream.js";
   import { setWatchedShare } from "./lib/callwatch.svelte.js";
   import { haptic, longpress } from "./lib/touch.js";
-  import { SOUNDBOARD, playSfx, playRecipe } from "./lib/sounds.js";
+  import { SOUNDBOARD, playSfx, playRecipe, preloadSoundboard } from "./lib/sounds.js";
   import { recipeGlyph } from "./lib/sfxrecipe.js";
   import { shelfSounds } from "./lib/soundshelf.svelte.js";
   import { splitStatus } from "./lib/presence.js";
 
   // Soundboard: play locally on press (instant feedback), gossip a ~30-byte
-  // "sfx" trigger on the room's voice topic — every peer synthesizes the same
-  // recipe locally (lib/sounds.js). Own presses rate-limit to match the
+  // "sfx" trigger on the room's voice topic — every peer plays its own bundled
+  // copy of the same sound (lib/sounds.js). Own presses rate-limit to match the
   // receive-side gate, so what you hear is what the room hears.
   //
   // Two kinds of button, one trigger. A built-in press puts its ID on the wire
@@ -109,7 +120,8 @@
     api.signalCall(chId, "sfx", s.payload).catch(() => {});
   }
 
-  // 1-6 fire the six built-ins while the board is open. A soundboard you have
+  // 1-9 and 0 fire the ten built-ins while the board is open, in keyboard
+  // order (0 is the tenth key, so it is the tenth sound). A soundboard you have
   // to aim at is a soundboard you use once; the whole point of an airhorn is
   // that it arrives on the beat.
   //
@@ -121,13 +133,17 @@
   let boardEl = $state(null);
   $effect(() => {
     if (sfxOpen && boardEl) boardEl.querySelector(".sfx")?.focus();
+    // Decode the bundled sounds while the board is open, before the first
+    // press needs them.
+    if (sfxOpen) preloadSoundboard();
   });
   function sfxKey(e) {
     if (!sfxOpen || e.altKey || e.ctrlKey || e.metaKey) return;
     const t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-    const n = Number(e.key);
-    if (!Number.isInteger(n) || n < 1 || n > SOUNDBOARD.length) return;
+    if (!/^[0-9]$/.test(e.key)) return;
+    const n = e.key === "0" ? 10 : Number(e.key);
+    if (n > SOUNDBOARD.length) return;
     e.preventDefault();
     pressSfx(SOUNDBOARD[n - 1].id);
   }
@@ -137,8 +153,10 @@
     canRouteAudio,
     currentRoute,
     setAudioRoute,
+    onRouteChange,
     AUDIO_ROUTES,
   } from "./lib/devices.js";
+  import { reducedMotion } from "./lib/motion.js";
 
   // In push-to-talk the mic button stops being a toggle you watch and becomes a
   // readout of a key you're holding, so it says which key and lights up live.
@@ -147,8 +165,7 @@
 
   // Join/leave pop for tiles and strip bubbles; zero-duration under
   // prefers-reduced-motion (Svelte transitions don't read the media query).
-  const noMotion =
-    typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const noMotion = reducedMotion();
   const pop = { duration: noMotion ? 0 : 190, start: 0.82 };
 
   let { onLeaveVoice, onToggleMute, onToggleDeafen, onToggleShare, onToggleCamera } = $props();
@@ -165,19 +182,26 @@
   // join is still in flight.
   const chId = $derived(S.voice?.channelId || S.joiningVoice || "");
   const joining = $derived(!S.voice && !!S.joiningVoice);
+  // The controls' glyphs: larger in the phone's larger targets.
+  const ctlIcon = $derived(S.isMobile ? 22 : 18);
+  // The guild (or DM) the CALL is in, which is not always the one on screen:
+  // the stage stays up while you browse your DMs, and reading the open
+  // conversation instead told a guild room "Waiting for Tobin…" because Tobin's
+  // DM happened to be selected.
+  const callGuild = $derived(S.guilds.find((g) => g.channels?.some((c) => c.id === chId)) || activeGuild());
   // The padlock is HIDDEN, not disabled, for anyone who cannot use it. A
   // disabled control still advertises a power you do not have and invites the
   // question of why; and there was no check at all before this, so a member of
   // Warshat al-Layl holding a role with permissions ZERO locked the guild
   // owner's own room from the same eight-button bar he had.
-  const canLock = $derived(activeGuild()?.kind !== "dm" && canLockCall(chId));
+  const canLock = $derived(callGuild?.kind !== "dm" && canLockCall(chId));
   const locked = $derived(isCallLocked(chId));
   // Who shut it. The fingerprint comes off the authenticated sender of the lock
   // signal, so this is a claim the app can actually stand behind — the same way
   // a forum post says who locked IT.
   const lockedBy = $derived(callLockedBy(chId));
-  const knockers = $derived(S.callKnocks[chId] || []);
-  const isDM = $derived(activeGuild()?.kind === "dm");
+  const knockers = $derived(own(S.callKnocks, chId) || []);
+  const isDM = $derived(callGuild?.kind === "dm");
 
   // A knocker's face for the door card. Members resolve to their real profile;
   // a browser guest has no member record, so Avatar falls back to initials of
@@ -189,7 +213,6 @@
       emoji: mem?.emoji || "",
       color: mem?.color || "",
       image: mem?.avatar || "",
-      ...worn(mem),
     };
   }
 
@@ -212,43 +235,73 @@
     };
   }
 
-  // Ring for ~30s while alone in a DM call, then quietly settle into "just you
-  // in the call" if they never pick up.
-  let ringTimedOut = $state(false);
-  $effect(() => {
-    if (!solo) {
-      ringTimedOut = false;
-      return;
-    }
-    ringTimedOut = false;
-    const id = setTimeout(() => (ringTimedOut = true), 30000);
-    return () => clearTimeout(id);
-  });
-  // Neither applies until we are actually in the room: "Waiting for others to
-  // join" while our own connection is still being made says the wrong thing
-  // about the wrong party.
+  // Ringing is the DM call's own state (lib/callflow.js), not "alone in a
+  // DM": that reading re-rang the caller every time the other person hung up,
+  // and rang on after a decline it had never heard about.
+  //
+  // Neither pill applies until we are actually in the room: "Waiting for
+  // others to join" while our own connection is still being made says the
+  // wrong thing about the wrong party.
   // …and neither applies while the call is in trouble. Killing the node under a
   // peer emptied its roster, so an offline client announced "Waiting for others
   // to join…" over the top of "Reconnecting to the call…" — a fourth framing of
   // one event, and the only cheerful one. An empty room is a fact about the
   // room; you cannot state it while you cannot reach the room.
-  const ringing = $derived(solo && isDM && !ringTimedOut && !joining && health.live);
-  const waiting = $derived(solo && !isDM && !joining && health.live);
+  const dial = $derived(own(S.calls, chId));
+  const dmGroup = $derived((callGuild?.dmMembers ?? 2) > 2);
+  const dmName = $derived(callGuild?.name || "them");
+  const ringing = $derived(
+    isDM && !joining && !S.offline && (dial?.phase === "ringing" || dial?.phase === "unreachable"),
+  );
+  const ringText = $derived(
+    dial?.phase === "unreachable" && !dmGroup
+      ? `${dmName} is offline — they'll see a missed call`
+      : `Ringing ${dmGroup ? "everyone" : dmName}…`,
+  );
+  // Not while someone is at the door: "Waiting for others to join…" under a
+  // person knocking contradicts the card right above it.
+  const waiting = $derived(solo && !ringing && !joining && health.live && !knockers.length);
+  const waitText = $derived(
+    !isDM ? "Nobody else is here" : dmGroup ? "Everyone else left" : `Waiting for ${dmName}…`,
+  );
 
-  // Everything Avatar can paint, from a member record. The call stage is a
-  // screen made of nothing but avatars, at 96px, that people look at for an
-  // hour — and it was the one surface in the app that dropped every ring,
-  // decoration and colourway, so a decorated avatar became a flat purple disc
-  // here while the member list 800px to the right showed the same person fully
-  // dressed. Thirty-six decorations and twenty-one frames, hidden from the one
-  // place they are actually large enough to see.
-  function worn(mem) {
+  // On a phone, a one-to-one call with nobody else in it yet is not a grid
+  // of one tile: it is the person being called, large (CallHero). Ringing,
+  // connecting, and waiting for them to come back all look like this, until
+  // they are here or a picture is on.
+  const heroPeer = $derived(isDM && !dmGroup ? callGuild?.dmPeer || "" : "");
+  const hero = $derived(
+    S.isMobile &&
+      isDM &&
+      !dmGroup &&
+      !screens.length &&
+      !S.cameraOn &&
+      ((solo && (ringing || waiting || joining)) || !health.live),
+  );
+  const heroInfo = $derived.by(() => {
+    const mem = heroPeer ? memberByFpr(heroPeer) : null;
     return {
-      frame: mem?.frame || "",
-      decoration: mem?.style?.dec || "",
-      dc: mem?.style?.dc || "",
+      name: dmName,
+      image: callGuild?.dmPeerAvatar || mem?.avatar || "",
+      emoji: mem?.emoji || "",
+      color: mem?.color || "",
     };
-  }
+  });
+  const heroStatus = $derived(
+    ringing
+      ? dial?.phase === "unreachable"
+        ? "Offline"
+        : dial?.role === "caller"
+          ? "Ringing…"
+          : "Connecting…"
+      : health.state === "reconnecting"
+        ? "Reconnecting…"
+        : joining
+          ? "Calling…"
+          : !health.live
+            ? "Connecting…"
+            : `Waiting for ${dmName}…`,
+  );
 
   function moodOf(status) {
     const { emoji, text } = splitStatus(status);
@@ -256,10 +309,9 @@
   }
 
   function participant(peerId) {
-    const fpr = S.voicePeerFpr[peerId];
+    const fpr = own(S.voicePeerFpr, peerId);
     const mem = fpr ? memberByFpr(fpr) : null;
     return {
-      ...worn(mem),
       ...moodOf(mem?.status),
       // nameFor is the one place names resolve — it knows about browser guests
       // ("Zaza (guest)"), who have no member record to look up.
@@ -293,7 +345,7 @@
   };
   function connStatus(pid) {
     if (pid === "self") return null;
-    const st = S.voicePeerStatus[pid];
+    const st = own(S.voicePeerStatus, pid);
     if (!st) return { state: "connecting", label: STATUS_LABEL.connecting };
     if (st.state === "connected") {
       // Connected and silent. The connection has a path; nothing is coming
@@ -320,10 +372,16 @@
     if (!S.voiceParticipants.length) return "";
     if (health.state === "connected") return "";
     if (health.state === "failed") {
+      // With no STUN server and no relay there was nothing to make them
+      // through: say that, and what changes it, in place of the bare failure.
+      if (S.callNoServers) return `Couldn't connect. ${S.callNoServers}`;
       return "Nobody can hear each other — these connections couldn't be made.";
     }
     if (health.state === "reconnecting") return "Reconnecting to the call…";
-    return "Nobody can hear each other yet — still connecting.";
+    // Still connecting is already said, once, on the tile of whoever is not
+    // through yet; a footer line saying it again made four "Connecting…" on
+    // one screen.
+    return "";
   });
 
   // The camera tile for a roster entry ("self" or a peerId), if they have one
@@ -338,6 +396,10 @@
   const roster = $derived(callRoster());
   // Screen shares get their own wide tiles — a share isn't a person.
   const screens = $derived(S.videoTiles.filter((t) => t.kind === "screen"));
+  // Peeks (lib/peekroom.js): who outside the call is watching, and whether
+  // this room is one that can be peeked at all.
+  const peekEyes = $derived(S.voice?.channelId ? roomEyes(S.voice.channelId) : []);
+  const peekable = $derived(!!S.voice?.channelId && peekEnabled() && ordinaryVoiceRoom(S.voice.channelId));
 
   // ---- the call takes the stage ----
   //
@@ -435,6 +497,11 @@
     if (focusedKey && (screens.some((t) => t.key === focusedKey) || roster.includes(focusedKey))) return;
     focusedKey = screens[0]?.key || null;
   });
+  // How loud a speaker is, as --lvl (0..1) on the element, eased on animation
+  // frames outside Svelte's state (lib/speaklevel.js): the ring, the glow and
+  // the avatar's halo follow it.
+  const level = speakLevel;
+
   function toggleFocus(key) {
     if (focusedKey === key) {
       if (roster.includes(key) && screens.length) {
@@ -465,6 +532,7 @@
   // Tracked from the event, not from a flag we set ourselves: Escape and the
   // system's own fullscreen affordances leave it without asking us.
   let isFullscreen = $state(false);
+  let panelEl = $state(null);
   $effect(() => {
     const sync = () => (isFullscreen = !!document.fullscreenElement);
     document.addEventListener("fullscreenchange", sync);
@@ -480,7 +548,9 @@
         screen.orientation?.unlock?.();
         return;
       }
-      await stageEl?.requestFullscreen?.();
+      // The whole panel, not just the picture: the controls (mute, camera,
+      // leave) have to stay in reach while the call fills the screen.
+      await (panelEl || stageEl)?.requestFullscreen?.();
       if (S.isMobile) await screen.orientation?.lock?.("landscape");
     } catch {
       /* denied, unsupported, or the lock refused — the fullscreen still stands */
@@ -642,14 +712,14 @@
         emoji: S.identity.emoji,
         color: S.identity.color,
         image: S.identity.avatar,
-        frame: S.identity.frame || "",
-        decoration: S.identity.style?.dec || "",
-        dc: S.identity.style?.dc || "",
         ...moodOf(S.identity.status),
-        speaking: S.voiceSpeaking.includes("self"),
+        // Not while nobody can hear you yet: a green "speaking" ring on your
+        // own tile under "still connecting" said the opposite of the truth.
+        speaking: health.live && S.voiceSpeaking.includes("self"),
         muted: S.muted,
         deafened: S.deafened,
         self: true,
+        fpr: S.identity.fingerprint,
         // Your own tile exists the instant you click, and says so until the
         // mesh is up. Before this, a slow join (the worst one measured took
         // 31 seconds) changed nothing on screen at all while the microphone
@@ -658,26 +728,30 @@
       };
     }
     const p = participant(pid);
-    const fpr = S.voicePeerFpr[pid];
-    const st = (fpr && S.voiceStates[fpr]) || {};
+    const fpr = own(S.voicePeerFpr, pid);
+    const st = (fpr && own(S.voiceStates, fpr)) || {};
     return {
       ...p,
       // Your own account on a second device: a real participant, but naming it
       // twice with no explanation reads as a glitch.
       name: fpr && fpr === S.identity.fingerprint ? `${p.name} (other device)` : p.name,
+      fpr: fpr || "",
       speaking: S.voiceSpeaking.includes(pid),
       // Their own mute/deafen, as announced by their client — deafened implies
       // muted, so show the stronger of the two rather than both badges.
       muted: !!st.muted,
       deafened: !!st.deafened,
       self: false,
-      localMuted: S.peerVolumes[pid] === 0,
+      localMuted: own(S.peerVolumes, pid) === 0,
       // A browser guest, identified by the peer id the gateway gives them. They
       // are the only participant a host removes from here, and the only one who
       // needs it: a member is handled with roles and bans, while a guest holds
       // nothing but an open socket and a link.
       guest: isGuestFpr(pid),
       status: connStatus(pid),
+      // In the room on more than one device, past the moment a switch takes:
+      // one tile, and a mark saying so (lib/callflow.js lingeringDevices).
+      devices: own(S.voiceDeviceCount, pid) || 0,
     };
   }
 
@@ -722,7 +796,7 @@
       !t.self && {
         range: true,
         label: `${t.name}'s volume, for you`,
-        value: S.peerVolumes[pid] ?? 1,
+        value: own(S.peerVolumes, pid) ?? 1,
         onInput: (v) => setPeerVolume(pid, v),
       },
       t.guest && { sep: true },
@@ -827,6 +901,11 @@
       route = r.route;
       routes = r.available;
     });
+    // A headset connecting moves the call natively; keep the label honest.
+    return onRouteChange((e) => {
+      if (e?.route) route = e.route;
+      if (e?.available?.length) routes = e.available;
+    });
   });
   const routeInfo = $derived(AUDIO_ROUTES.find((r) => r.id === route) || AUDIO_ROUTES[0]);
   async function cycleRoute() {
@@ -856,6 +935,20 @@
 
   // The phone's "⋯" — everything the four-button bar doesn't carry, as the
   // same action sheet every other secondary action in this app opens into.
+  // A meeting's guest link is shown once, in the dialog that opens with the
+  // meeting; after that it was gone for good. The call keeps the way back.
+  const meetingG = $derived(callMeetingGuild());
+  const meetingItems = () =>
+    meetingG
+      ? [
+          { sep: true },
+          { label: "Copy guest link", icon: "link", onClick: () => copyMeetingGuestLink(meetingG.id) },
+          { label: "Meeting details", icon: "calendar", onClick: () => openMeetingDetails(meetingG.id) },
+        ]
+      : [];
+  function meetingMenu(e) {
+    openContextMenu(e, meetingItems().slice(1), { title: "Meeting" });
+  }
   function moreControls(e) {
     openContextMenu(e, [
       { label: "Call controls", header: true },
@@ -882,12 +975,24 @@
         active: S.sharing,
         onClick: onToggleShare,
       },
+      shareable &&
+        S.sharing &&
+        peekable && {
+          label: "People outside the call can peek",
+          icon: "eye",
+          active: S.prefs.peekScreen !== false,
+          onClick: () => {
+            setPref("peekScreen", S.prefs.peekScreen === false);
+            peekAllowChanged("screen", S.prefs.peekScreen !== false);
+          },
+        },
       canLock && {
         label: locked ? "Unlock call" : "Lock call (people must knock)",
         icon: "lock",
         active: locked,
         onClick: toggleCallLock,
       },
+      ...meetingItems(),
       { sep: true },
       {
         label: S.callStageChat ? "Hide the chat" : "Chat",
@@ -905,6 +1010,11 @@
         label: "Audio & video settings",
         icon: "gear",
         onClick: () => (S.modal = { kind: "devices" }),
+      },
+      {
+        label: "Copy call diagnostics",
+        icon: "copy",
+        onClick: copyCallDiagnostics,
       },
     ]);
   }
@@ -942,7 +1052,7 @@
 
 <svelte:window onkeydown={sfxKey} />
 
-<div class="voice-panel" class:theater={inTheater} class:watching={!!focusedScreen} class:on-stage={onStage} style="--cols:{cols}">
+<div bind:this={panelEl} class="voice-panel" class:theater={inTheater} class:watching={!!focusedScreen} class:on-stage={onStage} class:hero class:phone={S.isMobile} style="--cols:{cols}">
   <!-- The stage's own header: which room, how many people, how long, and
        whether the door is locked. None of it existed — a call had no elapsed
        time anywhere in the app, and a locked call (which makes everyone else
@@ -951,15 +1061,33 @@
   <div class="stage-head">
     <span class="sh-live" class:held={!health.live} aria-hidden="true"></span>
     <span class="sh-room">{roomName || "Call"}</span>
-    <span class="sh-count">{roster.length} in call</span>
+    <!-- Not while it rings: "1 in call" over "Ringing Tobin…" counted a call
+         nobody had answered. -->
+    {#if !ringing}<span class="sh-count">{roster.length} in call</span>{/if}
     {#if locked}
       <span class="sh-lock">
         <Icon name="lock" size={11} />
         {lockedBy ? `Locked by ${lockedBy} — people must knock` : "Locked — people must knock"}
       </span>
     {/if}
+    {#if peekEyes.length}
+      <!-- People outside the call watching what is shared: always shown. -->
+      <span class="sh-eyes" role="note">
+        <Icon name="eye" size={12} />
+        {peekEyes.length === 1
+          ? `${nameFor(peekEyes[0])} is watching`
+          : peekEyes.length === 2
+            ? `${nameFor(peekEyes[0])} and ${nameFor(peekEyes[1])} are watching`
+            : `${peekEyes.length} people are watching`}
+      </span>
+    {/if}
     <span class="sh-spacer"></span>
-    {#if clock}<span class="sh-clock" class:held={!health.live} aria-label="Call duration">{clock}</span>{/if}
+    <!-- Until the call is live there is no duration to show: a running clock
+         with a line through it read as a rendering fault, not as "not yet". -->
+    <!-- Not yet live: no clock, and no second "Connecting…" beside the
+         tile's. The status stays for a screen reader, which has no tile. -->
+    {#if !health.live}<span class="sr-only" role="status">Connecting…</span>
+    {:else if clock}<span class="sh-clock" aria-label="Call duration">{clock}</span>{/if}
     <button
       class="sh-swap"
       class:on={S.callStageChat}
@@ -980,14 +1108,23 @@
     </button>
   </div>
 
-  {#if (ringing || waiting) && !focusedScreen}
+  {#if (ringing || waiting) && !focusedScreen && !hero}
     <div class="ringing">
       <span class="dots"><span></span><span></span><span></span></span>
-      {ringing ? "Ringing…" : "Waiting for others to join…"}
+      {ringing ? ringText : waitText}
     </div>
   {/if}
 
-  {#if inTheater}
+  {#if hero}
+    <CallHero
+      {...heroInfo}
+      fingerprint={heroPeer}
+      status={heroStatus}
+      since={ringing ? dial?.since || 0 : 0}
+      pulse={ringing || joining}
+      sub={dial?.phase === "unreachable" ? "They'll see a missed call" : ""}
+    />
+  {:else if inTheater}
     <!-- The picture is the room. People live in the leftover letterbox as a
          filmstrip, not a second row of boxes competing for the same height. -->
     <div class="cinema">
@@ -998,7 +1135,12 @@
       bind:this={stageEl}
       onclick={leaveFocus}
     >
-      <div class="focus-frame" data-share-box>
+      <div
+        class="focus-frame"
+        class:speaking={focusedPid ? tileInfo(focusedPid).speaking : false}
+        use:level={focusedPid || ""}
+        data-share-box
+      >
       {#if focusedScreen}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video use:bindStream={focusedScreen.key} use:zoomable={focusedScreen.key} autoplay playsinline muted></video>
@@ -1006,24 +1148,29 @@
       {:else}
         {@const t = tileInfo(focusedPid)}
         {@const cam = camTile(focusedPid)}
-        <div class="focus-face" style={t.color ? `--tint:${t.color}` : ""}>
-          <Avatar
-            name={t.name}
-            emoji={t.emoji}
-            color={t.color}
-            image={t.image}
-            frame={t.frame}
-            decoration={t.decoration}
-            dc={t.dc}
-            mood={cam ? "" : t.mood}
-            moodTitle={t.moodText}
-            size={96}
-          />
+        <div class="focus-face" style="--av:96px;{t.color ? `--tint:${t.color}` : ''}">
+          <span class="halo" aria-hidden="true"></span>
+          <span use:profileLink={{ fpr: t.pending ? "" : t.fpr, name: t.name }}>
+            <Avatar
+              name={t.pending ? "" : t.name}
+              emoji={t.emoji}
+              color={t.color}
+              image={t.image}
+              mood={cam ? "" : t.mood}
+              moodTitle={t.moodText}
+              size={96}
+            />
+          </span>
         </div>
         {#if cam}
           <!-- svelte-ignore a11y_media_has_caption -->
           <video use:bindStream={cam.key} autoplay playsinline muted class:mirror={t.self && facing !== "environment"}></video>
         {/if}
+        <!-- Drawn ON the picture, inside its frame: as the frame's own inset
+             shadow it sat under the face and the video and showed only at the
+             edges they did not cover. -->
+        <span class="glow" aria-hidden="true"></span>
+        <span class="ring" aria-hidden="true"></span>
         <span class="screen-label"
           >{#if t.mood && cam}<span class="name-mood">{t.mood}</span>{/if}{t.self
             ? `${t.name} (you)`
@@ -1034,10 +1181,10 @@
         {/if}
         {#if t.deafened}
           <span class="mute-badge" use:tooltip={"Deafened — can't hear the call"} aria-label="Deafened">
-            <Icon name="deafened" size={11} />
+            <Icon name="deafened" size={14} />
           </span>
         {:else if t.muted}
-          <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={11} /></span>
+          <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={14} /></span>
         {/if}
       {/if}
       <div class="focus-actions">
@@ -1079,6 +1226,7 @@
           class="rail-item"
           class:on={pid === focusedKey}
           class:speaking={t.speaking}
+          use:level={pid}
           transition:scale={pop}
           aria-label={t.self ? `${t.name} (you)` : t.name}
           aria-pressed={pid === focusedKey}
@@ -1086,13 +1234,10 @@
         >
           <span class="rail-face" style={t.color ? `--tint:${t.color}` : ""}>
             <Avatar
-              name={t.name}
+              name={t.pending ? "" : t.name}
               emoji={t.emoji}
               color={t.color}
               image={t.image}
-              frame={t.frame}
-              decoration={t.decoration}
-              dc={t.dc}
               mood={cam ? "" : t.mood}
               moodTitle={t.moodText}
               size={28}
@@ -1102,6 +1247,7 @@
             <!-- svelte-ignore a11y_media_has_caption -->
             <video use:bindStream={cam.key} autoplay playsinline muted class:mirror={t.self && facing !== "environment"}></video>
           {/if}
+          <span class="ring" aria-hidden="true"></span>
           <span class="rail-name"
             >{#if t.mood && cam}{t.mood} {/if}{t.self ? "You" : t.name}</span
           >
@@ -1128,6 +1274,7 @@
         <div
           class="tile"
           class:speaking={t.speaking}
+          use:level={pid}
           class:pending={t.pending}
           class:unsettled={!!t.status}
           class:st-connecting={t.status?.state === "connecting"}
@@ -1145,19 +1292,19 @@
             ? 'exit full view'
             : 'full view'}"
         >
-          <div class="face" style={t.color ? `--tint:${t.color}` : ""}>
-            <Avatar
-              name={t.name}
-              emoji={t.emoji}
-              color={t.color}
-              image={t.image}
-              frame={t.frame}
-              decoration={t.decoration}
-              dc={t.dc}
-              mood={cam ? "" : t.mood}
-              moodTitle={t.moodText}
-              size={compactTiles ? 40 : 64}
-            />
+          <div class="face" style="--av:{compactTiles ? 40 : 64}px;{t.color ? `--tint:${t.color}` : ''}">
+            <span class="halo" aria-hidden="true"></span>
+            <span use:profileLink={{ fpr: t.pending ? "" : t.fpr, name: t.name }}>
+              <Avatar
+                name={t.pending ? "" : t.name}
+                emoji={t.emoji}
+                color={t.color}
+                image={t.image}
+                mood={cam ? "" : t.mood}
+                moodTitle={t.moodText}
+                size={compactTiles ? 40 : 64}
+              />
+            </span>
           </div>
           {#if cam}
             <!-- svelte-ignore a11y_media_has_caption -->
@@ -1169,16 +1316,26 @@
               class:mirror={t.self && facing !== "environment"}
             ></video>
           {/if}
+          <span class="glow" aria-hidden="true"></span>
           <span class="ring" aria-hidden="true"></span>
           {#if t.speaking}
             <span class="eq" role="img" aria-label="Speaking" use:tooltip={"Speaking"}><span></span><span></span><span></span></span>
           {/if}
           {#if t.deafened}
             <span class="mute-badge" use:tooltip={"Deafened — can't hear the call"} aria-label="Deafened">
-              <Icon name="deafened" size={11} />
+              <Icon name="deafened" size={14} />
             </span>
           {:else if t.muted}
-            <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={11} /></span>
+            <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={14} /></span>
+          {/if}
+          {#if t.devices > 1 && !t.guest}
+            <span
+              class="devices-mark"
+              use:tooltip={`${t.name} is in this call on ${t.devices} devices; you hear one`}
+              aria-label="On {t.devices} devices"
+            >
+              <Icon name="devices" size={10} />{t.devices} devices
+            </span>
           {/if}
           {#if t.guest}
             <!-- Removing a guest acts on the WIRE, unlike the local mute beside
@@ -1195,6 +1352,23 @@
               <Icon name="close" size={12} />
             </button>
           {/if}
+          <!-- The face in the middle of the tile opens their profile now
+               (lib/profilelink.js), so full view has its own control: shown
+               on hover or keyboard focus, top-right beside the local mute, on a pointer that can
+               hover. On touch the tile's body is still the tap for full view
+               and the face the tap for the profile. -->
+          <button
+            class="full-view"
+            class:alone={t.self}
+            use:tooltip={{ text: focusedKey === pid ? "Exit full view" : "Full view" }}
+            aria-label={focusedKey === pid ? `Exit full view of ${t.self ? "yourself" : t.name}` : `Full view of ${t.self ? "yourself" : t.name}`}
+            onclick={(e) => {
+              e.stopPropagation();
+              toggleFocus(pid);
+            }}
+          >
+            <Icon name="resize" size={12} />
+          </button>
           {#if !t.self}
             <!-- Silence this participant for YOU only (local). Stops the tile-focus
                  click from also firing. -->
@@ -1279,7 +1453,7 @@
     <div class="sfx-board" role="group" aria-label="Soundboard" bind:this={boardEl} use:keySurface>
       <div class="sfx-cap">
         Concord
-        <span class="sfx-hint">press 1–{SOUNDBOARD.length}</span>
+        <span class="sfx-hint">press 1–{SOUNDBOARD.length % 10}</span>
       </div>
       <div class="sfx-grid">
         {#each SOUNDBOARD as s, i (s.id)}
@@ -1288,12 +1462,12 @@
             class:cool={sfxCooling === `b:${s.id}`}
             aria-disabled={cooling}
             aria-label={s.name}
-            aria-keyshortcuts={String(i + 1)}
+            aria-keyshortcuts={String((i + 1) % 10)}
             onclick={() => pressSfx(s.id)}
           >
-            <span class="sfx-glyph">{s.emoji}</span>
+            <span class="sfx-glyph" aria-hidden="true"><Icon name={s.icon} size={18} /></span>
             <span class="sfx-name">{s.name}</span>
-            <span class="sfx-key" aria-hidden="true">{i + 1}</span>
+            <span class="sfx-key" aria-hidden="true">{(i + 1) % 10}</span>
           </button>
         {/each}
       </div>
@@ -1343,12 +1517,19 @@
       </button>
     </div>
   {/if}
-  <div class="controls" class:hidden={joining} class:phone={S.isMobile} inert={joining}>
+  <!-- One centred row: the toggles, then the way out, in the same line and
+       the same size. Nothing around them: no band, no rule above, no group
+       drawn round the first three. While the call is still being set up the
+       row is there, dimmed and inert, so it does not pop in a moment later. -->
+  <div class="controls" class:pending={joining} class:phone={S.isMobile} inert={joining} aria-hidden={joining || undefined}>
     <!-- Three states, not two. A mute you chose and a microphone that never
          opened look identical on a two-state toggle, so the button that meant
          "unmute" would have meant "nothing happens" for the whole of a
          listen-only call. The unavailable state says so, and its click is the
          retry rather than a toggle of something that isn't there. -->
+    <!-- The three you reach for mid-sentence come first. The wrapper is not a
+         box (display: contents); it only keeps them together in the source. -->
+    <div class="trio">
     <button
       class="ctl callbtn lg cut"
       class:on={S.muted && !S.micError}
@@ -1372,18 +1553,25 @@
       disabled={S.micRetrying}
       onclick={withHaptic(S.micError ? retryMic : onToggleMute)}
     >
-      <Icon name={S.micError || S.muted ? "micOff" : "mic"} size={18} />
+      <Icon name={S.micError || S.muted ? "micOff" : "mic"} size={ctlIcon} />
     </button>
-    <button
-      class="ctl callbtn lg cut"
-      class:on={S.deafened}
-      use:tooltip
-      aria-label={S.deafened ? "Undeafen" : "Deafen"}
-      aria-pressed={S.deafened}
-      onclick={withHaptic(onToggleDeafen)}
-    >
-      <Icon name={S.deafened ? "deafened" : "speaker"} size={18} />
-    </button>
+    {#if S.isMobile && canRoute}
+      <!-- On a phone the second button is where the sound goes (earpiece,
+           speaker, headset), the thing a phone call needs mid-sentence;
+           deafen lives in the sheet. -->
+      <AudioRoutePicker class="ctl callbtn lg" size={ctlIcon} />
+    {:else}
+      <button
+        class="ctl callbtn lg cut"
+        class:on={S.deafened}
+        use:tooltip
+        aria-label={S.deafened ? "Undeafen" : "Deafen"}
+        aria-pressed={S.deafened}
+        onclick={withHaptic(onToggleDeafen)}
+      >
+        <Icon name={S.deafened ? "deafened" : "speaker"} size={ctlIcon} />
+      </button>
+    {/if}
     <button
       class="ctl callbtn lg"
       class:on={S.cameraOn}
@@ -1392,17 +1580,27 @@
       aria-pressed={S.cameraOn}
       onclick={withHaptic(onToggleCamera)}
     >
-      <Icon name={S.cameraOn ? "cameraOff" : "camera"} size={18} />
+      <Icon name={S.cameraOn ? "cameraOff" : "camera"} size={ctlIcon} />
     </button>
+    </div>
     {#if S.isMobile}
-      <!-- Eight 48px controls do not fit a 390px phone, and wrapping them left
-           the red hang-up button orphaned in the middle of a second, centred
-           row — the one control that must never move, moving. So the phone gets
-           the four you reach for mid-call, hang-up pinned to its own end of the
-           bar, and everything else in the action sheet this app already uses
-           for every other set of secondary actions. -->
+      <!-- Eight controls do not fit a 390px phone, and wrapping them left
+           the red hang-up button orphaned in the middle of a second row — the
+           one control that must never move, moving. So the phone gets the four
+           you reach for mid-call and hang-up at the end of the same row, and
+           everything else in the action sheet this app already uses for every
+           other set of secondary actions. -->
+      {#if S.cameraOn && cameras > 1}
+        <button
+          class="ctl callbtn lg"
+          aria-label="Switch to the {facing === 'environment' ? 'front' : 'back'} camera"
+          onclick={withHaptic(flipCamera)}
+        >
+          <Icon name="forward" size={ctlIcon} />
+        </button>
+      {/if}
       <button class="ctl callbtn lg" use:tooltip aria-label="More call controls" onclick={moreControls}>
-        <Icon name="dots" size={18} />
+        <Icon name="dots" size={ctlIcon} />
       </button>
     {:else}
       <button
@@ -1413,19 +1611,9 @@
         aria-expanded={sfxOpen}
         onclick={() => (sfxOpen = !sfxOpen)}
       >
-        <Icon name="megaphone" size={18} />
+        <Icon name="megaphone" size={ctlIcon} />
       </button>
-      {#if canRoute}
-        <button
-          class="ctl callbtn lg"
-          class:on={route !== "earpiece"}
-          use:tooltip={{ text: `Audio out: ${routeInfo.label} — tap to change` }}
-          aria-label="Audio output: {routeInfo.label}"
-          onclick={cycleRoute}
-        >
-          <Icon name={routeInfo.icon} size={18} />
-        </button>
-      {/if}
+      <AudioRoutePicker class="ctl callbtn lg" size={ctlIcon} />
       {#if S.cameraOn && cameras > 1}
         <button
           class="ctl callbtn lg"
@@ -1433,7 +1621,7 @@
           aria-label="Switch to the {facing === 'environment' ? 'front' : 'back'} camera"
           onclick={flipCamera}
         >
-          <Icon name="forward" size={18} />
+          <Icon name="forward" size={ctlIcon} />
         </button>
       {/if}
       {#if shareable}
@@ -1445,7 +1633,7 @@
           aria-pressed={S.sharing}
           onclick={withHaptic(onToggleShare)}
         >
-          <Icon name={S.sharing ? "screenOff" : "screen"} size={18} />
+          <Icon name={S.sharing ? "screenOff" : "screen"} size={ctlIcon} />
         </button>
       {/if}
       {#if canLock}
@@ -1457,7 +1645,18 @@
           aria-pressed={locked}
           onclick={withHaptic(toggleCallLock)}
         >
-          <Icon name="lock" size={18} />
+          <Icon name="lock" size={ctlIcon} />
+        </button>
+      {/if}
+      {#if meetingG}
+        <button
+          class="ctl callbtn lg"
+          use:tooltip={"Guest link and meeting details"}
+          aria-label="Meeting"
+          aria-haspopup="menu"
+          onclick={meetingMenu}
+        >
+          <Icon name="link" size={ctlIcon} />
         </button>
       {/if}
       <button
@@ -1466,16 +1665,18 @@
         aria-label="Audio and video settings"
         onclick={() => (S.modal = { kind: "devices" })}
       >
-        <Icon name="gear" size={18} />
+        <Icon name="gear" size={ctlIcon} />
       </button>
     {/if}
     <button
       class="ctl callbtn lg hang"
       use:tooltip
-      aria-label="Leave call"
+      aria-label={isDM ? "End call" : "Leave call"}
       onclick={withHaptic(onLeaveVoice, "heavy")}
     >
-      <Icon name="door" size={18} />
+      <!-- A one-to-one call ends with the receiver put down; a room is a door
+           you walk out of. -->
+      {#if isDM || S.isMobile}<span class="hang-glyph"><Icon name="phone" size={S.isMobile ? 24 : 22} /></span>{:else}<Icon name="door" size={ctlIcon} />{/if}
     </button>
   </div>
 
@@ -1506,9 +1707,6 @@
               emoji={who.emoji}
               color={who.color}
               image={who.image}
-              frame={who.frame}
-              decoration={who.decoration}
-              dc={who.dc}
               size={36}
             />
             </span>
@@ -1545,12 +1743,15 @@
 </div>
 
 <style>
+  .voice-panel:fullscreen {
+    padding: var(--sp-4);
+  }
   .voice-panel {
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
     padding: 14px 16px;
-    background: radial-gradient(120% 140% at 50% 0%, var(--bg-2), var(--bg-0));
+    background: var(--bg-0);
     overflow-y: auto;
     /* Flicking past the end of the tile grid used to hand the leftover momentum
        to the message feed underneath — the chat jumped while you were reaching
@@ -1647,11 +1848,6 @@
     font-weight: 600;
     color: var(--text);
   }
-  .sh-clock.held {
-    color: var(--warn-text);
-    text-decoration: line-through;
-    text-decoration-thickness: 1px;
-  }
   .sh-swap {
     display: grid;
     place-items: center;
@@ -1674,10 +1870,23 @@
   .sh-min :global(svg) {
     transform: rotate(90deg); /* chevron points down: put the call away */
   }
-  @media (prefers-reduced-motion: reduce) {
-    .sh-live {
-      animation: none;
-    }
+  /* A phone's call screen has one way out of it at the top: put it away. The
+     chat toggle (a "#" nobody read as "chat") stays in ⋯, and the minimize
+     is a full-size target in the corner. */
+  .voice-panel.phone .sh-swap:not(.sh-min) {
+    display: none;
+  }
+  .voice-panel.phone .sh-min {
+    width: var(--tap-min);
+    height: var(--tap-min);
+    margin-right: calc(-1 * var(--sp-2));
+  }
+  .voice-panel.phone .sh-min :global(svg) {
+    width: 20px;
+    height: 20px;
+  }
+  :global(:root[data-motion="reduced"]) .sh-live {
+    animation: none;
   }
   .stage {
     display: grid;
@@ -1741,10 +1950,8 @@
       transform: translateY(var(--sp-2));
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .voice-panel.on-stage .stage.fitted .tile {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .voice-panel.on-stage .stage.fitted .tile {
+    animation: none;
   }
   /* Theater sets its own (taller) cap; on the stage there is no cap at all, and
      the two rules have equal specificity, so say which wins rather than relying
@@ -1804,13 +2011,13 @@
       box-shadow var(--dur-standard) ease;
   }
   /* Hover lift — a gentle rise + shadow so tiles feel tactile. */
+  /* Hover is the border stepping up a tier, nothing more: the accent means
+     "you", and a lift under the pointer is chrome moving for no reason. */
   .tile:hover {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.45);
+    border-color: var(--border-strong);
   }
   .tile.speaking {
-    border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+    border-color: var(--speak);
   }
   .tile video {
     position: absolute;
@@ -1827,50 +2034,82 @@
   .tile video.mirror {
     transform: scaleX(-1);
   }
-  /* Idle tile face: soft member-color gradient — a top glow melting into a
-     faint tinted wash, so every tile carries its owner's color. */
+  /* Idle tile face: the sidebar ground with the avatar centred. */
   .face {
     width: 100%;
     height: 100%;
     display: grid;
     place-items: center;
-    background:
-      radial-gradient(
-        120% 95% at 50% 0%,
-        color-mix(in srgb, var(--tint, var(--accent)) 30%, transparent),
-        transparent 62%
-      ),
-      linear-gradient(180deg, color-mix(in srgb, var(--tint, var(--accent)) 10%, var(--bg-1)), var(--bg-1) 80%);
+    background: var(--bg-1);
   }
-  /* Animated speaking ring — layered: a crisp inner ring, an inner wash of
-     color, and a breathing outer halo. */
-  .ring {
+  /* ---- who is speaking ----
+     Three layers, all drawn INSIDE the tile (or the focused picture, or the
+     filmstrip item) over its face and video, so no rounded corner or
+     overflow:hidden can clip them:
+       .ring  a 3px ring in the speaking green, with a dark hairline inside it
+              so it holds its edge on a white face, a bright video or a green
+              shirt, in either theme;
+       .glow  a soft inner glow whose strength follows how loud they are
+              (--lvl, 0..1, written by the level action);
+       .halo  on a face with no camera, a disc behind the avatar that swells
+              with the voice.
+     Each is a static picture; only opacity and transform change, so a louder
+     voice is a compositor update, not a repaint or a layout. Under reduced
+     motion the ring and a fixed glow simply appear. */
+  .tile,
+  .focus-frame,
+  .rail-item {
+    --speak: var(--speak-pick, var(--presence-on));
+    --lvl: 0;
+  }
+  .ring,
+  .glow {
     position: absolute;
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    box-shadow: inset 0 0 0 0 transparent;
-    transition: box-shadow var(--dur-quick) ease;
+    opacity: 0;
+    /* No z-index: they come after the face and the video in the markup and
+       before every label and badge, and that order is the stacking order. */
+    will-change: opacity;
   }
-  .tile.speaking .ring {
-    animation: pulse 1.6s ease-in-out infinite;
+  .ring {
+    box-shadow:
+      inset 0 0 0 3px var(--speak),
+      inset 0 0 0 4.5px rgba(0, 0, 0, 0.42);
   }
-  @keyframes pulse {
-    0%,
-    100% {
-      box-shadow:
-        inset 0 0 0 2px var(--ok),
-        inset 0 0 22px -6px color-mix(in srgb, var(--ok) 40%, transparent),
-        0 0 0 1px color-mix(in srgb, var(--ok) 35%, transparent),
-        0 0 6px 0 color-mix(in srgb, var(--ok) 25%, transparent);
-    }
-    50% {
-      box-shadow:
-        inset 0 0 0 2px var(--ok),
-        inset 0 0 30px -4px color-mix(in srgb, var(--ok) 52%, transparent),
-        0 0 0 3px color-mix(in srgb, var(--ok) 45%, transparent),
-        0 0 18px 4px color-mix(in srgb, var(--ok) 40%, transparent);
-    }
+  .glow {
+    box-shadow: inset 0 0 32px 6px color-mix(in srgb, var(--speak) 70%, transparent);
+  }
+  /* No transitions: --lvl is already a smooth curve (lib/speaklevel.js). The
+     ring comes up with the first syllable and is whole at a normal voice; the
+     glow keeps rising with loudness. Both fade with the voice's release. */
+  .speaking > .ring,
+  .focus-frame.speaking .ring {
+    opacity: min(1, calc(var(--lvl) * 4));
+  }
+  .speaking > .glow,
+  .focus-frame.speaking .glow {
+    opacity: calc(0.85 * var(--lvl));
+  }
+  .halo {
+    grid-area: 1 / 1;
+    width: calc(var(--av, 64px) + 20px);
+    height: calc(var(--av, 64px) + 20px);
+    border-radius: 50%;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--speak) 55%, transparent), transparent);
+    opacity: 0;
+    transform: scale(0.9);
+    will-change: transform, opacity;
+  }
+  .face > :global(*:not(.halo)),
+  .focus-face > :global(*:not(.halo)) {
+    grid-area: 1 / 1;
+  }
+  .speaking .halo,
+  .focus-frame.speaking .halo {
+    opacity: min(1, calc(var(--lvl) * 3));
+    transform: scale(calc(0.9 + 0.45 * var(--lvl)));
   }
   /* The speaking badge: three bars bouncing while someone talks, labelled
      "Speaking" for the pointer and the screen reader. It was read as an
@@ -1925,19 +2164,43 @@
     }
   }
   /* Muted-mic badge (shown for yourself — the only mute state we truly know). */
+  /* Mic off: a solid red disc with a white edge, so it reads on a dark face,
+     a light one and any video, and at a glance from across the grid. */
   .mute-badge {
     position: absolute;
-    right: 8px;
-    bottom: 8px;
-    width: 22px;
-    height: 22px;
+    right: 10px;
+    bottom: 10px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     display: grid;
     place-items: center;
     color: #fff;
-    background: color-mix(in srgb, var(--danger) 82%, #000);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+    background: color-mix(in srgb, var(--danger) 86%, #000);
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.92),
+      0 2px 6px rgba(0, 0, 0, 0.45);
     pointer-events: none;
+  }
+  /* Somebody in the call on two devices: a quiet chip top-left, where only a
+     guest's remove button otherwise goes (a member never has one). */
+  .devices-mark {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 2px 7px 2px 6px;
+    border-radius: 999px;
+    font-size: var(--fs-micro);
+    font-weight: 600;
+    line-height: 16px;
+    color: var(--text);
+    background: color-mix(in srgb, var(--bg-elev, #000) 78%, transparent);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(6px);
+    pointer-events: auto;
   }
   /* Remove-guest sits top-LEFT, opposite the local mute, so a destructive
      control is never where a harmless one was a moment ago. */
@@ -1970,8 +2233,42 @@
      person, is a landmine under a thumb. It moves to the long-press sheet
      (tileMenu), which is where every other destructive action on this app's
      phone UI already lives. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .evict {
+      display: none;
+    }
+  }
+  /* Full view: the same small round control as the local mute, just left of
+     it (alone in the corner on your own tile), revealed on hover or focus.
+     Touch has the tile body for it instead. */
+  .full-view {
+    position: absolute;
+    top: 8px;
+    right: 40px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    transition: opacity var(--dur-quick) ease, background var(--dur-quick) ease;
+  }
+  .full-view.alone {
+    right: 8px;
+  }
+  .tile:hover .full-view,
+  .tile:focus-within .full-view,
+  .full-view:focus-visible {
+    opacity: 1;
+  }
+  .full-view:hover {
+    background: rgba(0, 0, 0, 0.72);
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    .full-view {
       display: none;
     }
   }
@@ -2047,8 +2344,8 @@
   .tile.unsettled video {
     opacity: 0.45;
   }
-  .tile.st-connecting,
-  .tile.st-reconnecting {
+  .tile.st-connecting .face,
+  .tile.st-reconnecting .face {
     animation: tile-pulse 1.6s ease-in-out infinite;
   }
   .tile.st-reconnecting {
@@ -2059,40 +2356,37 @@
     border-color: var(--danger);
     animation: none;
   }
+  /* Still trying: the receded face breathes. Not a coloured border — the
+     accent is "you" and an amber/orange frame read as an error. */
   @keyframes tile-pulse {
     50% {
-      border-color: var(--accent);
+      opacity: 0.3;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .tile.st-connecting,
-    .tile.st-reconnecting {
-      animation: none;
-      border-color: var(--accent);
-    }
+  :global(:root[data-motion="reduced"]) .tile.st-connecting .face,
+  :global(:root[data-motion="reduced"]) .tile.st-reconnecting .face {
+    animation: none;
   }
-  /* The word itself, centered over the tile — where the eye already is. */
+  /* The word itself: one muted line centred under the avatar, where the eye
+     already is. It was a black band drawn across the face, which read as a
+     redaction bar rather than as a state. */
   .conn {
     position: absolute;
     left: 6px;
     right: 6px;
-    top: 50%;
-    transform: translateY(-50%);
+    top: calc(50% + 44px);
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
     align-items: center;
     gap: 6px;
-    padding: 3px 6px;
     font-size: var(--fs-compact);
-    font-weight: 600;
+    font-weight: 500;
     text-align: center;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.6);
-    border-radius: var(--radius-sm);
+    color: var(--text-muted);
   }
   .conn.bad {
-    color: color-mix(in srgb, var(--warn) 60%, #fff);
+    color: var(--warn-text);
   }
   .conn-retry {
     padding: 2px 8px;
@@ -2115,7 +2409,7 @@
     margin: 0;
     text-align: center;
     font-size: var(--fs-compact);
-    color: var(--warn-text);
+    color: var(--text-muted);
   }
   .screens {
     display: grid;
@@ -2181,10 +2475,6 @@
     overflow: hidden;
     background: #000;
   }
-  /* Speaking glow on the big focused view (participant focus only). */
-  .focus-main.speaking {
-    animation: pulse 1.6s ease-in-out infinite;
-  }
   /* The eq badge would collide with the fullscreen/close buttons top-right, so
      it sits top-left in the big view. */
   .focus-main .eq {
@@ -2216,13 +2506,7 @@
     height: 100%;
     display: grid;
     place-items: center;
-    background:
-      radial-gradient(
-        90% 80% at 50% 20%,
-        color-mix(in srgb, var(--tint, var(--accent)) 28%, transparent),
-        transparent 65%
-      ),
-      linear-gradient(180deg, color-mix(in srgb, var(--tint, var(--accent)) 10%, var(--bg-1)), var(--bg-1) 80%);
+    background: var(--bg-1);
   }
   .focus-actions {
     position: absolute;
@@ -2295,26 +2579,23 @@
     height: 64px;
     background: #000;
   }
-  .rail-item:hover,
-  .rail-item.on {
-    border-color: var(--accent);
+  .rail-item:hover {
+    border-color: var(--border-strong);
   }
-  .rail-item.speaking {
-    border-color: var(--ok);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 40%, transparent);
+  .rail-item.on {
+    border-color: var(--text-muted);
+  }
+  .rail-item .ring {
+    box-shadow:
+      inset 0 0 0 2px var(--speak),
+      inset 0 0 0 3px rgba(0, 0, 0, 0.42);
   }
   .rail-face {
     position: absolute;
     inset: 0;
     display: grid;
     place-items: center;
-    background:
-      radial-gradient(
-        80% 70% at 50% 20%,
-        color-mix(in srgb, var(--tint, var(--accent)) 28%, transparent),
-        transparent 65%
-      ),
-      var(--bg-1);
+    background: var(--bg-1);
   }
   .rail-item video {
     position: absolute;
@@ -2351,11 +2632,12 @@
     right: 4px;
     display: grid;
     place-items: center;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
     color: #fff;
-    background: color-mix(in srgb, var(--danger) 82%, #000);
+    background: color-mix(in srgb, var(--danger) 86%, #000);
+    box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
   }
   .screen-tile video {
     width: 100%;
@@ -2452,10 +2734,8 @@
     align-items: baseline;
     gap: var(--sp-2);
     padding: 0 2px;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-faint);
   }
   .sfx-hint {
@@ -2582,30 +2862,71 @@
       transform: scaleX(0);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .sfx {
-      transition: none;
-    }
-    /* Still says "wait" — it just holds the wash instead of sweeping it. */
-    .sfx.cool::after {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .sfx {
+    transition: none;
   }
+  /* Still says "wait" — it just holds the wash instead of sweeping it. */
+  :global(:root[data-motion="reduced"]) .sfx.cool::after {
+    animation: none;
+  }
+  /* The calling screen names the person large; the header does not repeat it. */
+  .voice-panel.hero .sh-room,
+  .voice-panel.hero .sh-count,
+  .voice-panel.hero .sh-live {
+    visibility: hidden;
+  }
+  .trio {
+    display: contents;
+  }
+  /* The phone's row: every control the same round target, End among them
+     at the end of the line, in a deeper red than anything else on the call. */
+  .controls.phone {
+    align-items: center;
+  }
+  .controls.phone .hang {
+    /* A call's end is a true red, deeper than the theme's coral danger. */
+    background: color-mix(in srgb, var(--danger) 30%, #d42a1e);
+    color: #fff;
+  }
+  .hang-glyph {
+    display: grid;
+    rotate: 135deg;
+  }
+  /* The row floats over the bottom of the stage: no band and no rule above
+     it, only the stage's own ground rising behind the buttons so a tile that
+     scrolls under them does not show between them. */
   .controls {
     position: sticky;
     bottom: 0;
     display: flex;
     justify-content: center;
-    gap: 10px;
-    padding: 8px 0 2px;
-    background: linear-gradient(to top, var(--bg-0) 55%, transparent);
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-5) 0 var(--sp-1);
+    background: linear-gradient(to top, var(--bg-0) 62%, transparent);
     z-index: 1;
   }
-  /* Held open rather than removed, so the panel doesn't jump when the call
-     lands a moment later. */
-  .controls.hidden {
-    visibility: hidden;
+  /* Not a call yet: the row keeps its place, dimmed, and nothing in it wears
+     a state. Hang-up included: there is nothing to hang up, and a live red
+     button that does nothing would say otherwise. */
+  .controls.pending {
+    opacity: 0.38;
     pointer-events: none;
+  }
+  /* A control here is its own shape: no outline round it, on a phone or a
+     desktop. The one outline kept is the dashed one that says "no
+     microphone", because the outline is that state. */
+  .controls :global(.ctl.callbtn) {
+    border-color: transparent;
+  }
+  .controls :global(.ctl.callbtn.nomic) {
+    border-color: var(--border-strong);
+  }
+  .controls.pending :global(.ctl.callbtn) {
+    background: var(--bg-3);
+    color: var(--text-muted);
+    border-color: transparent;
+    box-shadow: none;
   }
   .knocks {
     display: flex;
@@ -2627,10 +2948,8 @@
     max-width: 640px;
     margin-inline: auto;
     padding: 0 2px;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-faint);
   }
   .knock {
@@ -2645,14 +2964,10 @@
     padding: 10px 12px;
     /* Accent-lit from the corner the avatar sits in, fading to the panel's own
        surface — a doorway with light spilling through, not a solid alert bar. */
-    background: linear-gradient(
-      115deg,
-      color-mix(in srgb, var(--accent) 17%, var(--bg-1)),
-      var(--bg-1) 70%
-    );
-    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    box-shadow: 0 8px 22px -12px color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow: var(--shadow-pop);
     font-size: var(--fs-ui);
   }
   .knock-ava {
@@ -2751,7 +3066,6 @@
   .knock-admit:hover {
     background: var(--accent-hover);
     transform: translateY(-1px);
-    box-shadow: var(--accent-glow);
   }
   .knock-admit:active {
     transform: scale(0.95);
@@ -2773,19 +3087,17 @@
     background: color-mix(in srgb, var(--danger) 16%, transparent);
     color: var(--danger-text);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .knock-ring {
-      /* Pending still needs to read: one static soft halo instead of ripples. */
-      animation: none;
-      opacity: 0.3;
-      transform: none;
-    }
-    .knock-ring.r2 {
-      display: none;
-    }
-    .knock-rap {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .knock-ring {
+    /* Pending still needs to read: one static soft halo instead of ripples. */
+    animation: none;
+    opacity: 0.3;
+    transform: none;
+  }
+  :global(:root[data-motion="reduced"]) .knock-ring.r2 {
+    display: none;
+  }
+  :global(:root[data-motion="reduced"]) .knock-rap {
+    animation: none;
   }
   /* Size and lift only: the ground, the ink and the on/cut/hang states are
      .callbtn's, in app.css — this is the surface that language was taken from
@@ -2860,29 +3172,72 @@
   /* Leave is a separate kind of action from the toggles — a little breathing
      room sets it apart so it's never fat-fingered mid-call. */
   .ctl.hang {
-    margin-left: 6px;
+    margin-inline-start: var(--sp-2);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .tile.speaking .ring,
-    .focus-main.speaking,
-    .rail-item.speaking,
-    .eq span,
-    .dots span,
-    .ringing {
-      animation: none;
+  :global(:root[data-motion="reduced"]) .tile.speaking .ring,
+  :global(:root[data-motion="reduced"]) .focus-main.speaking,
+  :global(:root[data-motion="reduced"]) .rail-item.speaking,
+  :global(:root[data-motion="reduced"]) .eq span,
+  :global(:root[data-motion="reduced"]) .dots span,
+  :global(:root[data-motion="reduced"]) .ringing {
+    animation: none;
+  }
+  /* Speaking still reads without motion: the ring and a fixed glow appear,
+     nothing follows the voice. */
+  :global(:root[data-motion="reduced"]) .ring,
+  :global(:root[data-motion="reduced"]) .glow,
+  :global(:root[data-motion="reduced"]) .halo {
+    transition: none;
+  }
+  :global(:root[data-motion="reduced"]) .speaking > .ring,
+  :global(:root[data-motion="reduced"]) .focus-frame.speaking .ring {
+    opacity: 1;
+  }
+  :global(:root[data-motion="reduced"]) .speaking > .glow,
+  :global(:root[data-motion="reduced"]) .focus-frame.speaking .glow {
+    opacity: 0.6;
+  }
+  :global(:root[data-motion="reduced"]) .speaking .halo,
+  :global(:root[data-motion="reduced"]) .focus-frame.speaking .halo {
+    opacity: 1;
+    transform: none;
+  }
+  /* The ring's style (Settings › Voice & video › Speaking ring): Solid is the
+     ring alone; Pulse holds the ring and beats the glow and halo on a clock. */
+  :global(:root[data-speak-style="solid"]) .glow,
+  :global(:root[data-speak-style="solid"]) .halo {
+    display: none;
+  }
+  :global(:root[data-speak-style="pulse"]) .speaking > .ring,
+  :global(:root[data-speak-style="pulse"]) .focus-frame.speaking .ring {
+    opacity: 1;
+  }
+  :global(:root[data-speak-style="pulse"]) .speaking > .glow,
+  :global(:root[data-speak-style="pulse"]) .focus-frame.speaking .glow,
+  :global(:root[data-speak-style="pulse"]) .speaking .halo,
+  :global(:root[data-speak-style="pulse"]) .focus-frame.speaking .halo {
+    animation: speak-beat 1.1s ease-in-out infinite;
+  }
+  @keyframes speak-beat {
+    0%,
+    100% {
+      opacity: 0.2;
     }
-    /* Speaking still reads without motion: hold the ring's base frame. */
-    .tile.speaking .ring {
-      box-shadow: inset 0 0 0 2px var(--ok);
+    50% {
+      opacity: 0.9;
     }
-    .ctl.callbtn:hover,
-    .tile:hover {
-      transform: none;
-    }
+  }
+  :global(:root[data-motion="reduced"]) .glow,
+  :global(:root[data-motion="reduced"]) .halo {
+    animation: none;
+  }
+  :global(:root[data-motion="reduced"]) .ctl.callbtn:hover,
+  :global(:root[data-motion="reduced"]) .tile:hover {
+    transform: none;
   }
 
   /* ---- touch adjustments: call controls you can't fat-finger. ---- */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     /* On a phone the call IS the screen — 46vh is a desktop-derived slice that
        left two rows of tiles scrolling under an empty chat placeholder. */
     .voice-panel {
@@ -2919,29 +3274,32 @@
       padding: 0;
     }
     .controls {
-      gap: var(--sp-2);
-      /* Five 48px targets is 240px of button in 358px of content box at 390 —
-         one row, with room, and no wrap for the hang-up button to be orphaned
-         onto. (The overflow is in the ⋯ sheet; see moreControls.) */
+      /* Five 56px targets and their gaps are 328px in 358px of content box at
+         390: one centred row, with room, and no wrap for the hang-up button
+         to be orphaned onto. A sixth (switch camera) and they give a little
+         each, never under 44px. (The overflow is in the ⋯ sheet; see
+         moreControls.) */
+      gap: var(--sp-3);
       flex-wrap: nowrap;
-      justify-content: space-between;
-      /* Full-bleed and opaque. The gradient was transparent for its top 45%, so
-         tiles and name badges rendered between the buttons, and the band
-         stopped 16px short of the panel edges. */
+      justify-content: center;
+      /* Full-bleed, so the ground behind the buttons reaches the panel's
+         edges; opaque from the buttons' middle down, clear above them. There
+         is no rule over the row: it floats on the stage. */
       margin: 0 -16px;
-      padding: 10px 16px calc(14px + var(--safe-bottom));
-      background: var(--bg-0);
-      border-top: 1px solid var(--border);
+      padding: var(--sp-5) 16px calc(16px + var(--safe-bottom));
+      background: linear-gradient(to top, var(--bg-0) 70%, transparent);
     }
-    .ctl.callbtn.lg {
-      width: 48px;
-      height: 48px;
+    .controls :global(.ctl.callbtn.lg) {
+      flex: 0 1 56px;
+      width: auto;
+      min-width: 44px;
+      height: auto;
+      aspect-ratio: 1;
     }
-    /* Hang-up is pinned to the end of the bar and separated from the toggles by
-       whatever width is going spare, because it is the one control here that
-       cannot be undone and it must be in the same place every single time. */
+    /* Hang-up is the last in the row, every time, a little apart from the
+       toggles: the one control here that cannot be undone. */
     .ctl.hang {
-      margin-left: auto;
+      margin-inline-start: var(--sp-1);
     }
     /* A 16:9 share on a phone is height-limited by its width, and the only
        width left to give it is our own 16px gutters. */
@@ -3009,7 +3367,7 @@
      138px ones at 320. The 560px cap keeps the wide edge of this tier (a 768px
      window, or a tablet) from drawing two enormous tiles instead of a grid;
      landscape overrides the whole thing below. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .stage {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       max-width: 560px;
@@ -3032,7 +3390,7 @@
      only fit by scrolling — and the sticky controls then sit across their name
      badges. Compact, wide tiles instead: everyone at once beats a stage you
      have to drag. */
-  @media (pointer: coarse) and (max-height: 480px) {
+  @media (max-height: 480px) {
     .stage,
     .stage.solo {
       grid-template-columns: repeat(auto-fit, minmax(96px, 132px));
@@ -3050,9 +3408,19 @@
       left: 6px;
       bottom: 6px;
     }
-    .ctl.callbtn.lg {
-      width: 44px;
-      height: 44px;
+    .controls :global(.ctl.callbtn.lg) {
+      flex-basis: 48px;
     }
+  }
+  .sh-eyes {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-tiny);
+    color: var(--accent-hover, var(--accent));
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 </style>

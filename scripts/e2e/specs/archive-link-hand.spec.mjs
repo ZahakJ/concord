@@ -1,0 +1,439 @@
+// Archive links by hand (docs/MIGRATION-DISCORD.md 2, slice 1). On a guild
+// with an imported Discord archive:
+//
+//  1. Alice, the owner, locates the export again and links herself to Ada,
+//     on her own word as the one who made the export (basis "self"): a claim
+//     she made earlier is one tap, This is me, in Link requests.
+//  2. Bashir asks for Grace from the archive card and gets a code; Alice
+//     confirms it from his Discord post (pasted text and message link).
+//  3. Chen was stopped through all of it. He starts, catches up, and sees both
+//     links with the basis Alice recorded, on the card and in the popover.
+//  4. Bashir leaves the persona. All three see Grace unclaimed, and Alice
+//     cannot confirm the spent request again: withdrawal is final.
+//
+// From a confirmed link on, the persona's rows draw the member's live
+// profile (2.10), with no switch, and its name opens the member's profile
+// card, whose one quiet line, "Also wrote as", opens to the link and its
+// controls (2.18). Use my old picture opens the ordinary profile editor with
+// the picture in place; Save is the confirmation, and the picture it replaced
+// waits in the member's past pictures.
+//
+// No profile is written by the linking itself: every name stays what it was.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "../harness.mjs";
+
+// openCard opens an archived author's card from their name on a row, unless
+// it is open already (the name toggles it), and checks that the whole card is
+// on screen without the reader scrolling: inside the feed's visible box and
+// the window. Grace is the archive's last row, right above the newest
+// messages, which is where the feed's own pinning used to push a card's top
+// out of view.
+async function openCard(app, name, assert) {
+  const card = app.page.locator(".arc-card", { has: app.page.locator(".pname", { hasText: name }) });
+  if (await card.count()) return card.first();
+  await app.page.locator(".arc-sender", { hasText: name }).first().click();
+  await card.first().waitFor();
+  if (assert) await cardInView(app, card.first(), assert);
+  return card.first();
+}
+
+// linkedRows are the rows of an old name drawn as a member: the old name is
+// not on the row (D1), it is in the dotted time's label.
+function linkedRows(app, persona) {
+  return app.page.locator(".msg.arc", {
+    has: app.page.locator(`[data-testid=prov-time][aria-label*="Written as ${persona} before"][aria-label*="linked to"]`),
+  });
+}
+
+// openPersona opens the profile card of the member an old name is drawn as,
+// from the name's row, and returns its "Also wrote as" line, opened.
+async function openPersona(app, persona) {
+  const sec = app.page.getByTestId("persona-section").filter({ hasText: `Also wrote as ${persona}` });
+  if (!(await sec.count())) {
+    const row = linkedRows(app, persona).first();
+    await row.waitFor({ timeout: 30000 });
+    await row.locator(".arc-sender").click();
+    await sec.first().waitFor({ timeout: 15000 });
+  }
+  const open = sec.first().getByTestId("persona-open");
+  if ((await open.getAttribute("aria-expanded")) !== "true") await open.click();
+  return sec.first();
+}
+
+async function cardInView(app, card, assert) {
+  let last = null;
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    last = await card.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const f = el.closest(".feed")?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
+      return { top: r.top, bottom: r.bottom, ftop: f.top, fbottom: f.bottom, vh: innerHeight };
+    });
+    if (last.top >= last.ftop - 0.5 && last.bottom <= last.fbottom + 0.5 && last.top >= 0 && last.bottom <= last.vh) break;
+    await app.page.waitForTimeout(100);
+  }
+  assert.ok(last.top >= last.ftop - 0.5 && last.bottom <= last.fbottom + 0.5 && last.top >= 0 && last.bottom <= last.vh,
+    `the whole card is on screen without scrolling: ${JSON.stringify(last)}`);
+  // And it stays there: nothing re-pins the feed under it a moment later.
+  await app.page.waitForTimeout(600);
+  const again = await card.evaluate((el) => el.getBoundingClientRect().top);
+  assert.ok(Math.abs(again - last.top) < 1, `the card stays put (${last.top} then ${again})`);
+}
+
+// An 8x8 PNG, Chen's picture before he takes Grace's.
+const AVATAR =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+test("members link themselves to archived authors by hand, and everyone sees on what basis", async ({ world, assert, step, waitFor, shot }) => {
+  const [alice, bashir, chen] = await world.peers(3, { names: ["Alice", "Bashir", "Chen"] });
+  const g = await world.guild({ name: "Benzene", members: [alice, bashir, chen] });
+  const dir = path.join(alice.home, "..", "benzene-export");
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: repo, stdio: "ignore" });
+  const names = async (p) => Object.fromEntries(((await p.rpc("Members", g.id)) || []).map((m) => [m.fingerprint, m.name]));
+  const namesBefore = await names(alice);
+
+  step("Alice imports the export; every member gets the archive");
+  const job = await alice.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+  await waitFor(async () => {
+    const st = await alice.rpc("ChronicleImportStatus", job);
+    if (st && !st.running && st.error) throw new Error(`import: ${st.error}`);
+    return st && !st.running && st.finished;
+  }, { timeout: 90000, message: "the import to finish" });
+  for (const p of [bashir, chen]) {
+    await waitFor(async () => (await p.rpc("ChronicleInfo", g.id))?.id, { timeout: 60000, message: `${p.name} to have the archive` });
+  }
+  const chron = await alice.rpc("ChronicleInfo", g.id);
+  const authors = await alice.rpc("ChronicleAuthors", g.id, "", 50);
+  const ada = authors.find((a) => a.name === "Ada");
+  const grace = authors.find((a) => a.name === "Grace");
+  assert.ok(ada && grace, `Ada and Grace are in the archive: ${authors.map((a) => a.name)}`);
+
+  step("Chen goes away for the rest of it");
+  await chen.stop();
+
+  step("Alice locates the export: the Discord accounts are mapped on her device");
+  const loc = await alice.rpc("ChronicleLocateExport", g.id, dir);
+  assert.ok(loc.authors >= 2 && loc.withIds >= 2, `located ${JSON.stringify(loc)}`);
+  const mine = await alice.rpc("ChronicleLinkClaim", g.id, chron.id, ada.index, "");
+  assert.ok(mine.claimId, "Alice's own claim");
+
+  step("Bashir claims Grace from her archive card and gets his code");
+  const b = await bashir.open({ viewport: "desktop" });
+  await b.openChannel("general", "Benzene");
+  await b.page.locator(".arc-sender", { hasText: "Grace" }).first().waitFor({ timeout: 30000 });
+  const bcard = await openCard(b, "Grace", assert);
+  await shot(b, "unclaimed archive card dark");
+  // The personal invite is the way in; the code flow is the quiet link.
+  assert.equal(await bcard.getByTestId("arc-card-line").innerText(), "Wrote here before the move. Not a member.");
+  assert.equal(await bcard.getByTestId("arc-claim").innerText(), "This was me", "one action");
+  await bcard.getByTestId("arc-claim").click();
+  const consent = b.page.getByTestId("claim-consent");
+  await consent.waitFor();
+  assert.ok(/Your profile does not change/.test(await consent.innerText()), "the consent says the profile is untouched");
+  const published = await b.page.getByTestId("claim-published").innerText();
+  assert.ok(/every member/i.test(published) && /user id/.test(published), `the sheet says what is published: ${published}`);
+  assert.equal(await b.page.locator("#claim-discord").count(), 0, "no Discord username field");
+  assert.equal(await b.page.getByPlaceholder("e.g. malik").count(), 0, "no username placeholder");
+  assert.ok(/code/.test(await b.page.getByTestId("claim-next").innerText()), "the sheet says what happens next");
+  await b.page.waitForTimeout(400); // the dialog's entrance
+  await shot(b, "claim sheet dark");
+  await b.page.getByTestId("claim-ask").click();
+  const codeEl = b.page.locator(".modal [data-testid=arc-code], [data-testid=arc-code]").first();
+  await codeEl.waitFor({ timeout: 15000 });
+  const line = (await codeEl.innerText()).trim();
+  const code = line.replace(/^CONCORD-LINK\s+/, "");
+  assert.ok(/^[A-Z2-7]{5}-[A-Z2-7]{5}-[A-Z2-7]{5}-[A-Z2-7]{5}$/.test(code), `a code: ${line}`);
+  await shot(b, "pending claim with code dark");
+  await b.closeModals();
+
+  step("Alice sees both requests in People › Waiting for you");
+  const a = await alice.open({ viewport: "desktop" });
+  await a.openChannel("general", "Benzene");
+  await waitFor(async () => (await alice.rpc("ChronicleLinkQueue", g.id))?.length === 2, { message: "two requests in the queue" });
+  const openPeople = async (app) => {
+    await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+    await app.dialog().locator("button.r-item", { hasText: /^\s*People\s*$/ }).first().click();
+    await app.page.getByTestId("people-mode").waitFor({ timeout: 15000 });
+  };
+  await openPeople(a);
+  const reqs = a.page.getByTestId("people-wait-row");
+  await waitFor(async () => (await reqs.count()) === 2, { message: "both rows drawn" });
+  const bashirRow = reqs.filter({ hasText: "Grace" });
+  assert.ok(/Bashir asks/.test(await bashirRow.innerText()), "Grace's row says who asks");
+  assert.ok(!/typed/.test(await bashirRow.innerText()), "no typed username on the request");
+  await shot(a, "link requests dark desktop");
+  await a.prefs({ theme: "light" });
+  await a.page.waitForTimeout(400);
+  await shot(a, "link requests light desktop");
+
+  step("a wrong code and another server are refused before and by the core");
+  await bashirRow.click();
+  const sheet = a.page.getByTestId("people-sheet");
+  await sheet.waitFor();
+  // The account the export recorded is named as such, never by its raw id.
+  const sheetText = await sheet.innerText();
+  assert.ok(/account the export recorded for Grace/.test(sheetText), "the sheet says the post must come from the export's account");
+  assert.ok(!sheetText.includes("u2"), "no raw account id on screen");
+  await sheet.getByRole("textbox").first().fill("CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA");
+  await sheet.getByText("That is another request's code.").waitFor();
+  assert.equal(await sheet.getByTestId("people-link-post").count(), 0, "no link from a wrong code");
+  let refused = false;
+  try {
+    const other = (await alice.rpc("ChronicleLinkQueue", g.id)).find((q) => !q.mine);
+    await alice.rpc("ChronicleLinkConfirm", g.id, other.member, other.claimId, "post", "CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA", "https://discord.com/channels/@me/1/2");
+  } catch {
+    refused = true;
+  }
+  assert.ok(refused, "the core refuses a post with another code");
+
+  step("Alice links Bashir from his post");
+  await sheet.getByRole("textbox").first().fill(`hey, it's me\n${line}`);
+  await sheet.getByTestId("people-link-post").waitFor();
+  // The fixture's server id is not a Discord snowflake, so the post Bashir
+  // made is a direct message to Alice: it records no link.
+  await sheet.getByRole("textbox", { name: "The message link" }).fill("https://discord.com/channels/@me/1150000000000000000/1160000000000000000");
+  await shot(a, "confirm sheet light desktop");
+  await sheet.getByTestId("people-link-post").click();
+  await waitFor(async () => /is Bashir since/.test(await sheet.getByTestId("people-state").innerText()), { message: "Grace is Bashir's" });
+
+  step("and herself, as the one who made the export");
+  await sheet.locator("button.back").click();
+  await reqs.filter({ hasText: "Ada" }).click();
+  await sheet.getByTestId("people-self").click();
+  await waitFor(async () => /This is you/.test(await sheet.getByTestId("people-state").innerText()), { message: "Ada is Alice's" });
+  await sheet.locator("button.back").click();
+  await shot(a, "migration with links light desktop");
+
+  const links = await waitFor(async () => {
+    const l = await bashir.rpc("ChronicleLinks", g.id);
+    return l?.length === 2 ? l : null;
+  }, { message: "Bashir to receive both links" });
+  const byName = Object.fromEntries(links.map((l) => [l.name, l]));
+  assert.equal(byName.Ada.basis, "self", "Ada is Alice's own");
+  assert.equal(byName.Ada.member, alice.fingerprint, "Ada is Alice");
+  assert.equal(byName.Grace.basis, "post", "Grace from a post");
+  assert.equal(byName.Grace.member, bashir.fingerprint, "Grace is Bashir");
+  assert.equal(byName.Grace.post || "", "", "a direct message records no post");
+
+  step("Chen starts, catches up, and reads the links");
+  await chen.start();
+  await chen.unlock();
+  await waitFor(async () => (await chen.rpc("ChronicleLinks", g.id))?.length === 2, { timeout: 90000, message: "Chen to catch up on both links" });
+  const c = await chen.open({ viewport: "desktop", prefs: { theme: "light" } });
+  await c.openChannel("general", "Benzene");
+  await linkedRows(c, "Grace").first().waitFor({ timeout: 30000 });
+  // Grace's rows draw Bashir now; her name opens his profile card.
+  const gsec = await openPersona(c, "Grace");
+  assert.equal(await c.page.locator(".arc-card").count(), 0, "no archive card for a linked persona");
+  const lineEl = gsec.getByTestId("persona-link-line");
+  await lineEl.waitFor();
+  await lineEl.scrollIntoViewIfNeeded();
+  const said = await lineEl.innerText();
+  assert.ok(/^Linked by Alice on \d{1,2} \w+ \d{4}\. Alice saw the code posted from the old account\.$/.test(said.trim()), `the link line: ${said}`);
+  assert.ok(!/discord/i.test(said), "the card names no other service");
+  assert.ok(!/verified/i.test(said), "never 'verified'");
+  assert.equal(await gsec.getByTestId("persona-leave").count(), 0, "no controls on another member's card");
+  await c.page.waitForTimeout(500);
+  await shot(c, "linked profile card light desktop");
+  await c.prefs({ theme: "dark" });
+  await c.page.waitForTimeout(400);
+  await shot(c, "linked profile card dark desktop");
+  await c.page.keyboard.press("Escape");
+  const asec = await openPersona(c, "Ada");
+  const adaLine = (await asec.getByTestId("persona-link-line").innerText()).trim();
+  await c.page.keyboard.press("Escape");
+  assert.ok(/^Linked by Alice on .*\. Alice’s own\.$/.test(adaLine), `Ada's line: ${adaLine}`);
+
+  step("phone: the card and the Link requests view");
+  const cp = await chen.open({ viewport: "phone", prefs: { theme: "dark" } });
+  await cp.openChannel("general", "Benzene");
+  await openPersona(cp, "Grace");
+  await cp.page.waitForTimeout(500);
+  await shot(cp, "linked profile card dark phone");
+  await cp.prefs({ theme: "light" });
+  await cp.page.waitForTimeout(400);
+  await shot(cp, "linked profile card light phone");
+  await cp.close();
+
+  step("Bashir leaves Grace from his own profile card; everyone sees her unclaimed");
+  await b.page.reload();
+  await b.openChannel("general", "Benzene");
+  const bsec = await openPersona(b, "Grace");
+  assert.equal(await bsec.getByTestId("persona-unlink").count(), 0, "a member has no Unlink");
+  await b.page.waitForTimeout(500);
+  await shot(b, "own profile card imported as dark desktop");
+  await bsec.getByTestId("persona-leave").click();
+  await b.dialog().getByRole("button", { name: "Take me off", exact: true }).click();
+  for (const p of [alice, bashir, chen]) {
+    await waitFor(async () => {
+      const l = (await p.rpc("ChronicleLinks", g.id)) || [];
+      return l.length === 1 && l[0].name === "Ada";
+    }, { timeout: 60000, message: `${p.name} to see Grace unclaimed` });
+  }
+  await waitFor(async () => (await linkedRows(b, "Grace").count()) === 0, { timeout: 30000, message: "Bashir's view of Grace's rows to revert" });
+  const freed = await openCard(b, "Grace", assert);
+  await freed.getByTestId("arc-claim").waitFor({ timeout: 15000 });
+  await shot(b, "unclaimed again dark desktop");
+
+  step("the spent request cannot be confirmed again");
+  const spent = (await bashir.rpc("ChronicleLinkMine", g.id)).find((x) => x.author === grace.index);
+  assert.ok(spent && spent.state !== "pending" && spent.state !== "linked", `Bashir's claim is over: ${JSON.stringify(spent)}`);
+  let again = false;
+  try {
+    await alice.rpc("ChronicleLinkConfirm", g.id, bashir.fingerprint, spent.claimId, "word", "", "");
+  } catch {
+    again = true;
+  }
+  assert.ok(again, "the owner cannot re-confirm a withdrawn claim");
+  assert.equal(((await alice.rpc("ChronicleLinks", g.id)) || []).length, 1, "still one link");
+
+  step("no profile was written");
+  assert.deepEqual(await names(alice), namesBefore, "every member's name is as it was");
+
+  // Phone shot of the owner's queue, with a fresh request in it.
+  await bashir.rpc("ChronicleLinkClaim", g.id, chron.id, grace.index, "grace");
+  await waitFor(async () => (await alice.rpc("ChronicleLinkQueue", g.id))?.length === 1, { message: "Bashir's new request" });
+  const ap = await alice.open({ viewport: "phone", prefs: { theme: "dark" } });
+  await openMigrationPhone(ap);
+  await shot(ap, "link requests dark phone");
+  await ap.prefs({ theme: "light" });
+  await ap.page.waitForTimeout(400);
+  await shot(ap, "link requests light phone");
+  await ap.close();
+
+  step("the owner's unlink lasts until he restores it; taking himself off makes it final");
+  const reask = (await alice.rpc("ChronicleLinkQueue", g.id)).find((q) => q.member === bashir.fingerprint);
+  await alice.rpc("ChronicleLinkConfirm", g.id, reask.member, reask.claimId, "word", "", "");
+  await waitFor(async () => ((await bashir.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace"), { message: "Bashir linked again" });
+  await alice.rpc("ChronicleLinkRemove", g.id, grace.index);
+  await waitFor(async () => !((await bashir.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace"), { message: "the owner's unlink reaches Bashir" });
+  const bc = await openCard(b, "Grace", assert);
+  await bc.getByTestId("arc-unlinked").waitFor({ timeout: 15000 });
+  await shot(b, "unlinked by the owner dark desktop");
+  await bc.getByRole("button", { name: "Take me off these messages" }).click();
+  await b.dialog().getByRole("button", { name: "Take me off", exact: true }).click();
+  await waitFor(async () => (await bashir.rpc("ChronicleLinkMine", g.id)).find((x) => x.claimId === reask.claimId)?.state === "withdrawn", {
+    message: "Bashir's claim withdrawn for good",
+  });
+  await bc.getByTestId("arc-unlinked").waitFor({ state: "detached", timeout: 15000 });
+
+  // ---- slice 2: the member's live profile on the rows (2.10) ----
+  step("Chen is linked to Grace: his rows draw his live profile at once, with nothing to turn on");
+  const creq = await chen.rpc("ChronicleLinkClaim", g.id, chron.id, grace.index, "");
+  await waitFor(async () => ((await alice.rpc("ChronicleLinkQueue", g.id)) || []).some((q) => q.member === chen.fingerprint), { message: "Chen's request" });
+  await alice.rpc("ChronicleLinkConfirm", g.id, chen.fingerprint, creq.claimId, "word", "", "");
+  const chenGrace = async (p) => ((await p.rpc("ChronicleLinks", g.id)) || []).find((l) => l.name === "Grace" && l.member === chen.fingerprint);
+  const gl = await waitFor(() => chenGrace(chen), { timeout: 60000, message: "Chen linked to Grace" });
+  assert.ok(gl.picture, "the located export's portrait is attached to the link");
+  assert.ok(gl.look, "drawn as Chen at once: no switch and no record of his");
+  assert.equal(gl.lookChosen, undefined, "no per-member choice is reported");
+  const modlog = (await alice.rpc("GovernanceLog", g.id, 0, 50))?.entries || [];
+  assert.ok(modlog.some((e) => e.type === "link_add" && e.name === "Grace" && e.target === chen.fingerprint), "the link is in the moderation log");
+  assert.ok(modlog.some((e) => e.type === "link_remove" && e.name === "Grace" && e.target === bashir.fingerprint), "the owner's unlink is in the moderation log");
+
+  step("Bashir's rows follow Chen's name, then his nickname");
+  await waitFor(async () => (await chenGrace(bashir))?.look, { timeout: 60000, message: "Bashir to draw Chen" });
+  await b.page.reload();
+  await b.openChannel("general", "Benzene");
+  const graceRow = linkedRows(b, "Grace").first();
+  await graceRow.waitFor({ timeout: 30000 });
+  assert.match(await graceRow.getByTestId("prov-time").getAttribute("aria-label"), /Written as Grace before the guild moved here, linked to Chen/, "the old name is in the time's label");
+  assert.equal(await graceRow.getByTestId("arc-imported-as").count(), 0, "and not on the row");
+  assert.equal((await graceRow.locator(".arc-sender").innerText()).trim(), "Chen", "the row carries Chen's current name");
+  await chen.rpc("SetNickname", g.id, "Chen the Chemist");
+  await waitFor(async () => (await graceRow.locator(".arc-sender").innerText()).trim() === "Chen the Chemist", {
+    timeout: 60000, message: "Bashir's rows to follow Chen's new name",
+  });
+  await graceRow.scrollIntoViewIfNeeded();
+  await shot(b, "live profile on archived rows dark desktop");
+  await b.prefs({ theme: "light" });
+  await b.page.waitForTimeout(400);
+  await shot(b, "live profile on archived rows light desktop");
+  // The name opens Chen's profile card; Bashir sees the link, no controls.
+  await graceRow.locator(".arc-sender").click();
+  const csec = b.page.getByTestId("persona-section").filter({ hasText: "Also wrote as Grace" }).first();
+  await csec.waitFor({ timeout: 15000 });
+  await csec.getByTestId("persona-open").click();
+  assert.equal(await b.page.locator(".arc-card").count(), 0, "no old-name card for a linked name");
+  for (const id of ["persona-use-picture", "persona-leave", "persona-unlink"]) {
+    assert.equal(await csec.getByTestId(id).count(), 0, `no ${id} for another member`);
+  }
+  await b.page.waitForTimeout(500);
+  await shot(b, "member profile card imported as light desktop");
+  await b.page.keyboard.press("Escape");
+
+  step("no switch is left, the member's or the owner's");
+  await c.page.reload();
+  await c.openChannel("general", "Benzene");
+  const mysec = await openPersona(c, "Grace");
+  assert.equal(await mysec.getByTestId("persona-use-picture").count(), 1, "Chen may use the old picture");
+  assert.equal(await mysec.getByTestId("persona-leave").count(), 1, "Chen may take himself off");
+  assert.equal(await c.page.locator("[data-testid=arc-look], [data-testid=arc-live]").count(), 0, "no look or live switch anywhere");
+  await c.page.keyboard.press("Escape");
+  await a.closeModals();
+  await openPeople(a);
+  await a.page.getByTestId("people-row").first().waitFor({ timeout: 15000 });
+  assert.equal(await a.page.getByTestId("look-policy").count(), 0, "no guild-wide look switch");
+  await shot(a, "migration without look switch light desktop");
+  await a.closeModals();
+
+  // ---- Use my old picture (2.18) ----
+  step("Chen uses Grace's full-size picture: the profile editor opens with it in place, and Save is the confirmation");
+  await chen.rpc("SetProfile", "Chen", "", "", "#3366cc", AVATAR, "", "online", "");
+  await c.prefs({ theme: "dark" });
+  const sec3 = await openPersona(c, "Grace");
+  const avatarOf = async (p, fpr) => ((await p.rpc("Members", g.id)) || []).find((m) => m.fingerprint === fpr)?.avatar || "";
+  const avatarBefore = await avatarOf(alice, chen.fingerprint);
+  await sec3.getByTestId("persona-use-picture").click();
+  const save = c.page.getByRole("button", { name: "Save", exact: true }).last();
+  await save.waitFor({ timeout: 30000 });
+  assert.equal(await c.page.getByTestId("look-sheet").count(), 0, "no separate sheet");
+  assert.equal(await avatarOf(alice, chen.fingerprint), avatarBefore, "nothing is written before Save");
+  await c.page.waitForTimeout(500);
+  await shot(c, "use my old picture editor dark desktop");
+  await save.click();
+  await waitFor(async () => {
+    const av = await avatarOf(alice, chen.fingerprint);
+    return av && av !== avatarBefore;
+  }, { timeout: 60000, message: "Chen's new picture to reach Alice" });
+  assert.equal((await names(alice))[chen.fingerprint], "Chen the Chemist", "the name is his to change, and was not");
+  await c.closeModals();
+
+  step("the picture it replaced is in Chen's past pictures, on his device only; he goes back to it");
+  const prof = await c.openSettings("Your profile");
+  const past = prof.getByTestId("past-picture");
+  await past.first().waitFor({ timeout: 15000 });
+  await shot(c, "past pictures dark desktop");
+  await past.first().click();
+  await prof.getByRole("button", { name: "Save", exact: true }).click();
+  await waitFor(async () => (await avatarOf(alice, chen.fingerprint)) === avatarBefore, { timeout: 60000, message: "the old picture to be Chen's again" });
+  await c.closeModals();
+
+  step("phone: the member's profile card with its one line");
+  const cp2 = await chen.open({ viewport: "phone", prefs: { theme: "dark" } });
+  await cp2.openChannel("general", "Benzene");
+  await openPersona(cp2, "Grace");
+  await cp2.page.waitForTimeout(500);
+  await shot(cp2, "own profile card also wrote as dark phone");
+  await cp2.close();
+
+  step("Chen leaves the guild; Bashir's rows go back to the archive's name");
+  await chen.rpc("LeaveGuild", g.id);
+  await waitFor(async () => !(await chenGrace(bashir))?.look, { timeout: 60000, message: "the look to end with the membership" });
+  await waitFor(async () => (await linkedRows(b, "Grace").count()) === 0, { timeout: 60000, message: "Bashir's rows to revert" });
+  await b.page.locator(".arc-sender", { hasText: "Grace" }).first().waitFor();
+});
+
+async function openMigrationPhone(app) {
+  // The phone's hub is the drill-down sheet off the guild list.
+  await app.phoneHome();
+  await app.page.getByRole("button", { name: "Guild settings" }).first().click();
+  await app.page.locator(".dialog").last().locator("button.row", { hasText: /^\s*People\s*$/ }).first().click();
+  await app.page.getByTestId("people-wait-row").first().waitFor({ timeout: 15000 });
+}

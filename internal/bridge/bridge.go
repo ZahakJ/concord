@@ -3,21 +3,33 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/calllog"
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/memepack"
+	"github.com/ZahakJ/concord/internal/pathpick"
 	"github.com/ZahakJ/concord/internal/store"
 	"github.com/ZahakJ/concord/internal/version"
 )
@@ -32,10 +44,83 @@ import (
 // Keeping this layer free of any Wails or HTTP dependency is what lets the
 // identical UI run either as a native window or in a browser.
 type Bridge struct {
+	// The guilds' Discord bridges this computer runs (discordhost.go).
+	hostOnce sync.Once
+	dhost    *discordHost
+
 	ctx context.Context
+
+	// Fingerprint unlock (devslot.go). enrolUntil, wrapperID and
+	// wrapperKnown are guarded by mu; gated is read without it by Dispatch.
+	enrolUntil   time.Time
+	wrapperID    []byte
+	wrapperKnown bool
+	gated        atomic.Bool
+	// held: the phone has said it is about to close the gate (HoldGate)
+	// and EngageAppLock has not finished yet. Set and read without mu, so a
+	// core busy, or wedged, under mu still stops serving the page at once.
+	held atomic.Bool
+	// heldLinkCode: a device-link code from a deep link, waiting for the
+	// login screen (pagevalues.go). Guarded by mu.
+	heldLinkCode string
+	heldLinkAt   time.Time
+	// heldJoinCode: a personal invite from a concord://join link the OS
+	// handed this process, waiting for the page (pagevalues.go).
+	heldJoinCode    string
+	heldContactCode string
+	heldContactAt   time.Time
+	heldJoinAt      time.Time
+	// OnJoinLink is told that a join link is waiting; the page then takes it.
+	OnJoinLink func()
+	// sendClaims: which open page is sending which waiting message
+	// (pagevalues.go ClaimSends). Memory only.
+	sendClaims map[string]SendClaim
+	// OnPageValues is told of each batch of page values the core accepted,
+	// so the account's other open pages can take the change.
+	OnPageValues func(PageValuesChange)
+	// starts counts sessions started (under mu): Dispatch withholds an answer
+	// only when a session started behind the gate while the call ran.
+	starts uint64
+	// OnAppLock is told when the App Lock gate closes or opens.
+	OnAppLock func(gated bool)
+	// CarryToken, set by the browser build, is its access token now, which a
+	// self-update restart hands to the new image so open pages keep working
+	// (restart_unix.go).
+	CarryToken func() string
+	// OnSessionEnd is told whenever the running session ends (Logout,
+	// Close, an unlinked device, a wipe or reset). It is called with mu
+	// held and must not call back into the bridge.
+	OnSessionEnd func()
 
 	mu  sync.Mutex
 	svc *appsvc.Service
+	// lockReason says why there is no session, for a window that had one (a
+	// Lock* value; "" = nothing in this process ended a session, so the core
+	// must have started since). See SessionState.
+	lockReason string
+	// unlinkedFrom is the session an unlink ended (see noteUnlinked), held
+	// weakly: its erase may finish later, from a background retry.
+	unlinkedFrom weak.Pointer[appsvc.Service]
+	// unlockNotice is something the user must be told once after an unlock
+	// (see takeUnlockNotice); guarded by mu.
+	unlockNotice string
+	// linking is set while RedeemLinkCode runs. The link spends up to a
+	// minute and a half reaching the other device and up to another minute
+	// waiting for its owner's yes, without b.mu, and then erases or
+	// replaces the identity on this device; an unlock, restore or reset from
+	// another window in that time would have the ground taken from under it.
+	linking bool
+	// linkWait is what the link shows while the other device asks its owner
+	// (see LinkWaiting); nil outside that wait. Guarded by mu.
+	linkWait *appsvc.LinkWaiting
+
+	// startOver is the outstanding lock-screen erase confirmation (see
+	// BeginStartOver): its ticket, the device state it was opened on, and
+	// when. Guarded by mu.
+	startOver startOverTicket
+	// replace is the outstanding replace question's ticket (see
+	// replaceconfirm.go). Guarded by mu.
+	replace replaceTicket
 	// The visibility vote. See visibility.go: shellBackground is the native
 	// mobile lifecycle's answer, clientVisible is what each attached UI says
 	// about itself, and the two are ANDed. All three are remembered across a
@@ -44,6 +129,11 @@ type Bridge struct {
 	shellBackground bool
 	heardClient     bool
 	clientVisible   map[string]bool
+	// clientStreams counts the open /events streams per client id. A
+	// reconnect reuses the id, so the old stream's teardown can land after
+	// the new one attached; only the last stream to close means the client
+	// has gone. See DropClient.
+	clientStreams map[string]int
 	// wantMetered remembers the shell's last SetMetered call for the same
 	// reason: the network callback fires as soon as the process starts, long
 	// before anybody types a passphrase, and a service born after that must not
@@ -52,17 +142,31 @@ type Bridge struct {
 
 	// Which attached UI asked for each voice call, so a call can end when the
 	// UI holding it goes away. See voicelife.go.
-	voiceOwn *voiceOwners
+	voiceOwn  *voiceOwners
+	voiceOnce sync.Once
 
 	// Event sinks, set by whichever transport owns the bridge.
 	OnMessage       func(MessageView)
 	OnPresence      func()
 	OnVoicePresence func(VoicePresence)
 	OnVoiceSignal   func(VoiceSignal)
-	OnTyping        func(TypingInfo)
-	OnGuildUpdate   func()
-	OnGuildInvite   func(appsvc.GuildInvite)
-	OnReadState     func(ReadStateView)
+	// OnVoiceSeat fires as the "voice-seat" event when a call moves between
+	// the pages attached to this node (voicelife.go).
+	OnVoiceSeat func(VoiceSeats)
+	OnTyping    func(TypingInfo)
+	// OnPanel fires as the "panel" event when a panel's state changed here,
+	// at most once a second per panel (internal/app/panels.go).
+	OnPanel       func(PanelChange)
+	OnGuildUpdate func()
+	OnGuildInvite func(appsvc.GuildInvite)
+	OnReadState   func(ReadStateView)
+	// OnReceipts fires as the "receipts" event when delivery/read ticks for a
+	// DM channel changed (ChannelID "" = the read-receipts setting changed).
+	OnReceipts func(ReceiptsView)
+	// OnHidden fires as the "message-hidden" event when a message is hidden or
+	// unhidden with "Delete for me", here or on another of our devices.
+	OnHidden    func(HiddenView)
+	OnChatPrefs func(map[string]store.ChatPref)
 	// OnStory fires as the "story" event when a guild's stories change
 	// (GuildID "" = the expiry sweep; recheck every guild).
 	OnStory func(StoryUpdate)
@@ -81,6 +185,23 @@ type Bridge struct {
 	// dialog belongs to the windowing toolkit, and this package must keep
 	// building for the browser-served and mobile shells that have none.
 	PickDirectory func(title string) (string, error)
+	// PickSaveFile opens the platform's "save as" dialog with a suggested
+	// name and reports the path chosen, or "" when the person cancelled. A
+	// hook for the same reason as PickDirectory; SaveLargeFile uses it.
+	PickSaveFile func(title, name string) (string, error)
+	// PickPath opens the platform's chooser for a folder or a single file,
+	// starting in start when it is not "". The desktop shell sets it to its
+	// own dialogs; the browser-served core finds one on the machine through
+	// FindChooser instead (pickpath.go).
+	PickPath func(title string, folder bool, start string) (string, error)
+	// FindChooser looks for a chooser this machine has (the desktop portal,
+	// zenity, osascript, PowerShell). Asked lazily and again until it finds
+	// one, since the portal may start after the core does.
+	FindChooser func() pathpick.Chooser
+
+	pickMu    sync.Mutex
+	chooser   pathpick.Chooser
+	pathRules *pathpick.Rules
 }
 
 // StoryUpdate names the guild whose stories changed ("" = several may have).
@@ -95,11 +216,24 @@ type ReadStateView struct {
 	At        int64  `json:"at"`
 }
 
+// ReceiptsView names the DM channel whose message ticks changed.
+type ReceiptsView struct {
+	ChannelID string `json:"channelId"`
+}
+
+// HiddenView reports a "Delete for me" change: Hidden false means it was undone.
+type HiddenView struct {
+	ChannelID string `json:"channelId"`
+	MessageID string `json:"messageId"`
+	Hidden    bool   `json:"hidden"`
+}
+
 // TypingInfo reports that a peer is typing in a channel.
 type TypingInfo struct {
 	From      string `json:"from"` // fingerprint
 	Name      string `json:"name"` // display name if known
 	ChannelID string `json:"channelId"`
+	Stop      bool   `json:"stop,omitempty"` // they emptied or left the draft
 }
 
 // VoicePresence reports a peer joining or leaving a channel's voice room.
@@ -110,12 +244,29 @@ type VoicePresence struct {
 	Action      string `json:"action"`           // join|leave|lock|unlock|knock|admit|move|disconnect
 	Target      string `json:"target,omitempty"` // the fingerprint being admitted/moved/disconnected
 	Dest        string `json:"dest,omitempty"`   // move: the voice channel to send them to
+	Reason      string `json:"reason,omitempty"` // leave: "unload" when a page went away rather than hanging up
+	// join: how many media connections that node's page reports, nil when it
+	// has not said (an older node, or a page that has not reported yet).
+	Links *int `json:"links,omitempty"`
+	// join: what that node's page shares for people outside the call to peek
+	// at ("s", "c", "sc"; empty for nothing), and the fingerprints it is
+	// serving a peek to now. Sanitised by the core (app/voicepeek.go).
+	Live string   `json:"live,omitempty"`
+	Eyes []string `json:"eyes,omitempty"`
 }
 
 // VoiceSignal carries an opaque WebRTC signaling blob from a peer.
 type VoiceSignal struct {
 	From string `json:"from"`
-	Data string `json:"data"`
+	// ChannelID is the call the node checked the sender's membership for (or
+	// the room a guest was admitted to). The page applies Data to that call;
+	// what Data says about its own channel is not consulted.
+	ChannelID string `json:"channelId"`
+	Data      string `json:"data"`
+	// Kind is what the node decided the blob is: "mesh", "decline" or
+	// "peek". A peek is routed by the page before its mesh door and never
+	// reaches the mesh; the blob has to agree (lib/peek.js).
+	Kind string `json:"kind"`
 }
 
 func New(ctx context.Context) *Bridge { return &Bridge{ctx: ctx} }
@@ -129,10 +280,24 @@ func (b *Bridge) Close() {
 	if b.svc != nil {
 		_ = b.svc.Close()
 		b.svc = nil
+		b.setGate(false)
+		b.sessionEnded()
 	}
 }
 
-var errLocked = errors.New("identity is locked; log in first")
+// sessionEnded tells OnSessionEnd; mu is held. Every place that drops svc
+// calls it, so nothing the shell shows outlives the session.
+func (b *Bridge) sessionEnded() {
+	if b.dhost != nil {
+		b.dhost.stopAll()
+	}
+	b.clearVoiceSeats()
+	if b.OnSessionEnd != nil {
+		b.OnSessionEnd()
+	}
+}
+
+var errLocked = &CodedError{Code: CodeLocked, Msg: "identity is locked; log in first"}
 
 func (b *Bridge) service() (*appsvc.Service, error) {
 	b.mu.Lock()
@@ -142,6 +307,11 @@ func (b *Bridge) service() (*appsvc.Service, error) {
 	}
 	return b.svc, nil
 }
+
+// Service is the open session's service, or an error while the identity is
+// locked. The launch socket's invites route runs the concord command's steps
+// on it (internal/invitesrpc).
+func (b *Bridge) Service() (*appsvc.Service, error) { return b.service() }
 
 // ---- View types (JSON shapes the frontend consumes) ----
 
@@ -176,6 +346,19 @@ type ChannelView struct {
 	Links    []string `json:"links,omitempty"`  // announcement: consumer channel IDs
 	// LastActivity is the newest message time (UnixNano) — forum post ordering.
 	LastActivity int64 `json:"lastActivity,omitempty"`
+	// Channel access (app/chanaccess.go), for this account: Restricted is a
+	// channel sealed under a channel key (the lock), Hidden one this account
+	// may not see (D2: the list leaves it out), ReadOnly one it may read but
+	// not post in.
+	Restricted bool `json:"restricted,omitempty"`
+	Hidden     bool `json:"hidden,omitempty"`
+	ReadOnly   bool `json:"readOnly,omitempty"`
+	// Access is who may read a restricted channel, in a few words
+	// ("everyone except bots"): the header's access chip.
+	Access string `json:"access,omitempty"`
+	// BotsReading names the marked bots that may read the channel, so people
+	// know who is listening before they write (docs/BOT-ACCESS.md §5).
+	BotsReading []string `json:"botsReading,omitempty"`
 	// SlowMode is the governed posting interval in seconds (0 = off); the
 	// composer paces itself with it and managers see it in channel settings.
 	SlowMode int64 `json:"slowMode,omitempty"`
@@ -198,6 +381,9 @@ type ChannelView struct {
 	LockedBy   string `json:"lockedBy,omitempty"`
 	LockedName string `json:"lockedName,omitempty"`
 	Banner     string `json:"banner,omitempty"` // forum: its own artwork
+	// View is "dashboard" for a text channel drawn as a grid of its panels
+	// (docs/CHANNEL-PANELS.md §12.3), "" for the timeline.
+	View string `json:"view,omitempty"`
 }
 
 type CategoryView struct {
@@ -227,6 +413,11 @@ type GuildView struct {
 	DMFaces []DMFace `json:"dmFaces,omitempty"`
 	DMNamed bool     `json:"dmNamed,omitempty"` // group DM has a user-set custom name
 	DMNotes bool     `json:"dmNotes,omitempty"` // the self-notes DM (stored name, immune to a peer named "Notes")
+	// DMNotesCopy is another Notes group of this account, not the one it uses
+	// as Notes: shown under its own name and never as a conversation with a
+	// person. DMNotesCopyEmpty says it holds nothing, so it is not listed.
+	DMNotesCopy      bool `json:"dmNotesCopy,omitempty"`
+	DMNotesCopyEmpty bool `json:"dmNotesCopyEmpty,omitempty"`
 	// The last thing said in this conversation, for the DM list's second line.
 	// DM guilds only: it costs one row read and one open per conversation, which
 	// is affordable for a handful of DMs and would not be for every channel of
@@ -244,18 +435,38 @@ type GuildView struct {
 	// Heir is the member the current owner pre-authorized to claim ownership
 	// ("" = none). Drives the heir badge, the owner's revoke affordance, and
 	// the heir's own "take ownership" affordance.
-	Heir        string         `json:"heir,omitempty"`
-	CanManage   bool           `json:"canManage"`   // viewer may invite/kick/ban here
-	MyPerms     uint32         `json:"myPerms"`     // viewer's effective permission bitmask
-	Icon        string         `json:"icon"`        // guild logo (data URI)
-	Banner      string         `json:"banner"`      // guild banner image (data URI)
-	Description string         `json:"description"` // guild blurb
-	Channels    []ChannelView  `json:"channels"`
-	Categories  []CategoryView `json:"categories"`
-	Emoji       []EmojiView    `json:"emoji"`
+	Heir      string `json:"heir,omitempty"`
+	CanManage bool   `json:"canManage"` // viewer may invite/kick/ban here
+	MyPerms   uint32 `json:"myPerms"`   // viewer's effective permission bitmask
+	// Door is who may come in: "" anyone with a code, "invited" only those the
+	// guild invited. DoorOpen: it is invited, yet someone may still admit
+	// anyone (app/door.go).
+	Door     string `json:"door,omitempty"`
+	DoorOpen bool   `json:"doorOpen,omitempty"`
+	// ChannelAccess: this build can change channel access (the flag is on and
+	// this is a guild, not a DM or meeting). Showing a restricted channel's
+	// record needs no flag.
+	ChannelAccess bool           `json:"channelAccess,omitempty"`
+	Icon          string         `json:"icon"`        // guild logo (data URI)
+	Banner        string         `json:"banner"`      // guild banner image (data URI)
+	Description   string         `json:"description"` // guild blurb
+	Channels      []ChannelView  `json:"channels"`
+	Categories    []CategoryView `json:"categories"`
+	Emoji         []EmojiView    `json:"emoji"`
 	// OutOfSync: this member is stranded at an old MLS epoch that no reachable
 	// peer could bridge; new messages can't be decrypted until re-invited.
 	OutOfSync bool `json:"outOfSync,omitempty"`
+	// OwnerUnverified: this device could not confirm who founded the guild
+	// from its group, so nobody holds owner powers here until it can. No
+	// owner fingerprint is sent while it holds.
+	OwnerUnverified bool `json:"ownerUnverified,omitempty"`
+	// OwnerConflict: this device refused a governance op dated before a
+	// handover its signer had already made (app/ownerpin.go), unix seconds of
+	// the last one; 0 for never.
+	OwnerConflict int64 `json:"ownerConflict,omitempty"`
+	// HeldLate: for the owner, held access records that arrived after this
+	// device folded the handover, to review (app/ownerpin.go).
+	HeldLate int `json:"heldLate,omitempty"`
 	// Evicted is "removed" or "banned" when this device is no longer a member of
 	// the guild — a TERMINAL state, entered only on proof (a commit that blanked
 	// our leaf, or an authorized committer's refusal), never on a failure to
@@ -264,6 +475,11 @@ type GuildView struct {
 	// state of the ratchet: OutOfSync is the recoverable case and must never be
 	// dressed up as this one.
 	Evicted string `json:"evicted,omitempty"`
+	// SeatFlags lists leaves of this guild that carry a credential which does
+	// not match their key (app/seatcheck.go); SeatNotices what was already
+	// done about such leaves. Both drive one banner.
+	SeatFlags   []appsvc.SeatFlag   `json:"seatFlags,omitempty"`
+	SeatNotices []appsvc.SeatNotice `json:"seatNotices,omitempty"`
 	// EvictedReason is the optional note from the signed kick or ban, shown
 	// on the terminal banner. Empty when the moderator wrote nothing.
 	EvictedReason string `json:"evictedReason,omitempty"`
@@ -271,6 +487,11 @@ type GuildView struct {
 	// sync banner stop claiming to be waiting for someone to come online when
 	// there is no longer anyone who could come.
 	Alone bool `json:"alone,omitempty"`
+	// CannotRepair: this device fell behind members it can see, and it is the
+	// guild's only possible committer, so no re-add can ever reach it. The
+	// banner says so instead of offering "Continue from here", which ResolveSync
+	// refuses in this state.
+	CannotRepair bool `json:"cannotRepair,omitempty"`
 	// LastActivity is the newest message time (UnixNano) across the guild's
 	// channels — the UI sorts DM conversations by it, most recent first.
 	LastActivity int64 `json:"lastActivity,omitempty"`
@@ -321,8 +542,23 @@ type MessageView struct {
 	// carried no author signature. It has to reach the view layer because the
 	// reader cannot derive it and it changes what the row means: the name on it
 	// is the serving peer's claim, not a proof. Live messages never carry it.
-	Unverified bool   `json:"unverified,omitempty"`
-	Sent       string `json:"sent"`
+	Unverified bool `json:"unverified,omitempty"`
+	// Unprotected: the row arrived in the clear in a channel the guild's bot
+	// rule seals, so every bot in the guild could read it
+	// (docs/BOT-ACCESS.md §3.6). Optional; a client may ignore it.
+	Unprotected bool   `json:"unprotected,omitempty"`
+	Sent        string `json:"sent"`
+	// Mirror is set on a row the guild's bridge mirrored from Discord and every
+	// rule of docs/DISCORD-BRIDGE.md 3.1 honours: the remote author's name,
+	// portrait and original time, drawn with the Discord mark. Decided by the
+	// core when the row is drawn (app.MirrorViews), never taken from the wire.
+	Mirror *appsvc.MirrorView `json:"mirror,omitempty"`
+	// MentionsMe and MentionReasons say whether the row addresses this
+	// account and how: "user", "role:<id>", "everyone", "here" (app/
+	// mentions.go). Set on the live "message" event only, judged against the
+	// roles held when it arrived; absent on rows read back from a list.
+	MentionsMe     bool     `json:"mentionsMe,omitempty"`
+	MentionReasons []string `json:"mentionReasons,omitempty"`
 }
 
 type MemberView struct {
@@ -346,13 +582,32 @@ type MemberView struct {
 	IsSelf      bool             `json:"isSelf"`
 	Online      bool             `json:"online"`
 	Verified    bool             `json:"verified"`
-	IsOwner     bool             `json:"isOwner"`    // guild owner (implicit full authority)
-	IsHeir      bool             `json:"isHeir"`     // named heir (may claim ownership at any time)
-	Perms       uint32           `json:"perms"`      // effective permission bitmask
-	CanManage   bool             `json:"canManage"`  // owner or manage-members holder
-	RoleIDs     []string         `json:"roleIds"`    // assigned role IDs (highest-first from Roles())
-	MutedUntil  int64            `json:"mutedUntil"` // unix seconds muted-until (0 = not muted)
-	Pending     bool             `json:"pending"`    // added but not yet joined (shown greyed)
+	// NewDevice: verified, with a device linked since (the verified badge
+	// carries "New device since you verified" until they are verified again).
+	NewDevice  bool     `json:"newDevice,omitempty"`
+	IsOwner    bool     `json:"isOwner"`    // guild owner (implicit full authority)
+	IsHeir     bool     `json:"isHeir"`     // named heir (may claim ownership at any time)
+	Perms      uint32   `json:"perms"`      // effective permission bitmask
+	CanManage  bool     `json:"canManage"`  // owner or manage-members holder
+	RoleIDs    []string `json:"roleIds"`    // assigned role IDs (highest-first from Roles())
+	MutedUntil int64    `json:"mutedUntil"` // unix seconds muted-until (0 = not muted)
+	// Outranked: the viewer stands above this member (owner, or a strictly
+	// higher top role), so mute/kick/ban may be offered.
+	Outranked bool `json:"outranked"`
+	Pending   bool `json:"pending"` // added but not yet joined (shown greyed)
+	// Bot is the moderators' governance mark, what "deny bots" acts on.
+	// DeclaresBot is the account's own claim (concord --bot), shown to those
+	// who could mark it until they do (app/chanaccess.go, D6).
+	Bot         bool `json:"bot,omitempty"`
+	DeclaresBot bool `json:"declaresBot,omitempty"`
+	// BotOwner: whose bot the guild owner's mark says it is, which is only
+	// ever the owner who signed the mark (app/agentlink.go), and that
+	// account's name here. Empty for everyone else.
+	BotOwner     string `json:"botOwner,omitempty"`
+	BotOwnerName string `json:"botOwnerName,omitempty"`
+	// Guard: the name collides, and is drawn with the fingerprint mark
+	// after it (docs/MIGRATION-DISCORD.md 2.16, app/nameguard.go).
+	Guard *appsvc.NameGuard `json:"guard,omitempty"`
 }
 
 type ContactView struct {
@@ -378,7 +633,11 @@ func (b *Bridge) Logout() error {
 	if b.svc != nil {
 		_ = b.svc.Close()
 		b.svc = nil
+		b.setGate(false)
+		b.sessionEnded()
 	}
+	b.enrolUntil = time.Time{}
+	b.lockReason = LockSignedOut
 	return nil
 }
 
@@ -392,24 +651,42 @@ func (b *Bridge) HasIdentity() (bool, error) {
 	return appsvc.HasIdentity(dir), nil
 }
 
-// RevealMnemonic returns the unlocked identity's recovery phrase, for the user
-// to write down. Requires an unlocked session.
-func (b *Bridge) RevealMnemonic() (string, error) {
-	svc, err := b.service()
-	if err != nil {
-		return "", err
-	}
-	return svc.Mnemonic()
+// labelAlteredNotice is said once when an unlock found that the part of the
+// keystore readable without the passphrase (the account it names) had been
+// changed, and corrected it. It means someone, or something, wrote to this
+// device's files; the account itself was never at risk from it.
+const labelAlteredNotice = "This device's keystore had been altered: the account it showed before unlocking didn't match the account inside. Concord has corrected it. If you didn't do this, someone may have had access to this device's files."
+
+// takeUnlockNotice returns the notice the last unlock left, once.
+func (b *Bridge) takeUnlockNotice() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := b.unlockNotice
+	b.unlockNotice = ""
+	return n
 }
+
+// redeemLink is appsvc.RedeemLinkWatch, a variable so a test can make it fail.
+var redeemLink = appsvc.RedeemLinkWatch
+
+// errLinkInProgress refuses an identity-changing call while another window
+// is linking this device.
+var errLinkInProgress = errors.New("this device is being linked to an account in another window; wait for that to finish")
 
 // RestoreFromMnemonic reconstructs the identity from a recovery phrase, sealing
 // it under a new passphrase. Refused if an identity already exists here (the
 // user must "start over" first) or while unlocked.
-func (b *Bridge) RestoreFromMnemonic(phrase, passphrase string) error {
+//
+// confirm is the ticket of the replace question the user said yes to, and
+// typed what they typed there (StartOverWord); see replaceconfirm.go.
+func (b *Bridge) RestoreFromMnemonic(phrase, passphrase, confirm, typed string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.svc != nil {
 		return errors.New("already unlocked; restart the app to restore")
+	}
+	if b.linking {
+		return errLinkInProgress
 	}
 	dir, err := appsvc.DataDir()
 	if err != nil {
@@ -421,7 +698,17 @@ func (b *Bridge) RestoreFromMnemonic(phrase, passphrase string) error {
 	if strings.TrimSpace(passphrase) == "" {
 		return errors.New("choose a passphrase to protect the restored identity")
 	}
-	return appsvc.RestoreIdentity(dir, phrase, passphrase)
+	if _, err := identity.SeedFromMnemonic(phrase); err != nil {
+		return errBadPhrase
+	}
+	token, err := b.takeReplaceLocked(confirm, typed)
+	if err != nil {
+		return err
+	}
+	// Data already on the device (a lost keystore, an unfinished erase) goes
+	// through the replace gate: kept if it is the phrase's account's, else
+	// asked about with the same confirmation as a restore over an account.
+	return b.afterRestore(appsvc.RestoreOverExisting(dir, phrase, passphrase, token))
 }
 
 // RestoreOverExisting is the forgot-passphrase recovery path: a (locked,
@@ -430,29 +717,93 @@ func (b *Bridge) RestoreFromMnemonic(phrase, passphrase string) error {
 // The phrase is validated FIRST — a typo can never destroy data — and only then
 // is the old local keystore/data replaced. Account, guilds, and history re-sync
 // from peers on the next login.
-func (b *Bridge) RestoreOverExisting(phrase, passphrase string) error {
+//
+// It is NOT always the same account, and it used to erase whatever was here
+// whichever account the phrase belonged to. Now the same account on a
+// never-linked install keeps everything (only the keystore is re-sealed);
+// any other case erases the device, and is refused with CodeReplaceRefused
+// unless confirm is the fingerprint of the phrase's account — what the UI
+// sends after showing CheckRecoveryPhrase's answer and getting a yes.
+func (b *Bridge) RestoreOverExisting(phrase, passphrase, confirm, typed string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.svc != nil {
 		return errors.New("already unlocked; restart the app to restore")
+	}
+	if b.linking {
+		return errLinkInProgress
 	}
 	if strings.TrimSpace(passphrase) == "" {
 		return errors.New("choose a new passphrase to protect the restored identity")
 	}
 	// Validate the recovery phrase before touching anything on disk.
 	if _, err := identity.SeedFromMnemonic(phrase); err != nil {
-		return errors.New("that doesn't look like a valid 24-word recovery phrase — check the words and their order")
+		return errBadPhrase
 	}
 	dir, err := appsvc.DataDir()
 	if err != nil {
 		return err
 	}
-	if appsvc.HasIdentity(dir) {
-		if err := appsvc.ResetIdentity(dir); err != nil {
-			return err
-		}
+	token, err := b.takeReplaceLocked(confirm, typed)
+	if err != nil {
+		return err
 	}
-	return appsvc.RestoreIdentity(dir, phrase, passphrase)
+	return b.afterRestore(appsvc.RestoreOverExisting(dir, phrase, passphrase, token))
+}
+
+// afterRestore maps a restore's result for the UI. A restore that went
+// through also ends any start-over confirmation opened before it: it was for
+// the device as it was. Called with b.mu held.
+func (b *Bridge) afterRestore(err error) error {
+	if err == nil {
+		b.startOver = startOverTicket{}
+		b.replace = replaceTicket{}
+	}
+	return b.codeReplaceLocked(err)
+}
+
+// StartOverView is what the lock screen's erase confirmation is built from.
+type StartOverView struct {
+	// Ticket goes back to ResetIdentity. It proves the call follows a
+	// confirmation opened on this device as it is now, not a secret.
+	Ticket string `json:"ticket"`
+	// Word is what the user must type (StartOverWord).
+	Word string `json:"word"`
+}
+
+// startOverTicket is an outstanding start-over confirmation.
+type startOverTicket struct {
+	ticket, token string
+	issued        time.Time
+}
+
+// startOverTTL bounds how long a start-over confirmation stays valid.
+const startOverTTL = 5 * time.Minute
+
+// BeginStartOver opens the lock screen's erase confirmation (start over from
+// the Forgot menu, or erasing data found without its keystore). It destroys
+// nothing. The ticket it returns is bound to the keystore and data on the
+// device now; ResetIdentity refuses it if they changed.
+func (b *Bridge) BeginStartOver() (StartOverView, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.svc != nil {
+		return StartOverView{}, errors.New("already unlocked; restart the app to reset")
+	}
+	if b.linking {
+		return StartOverView{}, errLinkInProgress
+	}
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return StartOverView{}, err
+	}
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return StartOverView{}, err
+	}
+	ticket := hex.EncodeToString(raw)
+	b.startOver.ticket, b.startOver.token, b.startOver.issued = ticket, appsvc.StartOverToken(dir), time.Now()
+	return StartOverView{Ticket: ticket, Word: StartOverWord}, nil
 }
 
 // ResetIdentity deletes the identity and all data tied to it so a new identity
@@ -461,22 +812,101 @@ func (b *Bridge) RestoreOverExisting(phrase, passphrase string) error {
 // BeginWipe/ConfirmWipe instead (wipe.go), which is the same erase behind a
 // typed confirmation. This refusal stays as it is on purpose: it is what stops
 // a single unqualified RPC call from destroying an open account.
-func (b *Bridge) ResetIdentity() error {
+//
+// ticket is from BeginStartOver, and typed is what the user typed into the
+// confirmation; it must be StartOverWord (surrounding space and letter case
+// ignored). Both are checked here, not only in the screen, so no caller can
+// skip them. The word is fixed on purpose: it never comes from a name or
+// anything else on the device, which could make it untypeable (a name of
+// zero-width characters once made the in-app wipe impossible to confirm).
+// The ticket is spent on any attempt that gets that far, and is refused when
+// it expired or the keystore or data changed since it was issued: a page left
+// open while another window changed the device erases nothing. The one
+// attempt that does not spend it is one that could not take the keystore
+// lock: nothing was checked or deleted, and the user is asked to try again.
+func (b *Bridge) ResetIdentity(ticket, typed string) error {
+	if !strings.EqualFold(strings.TrimSpace(typed), StartOverWord) {
+		return &CodedError{Code: CodeConfirmWord, Msg: "Nothing was deleted. To erase this device, type " + StartOverWord + " to confirm."}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.svc != nil {
 		return errors.New("already unlocked; restart the app to reset")
 	}
+	if b.linking {
+		return errLinkInProgress
+	}
 	dir, err := appsvc.DataDir()
 	if err != nil {
 		return err
 	}
-	return appsvc.ResetIdentity(dir)
+	want, issued := b.startOver.token, b.startOver.issued
+	valid := ticket != "" && ticket == b.startOver.ticket
+	if valid {
+		b.startOver.ticket, b.startOver.token = "", ""
+	}
+	// Not valid: no ticket, one already used, or one replaced because erasing
+	// was opened again (here or in another window). Only the time limit is
+	// an expiry.
+	switch {
+	case !valid:
+		return &CodedError{Code: CodeConfirmStale, Msg: "This confirmation can no longer be used: it was used already, or erasing was opened again here or in another window. Nothing was deleted. Open it again to erase this device."}
+	case time.Since(issued) > startOverTTL:
+		return &CodedError{Code: CodeConfirmStale, Msg: "This confirmation has expired. Nothing was deleted. Open it again to erase this device."}
+	case appsvc.StartOverToken(dir) != want:
+		return &CodedError{Code: CodeConfirmStale, Msg: "What is on this device changed since this confirmation opened. Nothing was deleted. Look again before erasing."}
+	}
+	// Checked again where it counts: under the keystore lock, with the erase.
+	// Waiting for that lock can take seconds, and what another window or
+	// process wrote meanwhile was never shown to this confirmation.
+	err = appsvc.ResetIdentityIf(dir, func() bool { return appsvc.StartOverToken(dir) == want }, nil)
+	switch {
+	case errors.Is(err, identity.ErrKeystoreChanged):
+		return &CodedError{Code: CodeConfirmStale, Msg: "What is on this device changed since this confirmation opened. Nothing was deleted. Look again before erasing."}
+	case errors.Is(err, identity.ErrKeystoreBusy):
+		// Nothing was looked at or deleted: the confirmation still stands
+		// for the device as it was shown, and trying again uses it.
+		b.startOver.ticket, b.startOver.token = ticket, want
+		return &CodedError{Code: CodeKeystoreBusy, Msg: "Another Concord window or process is using the keystore. Nothing was deleted. Try again."}
+	case errors.Is(err, identity.ErrEraseDeferred) || errors.Is(err, appsvc.ErrDataNotErased):
+		return erasePendingError(err)
+	}
+	return err
+}
+
+// noteUnlinked drops svc's session after its device was unlinked and says
+// why on the lock screen. The erase may not have finished; a background
+// retry then calls this again when it does, and the reason follows, as long
+// as nothing else has happened here since (no unlock in between).
+func (b *Bridge) noteUnlinked(svc weak.Pointer[appsvc.Service], erased error) {
+	b.mu.Lock()
+	switch {
+	case b.svc != nil && weak.Make(b.svc) == svc:
+		b.svc = nil
+		b.setGate(false)
+		b.sessionEnded()
+		b.lockReason = unlinkedReason(erased)
+		b.unlinkedFrom = svc
+	case b.svc == nil && b.unlinkedFrom == svc && b.lockReason == LockUnlinkedNotErased:
+		b.lockReason = unlinkedReason(erased)
+	}
+	b.mu.Unlock()
+	if b.OnPresence != nil {
+		b.OnPresence()
+	}
 }
 
 // AppVersion returns the release tag stamped into this binary ("dev" for
 // unstamped local builds). Needs no session — the login screen can show it too.
 func (b *Bridge) AppVersion() string { return version.Version }
+
+// bootID names this process image. A self-update restart re-executes in place
+// — same PID, often the same version string — so an open page asks for this
+// when its event stream comes back, and reloads when it changed.
+var bootID = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// BootID names this run of the core (see bootID). Needs no session.
+func (b *Bridge) BootID() string { return bootID }
 
 // Session reports whether the identity is already unlocked (a Service is
 // running) — lets the UI skip the login screen after a page refresh.
@@ -526,6 +956,78 @@ func (b *Bridge) SetBootstrap(addrs string) error {
 	return appsvc.SaveBootstrap(dir, list)
 }
 
+// RestoreRendezvous is what the restore screen prefills its rendezvous field
+// with: the list this device has saved (a forgotten-passphrase restore keeps
+// it), else the build's default (a fresh install would start from it too).
+type RestoreRendezvous struct {
+	Saved   []string `json:"saved"`
+	BuiltIn []string `json:"builtIn"`
+}
+
+// GetRestoreRendezvous reports both, before unlock.
+func (b *Bridge) GetRestoreRendezvous() (RestoreRendezvous, error) {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return RestoreRendezvous{}, err
+	}
+	var saved []string
+	if appsvc.HasNetConfig(dir) {
+		saved = appsvc.LoadNetConfig(dir).Bootstrap
+	}
+	return RestoreRendezvous{Saved: saved, BuiltIn: appsvc.BuiltInRendezvous()}, nil
+}
+
+// RendezvousSource says where the rendezvous list in use came from, for
+// Settings > Connection and About: the list built in to this copy (with its
+// hosts, for people), and whether what is in use is exactly that list.
+type RendezvousSource struct {
+	BuiltIn      []string `json:"builtIn"`
+	BuiltInHosts []string `json:"builtInHosts"`
+	FromBuild    bool     `json:"fromBuild"`
+}
+
+// GetRendezvousSource reports it, before or after unlock.
+func (b *Bridge) GetRendezvousSource() (RendezvousSource, error) {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return RendezvousSource{}, err
+	}
+	built := appsvc.BuiltInRendezvous()
+	inUse := appsvc.LoadNetConfig(dir).Bootstrap
+	same := len(built) > 0 && len(built) == len(inUse)
+	for i := range built {
+		if same && built[i] != inUse[i] {
+			same = false
+		}
+	}
+	return RendezvousSource{BuiltIn: built, BuiltInHosts: version.RendezvousHosts(), FromBuild: same}, nil
+}
+
+// SetRendezvousInput saves what was typed in a rendezvous field: addresses, or
+// an invite code whose rendezvous list is taken (the guild is not joined).
+// Returns the list saved. Before unlock: it takes effect at the unlock.
+func (b *Bridge) SetRendezvousInput(text string) ([]string, error) {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return nil, err
+	}
+	list, err := appsvc.RendezvousFromInput(text)
+	if err != nil {
+		return nil, err
+	}
+	return list, appsvc.SaveBootstrap(dir, list)
+}
+
+// SetProvisionalName names a restored account until its real profile is found
+// (see app.Service.SetProvisionalName).
+func (b *Bridge) SetProvisionalName(name string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetProvisionalName(name)
+}
+
 // GetPublicDHT reports whether the public-IPFS-DHT fallback is enabled.
 func (b *Bridge) GetPublicDHT() (bool, error) {
 	dir, err := appsvc.DataDir()
@@ -543,6 +1045,35 @@ func (b *Bridge) SetPublicDHT(on bool) error {
 		return err
 	}
 	return appsvc.SavePublicDHT(dir, on)
+}
+
+// GetMediaRelay reports "Carry my own calls through this computer": whether
+// this device can serve a call media relay and whether it does.
+func (b *Bridge) GetMediaRelay() (appsvc.MediaRelayState, error) {
+	if svc, err := b.service(); err == nil {
+		return svc.MediaRelay(), nil
+	}
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return appsvc.MediaRelayState{}, err
+	}
+	avail := appsvc.MediaRelayAvailable()
+	return appsvc.MediaRelayState{Available: avail, On: avail && !appsvc.LoadNetConfig(dir).MediaRelayOff}, nil
+}
+
+// SetMediaRelay turns it on or off, now and for later launches.
+func (b *Bridge) SetMediaRelay(on bool) error {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	if err := appsvc.SaveMediaRelay(dir, on); err != nil {
+		return err
+	}
+	if svc, err := b.service(); err == nil {
+		svc.SetMediaRelay(on)
+	}
+	return nil
 }
 
 // GetListenPort returns the pinned listen port, 0 when the node takes an
@@ -577,15 +1108,36 @@ func (b *Bridge) Login(passphrase string) error {
 	if err != nil {
 		return err
 	}
+	if b.linking {
+		return errLinkInProgress
+	}
 	// Already unlocked (e.g. a second tab): still require the correct passphrase
 	// rather than silently succeeding.
 	if b.svc != nil {
 		if !appsvc.VerifyPassphrase(dataDir, passphrase) {
-			return errors.New("wrong passphrase")
+			return wrongPassphrase()
 		}
 		return nil
 	}
-	cfg := appsvc.Config{DataDir: dataDir, Passphrase: passphrase}
+	if err := b.startLocked(appsvc.Config{DataDir: dataDir, Passphrase: passphrase}); err != nil {
+		return err
+	}
+	// The passphrase was just typed: for about a minute, turning on
+	// fingerprint unlock may take that as its proof, once (see
+	// EnrolDeviceSecret). It replaces holding the passphrase in the page.
+	b.enrolUntil = time.Now().Add(enrolWindow)
+	b.dropOrphanSlotLocked()
+	b.dropStraySlotLocked() // a restart's one-time slot that was never claimed (unlockcarry.go)
+	return nil
+}
+
+// startLocked opens the session cfg unlocks, for a caller holding b.mu that
+// has checked nothing is open.
+func (b *Bridge) startLocked(cfg appsvc.Config) error {
+	// The gate guards a session; with none open it must not be closed.
+	b.setGate(false)
+	b.starts++
+	dataDir := cfg.DataDir
 	if bs := os.Getenv("CONCORD_BOOTSTRAP"); bs != "" {
 		cfg.BootstrapPeers = strings.Split(bs, ",")
 	}
@@ -594,7 +1146,30 @@ func (b *Bridge) Login(passphrase string) error {
 	}
 	svc, err := appsvc.Start(b.ctx, cfg)
 	if err != nil {
+		if errors.Is(err, identity.ErrWrongPassphrase) {
+			return wrongPassphrase()
+		}
+		if cerr := b.startError(err); cerr != err {
+			return cerr
+		}
+		if errors.Is(err, appsvc.ErrDataWithoutKeystore) {
+			// Nothing was created and nothing deleted (see the create guard in
+			// internal/app). Logged too: a headless unlock has nobody to show.
+			log.Printf("concord: this device has an account's data but no keystore; not creating a new account beside it")
+			keepable, linked := appsvc.NoKeystoreKeepable(dataDir)
+			msg := "This device holds an account's data, but not the keystore that opens it. Nothing was deleted, and no new account was created beside it. Choose below: restore with that account's recovery phrase or re-link it from another of its devices (either keeps everything here), or erase it and start over."
+			if !keepable {
+				msg = "This device holds an account's data, but not the keystore that opens it. Nothing was deleted, and no new account was created beside it. This data can't be kept: restoring or re-linking the account erases it, after asking. Choose below."
+			}
+			return &CodedError{Code: CodeDataWithoutKeystore, Msg: msg, Detail: NoKeystoreView{Keepable: keepable, Linked: linked}}
+		}
 		return err
+	}
+	if ks, kerr := appsvc.KeystorePath(); kerr == nil && identity.TakeLabelAltered(ks) {
+		// Kept for the next Login through the UI, and logged now: an unlock
+		// from a headless path (a passphrase file) has nobody to return it to.
+		b.unlockNotice = labelAlteredNotice
+		log.Printf("concord: %s", labelAlteredNotice)
 	}
 	svc.OnMessage(func(m domain.Message) {
 		// A blocked sender's message is stored and synced like any other, but
@@ -608,7 +1183,11 @@ func (b *Bridge) Login(passphrase string) error {
 			// A re-emit carries the message's reactions, so this is also how a
 			// blocked account's reaction on somebody else's message would
 			// arrive live.
-			b.OnMessage(withoutBlockedReactions(svc, messageView(m)))
+			v := withoutBlockedReactions(svc, messageView(m))
+			v.Mirror = svc.MirrorOf(m)
+			v.MentionReasons = svc.MentionReasons(m)
+			v.MentionsMe = len(v.MentionReasons) > 0
+			b.OnMessage(v)
 		}
 	})
 	presence := func(appsvc.PeerPresence) {
@@ -622,27 +1201,52 @@ func (b *Bridge) Login(passphrase string) error {
 	// the session rather than leaving the UI talking to a closed store, and poke
 	// the presence feed so the shell notices it needs to go back to the lock
 	// screen — where HasIdentity is now false, which is the truth.
-	svc.OnUnlinked(func() {
-		b.mu.Lock()
-		if b.svc == svc {
-			b.svc = nil
-		}
-		b.mu.Unlock()
-		if b.OnPresence != nil {
-			b.OnPresence()
-		}
-	})
+	unlinked := weak.Make(svc) // the retry of the erase must not keep the session alive
+	svc.OnUnlinked(func(erased error) { b.noteUnlinked(unlinked, erased) })
 	svc.OnVoicePresence(func(from, fingerprint, channelID, action, target, dest string) {
-		if b.OnVoicePresence != nil {
-			b.OnVoicePresence(VoicePresence{From: from, Fingerprint: fingerprint, ChannelID: channelID, Action: action, Target: target, Dest: dest})
+		{
+			p := VoicePresence{From: from, Fingerprint: fingerprint, ChannelID: channelID, Action: action, Target: target, Dest: dest}
+			// app.watchVoice hands a leave's reason over in the dest slot.
+			if action == "leave" {
+				p.Reason, p.Dest = dest, ""
+			}
+			// …and a join's link count (app.watchVoice formats it).
+			if action == "join" {
+				p.Dest = ""
+				if n, ok := strings.CutPrefix(dest, "links:"); ok {
+					if v, err := strconv.Atoi(n); err == nil && v >= 0 {
+						p.Links = &v
+					}
+				}
+				// What it shares for peeks and whom it serves (voicepeek.go).
+				p.Live, p.Eyes = svc.VoicePeekInfo(from, channelID)
+			}
+			b.noteVoiceSeen(p, svc.Fingerprint())
+			if b.OnVoicePresence != nil {
+				b.OnVoicePresence(p)
+			}
 		}
 	})
-	svc.OnVoiceSignal(func(from string, data []byte) {
+	svc.OnVoiceSignal(func(from, channelID string, data []byte) {
 		if b.OnVoiceSignal != nil {
-			b.OnVoiceSignal(VoiceSignal{From: from, Data: string(data)})
+			kind := "mesh"
+			if appsvc.IsDeclineBlob(data) {
+				kind = "decline"
+			}
+			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data), Kind: kind})
 		}
 	})
-	svc.OnTyping(func(from, channelID string) {
+	svc.OnPeekSignal(func(from, channelID string, data []byte) {
+		if b.OnVoiceSignal != nil {
+			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data), Kind: "peek"})
+		}
+	})
+	svc.OnPanel(func(channelID, panelID string) {
+		if b.OnPanel != nil {
+			b.OnPanel(PanelChange{ChannelID: channelID, PanelID: panelID})
+		}
+	})
+	svc.OnTyping(func(from, channelID string, stop bool) {
 		// "Badr is typing…" for someone whose messages you will never see is
 		// the loudest thing a blocked account can still do to you: it names
 		// them, it moves, and it promises a message that never arrives.
@@ -658,7 +1262,7 @@ func (b *Bridge) Login(passphrase string) error {
 			if name == "" && from == svc.Fingerprint() {
 				name = svc.DisplayName()
 			}
-			b.OnTyping(TypingInfo{From: from, Name: name, ChannelID: channelID})
+			b.OnTyping(TypingInfo{From: from, Name: name, ChannelID: channelID, Stop: stop})
 		}
 	})
 	svc.OnGuildUpdate(func() {
@@ -676,6 +1280,23 @@ func (b *Bridge) Login(passphrase string) error {
 			b.OnReadState(ReadStateView{ChannelID: channelID, At: at})
 		}
 	})
+	svc.OnReceipts(func(channelID string) {
+		if b.OnReceipts != nil {
+			b.OnReceipts(ReceiptsView{ChannelID: channelID})
+		}
+	})
+	svc.OnHidden(func(channelID, messageID string, hidden bool) {
+		if b.OnHidden != nil {
+			b.OnHidden(HiddenView{ChannelID: channelID, MessageID: messageID, Hidden: hidden})
+		}
+	})
+	svc.OnChatPrefs(func() {
+		if b.OnChatPrefs != nil {
+			if m, err := svc.ChatPrefs(); err == nil {
+				b.OnChatPrefs(m)
+			}
+		}
+	})
 	svc.OnStory(func(guildID string) {
 		if b.OnStory != nil {
 			b.OnStory(StoryUpdate{GuildID: guildID})
@@ -687,6 +1308,13 @@ func (b *Bridge) Login(passphrase string) error {
 		}
 	})
 	b.svc = svc
+	// The Discord bridges this computer runs start with the session.
+	b.host().open()
+	go b.startHostedBridges(svc)
+	// A start-over confirmation was opened on the lock screen as it was before
+	// this unlock; it is for nothing now.
+	b.startOver = startOverTicket{}
+	b.lockReason = ""
 	// The shell may have declared the app backgrounded before the unlock
 	// happened; a service born after that call must not start on the eager
 	// foreground cadence.
@@ -701,17 +1329,59 @@ func (b *Bridge) Login(passphrase string) error {
 	// peers running an older one can pull it from us. Off the critical path:
 	// it hashes the executable and may touch the network.
 	go adoptOwnRelease()
+	// An unlock that finished with the app already off screen: onStop came
+	// before there was a session to gate, and will not come again.
+	b.gateIfBackgroundedLocked()
 	return nil
 }
 
 // MarkRead records the user read a channel through at (UnixMilli) and fans the
 // new cursor out to every session/device.
-func (b *Bridge) MarkRead(channelID string, at int64) error {
+// It answers with the mark the channel holds afterwards (see app.MarkRead).
+func (b *Bridge) MarkRead(channelID string, at int64) (int64, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.MarkRead(channelID, at)
+}
+
+// HideMessage hides a message on this account's devices only ("Delete for
+// me"); nothing is sent to the channel.
+func (b *Bridge) HideMessage(channelID, messageID string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.MarkRead(channelID, at)
+	return svc.HideMessage(channelID, messageID)
+}
+
+// HiddenMessages lists the message ids hidden in a channel with "Delete for
+// me", so the UI can word a reply to one as hidden rather than not loaded.
+func (b *Bridge) HiddenMessages(channelID string) ([]string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.HiddenMessages(channelID)
+}
+
+// UnhideMessage undoes HideMessage.
+func (b *Bridge) UnhideMessage(channelID, messageID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.UnhideMessage(channelID, messageID)
+}
+
+// MarkReadLatest marks channels read through the newest message held in each.
+func (b *Bridge) MarkReadLatest(channelIDs []string) (map[string]int64, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.MarkReadLatest(channelIDs)
 }
 
 // ReadState returns every channel's read-through time (UnixMilli).
@@ -723,22 +1393,72 @@ func (b *Bridge) ReadState() (map[string]int64, error) {
 	return svc.ReadState()
 }
 
-// ToggleReaction adds/removes an emoji reaction on a message.
-func (b *Bridge) ToggleReaction(channelID, messageID, emoji string) error {
+// ChatPrefs returns every chat's pin/archive record (this account's devices
+// only; never sent to anyone else).
+func (b *Bridge) ChatPrefs() (map[string]store.ChatPref, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChatPrefs()
+}
+
+// SetChatPinned pins or unpins a direct chat or a guild channel.
+func (b *Bridge) SetChatPinned(chatID string, pinned bool) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.ToggleReaction(channelID, messageID, emoji)
+	return svc.SetChatPinned(chatID, pinned)
+}
+
+// SetChatPinOrder reorders the pinned chats (first = top).
+func (b *Bridge) SetChatPinOrder(chatIDs []string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetChatPinOrder(chatIDs)
+}
+
+// SetChatArchived archives or unarchives a direct chat.
+func (b *Bridge) SetChatArchived(chatID string, archived bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetChatArchived(chatID, archived)
+}
+
+// SetGuildArchived archives or unarchives a guild for this account (its own
+// devices only; never part of the guild's state).
+func (b *Bridge) SetGuildArchived(guildID string, archived bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetGuildArchived(guildID, archived)
+}
+
+// ToggleReaction adds/removes an emoji reaction on a message.
+//
+// sendID is the client's id for this one action ("" for none): a retry under
+// it is the same action, never a second toggle (app.ToggleReaction).
+func (b *Bridge) ToggleReaction(channelID, messageID, emoji string, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ToggleReaction(channelID, messageID, emoji, sendID...)
 }
 
 // EditMessage edits one of this peer's own messages.
-func (b *Bridge) EditMessage(channelID, messageID, newContent, dir string) error {
+func (b *Bridge) EditMessage(channelID, messageID, newContent, dir string, sendID ...string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.EditMessage(channelID, messageID, newContent, dir)
+	return svc.EditMessage(channelID, messageID, newContent, dir, sendID...)
 }
 
 // DeleteMessage deletes one of this peer's own messages.
@@ -847,6 +1567,29 @@ func (b *Bridge) NetworkStats() (appsvc.NetworkStatsView, error) {
 // LinkedDevices lists the devices signed in to THIS account (see
 // app.LinkedDeviceView). Separate from NetworkStats' peer list on purpose: your
 // own phone is not one of the strangers your rendezvous introduced you to.
+// ContactDevicesView is a contact's devices for their details: how many are
+// on their account in the groups shared now, and the ones this device saw
+// added. Every one is chained to their account; this is never a notice.
+type ContactDevicesView struct {
+	Count int                    `json:"count"`
+	Added []appsvc.ContactDevice `json:"added"`
+	// NewSinceVerified: verified, and a device is on their account now that
+	// was not when they were verified (appsvc.NewDeviceSinceVerified).
+	NewSinceVerified bool `json:"newSinceVerified,omitempty"`
+}
+
+func (b *Bridge) ContactDevices(fingerprint string) (ContactDevicesView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return ContactDevicesView{}, err
+	}
+	n, added := svc.ContactDevices(fingerprint)
+	if added == nil {
+		added = []appsvc.ContactDevice{}
+	}
+	return ContactDevicesView{Count: n, Added: added, NewSinceVerified: svc.NewDeviceSinceVerified(fingerprint)}, nil
+}
+
 func (b *Bridge) LinkedDevices() ([]appsvc.LinkedDeviceView, error) {
 	svc, err := b.service()
 	if err != nil {
@@ -859,12 +1602,33 @@ func (b *Bridge) LinkedDevices() ([]appsvc.LinkedDeviceView, error) {
 // app/unlink.go before describing this to anyone: the leaf removal is real, the
 // self-erase is advisory, and a device in hostile hands still holds the account
 // seed.
-func (b *Bridge) UnlinkDevice(deviceKey string) error {
+func (b *Bridge) UnlinkDevice(deviceKey string) (UnlinkResult, error) {
 	svc, err := b.service()
 	if err != nil {
-		return err
+		return UnlinkResult{}, err
 	}
-	return svc.UnlinkDevice(deviceKey)
+	return unlinkResult(svc.UnlinkDevice(deviceKey))
+}
+
+// UnlinkResult is what a successful unlink left undone. Pending: guilds and
+// direct messages that still list the device until someone there who can
+// remove members does so (this device may not, and a removal it is not
+// allowed to make would cut it out of the conversation). Failed: places where
+// an allowed removal did not go through; unlinking again retries it.
+type UnlinkResult struct {
+	Pending []appsvc.UnlinkSpot `json:"pending"`
+	Failed  []appsvc.UnlinkSpot `json:"failed"`
+}
+
+func unlinkResult(err error) (UnlinkResult, error) {
+	r := UnlinkResult{Pending: []appsvc.UnlinkSpot{}, Failed: []appsvc.UnlinkSpot{}}
+	var inc *appsvc.UnlinkIncompleteError
+	if errors.As(err, &inc) {
+		r.Pending = append(r.Pending, inc.Pending...)
+		r.Failed = append(r.Failed, inc.Failed...)
+		return r, nil
+	}
+	return r, err
 }
 
 // LeaveGuild removes a guild from this peer (local delete).
@@ -1272,6 +2036,15 @@ func (b *Bridge) RenameChannel(guildID, channelID, name string) error {
 	return svc.RenameChannel(guildID, channelID, name)
 }
 
+// StopTyping ends this user's typing line in a channel.
+func (b *Bridge) StopTyping(channelID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.StopTyping(channelID)
+}
+
 // SendTyping broadcasts an ephemeral typing hint for a channel.
 func (b *Bridge) SendTyping(channelID string) error {
 	svc, err := b.service()
@@ -1283,33 +2056,86 @@ func (b *Bridge) SendTyping(channelID string) error {
 
 // JoinVoice enters a channel's voice room.
 func (b *Bridge) JoinVoice(channelID string) error {
-	return b.JoinVoiceFor(channelID, "")
+	return b.JoinVoiceFor(channelID, "", false)
 }
 
 // JoinVoiceFor is JoinVoice, told which attached UI is asking. That client's
 // /events stream then bounds the call: when it ends for good the node stops
 // announcing a participant who is no longer there. An empty clientID keeps the
 // old behaviour exactly — the call is nobody's to end. See voicelife.go.
-func (b *Bridge) JoinVoiceFor(channelID, clientID string) error {
+//
+// A room another live page of this node holds is refused with
+// CodeHeldElsewhere unless take is set; with it, the call moves to this page
+// and the other is told on "voice-seat".
+func (b *Bridge) JoinVoiceFor(channelID, clientID string, take bool) error {
+	if len(clientID) > maxClientIDLen {
+		return errClientIDTooLong
+	}
 	svc, err := b.service()
 	if err != nil {
 		return err
+	}
+	if clientID != "" {
+		v := b.voice()
+		v.claim.Lock()
+		defer v.claim.Unlock()
+		joined := slices.Contains(svc.VoiceRoomIDs(), channelID)
+		if err := b.claimSeat(channelID, clientID, take, joined); err != nil {
+			return err
+		}
 	}
 	if err := svc.JoinVoice(channelID); err != nil {
 		return err
 	}
 	b.noteVoiceOwner(channelID, clientID)
+	b.noteVoiceOurs(channelID)
 	return nil
 }
 
 // LeaveVoice leaves a channel's voice room.
 func (b *Bridge) LeaveVoice(channelID string) error {
+	return b.LeaveVoiceBecause(channelID, "")
+}
+
+// LeaveAllVoice leaves every voice room this node is in. In process only, not
+// an RPC: the phone's shell calls it when a call ends with no page to say so
+// (swiped out of Recents, the activity finishing, a page that reloaded
+// mid-call). The page joins with no client id there, so nothing else would
+// ever take the room away, and the App Lock gate would keep passing a call's
+// signalling for a call that is over.
+func (b *Bridge) LeaveAllVoice() {
+	svc, err := b.service()
+	if err != nil {
+		return
+	}
+	for _, ch := range svc.VoiceRoomIDs() {
+		_ = b.LeaveVoice(ch)
+	}
+}
+
+// LeaveVoiceBecause is LeaveVoice with the goodbye's reason: "unload" from a
+// page being torn down (lib/api.js leaveVoiceOnUnload), "" otherwise. Any
+// other value is dropped rather than published.
+func (b *Bridge) LeaveVoiceBecause(channelID, reason string) error {
 	b.forgetVoiceOwner(channelID)
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.LeaveVoice(channelID)
+	if reason != appsvc.LeaveReasonUnload && reason != appsvc.LeaveReasonMoved {
+		reason = ""
+	}
+	return svc.LeaveVoiceBecause(channelID, reason)
+}
+
+// TakeCall asks this account's other devices to hand over channelID's call,
+// which this device has joined ("Switch here"): the one in it leaves.
+func (b *Bridge) TakeCall(channelID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.TakeCall(channelID)
 }
 
 // SignalCall broadcasts a soft-lock control action
@@ -1321,6 +2147,55 @@ func (b *Bridge) SignalCall(channelID, action, target, dest string) error {
 		return err
 	}
 	return svc.PublishCallControl(channelID, action, target, dest)
+}
+
+// PeekVoice starts or renews this node's peek at a voice room
+// (app/voicepeek.go). clientID names the page asking: the room's peek
+// signals go to it. The page must call it again within five seconds.
+func (b *Bridge) PeekVoice(channelID, clientID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	if err := svc.PeekVoice(channelID); err != nil {
+		return err
+	}
+	v := b.voice()
+	v.mu.Lock()
+	clear(v.peeks) // one peek at a time, as the core keeps it
+	v.peeks[channelID] = clientID
+	v.mu.Unlock()
+	return nil
+}
+
+// UnpeekVoice ends this node's peek at a room. A page that no longer holds
+// the peek (another page of this node took it over) ends nothing.
+func (b *Bridge) UnpeekVoice(channelID, clientID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	v := b.voice()
+	v.mu.Lock()
+	holder, ok := v.peeks[channelID]
+	if ok && holder != clientID {
+		v.mu.Unlock()
+		return nil
+	}
+	delete(v.peeks, channelID)
+	v.mu.Unlock()
+	return svc.UnpeekVoice(channelID)
+}
+
+// SetVoicePeekState says what this node's page shares in a room for peeks
+// ("s", "c", "sc" or "") and whom it serves, for the heartbeat to carry.
+func (b *Bridge) SetVoicePeekState(channelID, live string, eyes []string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	svc.SetVoicePeekState(channelID, live, eyes)
+	return nil
 }
 
 // RelaySignal forwards a WebRTC signaling blob to a peer.
@@ -1416,12 +2291,12 @@ func (b *Bridge) VerifyFingerprint(fingerprint string) error {
 }
 
 // PinMessage toggles a message's pinned state for everyone.
-func (b *Bridge) PinMessage(channelID, messageID string) error {
+func (b *Bridge) PinMessage(channelID, messageID string, sendID ...string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.PinMessage(channelID, messageID)
+	return svc.PinMessage(channelID, messageID, sendID...)
 }
 
 // SearchMessages searches this peer's full local history. `from` and `in` are
@@ -1526,7 +2401,7 @@ func (b *Bridge) InviteCode(guildID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return svc.InviteCode(guildID)
+	return svc.ShareableInviteCode(guildID)
 }
 
 func (b *Bridge) JoinViaInvite(code string) (GuildView, error) {
@@ -1536,9 +2411,19 @@ func (b *Bridge) JoinViaInvite(code string) (GuildView, error) {
 	}
 	g, err := svc.JoinViaInvite(code)
 	if err != nil {
-		return GuildView{}, err
+		return GuildView{}, codedJoinError(err)
 	}
 	return guildView(svc, g), nil
+}
+
+// codedJoinError gives a personal invite's refusal, or its wait, the reason
+// as a field the page branches on, never the wording.
+func codedJoinError(err error) error {
+	var pe *appsvc.PersonalInviteError
+	if errors.As(err, &pe) {
+		return &CodedError{Code: CodePersonalInvite, Msg: err.Error(), Detail: map[string]string{"reason": pe.Reason}}
+	}
+	return err
 }
 
 // MessageRequests lists DM invites from strangers that are waiting for a yes.
@@ -1572,6 +2457,35 @@ func (b *Bridge) DeclineMessageRequest(fingerprint string, block bool) error {
 		return err
 	}
 	return svc.DeclineMessageRequest(fingerprint, block)
+}
+
+// Receipts returns delivery/read ticks for our messages in a DM channel.
+func (b *Bridge) Receipts(channelID string) (map[string]appsvc.ReceiptView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Receipts(channelID)
+}
+
+// ReadReceiptsEnabled reports whether read receipts are exchanged (off by
+// default; mutual).
+func (b *Bridge) ReadReceiptsEnabled() (bool, error) {
+	svc, err := b.service()
+	if err != nil {
+		return false, nil
+	}
+	return svc.ReadReceiptsEnabled(), nil
+}
+
+// SetReadReceiptsEnabled turns read receipts on or off, in both directions,
+// for every device of the account.
+func (b *Bridge) SetReadReceiptsEnabled(on bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetReadReceiptsEnabled(on)
 }
 
 // TypingEnabled reports whether typing indicators are exchanged (reciprocal).
@@ -1690,6 +2604,34 @@ func (b *Bridge) UnreadCounts(sinceISO map[string]string) (map[string]int, error
 	return svc.UnreadCounts(sinceNano)
 }
 
+// UnreadMessages returns, per channel, the rows that count towards its unread
+// badge sent after the given cursor (RFC 3339, "" for none), at most 200 per
+// channel, blocked senders removed — one call for all the channels the client
+// is refining after an unlock, instead of one full history page per channel.
+func (b *Bridge) UnreadMessages(sinceISO map[string]string) (map[string][]MessageView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]MessageView, len(sinceISO))
+	for ch, iso := range sinceISO {
+		var after int64
+		if iso != "" {
+			t, err := time.Parse("2006-01-02T15:04:05Z07:00", iso)
+			if err != nil {
+				continue
+			}
+			after = t.UnixNano()
+		}
+		msgs, err := svc.UnreadRows(ch, after, 200)
+		if err != nil {
+			continue // that channel keeps its cheap count
+		}
+		out[ch] = visibleViews(svc, msgs)
+	}
+	return out, nil
+}
+
 // dir is the author's explicit base direction — "rtl", "ltr", or "" for the
 // per-line heuristic. Absent from an older caller's argument list it arrives as
 // "", which is exactly the behaviour every message had before the field
@@ -1703,6 +2645,17 @@ func (b *Bridge) SendMessage(channelID, content, replyTo, dir string) error {
 	return err
 }
 
+// SendMessageOnce is SendMessage with the client's send id, the same on every
+// attempt at one message, so a retry never sends it twice (app.SendMessageOnce).
+func (b *Bridge) SendMessageOnce(channelID, content, replyTo, dir, sendID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendMessageOnce(channelID, content, replyTo, dir, sendID)
+	return err
+}
+
 // SendCallNotice posts a call event line (e.g. "call-missed") into a channel.
 // The caller's client emits it when a DM ring goes unanswered.
 func (b *Bridge) SendCallNotice(channelID, kind, content string) error {
@@ -1711,6 +2664,16 @@ func (b *Bridge) SendCallNotice(channelID, kind, content string) error {
 		return err
 	}
 	_, err = svc.SendCallNotice(channelID, kind, content)
+	return err
+}
+
+// NoteCall writes this device's own record of a DM call (see app.NoteCall).
+func (b *Bridge) NoteCall(channelID, content string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.NoteCall(channelID, content)
 	return err
 }
 
@@ -1760,26 +2723,30 @@ func (b *Bridge) ScheduledSends() ([]ScheduledSendView, error) {
 	return out, nil
 }
 
-// PreviewView is a scraped link summary for embeds (see internal/app/preview.go).
-type PreviewView struct {
-	URL         string `json:"url"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	ImageURL    string `json:"imageUrl"`
-	SiteName    string `json:"siteName"`
+// LinkCardView is a link card the SENDER's device built for a link it is
+// about to send (internal/app/linkcard.go). Block is the text to append to the
+// message; "" means send it as typed.
+type LinkCardView struct {
+	URL      string `json:"url"`
+	Title    string `json:"title"`
+	Site     string `json:"site"`
+	Duration string `json:"duration"`
+	Block    string `json:"block"`
 }
 
-// LinkPreview fetches a link's OpenGraph metadata (SSRF-guarded, cached).
-func (b *Bridge) LinkPreview(url string) (PreviewView, error) {
+// LinkCard fetches a link's title and picture once, at send time, for a
+// message this device is sending. This is the only link-preview entry point:
+// readers never call it, because a card travels inside the message.
+func (b *Bridge) LinkCard(url string, withThumb bool) (LinkCardView, error) {
 	svc, err := b.service()
 	if err != nil {
-		return PreviewView{}, err
+		return LinkCardView{}, err
 	}
-	p, err := svc.LinkPreview(url)
+	c, err := svc.LinkCard(url, withThumb)
 	if err != nil {
-		return PreviewView{}, err
+		return LinkCardView{}, err
 	}
-	return PreviewView{URL: p.URL, Title: p.Title, Description: p.Description, ImageURL: p.ImageURL, SiteName: p.SiteName}, nil
+	return LinkCardView{URL: c.URL, Title: c.Title, Site: c.Site, Duration: c.Duration, Block: c.Block}, nil
 }
 
 // SendAttachment seals an image into a local encrypted blob and posts the
@@ -1789,12 +2756,37 @@ func (b *Bridge) LinkPreview(url string) (PreviewView, error) {
 // meme editor keys the recipe it saves for "edit this meme again" by exactly
 // this id, and the id is minted inside the seal — there is nothing the frontend
 // could compute it from.
-func (b *Bridge) SendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc string) (string, error) {
+func (b *Bridge) SendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (string, error) {
 	svc, err := b.service()
 	if err != nil {
 		return "", err
 	}
-	msg, err := svc.SendAttachment(channelID, dataURL, w, h, replyTo, spoiler, name, desc)
+	msg, err := svc.SendAttachment(channelID, dataURL, w, h, replyTo, spoiler, name, desc, text, dir, sendID...)
+	if err != nil {
+		return "", err
+	}
+	return appsvc.AttachBlobID(msg.Content), nil
+}
+
+// SendVideo sends a video with the poster frame the composer drew for it
+// (see app.SendVideo). mode is "clean", "asis" or "droptext".
+func (b *Bridge) SendVideo(channelID, dataURL, filename, replyTo, text, dir, mode, poster string, w, h int, durMS int64, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendVideo(channelID, dataURL, filename, replyTo, text, dir, mode, poster, w, h, durMS, sendID...)
+	return err
+}
+
+// SendOriginalAttachment is SendAttachment for "Send original": the picture
+// keeps its size and encoding, and its metadata is removed all the same.
+func (b *Bridge) SendOriginalAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	msg, err := svc.SendOriginalAttachment(channelID, dataURL, w, h, replyTo, spoiler, name, desc, text, dir, sendID...)
 	if err != nil {
 		return "", err
 	}
@@ -1822,15 +2814,92 @@ func (b *Bridge) FetchAttachment(channelID, blobID, keys, subtype string) (strin
 	return svc.FetchAttachment(channelID, blobID, keys, subtype)
 }
 
-// SendFile seals an arbitrary file into an encrypted blob and posts a file
-// reference token (rendered as a download card, not inline).
-func (b *Bridge) SendFile(channelID, dataURL, filename, replyTo string) error {
+// SetChatTimer sets a chat's disappearing timer in seconds (0 = off), kept by
+// the core and synced to this account's other devices.
+func (b *Bridge) SetChatTimer(chatID string, secs int64) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	_, err = svc.SendFile(channelID, dataURL, filename, replyTo)
+	return svc.SetChatTimer(chatID, secs)
+}
+
+// SweepUnstampedAttachments counts (apply false) or repairs (apply true) the
+// pictures and files sent into disappearing chats without a deadline; see
+// app/stampsweep.go. Run it dry first: the counts are all it returns.
+func (b *Bridge) SweepUnstampedAttachments(apply bool) (appsvc.StampSweep, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.StampSweep{}, err
+	}
+	return svc.SweepUnstampedAttachments(apply)
+}
+
+// SendFile seals an arbitrary file into an encrypted blob and posts a file
+// reference token (rendered as a download card, not inline).
+func (b *Bridge) SendFile(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendFile(channelID, dataURL, filename, replyTo, text, dir, sendID...)
 	return err
+}
+
+// SendFileAsIs is SendFile for a video or HEIF picture the cleaner refused,
+// after the person chose to send it as it is (see app.SendFileAsIs).
+func (b *Bridge) SendFileAsIs(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendFileAsIs(channelID, dataURL, filename, replyTo, text, dir, sendID...)
+	return err
+}
+
+// SendFileWithoutText is SendFile for a video whose subtitle or text tracks
+// the person chose to remove (see app.SendFileWithoutText).
+func (b *Bridge) SendFileWithoutText(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendFileWithoutText(channelID, dataURL, filename, replyTo, text, dir, sendID...)
+	return err
+}
+
+// SendVoiceClip sends a voice message the composer recorded (see
+// app.SendVoiceClip).
+func (b *Bridge) SendVoiceClip(channelID, dataURL, filename string, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendVoiceClip(channelID, dataURL, filename, sendID...)
+	return err
+}
+
+// CheckFile answers as SendFile would, without sending (see app.CheckFile).
+func (b *Bridge) CheckFile(dataURL string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.CheckFile(dataURL)
+}
+
+// FileGoesAsIs answers whether SendFile would send a file that starts with
+// these bytes (base64, at most app.FileHeadBytes) unchanged and without
+// asking (see app.FileGoesAsIs). The composer asks before it says so.
+func (b *Bridge) FileGoesAsIs(headB64 string) (bool, error) {
+	if len(headB64) > base64.StdEncoding.EncodedLen(appsvc.FileHeadBytes) {
+		return false, fmt.Errorf("bridge: file head too long")
+	}
+	head, err := base64.StdEncoding.DecodeString(headB64)
+	if err != nil {
+		return false, fmt.Errorf("bridge: bad file head: %w", err)
+	}
+	return appsvc.FileGoesAsIs(head), nil
 }
 
 // FetchFile resolves a file token to a plaintext data URL of the given mime,
@@ -1863,6 +2932,7 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 
 	verified := svc.VerifiedFingerprints()
 	heir := svc.GuildHeir(guildID)
+	guards := svc.NameGuards(guildID)
 	out := make([]MemberView, 0, len(creds))
 	// One row per ACCOUNT: an account's linked devices are separate MLS leaves,
 	// but they're the same person — collapse them by account fingerprint so a
@@ -1887,6 +2957,7 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 		}
 		isOwner := svc.IsGuildOwner(guildID, fpr)
 		perms := uint32(svc.MemberPermission(guildID, fpr))
+		seen, seenOnline := seenAs(p, isSelf || online[fpr], isSelf)
 		out = append(out, MemberView{
 			Fingerprint: fpr,
 			Name:        cleanName(name),
@@ -1895,26 +2966,43 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 			Emoji:       p.Emoji,
 			Color:       p.Color,
 			Avatar:      p.Avatar,
-			Activity:    p.Activity,
+			Activity:    seen.Activity,
 			Games:       p.Games,
 			Color2:      p.Color2,
 			Frame:       p.Frame,
 			Effect:      p.Effect,
 			Style:       p.Style,
 			Banner:      p.Banner,
-			Presence:    p.Presence,
+			Presence:    seen.Presence,
 			Bio:         p.Bio,
 			Birthday:    p.Birthday,
 			IsSelf:      isSelf,
-			Online:      isSelf || online[fpr],
+			Online:      seenOnline,
 			Verified:    isSelf || verified[fpr],
+			NewDevice:   !isSelf && verified[fpr] && svc.NewDeviceSinceVerifiedAmong(fpr, verified),
 			IsOwner:     isOwner,
 			IsHeir:      heir != "" && fpr == heir,
 			Perms:       perms,
 			CanManage:   isOwner || perms&uint32(appsvc.PermManageMembers) != 0,
 			RoleIDs:     svc.MemberRoleIDs(guildID, fpr),
 			MutedUntil:  svc.MutedUntil(guildID, fpr),
+			Outranked:   !isSelf && svc.Outranks(guildID, svc.Fingerprint(), fpr),
+			Bot:         svc.IsMarkedBot(guildID, fpr),
+			DeclaresBot: p.Bot,
 		})
+		if g, ok := guards[fpr]; ok {
+			out[len(out)-1].Guard = &g
+		}
+		if owner := svc.BotOwner(guildID, fpr); owner != "" {
+			row := &out[len(out)-1]
+			row.BotOwner = owner
+			if row.BotOwnerName = svc.NickOf(guildID, owner); row.BotOwnerName == "" {
+				row.BotOwnerName = svc.ProfileName(owner)
+			}
+			if owner == svc.Fingerprint() {
+				row.BotOwnerName = svc.DisplayName()
+			}
+		}
 	}
 	// The MLS library yields members in map order (random per call), which made
 	// the roster reshuffle on every refresh. Sort deterministically: online
@@ -1940,6 +3028,27 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 	return out, nil
 }
 
+// NameClash is the guard a nickname would draw the account with in the
+// guild, or nil; the nickname field asks it as the member types. An empty
+// fingerprint is this account.
+func (b *Bridge) NameClash(guildID, fingerprint, name string) (*appsvc.NameGuard, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.NameClash(guildID, fingerprint, name), nil
+}
+
+// ProfileNameClash lists the guilds where a profile name would be drawn
+// with the guard's mark; the profile editor says so before saving.
+func (b *Bridge) ProfileNameClash(name string) ([]appsvc.NameClashView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ProfileNameClash(name), nil
+}
+
 // SetNickname sets this member's own per-guild display name (empty clears it).
 func (b *Bridge) SetNickname(guildID, nick string) error {
 	svc, err := b.service()
@@ -1960,6 +3069,85 @@ func (b *Bridge) RevealDeleted(channelID, messageID string) (string, error) {
 		return "", err
 	}
 	return svc.RevealDeleted(channelID, messageID)
+}
+
+// MessageVersions returns a message's edit history, oldest first, as
+// [{content, at}]. Empty for a message that was never edited.
+func (b *Bridge) MessageVersions(channelID, messageID string) ([]appsvc.MessageVersion, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.MessageVersions(channelID, messageID)
+}
+
+// CallRelayFor returns one more ICE server, a member's own call media relay,
+// for the connection to peerID in channelID's call, or null. See
+// internal/app/mediarelay.go.
+func (b *Bridge) CallRelayFor(channelID, peerID string) (*appsvc.CallRelay, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.CallRelayFor(channelID, peerID)
+}
+
+// LogCallEvent records one call event from the page in the local call log.
+// The log sanitizes it (internal/calllog): unknown events and fields are
+// dropped, addresses and tokens never reach the file.
+func (b *Bridge) LogCallEvent(kind string, fields map[string]any) error {
+	svc, err := b.service()
+	if err != nil {
+		return nil // no account open: nothing to log against, and nothing to tell the page
+	}
+	svc.LogCall(kind, fields)
+	return nil
+}
+
+// CallLogState is the call log's setting and where it lives.
+type CallLogState struct {
+	On   bool   `json:"on"`
+	Path string `json:"path"`
+}
+
+// GetCallLog reports whether the local call log records, and its file.
+func (b *Bridge) GetCallLog() (CallLogState, error) {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return CallLogState{}, err
+	}
+	st := CallLogState{On: !appsvc.LoadNetConfig(dir).CallLogOff, Path: filepath.Join(dir, calllog.FileName)}
+	if svc, err := b.service(); err == nil {
+		st.On = svc.CallLogOn()
+	}
+	return st, nil
+}
+
+// SetCallLog turns the local call log on or off, now and for later launches.
+func (b *Bridge) SetCallLog(on bool) error {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	if err := appsvc.SaveCallLog(dir, on); err != nil {
+		return err
+	}
+	if svc, err := b.service(); err == nil {
+		svc.SetCallLog(on)
+	}
+	return nil
+}
+
+// ClearCallLog deletes what the local call log holds.
+func (b *Bridge) ClearCallLog() error {
+	if svc, err := b.service(); err == nil {
+		return svc.ClearCallLog()
+	}
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	return calllog.Open(dir, false).Clear()
 }
 
 // CallIceServers returns ICE config (STUN + optional TURN with fresh creds) for
@@ -2109,7 +3297,8 @@ func (b *Bridge) UnbanMember(guildID, fingerprint string) error {
 	return svc.UnbanMember(guildID, fingerprint)
 }
 
-// MuteMember times a member out for `minutes` (mute-members).
+// MuteMember times a member out for `minutes` (mute-members); a negative
+// value mutes with no end (app.MuteNoEnd).
 func (b *Bridge) MuteMember(guildID, fingerprint string, minutes int, reason string) error {
 	svc, err := b.service()
 	if err != nil {
@@ -2168,6 +3357,26 @@ func (b *Bridge) ImportArchive(dataB64, passphrase string) (appsvc.ArchiveStats,
 type ChronicleMessagesView struct {
 	Messages []appsvc.ChronicleMessageView `json:"messages"`
 	Metered  bool                          `json:"metered,omitempty"`
+	// Unavailable: no member who holds the page is connected. Not an error
+	// either; the feed waits and asks again when somebody connects.
+	Unavailable bool `json:"unavailable,omitempty"`
+}
+
+// chronicleMessagesView sorts an archive read into the view: the two outcomes
+// that are states rather than failures become fields, and only a real failure
+// stays an error.
+func chronicleMessagesView(msgs []appsvc.ChronicleMessageView, err error) (ChronicleMessagesView, error) {
+	switch {
+	case errors.Is(err, appsvc.ErrChronicleMetered):
+		return ChronicleMessagesView{Metered: true}, nil
+	case errors.Is(err, appsvc.ErrChronicleUnavailable):
+		// Rows read up to a page nobody holds yet come with the flag: drawn,
+		// and the feed waits at the missing page.
+		return ChronicleMessagesView{Messages: msgs, Unavailable: true}, nil
+	case err != nil:
+		return ChronicleMessagesView{}, err
+	}
+	return ChronicleMessagesView{Messages: msgs}, nil
 }
 
 // AttachChronicle records a signed history archive against a guild. Owner-only.
@@ -2212,13 +3421,18 @@ func (b *Bridge) ChronicleMessages(guildID, channelID string, beforeNano int64, 
 		return ChronicleMessagesView{}, err
 	}
 	msgs, err := svc.ChronicleMessages(guildID, channelID, beforeNano, limit, allowMetered)
-	if errors.Is(err, appsvc.ErrChronicleMetered) {
-		return ChronicleMessagesView{Metered: true}, nil
-	}
+	return chronicleMessagesView(msgs, err)
+}
+
+// ChronicleMessagesAfter is the archive page after a point (app
+// ChronicleMessagesAfter), for reading on below a jump into the archive.
+func (b *Bridge) ChronicleMessagesAfter(guildID, channelID string, afterNano int64, limit int, allowMetered bool) (ChronicleMessagesView, error) {
+	svc, err := b.service()
 	if err != nil {
 		return ChronicleMessagesView{}, err
 	}
-	return ChronicleMessagesView{Messages: msgs}, nil
+	msgs, err := svc.ChronicleMessagesAfter(guildID, channelID, afterNano, limit, allowMetered)
+	return chronicleMessagesView(msgs, err)
 }
 
 // SearchChronicle scans the archive pages this device holds, and reports how
@@ -2229,6 +3443,363 @@ func (b *Bridge) SearchChronicle(guildID, query string) (appsvc.ChronicleSearchR
 		return appsvc.ChronicleSearchResult{}, err
 	}
 	return svc.SearchChronicle(guildID, query, 50)
+}
+
+// ChroniclePins lists the archived messages pinned in the source channels
+// under a live channel, for the Pins tab.
+func (b *Bridge) ChroniclePins(guildID, channelID string) ([]appsvc.ChronicleMessageView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChroniclePins(guildID, channelID)
+}
+
+// ---- archive links (internal/app/chronlink.go) ----
+
+// SearchChronicleFrom is SearchChronicle narrowed to the viewer's own
+// linked personas when fromMe is set (the `from: me` filter).
+func (b *Bridge) SearchChronicleFrom(guildID, query string, fromMe bool) (appsvc.ChronicleSearchResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChronicleSearchResult{}, err
+	}
+	return svc.SearchChronicleFrom(guildID, query, 50, fromMe)
+}
+
+// ChronicleAuthors lists the archive's authors matching query, with links.
+func (b *Bridge) ChronicleAuthors(guildID, query string, limit int) ([]appsvc.ChronicleAuthorView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleAuthors(guildID, query, limit)
+}
+
+// ChronicleAuthorStats is each archived author's message count and span,
+// over the pages this device holds (the old name's card).
+func (b *Bridge) ChronicleAuthorStats(guildID string) (appsvc.ChronicleStatsView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChronicleStatsView{}, err
+	}
+	return svc.ChronicleAuthorStats(guildID)
+}
+
+// ChronicleLinks is every valid archive link in the guild.
+func (b *Bridge) ChronicleLinks(guildID string) ([]appsvc.ChronicleLinkView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleLinks(guildID)
+}
+
+// ChronicleLinkClaim signs a claim on an archived author.
+func (b *Bridge) ChronicleLinkClaim(guildID, chronicleID string, author int, discordName string) (appsvc.LinkClaimResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkClaimResult{}, err
+	}
+	return svc.ChronicleLinkClaim(guildID, chronicleID, author, discordName)
+}
+
+// ChronicleLinkMine is the viewer's own claims and what became of them.
+func (b *Bridge) ChronicleLinkMine(guildID string) ([]appsvc.MyLinkClaim, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleLinkMine(guildID)
+}
+
+// PersonalInvites lists the personal invites this account redeemed, the
+// unanswered first, for the consent screen and the welcome card.
+func (b *Bridge) PersonalInvites() ([]appsvc.PersonalInviteView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.PersonalInvites(), nil
+}
+
+// PersonalInviteAccept signs the consent to a redeemed invite's persona.
+func (b *Bridge) PersonalInviteAccept(guildID, iid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PersonalInviteAccept(guildID, iid)
+}
+
+// PersonalInviteDecline is "Join without my history".
+func (b *Bridge) PersonalInviteDecline(guildID, iid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PersonalInviteDecline(guildID, iid)
+}
+
+// PersonalInviteDismiss puts away an invite waiting for its host or refused.
+func (b *Bridge) PersonalInviteDismiss(guildID, iid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PersonalInviteDismiss(guildID, iid)
+}
+
+// ChronicleLinkWithdraw withdraws one of the viewer's claims, for good.
+func (b *Bridge) ChronicleLinkWithdraw(guildID, claimID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkWithdraw(guildID, claimID)
+}
+
+// MirrorAuthors is the owner's view of the mirror's correspondence of
+// personas to archive authors (DISCORD-BRIDGE 15.2).
+func (b *Bridge) MirrorAuthors(guildID string) (appsvc.MirrorAuthorsView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.MirrorAuthorsView{}, err
+	}
+	return svc.MirrorAuthors(guildID)
+}
+
+// MirrorAuthorsApply is the owner's Apply of a remote bridge's proposal.
+func (b *Bridge) MirrorAuthorsApply(guildID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.MirrorAuthorsApply(guildID)
+}
+
+// MirrorRehome lists, and with apply moves, the mirrored rooms the mirror
+// made a second channel for although the import had made one
+// (DISCORD-BRIDGE 15.7). Nothing is deleted.
+func (b *Bridge) MirrorRehome(guildID string, apply bool) ([]appsvc.RehomeRoom, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.MirrorRehome(guildID, apply)
+}
+
+// ChronicleLinkAttachPictures attaches the full-size picture to the links
+// that have none (owner, located export).
+func (b *Bridge) ChronicleLinkAttachPictures(guildID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.ChronicleLinkAttachPictures(guildID)
+}
+
+// ChronicleLinkLookPreview is the name and picture the viewer may take from
+// a persona linked to them (2.9).
+func (b *Bridge) ChronicleLinkLookPreview(guildID string, author int) (appsvc.LinkLookPreview, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkLookPreview{}, err
+	}
+	return svc.ChronicleLinkLookPreview(guildID, author)
+}
+
+// PastPictures lists this device's past profile pictures, newest first.
+// They never leave this device (app/pichistory.go).
+func (b *Bridge) PastPictures() ([]appsvc.PastPicture, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.PastPictures(), nil
+}
+
+// UsePastPicture makes a past picture the profile picture again.
+func (b *Bridge) UsePastPicture(id string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.UsePastPicture(id)
+}
+
+// ForgetPastPicture removes one past picture from this device.
+func (b *Bridge) ForgetPastPicture(id string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ForgetPastPicture(id)
+}
+
+// ChronicleLinkQueue is the owner's pending claims.
+func (b *Bridge) ChronicleLinkQueue(guildID string) ([]appsvc.LinkRequestView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleLinkQueue(guildID)
+}
+
+// ChronicleLinkConfirm confirms a pending claim by hand.
+func (b *Bridge) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedText, messageLink string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkConfirm(guildID, member, claimID, basis, pastedText, messageLink)
+}
+
+// ChronicleLinkDecline turns a pending claim down.
+func (b *Bridge) ChronicleLinkDecline(guildID, member, claimID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkDecline(guildID, member, claimID)
+}
+
+// ChronicleLinkRemove is the owner's unlink of one archived author.
+func (b *Bridge) ChronicleLinkRemove(guildID string, author int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkRemove(guildID, author)
+}
+
+// ChroniclePeople is the owner's People page: every name of the history,
+// the register, and the requests waiting.
+func (b *Bridge) ChroniclePeople(guildID string) (appsvc.PeopleView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.PeopleView{}, err
+	}
+	return svc.ChroniclePeople(guildID)
+}
+
+// ChronicleClosedNames is the names the register closes to this account.
+func (b *Bridge) ChronicleClosedNames(guildID string) ([]int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleClosedNames(guildID)
+}
+
+// ChroniclePortraits is the portraits of some names, for the rows on screen.
+func (b *Bridge) ChroniclePortraits(guildID string, authors []int) (map[int]string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChroniclePortraits(guildID, authors)
+}
+
+// ChronicleNameHistory is the log's lines for one name.
+func (b *Bridge) ChronicleNameHistory(guildID string, author int) ([]appsvc.NameHistoryLine, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleNameHistory(guildID, author)
+}
+
+// ChronicleRegisterCheck is where the register and the moderation log disagree.
+func (b *Bridge) ChronicleRegisterCheck(guildID string) ([]appsvc.CustodyDisagreement, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleRegisterCheck(guildID)
+}
+
+// ChronicleCustodyHold holds names back: nobody may ask for them.
+func (b *Bridge) ChronicleCustodyHold(guildID string, authors []int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleCustodyHold(guildID, authors)
+}
+
+// ChronicleCustodyRelease opens names to requests again.
+func (b *Bridge) ChronicleCustodyRelease(guildID string, authors []int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleCustodyRelease(guildID, authors)
+}
+
+// ChronicleCustodyMode sets whether members may ask (ask) or the owner hands
+// names out (handed).
+func (b *Bridge) ChronicleCustodyMode(guildID, mode string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleCustodyMode(guildID, mode)
+}
+
+// ChronicleLinkPick links one asker of a name and declines the others.
+func (b *Bridge) ChronicleLinkPick(guildID, member, claimID, basis, pastedText, messageLink string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkPick(guildID, member, claimID, basis, pastedText, messageLink)
+}
+
+// ChronicleLinkCheckedBatch links every request the mirror checked, at once.
+func (b *Bridge) ChronicleLinkCheckedBatch(guildID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.ChronicleLinkCheckedBatch(guildID)
+}
+
+// ChronicleLinkSettle publishes the next edition, ending a fork's hold.
+func (b *Bridge) ChronicleLinkSettle(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkSettle(guildID)
+}
+
+// ChronicleLinkReconsent signs consent v2 for one of this account's links
+// made without a persona id.
+func (b *Bridge) ChronicleLinkReconsent(guildID string, author int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkReconsent(guildID, author)
+}
+
+// ChronicleLocateExport rebuilds the owner's author map from the export.
+func (b *Bridge) ChronicleLocateExport(guildID, dir string) (appsvc.LocateExportResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LocateExportResult{}, err
+	}
+	return svc.ChronicleLocateExport(guildID, dir)
+}
+
+// ChronicleLocatedExport reports the export the owner located, if any.
+func (b *Bridge) ChronicleLocatedExport(guildID string) (appsvc.LocateExportResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LocateExportResult{}, err
+	}
+	return svc.ChronicleLocatedExport(guildID)
 }
 
 // SetChroniclePinned keeps a guild's archive on this device permanently, or
@@ -2320,6 +3891,47 @@ func (b *Bridge) SetRetention(guildID, channelID string, seconds int) error {
 	return svc.SetRetention(guildID, channelID, int64(seconds))
 }
 
+// GuildDoor reads the guild's door: who may come in, and what keeps it
+// shut (app/door.go).
+func (b *Bridge) GuildDoor(guildID string) (appsvc.DoorView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.DoorView{}, err
+	}
+	return svc.GuildDoor(guildID)
+}
+
+// SetGuildDoor sets the door to "" (anyone with an invite code) or
+// "invited". The owner's alone; shutting it needs the owner to be the only
+// account that may admit members.
+func (b *Bridge) SetGuildDoor(guildID, door string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetGuildDoor(guildID, door)
+}
+
+// DoorTakeAdmitFromRoles takes the permission to admit members out of every
+// role that carries it.
+func (b *Bridge) DoorTakeAdmitFromRoles(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DoorTakeAdmitFromRoles(guildID)
+}
+
+// DoorOriginalGone records that the owner no longer has the account's
+// original device (app/door.go).
+func (b *Bridge) DoorOriginalGone() error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DoorOriginalGone()
+}
+
 // GuildRetention reads the guild-wide policy in seconds (0 = forever).
 func (b *Bridge) GuildRetention(guildID string) (int64, error) {
 	svc, err := b.service()
@@ -2327,6 +3939,122 @@ func (b *Bridge) GuildRetention(guildID string) (int64, error) {
 		return 0, err
 	}
 	return svc.RetentionSeconds(guildID, ""), nil
+}
+
+// ChannelAccess reads a channel's access record and who it adds up to among
+// the guild's members. previewJSON, when not empty, is an unsaved record: the
+// answer is what saving it would do (the settings screen's roster preview),
+// computed by the node's own CanSee rather than re-implemented in JavaScript.
+// ChannelMembers is the fingerprints of who may read the channel: its member
+// list, which for a restricted channel is not the guild's.
+func (b *Bridge) ChannelMembers(guildID, channelID string) ([]string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChannelMembers(guildID, channelID), nil
+}
+
+func (b *Bridge) ChannelAccess(guildID, channelID, previewJSON string) (appsvc.ChannelAccessView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChannelAccessView{}, err
+	}
+	var preview *appsvc.ChanACL
+	if previewJSON != "" {
+		var a appsvc.ChanACL
+		if err := json.Unmarshal([]byte(previewJSON), &a); err != nil {
+			return appsvc.ChannelAccessView{}, fmt.Errorf("bridge: bad access record: %w", err)
+		}
+		preview = &a
+	}
+	return svc.ChannelAccess(guildID, channelID, preview), nil
+}
+
+// BotAccess is the guild's bot rule as folded, its bots, and what the Bots
+// screen needs to draw it (docs/BOT-ACCESS.md §5).
+func (b *Bridge) BotAccess(guildID string) (appsvc.BotAccessView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.BotAccessView{}, err
+	}
+	return svc.BotAccess(guildID), nil
+}
+
+// SetBotAccess signs the guild's bot rule (owner only). baseVersion is the
+// version the screen read; override signs although members were last seen on
+// builds that cannot read what the rule seals.
+func (b *Bridge) SetBotAccess(guildID, recordJSON string, baseVersion int64, override bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	var r appsvc.BotAccessRec
+	if err := json.Unmarshal([]byte(recordJSON), &r); err != nil {
+		return fmt.Errorf("bridge: bad bot rule: %w", err)
+	}
+	return svc.SetBotAccess(guildID, r, baseVersion, override)
+}
+
+// BotInviteCode makes a one-use invite that marks whoever redeems it a bot
+// before it is admitted (owner only).
+func (b *Bridge) BotInviteCode(guildID string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	return svc.BotInviteCode(guildID)
+}
+
+// SetChannelAccess replaces a channel's access record (owner, manage-guild).
+func (b *Bridge) SetChannelAccess(guildID, channelID, aclJSON string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	var a appsvc.ChanACL
+	if err := json.Unmarshal([]byte(aclJSON), &a); err != nil {
+		return fmt.Errorf("bridge: bad access record: %w", err)
+	}
+	return svc.SetChannelAccess(guildID, channelID, a)
+}
+
+// ConfirmHeld has the owner sign again access an earlier owner set: one
+// channel's record, or with channelID "" all of it. Returns how many.
+func (b *Bridge) ConfirmHeld(guildID, channelID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.ConfirmHeld(guildID, channelID)
+}
+
+// DiscardHeld signs a held channel record open (owner).
+func (b *Bridge) DiscardHeld(guildID, channelID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DiscardHeld(guildID, channelID)
+}
+
+// ResolveOwnerConflict ends a refused ownership rewrite by keeping the owner
+// this device knew.
+func (b *Bridge) ResolveOwnerConflict(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ResolveOwnerConflict(guildID)
+}
+
+// MarkBot sets or clears the governance bot mark (owner, manage-members).
+func (b *Bridge) MarkBot(guildID, fingerprint string, bot bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.MarkBot(guildID, fingerprint, bot)
 }
 
 // SetSlowMode sets a channel's governed posting interval (manage-channels;
@@ -2496,8 +4224,46 @@ func (b *Bridge) ResolveSync(guildID string) error {
 	if err != nil {
 		return err
 	}
-	svc.ResolveStranding(guildID)
+	return svc.ResolveStranding(guildID)
+}
+
+// RemoveSeatDevice removes a flagged leaf this device can prove is not the
+// account it claims to be (app.Service.RemoveSeatLeaf).
+func (b *Bridge) RemoveSeatDevice(guildID string, index int, key string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	if index < 0 {
+		return fmt.Errorf("bridge: bad device index")
+	}
+	return svc.RemoveSeatLeaf(guildID, uint32(index), key)
+}
+
+// DismissSeatNotices clears what a guild's banner had to report.
+func (b *Bridge) DismissSeatNotices(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	svc.DismissSeatNotices(guildID)
 	return nil
+}
+
+// seenAs is how someone else's presence is SHOWN. "Invisible" is a promise to
+// appear offline to everyone else, so a member who chose it is reported
+// exactly as a disconnected one: online false, no presence word, no
+// now-playing activity. The word still crosses the wire — an older peer reads
+// it to grey the dot, and one that did not know the word would paint the
+// member green — so this is where it stops: no view this node serves carries
+// it. Your own row (isSelf) keeps the truth.
+func seenAs(p appsvc.Profile, online, isSelf bool) (appsvc.Profile, bool) {
+	if isSelf || p.Presence != "invisible" {
+		return p, online
+	}
+	p.Presence = ""
+	p.Activity = nil
+	return p, false
 }
 
 func (b *Bridge) Contacts() ([]ContactView, error) {
@@ -2604,6 +4370,40 @@ func (b *Bridge) CancelLinkOffer() error {
 	return nil
 }
 
+// LinkStatus is the linking dialog's poll on the issuer: a device waiting for
+// the owner's yes (its name and the six digits to compare), or whether the
+// code was used, expired, or tried by a device too old to link.
+func (b *Bridge) LinkStatus() (appsvc.LinkStatus, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkStatus{}, err
+	}
+	return svc.LinkStatus(), nil
+}
+
+// ConfirmLink is the owner's answer on the issuer to the device in the prompt
+// with this id: yes sends it the account, no turns it away.
+func (b *Bridge) ConfirmLink(id string, yes bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ConfirmLink(id, yes)
+}
+
+// LinkWaiting is the new device's poll while RedeemLinkCode runs: once the
+// other device is asking its owner, the six digits this screen must show.
+// nil before that, and after the link ends.
+func (b *Bridge) LinkWaiting() (*appsvc.LinkWaiting, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.linkWait == nil {
+		return nil, nil
+	}
+	w := *b.linkWait
+	return &w, nil
+}
+
 // RedeemLinkCode is the new device's side of linking: from the LOCKED state, it
 // dials the issuer, adopts the account, then logs in (now in linked mode) and
 // joins every guild the issuer shared. The passphrase protects the new local
@@ -2612,20 +4412,56 @@ func (b *Bridge) CancelLinkOffer() error {
 // It is NOT an error: by the time it can be produced the device is linked and
 // logged in, and reporting that as a failure would be a lie that also leaves
 // the UI on the login screen in front of a working session.
-func (b *Bridge) RedeemLinkCode(code, passphrase string) (string, error) {
+//
+// confirm is the ticket of the replace question the user said yes to, and
+// typed what they typed there (StartOverWord; see replaceconfirm.go); a code
+// from a different account than the one here is refused with
+// CodeReplaceRefused, before anything is written, until then.
+func (b *Bridge) RedeemLinkCode(code, passphrase, confirm, typed string) (string, error) {
 	dataDir, err := appsvc.DataDir()
 	if err != nil {
 		return "", err
 	}
 	b.mu.Lock()
-	hasSvc := b.svc != nil
+	hasSvc, busy := b.svc != nil, b.linking
+	var token string
+	var werr error
+	if !hasSvc && !busy {
+		token, werr = b.takeReplaceLocked(confirm, typed)
+		if werr == nil {
+			b.linking = true
+		}
+	}
 	b.mu.Unlock()
 	if hasSvc {
 		return "", errors.New("log out before linking this device to an account")
 	}
-	res, err := appsvc.RedeemLink(b.ctx, dataDir, code, passphrase)
+	if busy {
+		return "", errLinkInProgress
+	}
+	if werr != nil {
+		return "", werr
+	}
+	res, err := func() (appsvc.LinkResult, error) {
+		// Deferred, so a panic in the link (recovered by the HTTP server,
+		// which keeps the process alive) cannot leave every later unlock,
+		// restore and link refused until the app restarts.
+		defer func() {
+			b.mu.Lock()
+			b.linking = false
+			b.linkWait = nil
+			b.mu.Unlock()
+		}()
+		return redeemLink(b.ctx, dataDir, code, passphrase, token, func(w appsvc.LinkWaiting) {
+			b.mu.Lock()
+			b.linkWait = &w
+			b.mu.Unlock()
+		})
+	}()
 	if err != nil {
-		return "", err
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return "", b.codeReplaceLocked(err)
 	}
 	// Start the service in linked mode (the marker written by RedeemLink flips it).
 	if err := b.Login(passphrase); err != nil {
@@ -2646,33 +4482,115 @@ func (b *Bridge) RedeemLinkCode(code, passphrase string) (string, error) {
 	// not the device's — carry them over so contacts verified on the old device
 	// stay verified here.
 	svc.ImportVerifiedFingerprints(res.Verified)
-	// Join each shared guild so the new device sees existing groups. Best-effort:
-	// history also converges via sync, so a transient failure isn't fatal.
-	// JoinLinkedInvite, not JoinViaInvite: this loop is machine-driven adoption,
+	// Join each shared guild so the new device sees existing groups.
+	// AdoptLinkedGuilds, not JoinViaInvite: this is machine-driven adoption,
 	// and it must honour a leave-tombstone on THIS device (a re-link handing
 	// over a guild the user deleted here must not resurrect it), where
-	// JoinViaInvite is the human's own paste and clears that tombstone.
-	for _, ic := range res.GuildInvites {
-		svc.JoinLinkedInvite(ic)
+	// JoinViaInvite is the human's own paste and clears that tombstone. It
+	// joins Notes first, reports every guild it could not join, and keeps
+	// retrying those in the background.
+	failed := svc.AdoptLinkedGuilds(res.GuildInvites)
+	return linkWarning(res.MissingGuilds, failed), nil
+}
+
+// linkWarning is what the link says when not every guild came across: the
+// guilds the issuer could not hand over at all, and the ones handed over that
+// this device could not join. "" when everything arrived.
+//
+// Guilds the issuer belongs to but does not administer can't be handed over
+// from there when it cannot reach their owner. A device that looks linked and
+// is quietly missing guilds is the failure this replaces.
+func linkWarning(missing []string, failed []appsvc.LinkJoinFailure) string {
+	var parts []string
+	if n := len(failed); n > 0 {
+		var again, final []string
+		refused := false
+		for _, f := range failed {
+			name := f.Name
+			if name == "" {
+				name = "a guild"
+			}
+			if f.Retrying {
+				again = append(again, name)
+			} else {
+				final = append(final, name)
+			}
+			refused = refused || f.Refused
+		}
+		guilds := func(k int) string {
+			if k == 1 {
+				return "guild"
+			}
+			return "guilds"
+		}
+		msg := fmt.Sprintf("this device couldn't join %d %s", n, guilds(n))
+		if len(again) > 0 {
+			msg += fmt.Sprintf(" yet. It tries %s again a few times over the next hour while Concord stays open here and the device that admits it is online",
+				strings.Join(again, ", "))
+		}
+		if len(final) > 0 {
+			if len(again) > 0 {
+				msg += ". "
+			} else {
+				msg += ": "
+			}
+			msg += fmt.Sprintf("%s turned this device away, and it will not try again; ask an admin there for a new invite", strings.Join(final, ", "))
+		}
+		if refused {
+			msg += "; if a guild still doesn't appear, the device that admits it may hold an earlier copy of this device and need a newer Concord to replace it"
+		}
+		parts = append(parts, msg+".")
 	}
-	// Guilds the issuer belongs to but does not administer can't be handed over
-	// from here — it has no authority to invite anyone to them. Saying so is the
-	// whole point of tracking them: a device that looks linked and is quietly
-	// missing guilds is the failure this replaces, and the fix is for a human
-	// to accept the new device from a machine that can.
-	if n := len(res.MissingGuilds); n > 0 {
+	if n := len(missing); n > 0 {
 		noun, they := "guild", "it"
 		if n != 1 {
 			noun, they = "guilds", "each"
 		}
-		return fmt.Sprintf("Linked — but %d %s couldn't be handed over from that device (%s). "+
+		parts = append(parts, fmt.Sprintf("%d %s couldn't be handed over from that device (%s). "+
 			"Ask an admin of %s to invite you, or link again from a device that administers them.",
-			n, noun, strings.Join(res.MissingGuilds, ", "), they), nil
+			n, noun, strings.Join(missing, ", "), they))
 	}
-	return "", nil
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Linked — but " + strings.Join(parts, " Also, ")
 }
 
 // ---- mapping helpers ----
+
+// notesCopyName is what another copy of Notes is called in the list: by when
+// it was made, in the short form the meeting rooms' names use, so that two
+// copies can be told apart.
+func notesCopyName(created time.Time) string {
+	if created.IsZero() {
+		return "Notes (other copy)"
+	}
+	return "Notes (copy from " + created.Local().Format("Jan 2, 15:04") + ")"
+}
+
+// notesView is how a guild reads as Notes in the views.
+type notesView struct {
+	notes     bool   // the Notes (pinned, opened by NotesDM)
+	copy      bool   // another Notes group of this account
+	copyEmpty bool   // a copy holding no message, so not listed
+	name      string // the copy's name in the list; "" keeps the guild's
+}
+
+// notesViewOf decides it. An account can hold more than one Notes group
+// (see appsvc.NotesCopy); only the one the core uses is Notes. A copy that
+// holds notes is listed under its own name so nothing in it is out of reach.
+// isNotes is the core's test (appsvc.IsNotesGroup): the record's shape and
+// every leaf a device of this account. The stored name test is kept as well:
+// it is what tells a self-DM from a peer's DM whatever the peer is called.
+func notesViewOf(g domain.Guild, isNotes, isCopy, hasMessages bool) notesView {
+	if g.Kind != "dm" {
+		return notesView{}
+	}
+	if isCopy {
+		return notesView{copy: true, copyEmpty: !hasMessages, name: notesCopyName(g.Created)}
+	}
+	return notesView{notes: isNotes && g.Name == "Notes"}
+}
 
 // isCustomDMName reports whether a DM guild's stored name is a user-chosen group
 // name (vs. the auto-defaults), so guildView keeps it instead of recomputing the
@@ -2717,7 +4635,7 @@ func channelView(c domain.Channel) ChannelView {
 	return ChannelView{ID: c.ID, Name: cleanName(c.Name), Type: c.ChannelType(), Category: c.Category,
 		Position: c.Position, Topic: c.Topic, Parent: c.Parent, Links: c.Links,
 		ForumTags: c.ForumTags, Tags: c.Tags, Pinned: c.Pinned, Solved: c.Solved,
-		Locked: c.Locked, LockedBy: c.LockedBy, Banner: c.Banner}
+		Locked: c.Locked, LockedBy: c.LockedBy, Banner: c.Banner, View: c.View}
 }
 
 // viewContext holds what building a guild view needs from outside the guild,
@@ -2765,6 +4683,11 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	for _, c := range g.Channels {
 		lastActivity = max(lastActivity, vc.activity[c.ID])
 	}
+	// D2: a restricted channel this account may not see is left out, except
+	// for those who may change its access (owner, Manage Guild), who keep a
+	// row marked Hidden so they can let themselves back in.
+	editor := svc.IsGuildOwner(g.ID, svc.Fingerprint()) ||
+		svc.MemberPermission(g.ID, svc.Fingerprint())&appsvc.PermManageGuild != 0
 	for _, c := range g.Channels {
 		cv := channelView(c)
 		if c.Parent != "" {
@@ -2772,9 +4695,20 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		}
 		cv.SlowMode = svc.SlowModeSeconds(g.ID, c.ID)
 		cv.Retention = svc.RetentionSeconds(g.ID, c.ID)
+		if restricted, canView, canSend := svc.ChannelAccessFlags(g.ID, c.ID); restricted || !canSend {
+			cv.Restricted, cv.Hidden, cv.ReadOnly = restricted, !canView, canView && !canSend
+			if restricted {
+				cv.Links = nil // a restricted channel publishes nowhere
+				cv.Access = svc.ChannelAccessSummary(g.ID, c.ID)
+			}
+			if cv.Hidden && !editor {
+				continue
+			}
+		}
 		if cv.LockedBy != "" {
 			cv.LockedName = svc.GovActorName(g.ID, cv.LockedBy)
 		}
+		cv.BotsReading = svc.ChannelBotsReading(g.ID, c.ID)
 		channels = append(channels, cv)
 	}
 	cats := []CategoryView{}
@@ -2845,8 +4779,13 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 			// A genuine 2-person DM (one other, nobody pending) shows that member's
 			// name + avatar + status dot. Otherwise it's a group: name it after its
 			// members, unless the user gave it a custom name.
-			if len(others) == 1 && len(pending) == 0 {
-				dmPeer = others[0]
+			//
+			// "One other" counts someone invited who has not joined yet. A DM
+			// opened to a contact who is offline holds only the invite until they
+			// come online, and it was called "Direct message" (bubble "DI")
+			// everywhere until then, though the contact was picked by name.
+			if len(intended) == 1 {
+				dmPeer = intended[0]
 				prof := svc.ProfileOf(dmPeer)
 				if prof.Name != "" {
 					name = prof.Name
@@ -2855,9 +4794,10 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 					// placeholder instead of a raw fingerprint stub.
 					name = "New conversation"
 				}
-				dmPeerPresence = prof.Presence
+				seen, on := seenAs(prof, vc.isOnline(dmPeer), false)
+				dmPeerPresence = seen.Presence
 				dmPeerAvatar = prof.Avatar
-				dmPeerOnline = vc.isOnline(dmPeer)
+				dmPeerOnline = on
 			} else if len(intended) > 1 {
 				if isCustomDMName(g.Name) {
 					name = g.Name // user renamed the group; keep it
@@ -2874,26 +4814,41 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	if g.Kind == "dm" && len(g.Channels) > 0 {
 		dmPreview, dmPreviewMine, dmPreviewAt = svc.LastSaid(g.Channels[0].ID)
 	}
+	isNotes := g.Kind == "dm" && svc.IsNotesGroup(g.ID)
+	nv := notesViewOf(g, isNotes, isNotes && svc.NotesCopy(g.ID), dmPreviewAt > 0)
+	if nv.name != "" {
+		name = nv.name
+	}
 
+	door, doorOpen := svc.DoorSummary(g.ID)
 	return GuildView{
 		ID: g.ID, Name: name, Kind: g.Kind, DMPeer: dmPeer, IsOwner: svc.IsOwner(g.ID),
 		OwnerFingerprint: svc.GuildOwnerFingerprint(g.ID),
 		Heir:             svc.GuildHeir(g.ID),
 		DMPeerPresence:   dmPeerPresence, DMPeerOnline: dmPeerOnline,
 		DMPeerAvatar: dmPeerAvatar, DMMembers: dmMembers, DMFaces: dmFaces,
-		DMNamed:       g.Kind == "dm" && isCustomDMName(g.Name),
-		DMNotes:       g.Kind == "dm" && g.Name == "Notes",
-		DMPreview:     dmPreview,
-		DMPreviewMine: dmPreviewMine,
-		DMPreviewAt:   dmPreviewAt,
-		CanManage:     svc.CanManageMembers(g.ID),
-		MyPerms:       uint32(svc.MemberPermission(g.ID, svc.Fingerprint())),
+		DMNamed:          g.Kind == "dm" && isCustomDMName(g.Name),
+		DMNotes:          nv.notes,
+		DMNotesCopy:      nv.copy,
+		DMNotesCopyEmpty: nv.copyEmpty,
+		DMPreview:        dmPreview,
+		DMPreviewMine:    dmPreviewMine,
+		DMPreviewAt:      dmPreviewAt,
+		CanManage:        svc.CanManageMembers(g.ID),
+		MyPerms:          uint32(svc.MemberPermission(g.ID, svc.Fingerprint())),
+		Door:             door, DoorOpen: doorOpen,
+		ChannelAccess: appsvc.ChannelAccessEnabled() && g.Kind == "",
 		Icon:          g.Icon, Banner: g.Banner, Description: g.Description,
-		Channels: channels, Categories: cats, Emoji: emoji, OutOfSync: svc.OutOfSync(g.ID),
+		Channels: channels, Categories: cats, Emoji: emoji, OutOfSync: svc.OutOfSync(g.ID) || svc.CannotRepairHere(g.ID),
 		Evicted: svc.EvictedFrom(g.ID), EvictedReason: svc.EvictedReason(g.ID),
-		Alone:        svc.AloneInGuild(g.ID),
-		LastActivity: lastActivity,
-		MyMutedUntil: svc.MutedUntil(g.ID, svc.Fingerprint()),
+		SeatFlags: svc.SeatFlags(g.ID), SeatNotices: svc.SeatNotices(g.ID),
+		Alone:           svc.AloneInGuild(g.ID),
+		CannotRepair:    svc.CannotRepairHere(g.ID),
+		OwnerUnverified: svc.OwnerUnverified(g.ID),
+		OwnerConflict:   svc.OwnerConflict(g.ID),
+		HeldLate:        svc.HeldLate(g.ID),
+		LastActivity:    lastActivity,
+		MyMutedUntil:    svc.MutedUntil(g.ID, svc.Fingerprint()),
 	}
 }
 
@@ -2977,12 +4932,12 @@ func (b *Bridge) RemoveGuildGif(guildID, id string) error {
 }
 
 // SendGuildGif posts a pack GIF as an ordinary image attachment message.
-func (b *Bridge) SendGuildGif(channelID, gifID, replyTo string) error {
+func (b *Bridge) SendGuildGif(channelID, gifID, replyTo, text string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	_, err = svc.SendGuildGif(channelID, gifID, replyTo)
+	_, err = svc.SendGuildGif(channelID, gifID, replyTo, text)
 	return err
 }
 
@@ -3063,12 +5018,12 @@ func (b *Bridge) GifSearchMedia(ref string, full bool) (string, error) {
 }
 
 // SendSearchedGif posts a searched GIF as an ordinary encrypted attachment.
-func (b *Bridge) SendSearchedGif(channelID, ref, replyTo string, w, h int) error {
+func (b *Bridge) SendSearchedGif(channelID, ref, replyTo string, w, h int, text string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	_, err = svc.SendSearchedGif(b.ctx, channelID, ref, replyTo, w, h)
+	_, err = svc.SendSearchedGif(b.ctx, channelID, ref, replyTo, w, h, text)
 	return err
 }
 
@@ -3127,6 +5082,45 @@ func (b *Bridge) MeetingExpiry(guildID string) (int64, error) {
 	return svc.MeetingExpiry(guildID), nil
 }
 
+// RevokeGuestLink kills an instant meeting's guest link and ends every guest
+// visit in it at once; the next CreateGuestLink mints a new one.
+func (b *Bridge) RevokeGuestLink(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.RevokeGuestLink(guildID)
+}
+
+// RevokeEventGuestLink replaces an event room's guest link (hosting device
+// only) and returns the event with the new link stamped on it.
+func (b *Bridge) RevokeEventGuestLink(guildID, eventID string) (domain.Event, error) {
+	svc, err := b.service()
+	if err != nil {
+		return domain.Event{}, err
+	}
+	return svc.RevokeEventGuestLink(guildID, eventID)
+}
+
+// SetGuestLinkHistory chooses whether guests see the last 30 messages on
+// arrival (off by default).
+func (b *Bridge) SetGuestLinkHistory(guildID string, on bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetGuestLinkHistory(guildID, on)
+}
+
+// GuestLinkHistory reports SetGuestLinkHistory's choice.
+func (b *Bridge) GuestLinkHistory(guildID string) (bool, error) {
+	svc, err := b.service()
+	if err != nil {
+		return false, err
+	}
+	return svc.GuestLinkHistory(guildID)
+}
+
 // NotesDM returns (creating if needed) the user's personal self-DM.
 func (b *Bridge) NotesDM() (GuildView, error) {
 	svc, err := b.service()
@@ -3134,6 +5128,9 @@ func (b *Bridge) NotesDM() (GuildView, error) {
 		return GuildView{}, err
 	}
 	g, err := svc.NotesDM()
+	if errors.Is(err, appsvc.ErrNotesArriving) {
+		return GuildView{}, &CodedError{Code: CodeNotesArriving, Msg: err.Error()}
+	}
 	if err != nil {
 		return GuildView{}, err
 	}
@@ -3186,6 +5183,84 @@ func (b *Bridge) RichPresenceEnabled() (bool, error) {
 	return svc.RichPresenceEnabled(), nil
 }
 
+// MailboxRecordView is one classical mailbox envelope the post-quantum policy
+// met: Held is a message require_pq kept out of the conversation (Text is
+// its words), otherwise a message delivered from a device that had moved to
+// hybrid envelopes, recorded so the owner can see it happened.
+type MailboxRecordView struct {
+	ID        int64  `json:"id"`
+	At        int64  `json:"at"` // unix ms
+	Account   string `json:"account"`
+	ChannelID string `json:"channelId"`
+	MessageID string `json:"messageId"`
+	Reason    string `json:"reason"`
+	Held      bool   `json:"held"`
+	Text      string `json:"text,omitempty"`
+}
+
+// MailboxRecords lists the classical mailbox envelopes the policy met.
+func (b *Bridge) MailboxRecords() ([]MailboxRecordView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	rs, err := svc.MailboxRefused()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MailboxRecordView, 0, len(rs))
+	for _, r := range rs {
+		v := MailboxRecordView{ID: r.ID, At: r.At.UnixMilli(), Account: r.Account, ChannelID: r.ChannelID,
+			MessageID: r.MessageID, Reason: r.Reason, Held: !r.Delivered}
+		if v.Held {
+			var m domain.Message
+			if json.Unmarshal(r.Plaintext, &m) == nil {
+				v.Text = m.Content
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// ReleaseMailboxRecord delivers a held message into its conversation (or
+// forgets a delivered record).
+func (b *Bridge) ReleaseMailboxRecord(id int64) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ReleaseMailboxRefused(id)
+}
+
+// DiscardMailboxRecord forgets a record, and a held message with it.
+func (b *Bridge) DiscardMailboxRecord(id int64) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DiscardMailboxRefused(id)
+}
+
+// SetMailboxRequirePQ turns require_pq on or off: on, classical mailbox
+// envelopes are held for the owner instead of delivered.
+func (b *Bridge) SetMailboxRequirePQ(on bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetMailboxRequirePQ(on)
+}
+
+// MailboxRequirePQ reports require_pq.
+func (b *Bridge) MailboxRequirePQ() (bool, error) {
+	svc, err := b.service()
+	if err != nil {
+		return false, nil
+	}
+	return svc.MailboxRequirePQ(), nil
+}
+
 // RenameDM sets (or, with an empty name, resets) a group DM's name.
 func (b *Bridge) RenameDM(guildID, name string) error {
 	svc, err := b.service()
@@ -3193,6 +5268,15 @@ func (b *Bridge) RenameDM(guildID, name string) error {
 		return err
 	}
 	return svc.RenameDM(guildID, name)
+}
+
+// SetDMIcon sets (or, with an empty data URI, clears) a group DM's photo.
+func (b *Bridge) SetDMIcon(guildID, dataURI string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetDMIcon(guildID, dataURI)
 }
 
 // NewDMInvite creates a fresh DM and returns a shareable invite code (start a DM
@@ -3273,32 +5357,57 @@ func withoutBlockedReactions(svc senderBlocker, v MessageView) MessageView {
 // preference that must not be able to alter it.
 func visibleViews(svc senderBlocker, msgs []domain.Message) []MessageView {
 	out := make([]MessageView, 0, len(msgs))
+	mirrors := mirrorViews(svc, msgs)
 	for _, m := range msgs {
 		if svc.SenderBlocked(m.Sender) {
 			continue
 		}
-		out = append(out, withoutBlockedReactions(svc, messageView(m)))
+		v := withoutBlockedReactions(svc, messageView(m))
+		v.Mirror = mirrors[m.ID]
+		out = append(out, v)
 	}
 	return out
 }
 
+// mirrorResolver is the part of the service that decides which rows are drawn
+// as mirrored from Discord.
+type mirrorResolver interface {
+	MirrorViews(msgs []domain.Message) map[string]*appsvc.MirrorView
+}
+
+func mirrorViews(svc any, msgs []domain.Message) map[string]*appsvc.MirrorView {
+	if r, ok := svc.(mirrorResolver); ok {
+		return r.MirrorViews(msgs)
+	}
+	return nil
+}
+
 func messageView(m domain.Message) MessageView {
+	name := m.Name
+	if m.Kind == "system" {
+		// A system row is a member's notice under their own key, and its
+		// Name is their own claim. Dropped so no view can show a notice as
+		// "Concord": the page names it from the authenticated sender, or
+		// from the guild for an event reminder (frontend lib/systemnote.js).
+		name = ""
+	}
 	return MessageView{
-		ID:         m.ID,
-		ChannelID:  m.ChannelID,
-		Sender:     identity.FingerprintOf(m.Sender),
-		SenderName: m.Name,
-		Kind:       m.Kind,
-		ReplyTo:    m.ReplyTo,
-		Content:    m.Content,
-		Dir:        domain.ValidDir(m.Dir),
-		Deleted:    m.Deleted,
-		Expired:    m.Expired,
-		Edited:     m.Edited,
-		Pinned:     m.Pinned,
-		Reactions:  m.Reactions,
-		Unverified: m.Unverified,
-		Backfill:   m.Backfill,
+		ID:          m.ID,
+		ChannelID:   m.ChannelID,
+		Sender:      identity.FingerprintOf(m.Sender),
+		SenderName:  name,
+		Kind:        m.Kind,
+		ReplyTo:     m.ReplyTo,
+		Content:     m.Content,
+		Dir:         domain.ValidDir(m.Dir),
+		Deleted:     m.Deleted,
+		Expired:     m.Expired,
+		Edited:      m.Edited,
+		Pinned:      m.Pinned,
+		Reactions:   m.Reactions,
+		Unverified:  m.Unverified,
+		Unprotected: m.Unprotected,
+		Backfill:    m.Backfill,
 		// Full nanosecond precision, fixed width. This string is ALSO the
 		// scroll-up pagination cursor (MessagesBefore parses it back to
 		// UnixNano and the store compares `sent < cursor` exactly): truncating
@@ -3321,9 +5430,96 @@ func messageView(m domain.Message) MessageView {
 // Dispatch routes a method name + JSON-encoded positional args to a bridge
 // call. Used by the web shell's /rpc handler.
 func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
+	// The App Lock gate: while it is closed the page may only ask whether it
+	// is. Only the phone's fingerprint call opens it (devslot.go).
+	// A gate the phone is closing (HoldGate) refuses on entry without
+	// waiting for mu: the core may be busy under it, and the page must stop
+	// being answered now. Only the entry: the check after the call, and a
+	// call's methods, take mu and read the session count for real.
+	if b.held.Load() && !gateAlwaysAllows(method) && !gateCallMethod(method) {
+		return nil, ErrAppLocked
+	}
+	shut, starts := b.gateShutsAt(method)
+	if shut {
+		return nil, ErrAppLocked
+	}
+	v, err := b.dispatch(method, args)
+	// A gate that shut while the call ran because a session started behind
+	// it (in the background) keeps what the call found.
+	// A gate that shut on the same session (screen-off) does not undo a call
+	// that already ran. Login's answer is only its notice, which the gate
+	// does not guard.
+	if method != "Login" {
+		if shutNow, startsNow := b.gateShutsAt(method); shutNow && startsNow != starts {
+			return nil, ErrAppLocked
+		}
+	}
+	if err != nil && plumbingError(err) {
+		// The page shows "Something went wrong on this device" for an
+		// error like this one (frontend lib/errors.js looksRaw); the core's
+		// log keeps what it was, so a report can be read back.
+		log.Printf("bridge: %s failed: %q", method, plumbingHead(err))
+	}
+	return v, err
+}
+
+// plumbingError: an error that reads as a chain of package clauses ("app:
+// encrypt: mls: …"), the shape the page never shows a person.
+func plumbingError(err error) bool {
+	return plumbingRe.MatchString(err.Error())
+}
+
+var plumbingRe = regexp.MustCompile(`^[a-z][a-z0-9_ ]*: [a-z][a-z0-9_ ]*: `)
+
+// plumbingHead is the part of such an error that is safe in a log: the
+// leading run of lowercase words and colons, cut at the first character
+// outside it. A URL, a path, a quoted value or anything a peer put in the
+// error (and its newlines) never reaches the file. "app: encrypt: mls:
+// encrypt: sending message: cannot send application data while proposals
+// are pending" survives whole.
+func plumbingHead(err error) string {
+	return plumbingHeadRe.FindString(err.Error())
+}
+
+var plumbingHeadRe = regexp.MustCompile(`^[a-z0-9_ :]+`)
+
+// gateShutsAt reports whether the gate refuses method, with the count of
+// sessions started so far. The gate is read under b.mu: a call that arrives
+// while a session is starting waits for the start, and sees the gate as the
+// start left it.
+func (b *Bridge) gateShutsAt(method string) (bool, uint64) {
+	// A gate being closed (HoldGate) counts as shut, read under mu with the
+	// session count, so the count is real.
+	b.mu.Lock()
+	gated := b.gated.Load() || b.held.Load()
+	starts := b.starts
+	b.mu.Unlock()
+	return gated && !b.gateAllows(method), starts
+}
+
+func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	switch method {
+	case "AppLock":
+		return b.AppLock()
+	case "SetAppLock":
+		return nil, b.SetAppLock(argBool(args, 0))
 	case "GetBootstrap":
 		return b.GetBootstrap()
+	case "PageValues":
+		return b.PageValues()
+	case "WritePageValues":
+		return nil, b.WritePageValues(argStrMap(args, 0), argStrs(args, 1), argStr(args, 2))
+	case "ClaimSends":
+		return b.ClaimSends(argStr(args, 0), argStrs(args, 1), argStrs(args, 2), argBool(args, 3))
+	case "PageKey":
+		return b.PageKey()
+	case "HoldLinkCode":
+		b.HoldLinkCode(argStr(args, 0))
+		return nil, nil
+	case "TakeLinkCode":
+		return b.TakeLinkCode(), nil
+	case "TakeJoinCode":
+		return b.TakeJoinCode(), nil
 	case "SetBootstrap":
 		return nil, b.SetBootstrap(argStr(args, 0))
 	case "SetBootstrapLive":
@@ -3332,6 +5528,10 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.GetPublicDHT()
 	case "SetPublicDHT":
 		return nil, b.SetPublicDHT(argBool(args, 0))
+	case "GetMediaRelay":
+		return b.GetMediaRelay()
+	case "SetMediaRelay":
+		return nil, b.SetMediaRelay(argBool(args, 0))
 	case "GetListenPort":
 		return b.GetListenPort()
 	case "SetListenPort":
@@ -3340,16 +5540,34 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.Session(), nil
 	case "AppVersion":
 		return b.AppVersion(), nil
+	case "BootID":
+		return b.BootID(), nil
 	case "SetGames":
 		var games []appsvc.Game
 		if len(args) > 0 {
 			_ = json.Unmarshal(args[0], &games)
 		}
 		return nil, b.SetGames(games)
+	case "UserMemes":
+		return b.UserMemes()
+	case "UserMemeImage":
+		return b.UserMemeImage(argStr(args, 0))
+	case "ImportMemes":
+		var files []memepack.Upload
+		if len(args) > 0 {
+			if err := json.Unmarshal(args[0], &files); err != nil {
+				return nil, err
+			}
+		}
+		return b.ImportMemes(files)
+	case "RemoveUserMemes":
+		return nil, b.RemoveUserMemes()
 	case "SearchGames":
 		return b.SearchGames(argStr(args, 0))
 	case "NetworkStatus":
 		return b.NetworkStatus(), nil
+	case "MediaSupport":
+		return b.MediaSupport(), nil
 	case "ReachabilityStatus":
 		return b.ReachabilityStatus(), nil
 	case "Nudge":
@@ -3384,38 +5602,108 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.LinkOffer()
 	case "CancelLinkOffer":
 		return nil, b.CancelLinkOffer()
+	case "LinkStatus":
+		return b.LinkStatus()
+	case "ConfirmLink":
+		return nil, b.ConfirmLink(argStr(args, 0), argBool(args, 1))
+	case "LinkWaiting":
+		return b.LinkWaiting()
 	case "RedeemLinkCode":
-		return b.RedeemLinkCode(argStr(args, 0), argStr(args, 1))
+		return b.RedeemLinkCode(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "Logout":
 		return nil, b.Logout()
 	case "HasIdentity":
 		return b.HasIdentity()
+	case "StrandedData":
+		return b.StrandedData()
 	case "ResetIdentity":
-		return nil, b.ResetIdentity()
+		return nil, b.ResetIdentity(argStr(args, 0), argStr(args, 1))
+	case "BeginStartOver":
+		return b.BeginStartOver()
 	case "BeginWipe":
 		return b.BeginWipe()
 	case "ConfirmWipe":
 		return nil, b.ConfirmWipe(argStr(args, 0), argStr(args, 1))
 	case "RevealMnemonic":
-		return b.RevealMnemonic()
+		return b.RevealMnemonicWith(argStr(args, 0))
+	case "ChangePassphrase":
+		return nil, b.ChangePassphrase(argStr(args, 0), argStr(args, 1))
+	case "SessionState":
+		return b.SessionState(), nil
+	case "LockedAccount":
+		return b.LockedAccount()
+	case "GetRendezvousSource":
+		return b.GetRendezvousSource()
+	case "GetRestoreRendezvous":
+		return b.GetRestoreRendezvous()
+	case "SetRendezvousInput":
+		return b.SetRendezvousInput(argStr(args, 0))
+	case "SetProvisionalName":
+		return nil, b.SetProvisionalName(argStr(args, 0))
+	case "CheckRecoveryPhrase":
+		return b.CheckRecoveryPhrase(argStr(args, 0))
 	case "RestoreFromMnemonic":
-		return nil, b.RestoreFromMnemonic(argStr(args, 0), argStr(args, 1))
+		return nil, b.RestoreFromMnemonic(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "RestoreOverExisting":
-		return nil, b.RestoreOverExisting(argStr(args, 0), argStr(args, 1))
+		return nil, b.RestoreOverExisting(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "Login":
-		return nil, b.Login(argStr(args, 0))
+		// The result is a notice for the user after a successful unlock, ""
+		// for none (see takeUnlockNotice).
+		if err := b.Login(argStr(args, 0)); err != nil {
+			return nil, err
+		}
+		return b.takeUnlockNotice(), nil
 	case "Identity":
 		return b.Identity()
 	case "Guilds":
 		return b.Guilds()
 	case "MarkRead":
-		return nil, b.MarkRead(argStr(args, 0), argInt64(args, 1))
+		v, err := b.MarkRead(argStr(args, 0), argInt64(args, 1))
+		if b.Gated() {
+			// From the tray behind the gate: it runs, and answers nothing.
+			return nil, err
+		}
+		return v, err
+	case "HideMessage":
+		return nil, b.HideMessage(argStr(args, 0), argStr(args, 1))
+	case "HiddenMessages":
+		return b.HiddenMessages(argStr(args, 0))
+	case "UnhideMessage":
+		return nil, b.UnhideMessage(argStr(args, 0), argStr(args, 1))
+	case "MarkReadLatest":
+		var ids []string
+		if len(args) > 0 {
+			_ = json.Unmarshal(args[0], &ids)
+		}
+		return b.MarkReadLatest(ids)
 	case "ReadState":
 		return b.ReadState()
+	case "ChatPrefs":
+		return b.ChatPrefs()
+	case "SetChatPinned":
+		return nil, b.SetChatPinned(argStr(args, 0), argBool(args, 1))
+	case "SetChatArchived":
+		return nil, b.SetChatArchived(argStr(args, 0), argBool(args, 1))
+	case "SetGuildArchived":
+		return nil, b.SetGuildArchived(argStr(args, 0), argBool(args, 1))
+	case "SetChatPinOrder":
+		var ids []string
+		if len(args) > 0 {
+			_ = json.Unmarshal(args[0], &ids)
+		}
+		return nil, b.SetChatPinOrder(ids)
 	case "CreateGuild":
 		return b.CreateGuild(argStr(args, 0))
 	case "CreateGuestLink":
 		return b.CreateGuestLink(argStr(args, 0), argInt(args, 1))
+	case "RevokeGuestLink":
+		return nil, b.RevokeGuestLink(argStr(args, 0))
+	case "RevokeEventGuestLink":
+		return b.RevokeEventGuestLink(argStr(args, 0), argStr(args, 1))
+	case "SetGuestLinkHistory":
+		return nil, b.SetGuestLinkHistory(argStr(args, 0), argBool(args, 1))
+	case "GuestLinkHistory":
+		return b.GuestLinkHistory(argStr(args, 0))
 	case "MeetingExpiry":
 		return b.MeetingExpiry(argStr(args, 0))
 	case "StartMeeting":
@@ -3428,10 +5716,22 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.CreateGroupDM(argStrs(args, 0))
 	case "RenameDM":
 		return nil, b.RenameDM(argStr(args, 0), argStr(args, 1))
+	case "SetDMIcon":
+		return nil, b.SetDMIcon(argStr(args, 0), argStr(args, 1))
 	case "SetRichPresence":
 		return nil, b.SetRichPresence(argBool(args, 0))
 	case "RichPresenceEnabled":
 		return b.RichPresenceEnabled()
+	case "MailboxRecords":
+		return b.MailboxRecords()
+	case "ReleaseMailboxRecord":
+		return nil, b.ReleaseMailboxRecord(argInt64(args, 0))
+	case "DiscardMailboxRecord":
+		return nil, b.DiscardMailboxRecord(argInt64(args, 0))
+	case "SetMailboxRequirePQ":
+		return nil, b.SetMailboxRequirePQ(argBool(args, 0))
+	case "MailboxRequirePQ":
+		return b.MailboxRequirePQ()
 	case "StartDM":
 		return b.StartDM(argStr(args, 0))
 	case "InviteCode":
@@ -3448,10 +5748,18 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 			_ = json.Unmarshal(args[0], &since)
 		}
 		return b.UnreadCounts(since)
+	case "UnreadMessages":
+		var since map[string]string
+		if len(args) > 0 {
+			_ = json.Unmarshal(args[0], &since)
+		}
+		return b.UnreadMessages(since)
 	case "SendMessage":
-		return nil, b.SendMessage(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+		return nil, b.SendMessageOnce(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4))
 	case "SendCallNotice":
 		return nil, b.SendCallNotice(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "NoteCall":
+		return nil, b.NoteCall(argStr(args, 0), argStr(args, 1))
 	case "ScheduleSend":
 		return b.ScheduleSend(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt64(args, 3))
 	case "CancelScheduledSend":
@@ -3460,23 +5768,107 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ScheduledSends()
 	case "SendAttachment":
 		return b.SendAttachment(argStr(args, 0), argStr(args, 1), argInt(args, 2), argInt(args, 3), argStr(args, 4),
-			argBool(args, 5), argStr(args, 6), argStr(args, 7))
+			argBool(args, 5), argStr(args, 6), argStr(args, 7), argStr(args, 8), argStr(args, 9), argStr(args, 10))
+	case "SendVideo":
+		return nil, b.SendVideo(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5),
+			argStr(args, 6), argStr(args, 7), argInt(args, 8), argInt(args, 9), argInt64(args, 10), argStr(args, 11))
+	case "SendOriginalAttachment":
+		return b.SendOriginalAttachment(argStr(args, 0), argStr(args, 1), argInt(args, 2), argInt(args, 3), argStr(args, 4),
+			argBool(args, 5), argStr(args, 6), argStr(args, 7), argStr(args, 8), argStr(args, 9), argStr(args, 10))
 	case "EditAttachment":
 		return b.EditAttachment(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argInt(args, 4))
 	case "FetchAttachment":
 		return b.FetchAttachment(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+	case "MediaPage":
+		return b.MediaPage(argStr(args, 0), argInt(args, 1), argStr(args, 2), argInt(args, 3))
+	case "EnsureMedia":
+		return b.EnsureMedia(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "MediaCounts":
+		return b.MediaCounts(argStr(args, 0))
+	case "RecentMedia":
+		return b.RecentMedia(argInt(args, 0))
 	case "SendFile":
-		return nil, b.SendFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+		return nil, b.SendFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
+	case "SendFileAsIs":
+		return nil, b.SendFileAsIs(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
+	case "BeginFileIngest":
+		return b.BeginFileIngest(argInt64(args, 0), argStr(args, 1), argStr(args, 2))
+	case "SendStagedFile":
+		return nil, b.SendStagedFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
+	case "DiscardStagedFile":
+		return nil, b.DiscardStagedFile(argStr(args, 0))
+	case "PrepareAttachment":
+		var item appsvc.AttachmentItem
+		if len(args) > 0 {
+			if err := json.Unmarshal(args[0], &item); err != nil {
+				return nil, fmt.Errorf("PrepareAttachment: %w", err)
+			}
+		}
+		return b.PrepareAttachment(item)
+	case "DiscardPreparedAttachment":
+		return nil, b.DiscardPreparedAttachment(argStr(args, 0))
+	case "SendAlbum":
+		var parts []appsvc.AlbumPart
+		if len(args) > 1 {
+			if err := json.Unmarshal(args[1], &parts); err != nil {
+				return nil, fmt.Errorf("SendAlbum: %w", err)
+			}
+		}
+		return b.SendAlbum(argStr(args, 0), parts, argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5))
+	case "FileReadTicket":
+		return b.FileReadTicket(argStr(args, 0), argStr(args, 1))
+	case "DownloadLargeFile":
+		return nil, b.DownloadLargeFile(argStr(args, 0), argStr(args, 1))
+	case "LargeFileStatus":
+		return b.LargeFileStatus(argStr(args, 0))
+	case "LargeFileCeiling":
+		return b.LargeFileCeiling()
+	case "SetLargeFileCeiling":
+		return nil, b.SetLargeFileCeiling(argInt64(args, 0))
+	case "PauseLargeFile":
+		return nil, b.PauseLargeFile(argStr(args, 0))
+	case "RemoveLargeFile":
+		return nil, b.RemoveLargeFile(argStr(args, 0))
+	case "LargeTransfers":
+		return b.LargeTransfers()
+	case "CanSaveLargeFile":
+		return b.CanSaveLargeFile(), nil
+	case "SaveLargeFile":
+		return b.SaveLargeFile(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ConnectionMetered":
+		return b.ConnectionMetered()
+	case "SendFileWithoutText":
+		return nil, b.SendFileWithoutText(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
+	case "SendVoiceClip":
+		return nil, b.SendVoiceClip(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+	case "CheckFile":
+		return nil, b.CheckFile(argStr(args, 0))
+	case "FileGoesAsIs":
+		return b.FileGoesAsIs(argStr(args, 0))
+	case "SetChatTimer":
+		return nil, b.SetChatTimer(argStr(args, 0), int64(argInt(args, 1)))
+	case "SweepUnstampedAttachments":
+		return b.SweepUnstampedAttachments(argBool(args, 0))
 	case "FetchFile":
 		return b.FetchFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
-	case "LinkPreview":
-		return b.LinkPreview(argStr(args, 0))
+	case "LinkCard":
+		return b.LinkCard(argStr(args, 0), argBool(args, 1))
 	case "UpdateState":
 		return b.UpdateState(), nil
 	case "ApplyUpdate":
 		return nil, b.ApplyUpdate()
+	case "CancelUpdate":
+		return nil, b.CancelUpdate()
 	case "CanSelfUpdate":
 		return b.CanSelfUpdate(), nil
+	case "UpdateChannel":
+		return b.UpdateChannel(), nil
+	case "SetUpdateChannel":
+		return nil, b.SetUpdateChannel(argStr(args, 0))
+	case "CheckBackToStable":
+		return b.CheckBackToStable()
+	case "BackToStable":
+		return nil, b.BackToStable()
 	case "RestartApp":
 		return nil, b.RestartApp()
 	case "CheckForUpdate":
@@ -3495,10 +5887,46 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.RemovedMembers(argStr(args, 0))
 	case "ResolveSync":
 		return nil, b.ResolveSync(argStr(args, 0))
+	case "RemoveSeatDevice":
+		return nil, b.RemoveSeatDevice(argStr(args, 0), argInt(args, 1), argStr(args, 2))
+	case "DismissSeatNotices":
+		return nil, b.DismissSeatNotices(argStr(args, 0))
 	case "SetNickname":
 		return nil, b.SetNickname(argStr(args, 0), argStr(args, 1))
 	case "CallIceServers":
 		return b.CallIceServers()
+	case "CallRelayFor":
+		return b.CallRelayFor(argStr(args, 0), argStr(args, 1))
+	case "LogCallEvent":
+		return nil, b.LogCallEvent(argStr(args, 0), argAnyMap(args, 1))
+	case "GetCallLog":
+		return b.GetCallLog()
+	case "SetCallLog":
+		return nil, b.SetCallLog(argBool(args, 0))
+	case "ClearCallLog":
+		return nil, b.ClearCallLog()
+	case "MessageVersions":
+		return b.MessageVersions(argStr(args, 0), argStr(args, 1))
+	case "PanelCreate":
+		return b.PanelCreate(argStr(args, 0), argStr(args, 1))
+	case "PanelConfigure":
+		return nil, b.PanelConfigure(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "PanelAddItem":
+		return b.PanelAddItem(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "PanelUpdateItem":
+		return nil, b.PanelUpdateItem(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
+	case "PanelPush":
+		return nil, b.PanelPush(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3), argStr(args, 4))
+	case "PanelRemoveItem":
+		return nil, b.PanelRemoveItem(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3))
+	case "Panel":
+		return b.Panel(argStr(args, 0), argStr(args, 1))
+	case "ChannelPanels":
+		return b.ChannelPanels(argStr(args, 0))
+	case "DashboardPanels":
+		return b.DashboardPanels(argStr(args, 0))
+	case "PanelItemVersions":
+		return b.PanelItemVersions(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3))
 	case "RevealDeleted":
 		return b.RevealDeleted(argStr(args, 0), argStr(args, 1))
 	case "PurgeMessages":
@@ -3539,10 +5967,98 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleInfo(argStr(args, 0))
 	case "ChronicleMessages":
 		return b.ChronicleMessages(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argInt(args, 3), argBool(args, 4))
+	case "ChronicleMessagesAfter":
+		return b.ChronicleMessagesAfter(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argInt(args, 3), argBool(args, 4))
 	case "SearchChronicle":
 		return b.SearchChronicle(argStr(args, 0), argStr(args, 1))
+	case "ChroniclePins":
+		return b.ChroniclePins(argStr(args, 0), argStr(args, 1))
 	case "SetChroniclePinned":
 		return nil, b.SetChroniclePinned(argStr(args, 0), argBool(args, 1))
+	case "ImportPicker":
+		return b.ImportPicker(), nil
+	case "ChooseImportPath":
+		return b.ChooseImportPath(argBool(args, 0), argStr(args, 1))
+	case "BrowseDir":
+		return b.BrowseDir(argStr(args, 0), argBool(args, 1))
+	case "SearchChronicleFrom":
+		return b.SearchChronicleFrom(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "ChronicleAuthors":
+		return b.ChronicleAuthors(argStr(args, 0), argStr(args, 1), argInt(args, 2))
+	case "ChronicleLinks":
+		return b.ChronicleLinks(argStr(args, 0))
+	case "ChronicleAuthorStats":
+		return b.ChronicleAuthorStats(argStr(args, 0))
+	case "ChronicleLinkClaim":
+		return b.ChronicleLinkClaim(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
+	case "ChronicleLinkMine":
+		return b.ChronicleLinkMine(argStr(args, 0))
+	case "PersonalInvites":
+		return b.PersonalInvites()
+	case "PersonalInviteAccept":
+		return nil, b.PersonalInviteAccept(argStr(args, 0), argStr(args, 1))
+	case "PersonalInviteDecline":
+		return nil, b.PersonalInviteDecline(argStr(args, 0), argStr(args, 1))
+	case "PersonalInviteDismiss":
+		return nil, b.PersonalInviteDismiss(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLinkWithdraw":
+		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
+	case "NameClash":
+		return b.NameClash(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ProfileNameClash":
+		return b.ProfileNameClash(argStr(args, 0))
+	case "MirrorAuthors":
+		return b.MirrorAuthors(argStr(args, 0))
+	case "MirrorAuthorsApply":
+		return b.MirrorAuthorsApply(argStr(args, 0))
+	case "MirrorRehome":
+		return b.MirrorRehome(argStr(args, 0), argBool(args, 1))
+	case "ChronicleLinkAttachPictures":
+		return b.ChronicleLinkAttachPictures(argStr(args, 0))
+	case "ChronicleLinkLookPreview":
+		return b.ChronicleLinkLookPreview(argStr(args, 0), argInt(args, 1))
+	case "PastPictures":
+		return b.PastPictures()
+	case "UsePastPicture":
+		return nil, b.UsePastPicture(argStr(args, 0))
+	case "ForgetPastPicture":
+		return nil, b.ForgetPastPicture(argStr(args, 0))
+	case "ChronicleLinkQueue":
+		return b.ChronicleLinkQueue(argStr(args, 0))
+	case "ChronicleLinkConfirm":
+		return nil, b.ChronicleLinkConfirm(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5))
+	case "ChronicleLinkDecline":
+		return nil, b.ChronicleLinkDecline(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ChronicleLinkRemove":
+		return nil, b.ChronicleLinkRemove(argStr(args, 0), argInt(args, 1))
+	case "ChroniclePeople":
+		return b.ChroniclePeople(argStr(args, 0))
+	case "ChronicleClosedNames":
+		return b.ChronicleClosedNames(argStr(args, 0))
+	case "ChroniclePortraits":
+		return b.ChroniclePortraits(argStr(args, 0), argInts(args, 1))
+	case "ChronicleNameHistory":
+		return b.ChronicleNameHistory(argStr(args, 0), argInt(args, 1))
+	case "ChronicleRegisterCheck":
+		return b.ChronicleRegisterCheck(argStr(args, 0))
+	case "ChronicleCustodyHold":
+		return nil, b.ChronicleCustodyHold(argStr(args, 0), argInts(args, 1))
+	case "ChronicleCustodyRelease":
+		return nil, b.ChronicleCustodyRelease(argStr(args, 0), argInts(args, 1))
+	case "ChronicleCustodyMode":
+		return nil, b.ChronicleCustodyMode(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLinkPick":
+		return nil, b.ChronicleLinkPick(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5))
+	case "ChronicleLinkCheckedBatch":
+		return b.ChronicleLinkCheckedBatch(argStr(args, 0))
+	case "ChronicleLinkSettle":
+		return nil, b.ChronicleLinkSettle(argStr(args, 0))
+	case "ChronicleLinkReconsent":
+		return nil, b.ChronicleLinkReconsent(argStr(args, 0), argInt(args, 1))
+	case "ChronicleLocateExport":
+		return b.ChronicleLocateExport(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLocatedExport":
+		return b.ChronicleLocatedExport(argStr(args, 0))
 	case "CanChooseFolder":
 		return b.CanChooseFolder(), nil
 	case "ChooseFolder":
@@ -3555,12 +6071,56 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ImportChatExport(argStr(args, 0), argStr(args, 1), argImportPolicy(args, 2))
 	case "ChronicleImportStatus":
 		return b.ChronicleImportStatus(argStr(args, 0))
+	case "GuildDoor":
+		return b.GuildDoor(argStr(args, 0))
+	case "SetGuildDoor":
+		return nil, b.SetGuildDoor(argStr(args, 0), argStr(args, 1))
+	case "DoorTakeAdmitFromRoles":
+		return nil, b.DoorTakeAdmitFromRoles(argStr(args, 0))
+	case "DoorOriginalGone":
+		return nil, b.DoorOriginalGone()
 	case "SetRetention":
 		return nil, b.SetRetention(argStr(args, 0), argStr(args, 1), argInt(args, 2))
 	case "GuildRetention":
 		return b.GuildRetention(argStr(args, 0))
 	case "SetSlowMode":
 		return nil, b.SetSlowMode(argStr(args, 0), argStr(args, 1), argInt(args, 2))
+	case "ChannelAccess":
+		return b.ChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ChannelMembers":
+		return b.ChannelMembers(argStr(args, 0), argStr(args, 1))
+	case "SetChannelAccess":
+		return nil, b.SetChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "MarkBot":
+		return nil, b.MarkBot(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "BotAccess":
+		return b.BotAccess(argStr(args, 0))
+	case "SetBotAccess":
+		return nil, b.SetBotAccess(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argBool(args, 3))
+	case "BotInviteCode":
+		return b.BotInviteCode(argStr(args, 0))
+	case "AgentInvite":
+		return b.AgentInvite()
+	case "CancelAgentInvite":
+		return nil, b.CancelAgentInvite(argStr(args, 0))
+	case "AgentPending":
+		return b.AgentPending(argStr(args, 0))
+	case "ApproveAgent":
+		return nil, b.ApproveAgent(argStr(args, 0), argStr(args, 1))
+	case "Agents":
+		return b.Agents()
+	case "AgentJoin":
+		return nil, b.AgentJoin(argStr(args, 0), argStr(args, 1))
+	case "SetAgentChannel":
+		return nil, b.SetAgentChannel(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "RevokeAgent":
+		return nil, b.RevokeAgent(argStr(args, 0))
+	case "ConfirmHeld":
+		return b.ConfirmHeld(argStr(args, 0), argStr(args, 1))
+	case "DiscardHeld":
+		return nil, b.DiscardHeld(argStr(args, 0), argStr(args, 1))
+	case "ResolveOwnerConflict":
+		return nil, b.ResolveOwnerConflict(argStr(args, 0))
 	case "MuteMember":
 		return nil, b.MuteMember(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "UnmuteMember":
@@ -3578,15 +6138,42 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	case "JoinVoice":
 		// The client id rides at the end. A caller built before it existed
 		// passes one argument and owns nothing, which is the old behaviour.
-		return nil, b.JoinVoiceFor(argStr(args, 0), argStr(args, 1))
+		// take, after it, moves a call another page of this node holds.
+		return nil, b.JoinVoiceFor(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "VoiceRosters":
+		return b.VoiceRosters(), nil
+	case "VoiceHeldElsewhere":
+		return b.VoiceHeldElsewhere(argStr(args, 0)), nil
+	case "VoiceSeats":
+		return b.VoiceSeatsNow(), nil
+	case "VoiceBeat":
+		// The page's count of media connections rides second; a caller that
+		// leaves it out says nothing about them.
+		links := -1
+		if len(args) > 1 {
+			links = argInt(args, 1)
+		}
+		return b.VoiceBeat(argStr(args, 0), links), nil
+	case "TakeCall":
+		return nil, b.TakeCall(argStr(args, 0))
 	case "LeaveVoice":
-		return nil, b.LeaveVoice(argStr(args, 0))
+		// The page's client id, third, keeps a page that no longer holds the
+		// call from taking the node out of it.
+		return nil, b.LeaveVoiceFrom(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "SignalCall":
 		return nil, b.SignalCall(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+	case "PeekVoice":
+		return nil, b.PeekVoice(argStr(args, 0), argStr(args, 1))
+	case "UnpeekVoice":
+		return nil, b.UnpeekVoice(argStr(args, 0), argStr(args, 1))
+	case "SetVoicePeekState":
+		return nil, b.SetVoicePeekState(argStr(args, 0), argStr(args, 1), argStrs(args, 2))
 	case "RelaySignal":
 		return nil, b.RelaySignal(argStr(args, 0), argStr(args, 1))
 	case "SendTyping":
 		return nil, b.SendTyping(argStr(args, 0))
+	case "StopTyping":
+		return nil, b.StopTyping(argStr(args, 0))
 	case "SetProfile":
 		// birthday rides at the END of the positional list. A caller built
 		// before it existed stops at style (12 args) — for it the field is
@@ -3604,7 +6191,7 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	case "VerifyFingerprint":
 		return nil, b.VerifyFingerprint(argStr(args, 0))
 	case "PinMessage":
-		return nil, b.PinMessage(argStr(args, 0), argStr(args, 1))
+		return nil, b.PinMessage(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "BookmarkMessage":
 		return nil, b.BookmarkMessage(argStr(args, 0), argStr(args, 1))
 	case "UnbookmarkMessage":
@@ -3690,7 +6277,7 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	case "RemoveGuildGif":
 		return nil, b.RemoveGuildGif(argStr(args, 0), argStr(args, 1))
 	case "SendGuildGif":
-		return nil, b.SendGuildGif(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+		return nil, b.SendGuildGif(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "GifSearchStatus":
 		return b.GifSearchStatus()
 	case "SearchGifs":
@@ -3698,13 +6285,15 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	case "GifSearchMedia":
 		return b.GifSearchMedia(argStr(args, 0), argBool(args, 1))
 	case "SendSearchedGif":
-		return nil, b.SendSearchedGif(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argInt(args, 4))
+		return nil, b.SendSearchedGif(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argInt(args, 4), argStr(args, 5))
 	case "SaveSearchedGif":
 		return nil, b.SaveSearchedGif(argStr(args, 0), argStr(args, 1), argStrs(args, 2), argStr(args, 3), argInt(args, 4), argInt(args, 5))
 	case "RenameChannel":
 		return nil, b.RenameChannel(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "SetChannelMeta":
 		return nil, b.SetChannelMeta(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argInt(args, 4), argStr(args, 5))
+	case "SetChannelView":
+		return nil, b.SetChannelView(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "RenameGuild":
 		return nil, b.RenameGuild(argStr(args, 0), argStr(args, 1))
 	case "LeaveGuild":
@@ -3725,10 +6314,40 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.BlockedUsers()
 	case "MessageRequests":
 		return b.MessageRequests()
+	case "ContactLinks":
+		return b.ContactLinks()
+	case "MintContactLink":
+		return b.MintContactLink(argBool(args, 0), argStr(args, 1))
+	case "RevokeContactLink":
+		return nil, b.RevokeContactLink(argStr(args, 0))
+	case "RenameContactLink":
+		return nil, b.RenameContactLink(argStr(args, 0), argStr(args, 1))
+	case "ContactRequests":
+		return b.ContactRequests()
+	case "AcceptContactRequest":
+		return nil, b.AcceptContactRequest(argStr(args, 0))
+	case "DeclineContactRequest":
+		return nil, b.DeclineContactRequest(argStr(args, 0), argBool(args, 1))
+	case "PreviewContactLink":
+		return b.PreviewContactLink(argStr(args, 0))
+	case "SendContactRequest":
+		return b.SendContactRequest(argStr(args, 0), argStr(args, 1))
+	case "ContactAliases":
+		return b.ContactAliases()
+	case "SetContactAlias":
+		return nil, b.SetContactAlias(argStr(args, 0), argStr(args, 1))
+	case "TakeContactCode":
+		return b.TakeContactCode(), nil
 	case "AcceptMessageRequest":
 		return b.AcceptMessageRequest(argStr(args, 0))
 	case "DeclineMessageRequest":
 		return nil, b.DeclineMessageRequest(argStr(args, 0), argBool(args, 1))
+	case "Receipts":
+		return b.Receipts(argStr(args, 0))
+	case "ReadReceiptsEnabled":
+		return b.ReadReceiptsEnabled()
+	case "SetReadReceiptsEnabled":
+		return nil, b.SetReadReceiptsEnabled(argBool(args, 0))
 	case "TypingEnabled":
 		return b.TypingEnabled()
 	case "SetTypingEnabled":
@@ -3751,13 +6370,58 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.NetworkStats()
 	case "LinkedDevices":
 		return b.LinkedDevices()
+	case "ContactDevices":
+		return b.ContactDevices(argStr(args, 0))
 	case "UnlinkDevice":
-		return nil, b.UnlinkDevice(argStr(args, 0))
+		return b.UnlinkDevice(argStr(args, 0))
 	case "EditMessage":
-		return nil, b.EditMessage(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+		return nil, b.EditMessage(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4))
 	case "ToggleReaction":
-		return nil, b.ToggleReaction(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+		return nil, b.ToggleReaction(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+	case "BridgePolicy":
+		return b.BridgePolicy(argStr(args, 0), argStr(args, 1))
+	case "SetBridgePolicy":
+		return b.SetBridgePolicy(argStr(args, 0), argStr(args, 1))
+	case "BridgeStatus":
+		return b.BridgeStatus(argStr(args, 0))
+	case "SetBridgeState":
+		return b.SetBridgeState(argStr(args, 0), argStr(args, 1))
+	case "EndBridgeMirror":
+		return b.EndBridgeMirror(argStr(args, 0))
+	case "MoveRecord":
+		return b.MoveRecord(argStr(args, 0))
+	case "ArchiveCursors":
+		return b.ArchiveCursors(argStr(args, 0))
+	case "SetBridgeAuto":
+		return b.SetBridgeAuto(argStr(args, 0), argStr(args, 1))
+	case "AdoptBridgeRoom":
+		return b.AdoptBridgeRoom(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "RecheckBridgeRoom":
+		return b.RecheckBridgeRoom(argStr(args, 0), argStr(args, 1), argInt(args, 2))
+	case "DiscordHostStatus":
+		return b.DiscordHostStatus(argStr(args, 0))
+	case "DiscordHostBegin":
+		return b.DiscordHostBegin(argStr(args, 0))
+	case "DiscordHostCheck":
+		return b.DiscordHostCheck(argStr(args, 0), argStr(args, 1))
+	case "DiscordHostServers":
+		return b.DiscordHostServers(argStr(args, 0))
+	case "DiscordHostRooms":
+		return b.DiscordHostRooms(argStr(args, 0), argStr(args, 1))
+	case "DiscordHostKeep":
+		return b.DiscordHostKeep(argStr(args, 0))
+	case "DiscordHostConnect":
+		return b.DiscordHostConnect(argStr(args, 0), argStr(args, 1))
+	case "DiscordConnectLine":
+		return b.DiscordConnectLine(argStr(args, 0), argStr(args, 1))
+	case "DiscordConnectRemote":
+		return b.DiscordConnectRemote(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	default:
+		if e2eDispatch != nil {
+			if v, ok, err := e2eDispatch(b, method, args); ok {
+				return v, err
+			}
+		}
 		return nil, fmt.Errorf("unknown method %q", method)
 	}
 }
@@ -3795,6 +6459,19 @@ func argStr(args []json.RawMessage, i int) string {
 
 // argStrMap decodes a string->string argument — the archive-page bundle, keyed
 // by content address and base64-encoded because the envelope is JSON.
+// argAnyMap is a JSON object argument, numbers as float64; nil if absent or
+// not an object.
+func argAnyMap(args []json.RawMessage, i int) map[string]any {
+	if i >= len(args) {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(args[i], &m) != nil {
+		return nil
+	}
+	return m
+}
+
 func argStrMap(args []json.RawMessage, i int) map[string]string {
 	if i >= len(args) {
 		return nil
@@ -3846,6 +6523,15 @@ func argForumTags(args []json.RawMessage, i int) []domain.ForumTag {
 	var t []domain.ForumTag
 	_ = json.Unmarshal(args[i], &t)
 	return t
+}
+
+func argInts(args []json.RawMessage, i int) []int {
+	if i >= len(args) {
+		return nil
+	}
+	var n []int
+	_ = json.Unmarshal(args[i], &n)
+	return n
 }
 
 func argInt(args []json.RawMessage, i int) int {

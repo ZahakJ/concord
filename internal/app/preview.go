@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -15,7 +16,10 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Link previews: the app's ONLY outbound HTTP. A preview fetch reveals the
+// Link previews: the app's ONLY outbound HTTP, and it is made only by the
+// SENDER's device when it builds a preview to attach to its own message
+// (linkcard.go). A receiver never calls this: it renders what the message
+// carries and nothing else. A preview fetch reveals the
 // user's IP to the linked site — the same exposure as clicking the link — but
 // nothing else (no cookies, no auth, tight size/time caps). Because a chat
 // message can name any URL, the fetcher must be SSRF-safe: it will not talk
@@ -29,6 +33,9 @@ type Preview struct {
 	Description string `json:"description"`
 	ImageURL    string `json:"imageUrl"`
 	SiteName    string `json:"siteName"`
+	// Duration is og:video:duration / video:duration as the page wrote it
+	// (seconds). Only link cards read it.
+	Duration string `json:"duration,omitempty"`
 }
 
 const (
@@ -47,6 +54,12 @@ type previewCache struct {
 	flight  singleflight.Group
 	sem     chan struct{}
 	client  *http.Client
+	// validate vets a URL before we fetch it and on every redirect hop. It is
+	// validatePreviewURL in production; only tests replace it (to reach an
+	// httptest server on a random loopback port).
+	validate func(*url.URL) error
+	// cards caches finished sender-side link cards (see linkcard.go).
+	cards map[string]cardEntry
 }
 
 type previewEntry struct {
@@ -57,8 +70,10 @@ type previewEntry struct {
 
 func newPreviewCache() *previewCache {
 	pc := &previewCache{
-		entries: map[string]previewEntry{},
-		sem:     make(chan struct{}, previewParallel),
+		entries:  map[string]previewEntry{},
+		sem:      make(chan struct{}, previewParallel),
+		validate: validatePreviewURL,
+		cards:    map[string]cardEntry{},
 	}
 	pc.client = &http.Client{
 		Timeout: previewTimeout,
@@ -70,7 +85,7 @@ func newPreviewCache() *previewCache {
 			if len(via) >= 3 {
 				return fmt.Errorf("too many redirects")
 			}
-			return validatePreviewURL(req.URL)
+			return pc.validate(req.URL)
 		},
 	}
 	return pc
@@ -83,16 +98,15 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	ips, err := previewLookup(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
 	for _, ip := range ips {
-		if isForbiddenIP(ip.IP) {
+		if previewForbidden(ip.IP) {
 			continue
 		}
-		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		conn, err := previewDial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
 		if err == nil {
 			return conn, nil
 		}
@@ -100,21 +114,93 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	return nil, fmt.Errorf("no permitted address for %s", host)
 }
 
+// previewLookup, previewForbidden and previewDial are the resolver, the
+// address check and the dialer every preview and link-card connection goes
+// through. They are variables only so a test in this package can point a fake
+// host name at a private address (to prove the check runs AFTER resolution)
+// and route a vetted public-looking address to its own local test server;
+// nothing outside the tests assigns them.
+var (
+	previewLookup    = net.DefaultResolver.LookupIPAddr
+	previewForbidden = isForbiddenIP
+	previewDial      = (&net.Dialer{}).DialContext
+)
+
+// The address blocks a link fetch must never reach: every block in IANA's
+// IPv4 and IPv6 Special-Purpose Address Registries that is not globally
+// reachable, plus multicast and the reserved 240/4. A card fetch runs on the
+// sender's device by default on every send, and the title it reads is posted
+// to the channel, so a page that redirects to http://100.100.100.100/ (a
+// tailnet) or to a NAT64-wrapped 10.x address would otherwise publish an
+// internal page's title.
+//
+// Three prefixes carry an IPv4 address inside them and are judged by that
+// address instead: IPv4-mapped ::ffff:0:0/96 (net.IP.To4 already unwraps it),
+// the well-known NAT64 prefix 64:ff9b::/96 (RFC 6052; an IPv6-only phone
+// network's DNS64 answers every IPv4-only site with one of these, so the
+// prefix as such must stay usable) and 6to4 2002::/16 (RFC 3056).
+var forbiddenPrefixes = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{
+		// IPv4 (iana-ipv4-special-registry, and multicast/reserved).
+		"0.0.0.0/8",       // "this network" (RFC 791)
+		"10.0.0.0/8",      // private (RFC 1918)
+		"100.64.0.0/10",   // shared address space / CGNAT, Tailscale (RFC 6598)
+		"127.0.0.0/8",     // loopback
+		"169.254.0.0/16",  // link-local
+		"172.16.0.0/12",   // private
+		"192.0.0.0/24",    // IETF protocol assignments (RFC 6890)
+		"192.0.2.0/24",    // TEST-NET-1
+		"192.88.99.0/24",  // deprecated 6to4 relay anycast (RFC 7526)
+		"192.168.0.0/16",  // private
+		"198.18.0.0/15",   // benchmarking (RFC 2544)
+		"198.51.100.0/24", // TEST-NET-2
+		"203.0.113.0/24",  // TEST-NET-3
+		"224.0.0.0/4",     // multicast
+		"240.0.0.0/4",     // reserved, and 255.255.255.255 limited broadcast
+		// IPv6 (iana-ipv6-special-registry).
+		"::/96",           // unspecified, loopback, deprecated IPv4-compatible
+		"::ffff:0:0:0/96", // IPv4-translated (RFC 2765)
+		"64:ff9b:1::/48",  // local-use IPv4/IPv6 translation (RFC 8215)
+		"100::/64",        // discard-only (RFC 6666)
+		"100:0:0:1::/64",  // dummy prefix (RFC 9780)
+		"2001::/23",       // IETF protocol assignments, Teredo included
+		"2001:db8::/32",   // documentation
+		"3fff::/20",       // documentation (RFC 9637)
+		"5f00::/16",       // segment routing SIDs (RFC 9602)
+		"fc00::/7",        // unique local
+		"fe80::/10",       // link-local
+		"fec0::/10",       // deprecated site-local
+		"ff00::/8",        // multicast
+	} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+var (
+	nat64WellKnown = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour      = netip.MustParsePrefix("2002::/16")
+)
+
 // isForbiddenIP rejects every address range an SSRF probe would target.
 func isForbiddenIP(ip net.IP) bool {
-	if ip == nil ||
-		ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsUnspecified() {
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	// IPv6 unique-local fc00::/7 (not covered by IsPrivate).
-	if v6 := ip.To16(); v6 != nil && ip.To4() == nil && (v6[0]&0xfe) == 0xfc {
-		return true
+	a = a.Unmap()
+	b := a.As16()
+	switch {
+	case nat64WellKnown.Contains(a):
+		a = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+	case sixToFour.Contains(a):
+		a = netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
+	}
+	for _, p := range forbiddenPrefixes {
+		if p.Contains(a) {
+			return true
+		}
 	}
 	return false
 }
@@ -141,12 +227,12 @@ func (s *Service) LinkPreview(rawURL string) (Preview, error) {
 		return Preview{}, fmt.Errorf("app: bad url: %w", err)
 	}
 	u.Fragment = ""
-	if err := validatePreviewURL(u); err != nil {
+	pc := s.previews
+	if err := pc.validate(u); err != nil {
 		return Preview{}, fmt.Errorf("app: %w", err)
 	}
 	key := u.String()
 
-	pc := s.previews
 	pc.mu.Lock()
 	if e, ok := pc.entries[key]; ok && time.Now().Before(e.expires) {
 		pc.mu.Unlock()
@@ -268,6 +354,10 @@ func parsePreviewHTML(r io.Reader, base *url.URL) Preview {
 				}
 			case "og:site_name":
 				p.SiteName = content
+			case "og:video:duration", "video:duration":
+				if p.Duration == "" {
+					p.Duration = strings.TrimSpace(content)
+				}
 			case "twitter:title":
 				if p.Title == "" {
 					p.Title = content

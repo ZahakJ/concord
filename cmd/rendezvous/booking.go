@@ -5,9 +5,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
-	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -51,7 +49,8 @@ const (
 	bookBookBurst   = 3
 
 	// Bound the bucket table so a botnet scanning with fresh IPs can't grow it
-	// forever; entries idle past bookBucketIdle are reaped opportunistically.
+	// forever. When it's full, idle and then least-recent entries make room
+	// (makeRoom); a new visitor is never refused for lack of space.
 	maxBookBuckets = 8192
 	bookBucketIdle = time.Hour
 )
@@ -95,39 +94,14 @@ func (l *bookLimiter) allow(ip, kind string) bool {
 	if l.buckets == nil {
 		l.buckets = map[string]*bookBucket{}
 	}
-	// Reap idle entries before refusing to grow: a full table must not become
-	// a denial of service against every NEW visitor.
-	if len(l.buckets) >= maxBookBuckets {
-		for k, b := range l.buckets {
-			if now.Sub(b.last) > bookBucketIdle {
-				delete(l.buckets, k)
-			}
-		}
-		if len(l.buckets) >= maxBookBuckets {
-			return false
-		}
-	}
+	ip = limitKeyOf(ip)
 	b := l.buckets[ip]
 	if b == nil {
+		makeRoom(l.buckets, maxBookBuckets, bookBucketIdle, now, func(b *bookBucket) time.Time { return b.last })
 		b = &bookBucket{slots: bookSlotsBurst, book: bookBookBurst, last: now}
 		l.buckets[ip] = b
 	}
 	return b.take(kind, now)
-}
-
-// clientIP prefers the first X-Forwarded-For hop (fly.io terminates TLS in
-// front of this node) and falls back to the socket address for local runs.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 // bookingAPIRequest is what the page posts. The gateway re-marshals a typed
@@ -140,6 +114,9 @@ type bookingAPIRequest struct {
 	Slot  int64  `json:"slot,omitempty"`
 	Name  string `json:"name,omitempty"`
 	Note  string `json:"note,omitempty"`
+	// Epk is the page's ephemeral public key for a "book": the host seals the
+	// meeting link to it, so this node relays an answer it cannot read.
+	Epk string `json:"epk,omitempty"`
 }
 
 // hostBookingRequest is the line relayed to the host: the API request minus
@@ -150,6 +127,7 @@ type hostBookingRequest struct {
 	Slot  int64  `json:"slot,omitempty"`
 	Name  string `json:"name,omitempty"`
 	Note  string `json:"note,omitempty"`
+	Epk   string `json:"epk,omitempty"`
 }
 
 func writeBookingJSON(w http.ResponseWriter, status int, body string) {
@@ -219,7 +197,7 @@ func registerBookingGateway(ctx context.Context, mux *http.ServeMux, h host.Host
 		}
 
 		line, err := json.Marshal(hostBookingRequest{
-			Op: req.Op, Token: req.Token, Slot: req.Slot, Name: req.Name, Note: req.Note,
+			Op: req.Op, Token: req.Token, Slot: req.Slot, Name: req.Name, Note: req.Note, Epk: req.Epk,
 		})
 		if err != nil {
 			writeBookingJSON(w, http.StatusInternalServerError, `{"ok":false,"error":"Bad request."}`)

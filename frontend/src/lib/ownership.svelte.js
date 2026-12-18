@@ -17,7 +17,7 @@ export function confirmTransferOwnership(mem) {
   S.modal = {
     kind: "confirm",
     title: `Transfer ownership to ${name}?`,
-    body: `This makes ${name} the owner of ${gname}. You'll become a regular member, and only ${name} can hand ownership back.`,
+    body: `This makes ${name} the owner of ${gname}. You'll become a regular member, and only ${name} can hand ownership back. Private channels close to everyone but ${name} until ${name}'s app confirms who may read them, which it does on its own when ${name} is online.${doorLine()}`,
     confirmLabel: "Transfer ownership",
     onConfirm: async () => {
       S.modal = null;
@@ -46,7 +46,7 @@ export function confirmNameHeir(mem) {
   S.modal = {
     kind: "confirm",
     title: `Name ${name} as heir?`,
-    body: `${name} will be able to take ownership of ${gname} at any time — including while you're still around. Only name someone you'd trust to run this place. You can revoke this whenever you like, until it's used.`,
+    body: `${name} will be able to take ownership of ${gname} at any time — including while you're still around. Only name someone you'd trust to run this place. You can revoke this whenever you like, until it's used.${doorLine().replace("the new owner", name)}`,
     confirmLabel: "Name as heir",
     onConfirm: async () => {
       S.modal = null;
@@ -74,6 +74,13 @@ export async function revokeHeir(mem) {
   }
 }
 
+// A change of owner opens a shut door (app/door.go): the new owner shuts it
+// again from his own app, which checks his devices first.
+const doorLine = () =>
+  activeGuild()?.door === "invited"
+    ? " The guild's door opens to anyone with an invite code until the new owner shuts it again."
+    : "";
+
 // The heir cashing the designation — worded for the real situation (the owner
 // is gone, or asked them to), two-step confirmed like a transfer.
 export function confirmClaimOwnership() {
@@ -81,7 +88,7 @@ export function confirmClaimOwnership() {
   S.modal = {
     kind: "confirm",
     title: "Take ownership of this guild?",
-    body: `The owner named you their heir, so you can take over at any time. You'll become the owner of ${gname} and the current owner becomes a regular member. Do this if the owner is gone — or asked you to.`,
+    body: `The owner named you their heir, so you can take over at any time. You'll become the owner of ${gname} and the current owner becomes a regular member. Do this if the owner is gone — or asked you to.${doorLine().replace("the new owner", "you")}`,
     confirmLabel: "Take ownership",
     onConfirm: async () => {
       S.modal = null;

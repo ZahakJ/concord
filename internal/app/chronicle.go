@@ -12,8 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -21,6 +24,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/identity"
 	cnet "github.com/ZahakJ/concord/internal/net"
+	"github.com/ZahakJ/concord/internal/textnorm"
 )
 
 // Chronicles: owner-signed, content-addressed, lazily-fetched bulk history.
@@ -109,6 +113,21 @@ const (
 	chronicleChunkMessages    = 1000
 	chronicleChunkPlainTarget = 512 << 10
 
+	// maxChronicleChunkPlain and maxChronicleChunkMessages are the HARD caps
+	// on what one chunk may decompress to, enforced while it is read (see
+	// openChronicleChunk) and honoured by the sealer, which splits a run that
+	// would exceed them. A chunk is at most cnet.MaxChronicleChunk of
+	// ciphertext, and gzip of one repeated byte is about x1000, so without a
+	// cap one chunk is a gigabyte in every member's client that opens it. An
+	// honest page is at most about chronicleChunkPlainTarget of raw text plus
+	// one message, which JSON escaping can grow sixfold: 16 MiB is several
+	// times that and bounds the blow-up at x16 of the ciphertext cap. The
+	// message cap is four times the soft split, so a page from a build that
+	// splits later still opens; it bounds the per-message overhead, which a
+	// stream of empty messages makes the dominant cost.
+	maxChronicleChunkPlain    = 16 << 20
+	maxChronicleChunkMessages = 4 * chronicleChunkMessages
+
 	// chronicleFetchTimeout is the patience for one peer's answer, matching the
 	// attachment fetch: a chunk is a comparable size and a member who cannot
 	// serve a megabyte in fifteen seconds is a member worth skipping.
@@ -126,10 +145,13 @@ const (
 // renders it as an offer to wait for Wi-Fi.
 var ErrChronicleMetered = errors.New("app: archive pages are fetched on Wi-Fi only")
 
-// errChronicleChunkMissing means no reachable member could serve a chunk. Kept
+// ErrChronicleUnavailable means no reachable member could serve a chunk. Kept
 // distinct from a decode failure: one is "ask again later", the other is "this
-// archive is damaged".
-var errChronicleChunkMissing = errors.New("app: no reachable member holds that page of the archive")
+// archive is damaged". Exported because it is not a failure the reader can act
+// on: the page exists, and whoever holds it is simply not connected right now.
+// The frontend shows it as a waiting state and asks again when a member
+// connects, rather than as an error.
+var ErrChronicleUnavailable = errors.New("app: no reachable member holds that page of the archive")
 
 // ---- the manifest ----
 
@@ -378,6 +400,19 @@ type chronicleMessage struct {
 	// the existing blob table, and rendered by the existing frontend code. The
 	// chronicle adds no media machinery at all.
 	Attach []string `json:"m,omitempty"`
+	// Pinned, Edited and Bot are what the source showed beside a message: the
+	// pin, the "(edited)" mark with its time, and the tag on a bot or webhook.
+	// Chunk fields rather than manifest ones: a chunk is content-addressed,
+	// not re-encoded for its signature, so a build that does not know them
+	// reads the page and ignores them.
+	Pinned bool  `json:"p,omitempty"`
+	Edited int64 `json:"e,omitempty"`
+	Bot    bool  `json:"b,omitempty"`
+	// Roles are the guild roles the author held in the source, highest first,
+	// as this guild's role ids (the import made the roles). Display only: an
+	// archive author is not a member, and nothing reads these to grant
+	// anything. A role deleted since simply stops showing.
+	Roles []string `json:"g,omitempty"`
 }
 
 // sealChronicleChunk compresses a run of messages, seals it under a fresh key,
@@ -389,7 +424,8 @@ type chronicleMessage struct {
 func sealChronicleChunk(channelID string, msgs []chronicleMessage) (chronicleChunkRef, []byte, error) {
 	var plain bytes.Buffer
 	zw := gzip.NewWriter(&plain)
-	enc := json.NewEncoder(zw) // one JSON object per line
+	cw := &countingWriter{w: zw}
+	enc := json.NewEncoder(cw) // one JSON object per line
 	for _, m := range msgs {
 		if err := enc.Encode(m); err != nil {
 			return chronicleChunkRef{}, nil, err
@@ -397,6 +433,10 @@ func sealChronicleChunk(channelID string, msgs []chronicleMessage) (chronicleChu
 	}
 	if err := zw.Close(); err != nil {
 		return chronicleChunkRef{}, nil, err
+	}
+	if cw.n > maxChronicleChunkPlain || len(msgs) > maxChronicleChunkMessages {
+		// Never write a page the reader refuses to open. The caller splits.
+		return chronicleChunkRef{}, nil, errChunkOverReadCap
 	}
 
 	var key [32]byte
@@ -442,18 +482,51 @@ func openChronicleChunk(ct []byte, keys []byte) ([]chronicleMessage, error) {
 		return nil, fmt.Errorf("app: chronicle chunk is not readable: %w", err)
 	}
 	defer zr.Close()
+	// Bounded while streaming, not after: the point of a cap is not to
+	// allocate what it refuses. One byte over the cap is allowed through so
+	// that a stream that reaches it is told apart from one that ends exactly
+	// on it, and a page that reaches it is refused whole — a page cut at the
+	// cap would read as history that stopped there.
+	lr := &io.LimitedReader{R: zr, N: maxChronicleChunkPlain + 1}
 	var out []chronicleMessage
-	dec := json.NewDecoder(zr)
+	dec := json.NewDecoder(lr)
 	for {
 		var m chronicleMessage
 		if err := dec.Decode(&m); err == io.EOF {
 			break
 		} else if err != nil {
+			if lr.N <= 0 {
+				return nil, errChunkOverReadCap
+			}
 			return nil, fmt.Errorf("app: chronicle chunk is not readable: %w", err)
+		}
+		if len(out) == maxChronicleChunkMessages {
+			return nil, errChunkOverReadCap
 		}
 		out = append(out, m)
 	}
+	if lr.N <= 0 {
+		return nil, errChunkOverReadCap
+	}
 	return out, nil
+}
+
+// errChunkOverReadCap is a page past maxChronicleChunkPlain or
+// maxChronicleChunkMessages: refused on open, split on seal.
+var errChunkOverReadCap = fmt.Errorf("app: chronicle chunk is over %d bytes or %d messages decompressed",
+	maxChronicleChunkPlain, maxChronicleChunkMessages)
+
+// countingWriter counts what passes through it, so the sealer knows a page's
+// decompressed size without holding it twice.
+type countingWriter struct {
+	w io.Writer
+	n int
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += n
+	return n, err
 }
 
 // sealChronicleChunks splits one channel's ordered history into sealed chunks,
@@ -474,11 +547,16 @@ func sealChronicleChunks(channelID string, msgs []chronicleMessage) ([]chronicle
 			return nil
 		}
 		ref, ct, err := sealChronicleChunk(channelID, run)
-		if err != nil {
+		over := errors.Is(err, errChunkOverReadCap)
+		if err != nil && !over {
 			return err
 		}
-		if len(ct) > cnet.MaxChronicleChunk {
+		if over || len(ct) > cnet.MaxChronicleChunk {
 			if len(run) == 1 {
+				if over {
+					return fmt.Errorf("app: a single archived message is over the %d-byte page limit decompressed",
+						maxChronicleChunkPlain)
+				}
 				return fmt.Errorf("app: a single archived message seals to %d bytes, over the %d-byte page limit",
 					len(ct), cnet.MaxChronicleChunk)
 			}
@@ -637,7 +715,13 @@ func (s *Service) ingestChronicle(guildID string, raw []byte) bool {
 		return false
 	}
 	inserted, err := s.store.SaveChronicleManifest(chronicleIDOf(raw), guildID, raw)
-	return err == nil && inserted
+	if err != nil || !inserted {
+		return false
+	}
+	// Pictures pinned for an archive the guild no longer shows go back to
+	// the cache.
+	s.unpinReplacedChronicles(guildID)
+	return true
 }
 
 // chroniclesForSync returns the raw manifests a responder serves for one guild,
@@ -694,15 +778,21 @@ type chronicleRequest struct {
 }
 
 // handleChronicleRequest serves a chunk from the local store; an empty response
-// means "don't have it". Ungated, for the reason set out in
-// internal/net/chronicle.go: the ciphertext is worthless without the manifest's
-// key, and the manifest is members-only.
-func (s *Service) handleChronicleRequest(_ context.Context, _ peer.ID, request []byte) ([]byte, error) {
+// means "don't have it", and a peer the page is not for gets the same answer.
+//
+// A page is served to members of a guild whose archive names it, as an
+// attachment is served to members of the guild its message is in (blobFor).
+// The ciphertext is worthless without the manifest's key, but a member who
+// was removed or banned still holds that key and every page id: without the
+// gate every remaining member went on serving them the archive, and any peer
+// holding an id could pull a megabyte a request from every device that kept
+// the page.
+func (s *Service) handleChronicleRequest(_ context.Context, from peer.ID, request []byte) ([]byte, error) {
 	var req chronicleRequest
 	if err := json.Unmarshal(request, &req); err != nil {
 		return []byte{}, nil
 	}
-	if !blobIDRe.MatchString(strings.TrimSpace(req.ChunkID)) {
+	if !blobIDRe.MatchString(req.ChunkID) || !s.chroniclePageFor(from, req.ChunkID) {
 		return []byte{}, nil
 	}
 	ct, ok, err := s.store.ChronicleChunk(req.ChunkID)
@@ -710,6 +800,75 @@ func (s *Service) handleChronicleRequest(_ context.Context, _ peer.ID, request [
 		return []byte{}, nil
 	}
 	return ct, nil
+}
+
+// chroniclePageFor reports whether the asking peer is a member of a guild
+// whose archive names the page.
+func (s *Service) chroniclePageFor(p peer.ID, chunkID string) bool {
+	fp := s.presence(p).Fingerprint
+	if fp == "" {
+		return false
+	}
+	s.mu.RLock()
+	guilds := make([]string, 0, len(s.guilds))
+	for id := range s.guilds {
+		guilds = append(guilds, id)
+	}
+	s.mu.RUnlock()
+	for _, g := range guilds {
+		if s.guildHasMember(g, fp) && s.guildNamesChunk(g, chunkID) {
+			return true
+		}
+	}
+	return false
+}
+
+// chronicleChunkIndex is the page ids each guild's manifests name, rebuilt
+// when the guild's set of manifests changes.
+type chronicleChunkIndex struct {
+	mu sync.Mutex
+	by map[string]*guildChunkSet
+}
+
+type guildChunkSet struct {
+	manifests string // the manifest ids the set was built from
+	chunks    map[string]bool
+}
+
+// guildNamesChunk reports whether a manifest held for the guild names the
+// page. A manifest the guild has replaced counts while it is held: a member
+// still reading the older archive is still a member.
+func (s *Service) guildNamesChunk(guildID, chunkID string) bool {
+	ids, err := s.store.ChronicleIDs(guildID)
+	if err != nil || len(ids) == 0 {
+		return false
+	}
+	key := strings.Join(ids, ",")
+	ix := &s.chunkIx
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	set := ix.by[guildID]
+	if set == nil || set.manifests != key {
+		rows, err := s.store.ChronicleManifests(guildID)
+		if err != nil {
+			return false
+		}
+		set = &guildChunkSet{manifests: key, chunks: map[string]bool{}}
+		for _, r := range rows {
+			m, err := decodeChronicleManifest(r.Raw)
+			if err != nil || m.GuildID != guildID {
+				continue
+			}
+			for _, c := range m.Chunks {
+				set.chunks[c.ID] = true
+			}
+		}
+		if ix.by == nil {
+			ix.by = map[string]*guildChunkSet{}
+		}
+		ix.by[guildID] = set
+	}
+	return set.chunks[chunkID]
 }
 
 // chronicleChunk resolves one chunk's ciphertext: local store, then connected
@@ -727,6 +886,10 @@ func (s *Service) chronicleChunk(guildID, chunkID string, allowMetered bool) ([]
 	}
 	if ct, ok, err := s.store.ChronicleChunk(chunkID); err == nil && ok {
 		return ct, nil
+	}
+	// No network (a store opened on its own): nobody to ask for the page.
+	if s.host == nil {
+		return nil, ErrChronicleUnavailable
 	}
 	if !allowMetered && s.host.Metered() {
 		return nil, ErrChronicleMetered
@@ -770,7 +933,7 @@ func (s *Service) fetchChronicleChunk(guildID, chunkID string) ([]byte, error) {
 		_ = s.store.SaveChronicleChunk(chunkID, ct, false)
 		return ct, nil
 	}
-	return nil, errChronicleChunkMissing
+	return nil, ErrChronicleUnavailable
 }
 
 // ---- the service API ----
@@ -810,6 +973,9 @@ type ChronicleView struct {
 	ChunksCached    int                    `json:"chunksCached"`
 	CachedBytes     int64                  `json:"cachedBytes"`
 	Pinned          bool                   `json:"pinned"`
+	// DiscordServer is the Discord server id the archive came from, as the
+	// owner's link table or author map records it, or "".
+	DiscordServer string `json:"discordServer,omitempty"`
 }
 
 // ChronicleMessageView is one archived message, with its author resolved from
@@ -823,6 +989,89 @@ type ChronicleMessageView struct {
 	ReplyTo   string         `json:"replyTo,omitempty"`
 	Reactions map[string]int `json:"reactions,omitempty"`
 	Attach    []string       `json:"attach,omitempty"`
+	Pinned    bool           `json:"pinned,omitempty"`
+	Edited    int64          `json:"edited,omitempty"`
+	Bot       bool           `json:"bot,omitempty"`
+	// ReplyAuthor and ReplyText quote the message a reply answers, when that
+	// message is on a page this read opened. A reply whose target sits further
+	// back carries only ReplyTo, and the row says it answers an earlier message.
+	ReplyAuthor string `json:"replyAuthor,omitempty"`
+	ReplyText   string `json:"replyText,omitempty"`
+	// Roles are the author's roles in the source, highest first, resolved
+	// against this guild's roles; RoleColor is the colour the name is drawn
+	// in, the first of them that has one, as Discord does.
+	Roles     []ChronicleRoleView `json:"roles,omitempty"`
+	RoleColor string              `json:"roleColor,omitempty"`
+	// AuthorIx is the author's index in the archive's table, which the
+	// archive card claims by; Link is the persona's link when it has a valid
+	// one (chronlink.go). Display only: a link confers nothing.
+	AuthorIx int                `json:"authorIx"`
+	Link     *ChronicleLinkView `json:"link,omitempty"`
+}
+
+// ChronicleRoleView is one role on an archive author's card.
+type ChronicleRoleView struct {
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+}
+
+// maxArchiveRolesShown bounds the roles one archived message carries to the UI.
+const maxArchiveRolesShown = 32
+
+// archiveRoles resolves a message's role ids against the guild's roles. The
+// map is read once per page by the caller.
+func archiveRoles(ids []string, roles map[string]Role) ([]ChronicleRoleView, string) {
+	var out []ChronicleRoleView
+	color := ""
+	for _, id := range ids {
+		r, ok := roles[id]
+		if !ok {
+			continue
+		}
+		if color == "" && r.Color != "" {
+			color = r.Color
+		}
+		out = append(out, ChronicleRoleView{Name: r.Name, Color: r.Color})
+		if len(out) == maxArchiveRolesShown {
+			break
+		}
+	}
+	return out, color
+}
+
+// guildRolesSnapshot copies a guild's role table for a read that resolves
+// archived role ids.
+func (s *Service) guildRolesSnapshot(guildID string) map[string]Role {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.govState[guildID]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]Role, len(st.Roles))
+	for k, v := range st.Roles {
+		out[k] = v
+	}
+	return out
+}
+
+// replyQuoteRunes bounds the quoted line of a reply.
+const replyQuoteRunes = 140
+
+// placeholderRe matches the line the importer writes for a file the archive
+// does not hold (placeholderLine), so a quote can name the file instead of
+// showing the bracketed line.
+var placeholderRe = regexp.MustCompile(`\[attachment not exported: (.+?)(?:, [0-9.]+ (?:bytes|KB|MB|GB))?\]`)
+
+// replyQuote is the one line a reply shows of what it answers.
+func replyQuote(content string) string {
+	content = placeholderRe.ReplaceAllString(content, "📎 $1")
+	content = strings.Join(strings.Fields(content), " ")
+	r := []rune(content)
+	if len(r) > replyQuoteRunes {
+		return string(r[:replyQuoteRunes]) + "…"
+	}
+	return content
 }
 
 // AttachChronicle records a signed archive against a guild and makes it
@@ -835,6 +1084,9 @@ type ChronicleMessageView struct {
 // the whole call: an archive that is 90% present is an archive whose reader
 // discovers the missing tenth by scrolling into a hole.
 func (s *Service) AttachChronicle(guildID string, manifestRaw []byte, chunks map[string][]byte) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	self := s.id.Fingerprint()
 	if !s.IsGuildOwner(guildID, self) {
 		return fmt.Errorf("app: only the guild's owner can attach an archive")
@@ -907,6 +1159,10 @@ func (s *Service) guildChronicle(guildID string) (chronicleManifest, string, boo
 		return chronicleManifest{}, "", false
 	}
 	for _, r := range rows {
+		sum := sha256.Sum256(r.Raw)
+		if m, ok := s.manifests.get(guildID, r.ChronicleID, sum); ok {
+			return m, r.ChronicleID, true
+		}
 		m, err := decodeChronicleManifest(r.Raw)
 		if err != nil {
 			// Stored bytes that no longer verify: the signature is checked on
@@ -917,13 +1173,51 @@ func (s *Service) guildChronicle(guildID string) (chronicleManifest, string, boo
 		if m.GuildID != guildID {
 			continue
 		}
+		s.manifests.put(guildID, r.ChronicleID, sum, m)
 		return m, r.ChronicleID, true
 	}
 	return chronicleManifest{}, "", false
 }
 
+// manifestCache keeps the last manifest each guild's archive verified as,
+// with the hash of the bytes it verified. A load whose stored bytes hash the
+// same is those bytes, already verified; any other bytes are decoded and
+// verified again. Decoding and verifying a large archive's manifest took a
+// few milliseconds on every link view, archive page and roster drawn.
+type manifestCache struct {
+	mu sync.Mutex
+	by map[string]cachedManifest
+}
+
+type cachedManifest struct {
+	id  string
+	sum [32]byte
+	m   chronicleManifest
+}
+
+func (c *manifestCache) get(guildID, id string, sum [32]byte) (chronicleManifest, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.by[guildID]
+	if !ok || e.id != id || e.sum != sum {
+		return chronicleManifest{}, false
+	}
+	return e.m, true
+}
+
+func (c *manifestCache) put(guildID, id string, sum [32]byte, m chronicleManifest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.by == nil {
+		c.by = map[string]cachedManifest{}
+	}
+	c.by[guildID] = cachedManifest{id: id, sum: sum, m: m}
+}
+
 // ChronicleInfo describes a guild's archive, or the zero view when it has none.
 func (s *Service) ChronicleInfo(guildID string) (ChronicleView, error) {
+	// The gallery's index of the archive, built ahead of the first Media tab.
+	go s.warmArchiveMedia(guildID)
 	m, id, ok := s.guildChronicle(guildID)
 	if !ok {
 		return ChronicleView{}, nil
@@ -947,6 +1241,13 @@ func (s *Service) ChronicleInfo(guildID string) (ChronicleView, error) {
 		Attachments: m.Attachments, AttachmentBytes: m.AttachBytes,
 		Chunks: len(m.Chunks), ChunksCached: len(held), CachedBytes: cached,
 		Pinned: pinned > 0 && pinned == len(held),
+	}
+	if amap, _ := s.loadAuthorMap(guildID); amap != nil {
+		view.DiscordServer = amap.DiscordServer
+	} else if row, had, _ := s.store.LinkTable(guildID); had {
+		if t, err := decodeLinkTable(row.Raw); err == nil && t.Chronicle == id {
+			view.DiscordServer = t.DiscordServer
+		}
 	}
 	for _, c := range m.Channels {
 		cv := &ChronicleChannelView{ID: c.ID, Name: c.Name, Type: c.Type, Mapped: c.Mapped, Topic: c.Topic}
@@ -987,7 +1288,7 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	m, _, ok := s.guildChronicle(guildID)
+	m, chronicleID, ok := s.guildChronicle(guildID)
 	if !ok {
 		return nil, fmt.Errorf("app: this guild has no archive")
 	}
@@ -1010,14 +1311,33 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
 
 	var picked []chronicleMessage
+	// Every message on the pages this read opened, by source id, so a reply
+	// can quote its target when the target is on one of them, which for a
+	// conversation is nearly always.
+	byID := map[string]chronicleMessage{}
 	opened := 0
 	var lastErr error
+	stopped := false
 	for _, ref := range refs {
 		ct, err := s.chronicleChunk(guildID, ref.ID, allowMetered)
 		if err != nil {
 			// A metered refusal ends the call: it is a decision, not a failure,
 			// and the caller has to be able to offer it as one.
 			if errors.Is(err, ErrChronicleMetered) {
+				return nil, err
+			}
+			// A page no reachable member holds yet is a stretch of history
+			// not loaded, not a stretch that is not there: the read stops at
+			// it, so the pages behind it never join the cursor's side
+			// seamlessly. What was read so far is returned WITH
+			// ErrChronicleUnavailable, so the caller draws the rows and then
+			// waits at the missing page, rather than taking a short page for
+			// the start of the archive.
+			if errors.Is(err, ErrChronicleUnavailable) {
+				if len(picked) > 0 {
+					stopped = true
+					break
+				}
 				return nil, err
 			}
 			// Anything else is one page nobody could serve, which must not hide
@@ -1033,6 +1353,11 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 			continue
 		}
 		opened++
+		for _, msg := range msgs {
+			if msg.ID != "" {
+				byID[msg.ID] = msg
+			}
+		}
 		// Newest-first within the chunk, so the cut at limit takes the messages
 		// nearest the cursor.
 		for i := len(msgs) - 1; i >= 0; i-- {
@@ -1051,19 +1376,220 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	if opened == 0 && lastErr != nil {
 		return nil, lastErr
 	}
+	// Back into reading order.
+	for i, j := 0, len(picked)-1; i < j; i, j = i+1, j-1 {
+		picked[i], picked[j] = picked[j], picked[i]
+	}
+	views := s.archivePageViews(guildID, chronicleID, m, picked, byID)
+	if stopped {
+		return views, ErrChronicleUnavailable
+	}
+	return views, nil
+}
 
-	out := make([]ChronicleMessageView, 0, len(picked))
-	for i := len(picked) - 1; i >= 0; i-- { // back into reading order
-		msg := picked[i]
-		v := ChronicleMessageView{
-			ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
-			Reactions: msg.Reactions, Attach: msg.Attach,
+// ChronicleMessagesAfter is the page AFTER a point in a channel's archive:
+// up to limit messages newer than afterNano, in reading order. The feed uses
+// it below a jump into the middle of the archive (a picture opened from the
+// Media tab), to read on towards the present.
+func (s *Service) ChronicleMessagesAfter(guildID, channelID string, afterNano int64, limit int, allowMetered bool) ([]ChronicleMessageView, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	m, chronicleID, ok := s.guildChronicle(guildID)
+	if !ok {
+		return nil, fmt.Errorf("app: this guild has no archive")
+	}
+	var refs []chronicleChunkRef
+	for _, c := range m.Chunks {
+		if c.Channel == channelID && c.LastNano > afterNano {
+			refs = append(refs, c)
 		}
-		if msg.Author >= 0 && msg.Author < len(m.Authors) {
-			v.Author = m.Authors[msg.Author].Name
-			v.Avatar = m.Authors[msg.Author].Avatar
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].FirstNano < refs[j].FirstNano })
+	var picked []chronicleMessage
+	byID := map[string]chronicleMessage{}
+	opened := 0
+	var lastErr error
+	stopped := false
+	for _, ref := range refs {
+		ct, err := s.chronicleChunk(guildID, ref.ID, allowMetered)
+		if err != nil {
+			if errors.Is(err, ErrChronicleMetered) {
+				return nil, err
+			}
+			// As ChronicleMessages: a page nobody holds yet stops the read,
+			// so later pages never join across it.
+			if errors.Is(err, ErrChronicleUnavailable) {
+				if len(picked) > 0 {
+					stopped = true
+					break
+				}
+				return nil, err
+			}
+			lastErr = err
+			continue
+		}
+		msgs, err := openChronicleChunk(ct, ref.Keys)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		opened++
+		for _, msg := range msgs {
+			if msg.ID != "" {
+				byID[msg.ID] = msg
+			}
+		}
+		for _, msg := range msgs {
+			if msg.Nano <= afterNano {
+				continue
+			}
+			picked = append(picked, msg)
+			if len(picked) >= limit {
+				break
+			}
+		}
+		if len(picked) >= limit {
+			break
+		}
+	}
+	if opened == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	views := s.archivePageViews(guildID, chronicleID, m, picked, byID)
+	if stopped {
+		return views, ErrChronicleUnavailable
+	}
+	return views, nil
+}
+
+// archivePageViews draws a page of archived messages, in reading order, with
+// the reply quotes the opened pages can resolve.
+func (s *Service) archivePageViews(guildID, chronicleID string, m chronicleManifest, picked []chronicleMessage, byID map[string]chronicleMessage) []ChronicleMessageView {
+	// The pictures of this page: pinned if held, and remembered so a picture
+	// fetched for it is pinned when it arrives, within the bounds.
+	s.noteChroniclePictures(guildID, chronicleID, picked)
+
+	roles := s.guildRolesSnapshot(guildID)
+	links := s.archiveLinks(guildID, m)
+	out := make([]ChronicleMessageView, 0, len(picked))
+	for _, msg := range picked {
+		v := archiveView(m, msg, roles, links)
+		if t, ok := byID[msg.ReplyTo]; ok && msg.ReplyTo != "" {
+			if t.Author >= 0 && t.Author < len(m.Authors) {
+				v.ReplyAuthor = m.Authors[t.Author].Name
+			}
+			v.ReplyText = replyQuote(t.Content)
+			if v.ReplyText == "" && len(t.Attach) > 0 {
+				v.ReplyText = "an attachment"
+			}
 		}
 		out = append(out, v)
+	}
+	return out
+}
+
+// archiveView is one archived message as the UI draws it, without its reply quote.
+func archiveView(m chronicleManifest, msg chronicleMessage, roles map[string]Role, links map[int]*ChronicleLinkView) ChronicleMessageView {
+	v := ChronicleMessageView{
+		ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
+		Reactions: msg.Reactions, Attach: msg.Attach,
+		Pinned: msg.Pinned, Edited: msg.Edited, Bot: msg.Bot,
+		AuthorIx: -1,
+	}
+	if msg.Author >= 0 && msg.Author < len(m.Authors) {
+		v.Author = m.Authors[msg.Author].Name
+		v.Avatar = m.Authors[msg.Author].Avatar
+		v.AuthorIx = msg.Author
+		v.Link = links[msg.Author]
+	}
+	v.Roles, v.RoleColor = archiveRoles(msg.Roles, roles)
+	return v
+}
+
+// maxChroniclePins bounds the archived pins one channel lists.
+const maxChroniclePins = 250
+
+// chroniclePinIndex remembers, per archive, which pages have been looked at
+// for pins and the pinned messages each held, so the Pins tab opens a page
+// once, not on every visit. A member's pages arrive as they scroll, so a page
+// not held last time is looked at when it is. Keyed by archive id: a new
+// import is a new archive and starts a fresh index.
+type chroniclePinIndex struct {
+	mu      sync.Mutex
+	archive string
+	scanned map[string]bool               // chunk id -> looked at
+	pins    map[string][]chronicleMessage // chunk id -> its pinned messages
+}
+
+func (s *Service) pinIndex(archive string) *chroniclePinIndex {
+	ix := &s.pinIx
+	ix.mu.Lock()
+	if ix.archive != archive {
+		ix.archive = archive
+		ix.scanned = map[string]bool{}
+		ix.pins = map[string][]chronicleMessage{}
+	}
+	return ix // locked; the caller unlocks
+}
+
+// ChroniclePins lists the archived messages that were pinned in the source
+// channels whose history sits under a live channel, newest first, for the
+// Pins tab. Like search it reads only the pages this device holds: the
+// importer holds them all, and a member's list grows as pages arrive. Each
+// page is opened once (chroniclePinIndex).
+func (s *Service) ChroniclePins(guildID, channelID string) ([]ChronicleMessageView, error) {
+	out := []ChronicleMessageView{}
+	m, archive, ok := s.guildChronicle(guildID)
+	if !ok {
+		return out, nil
+	}
+	sources := map[string]bool{}
+	for _, c := range m.Channels {
+		if c.Mapped == channelID || c.ID == channelID {
+			sources[c.ID] = true
+		}
+	}
+	if len(sources) == 0 {
+		return out, nil
+	}
+	ix := s.pinIndex(archive)
+	defer ix.mu.Unlock()
+	var pinned []chronicleMessage
+	for _, ref := range m.Chunks {
+		if !sources[ref.Channel] {
+			continue
+		}
+		if !ix.scanned[ref.ID] {
+			ct, held, err := s.store.ChronicleChunkStale(ref.ID)
+			if err != nil || !held {
+				continue // not here yet; looked at once it is
+			}
+			msgs, err := openChronicleChunk(ct, ref.Keys)
+			if err != nil {
+				continue
+			}
+			var p []chronicleMessage
+			for _, msg := range msgs {
+				if msg.Pinned {
+					p = append(p, msg)
+				}
+			}
+			ix.scanned[ref.ID] = true
+			if len(p) > 0 {
+				ix.pins[ref.ID] = p
+			}
+		}
+		pinned = append(pinned, ix.pins[ref.ID]...)
+	}
+	sort.SliceStable(pinned, func(i, j int) bool { return pinned[i].Nano > pinned[j].Nano })
+	if len(pinned) > maxChroniclePins {
+		pinned = pinned[:maxChroniclePins]
+	}
+	roles := s.guildRolesSnapshot(guildID)
+	links := s.archiveLinks(guildID, m)
+	for _, msg := range pinned {
+		out = append(out, archiveView(m, msg, roles, links))
 	}
 	return out, nil
 }
@@ -1077,7 +1603,13 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 // and a JSON decode of up to a thousand messages, not a row read. 200k is a
 // large archive scanned in well under a second on the machine that imported it,
 // and the honesty line says so when it is not enough.
-const maxChronicleSearchMessages = 200000
+//
+// Raised from 200k when a real import (a Discord server of 685k messages)
+// left two thirds of its history unsearchable. A full pass over that archive
+// is about a second on the importing machine, and only a search that finds
+// fewer hits than it asked for pays it: once the hits are in, the rest of the
+// pages are counted from the index and not opened.
+const maxChronicleSearchMessages = 1000000
 
 // ChronicleSearchHit is one archived message that matched, with the channel it
 // lived in — a result panel has to be able to say where a line came from, and
@@ -1092,6 +1624,9 @@ type ChronicleSearchHit struct {
 	Avatar  string `json:"avatar,omitempty"`
 	Nano    int64  `json:"nano"`
 	Content string `json:"content"`
+	// AuthorIx and Link as on ChronicleMessageView.
+	AuthorIx int                `json:"authorIx"`
+	Link     *ChronicleLinkView `json:"link,omitempty"`
 }
 
 // ChronicleSearchResult is the hits AND what was actually looked at, because
@@ -1124,9 +1659,16 @@ type ChronicleSearchResult struct {
 // for pages nobody asked to read. What is here is searched; what is not is
 // counted and reported.
 func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSearchResult, error) {
+	return s.SearchChronicleFrom(guildID, query, limit, false)
+}
+
+// SearchChronicleFrom is SearchChronicle, narrowed with fromMe to the
+// personas linked to the viewer (the `from: me` filter). With fromMe an empty
+// query lists those personas' messages.
+func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe bool) (ChronicleSearchResult, error) {
 	out := ChronicleSearchResult{Hits: []ChronicleSearchHit{}}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" || guildID == "" {
+	if (q == "" && !fromMe) || guildID == "" {
 		return out, nil
 	}
 	if limit <= 0 || limit > 200 {
@@ -1136,7 +1678,26 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 	if !ok {
 		return out, nil
 	}
+	// A query with Arabic in it is matched however the Arabic was spelled
+	// (internal/textnorm), as live search does; any other keeps the
+	// allocation-free ASCII fast path below.
+	arabic := textnorm.HasArabic(q)
+	needle := textnorm.NewNeedle(q)
 	out.Total = m.Messages
+	links := s.archiveLinks(guildID, m)
+	var mine map[int]bool
+	if fromMe {
+		mine = map[int]bool{}
+		self := s.id.Fingerprint()
+		for ix, l := range links {
+			if l.Member == self {
+				mine[ix] = true
+			}
+		}
+		if len(mine) == 0 {
+			return out, nil
+		}
+	}
 
 	chans := map[string]chronicleChannel{}
 	for _, c := range m.Channels {
@@ -1146,46 +1707,111 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 	// wants first is nearly always the most recent one.
 	refs := append([]chronicleChunkRef(nil), m.Chunks...)
 	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
+	ids := make([]string, 0, len(refs))
+	for _, r := range refs {
+		ids = append(ids, r.ID)
+	}
+	held, _, _, err := s.store.ChronicleChunkPresence(ids)
+	if err != nil {
+		return out, err
+	}
 
+	// The held pages, newest first, are opened and scanned a batch at a
+	// time in parallel (a page is a secretbox open, a gunzip and a JSON
+	// decode, independent of every other), and the batch's hits are taken in
+	// page order, so the answer is the one a serial scan gives. A batch is a
+	// few pages per worker: once the hits are in, at most one batch was
+	// opened for nothing.
+	var todo []chronicleChunkRef
 	for _, ref := range refs {
-		if out.Searched >= maxChronicleSearchMessages {
-			out.Truncated = true
-			break
+		if held[ref.ID] {
+			todo = append(todo, ref)
 		}
+	}
+	workers := min(max(runtime.NumCPU()/2, 1), 4)
+	type pageHits struct {
+		n    int
+		hits []ChronicleSearchHit
+	}
+	scan := func(ref chronicleChunkRef) pageHits {
 		ct, ok, err := s.store.ChronicleChunkStale(ref.ID)
 		if err != nil || !ok {
-			continue // not on this device: counted as unsearched by omission
+			return pageHits{}
 		}
 		msgs, err := openChronicleChunk(ct, ref.Keys)
 		if err != nil {
-			continue
+			return pageHits{}
 		}
-		out.Searched += int64(len(msgs))
-		if len(out.Hits) >= limit {
-			// Keep counting what we hold — the honesty line is about coverage,
-			// not about how many hits we chose to return — but stop decoding
-			// author tables for results nobody will see.
-			continue
-		}
+		ph := pageHits{n: len(msgs)}
 		ch := chans[ref.Channel]
 		for i := len(msgs) - 1; i >= 0; i-- {
 			msg := msgs[i]
-			if msg.Content == "" || !strings.Contains(strings.ToLower(msg.Content), q) {
+			if mine != nil && !mine[msg.Author] {
+				continue
+			}
+			if q != "" && (msg.Content == "" || (arabic && !needle.Contains(msg.Content)) || (!arabic && !containsFold(msg.Content, q))) {
 				continue
 			}
 			hit := ChronicleSearchHit{
 				ChannelID: ref.Channel, ChannelName: ch.Name, Mapped: ch.Mapped,
-				Nano: msg.Nano, Content: msg.Content,
+				Nano: msg.Nano, Content: msg.Content, AuthorIx: -1,
 			}
 			if msg.Author >= 0 && msg.Author < len(m.Authors) {
 				hit.Author = m.Authors[msg.Author].Name
 				hit.Avatar = m.Authors[msg.Author].Avatar
+				hit.AuthorIx = msg.Author
+				hit.Link = links[msg.Author]
 			}
-			out.Hits = append(out.Hits, hit)
-			if len(out.Hits) >= limit {
+			ph.hits = append(ph.hits, hit)
+			if len(ph.hits) >= limit {
 				break
 			}
 		}
+		return ph
+	}
+	for start := 0; start < len(todo); {
+		if len(out.Hits) >= limit {
+			// Enough hits. Keep counting what this device holds, because the
+			// honesty line is about coverage, but from the index: opening a
+			// page only to count it was most of the cost of every search that
+			// matched anything.
+			for _, ref := range todo[start:] {
+				out.Searched += int64(ref.Count)
+			}
+			break
+		}
+		if out.Searched >= maxChronicleSearchMessages {
+			out.Truncated = true
+			break
+		}
+		end := min(start+workers*2, len(todo))
+		batch := todo[start:end]
+		res := make([]pageHits, len(batch))
+		var wg sync.WaitGroup
+		next := make(chan int)
+		for w := 0; w < min(workers, len(batch)); w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range next {
+					res[i] = scan(batch[i])
+				}
+			}()
+		}
+		for i := range batch {
+			next <- i
+		}
+		close(next)
+		wg.Wait()
+		for _, ph := range res {
+			out.Searched += int64(ph.n)
+			for _, h := range ph.hits {
+				if len(out.Hits) < limit {
+					out.Hits = append(out.Hits, h)
+				}
+			}
+		}
+		start = end
 	}
 	sort.Slice(out.Hits, func(i, j int) bool { return out.Hits[i].Nano > out.Hits[j].Nano })
 	if out.Searched > out.Total {
@@ -1218,4 +1844,33 @@ func (s *Service) SetChroniclePinned(guildID string, pinned bool) error {
 // device keeps. Pinned pages are exempt and uncounted.
 func (s *Service) SetChronicleCacheLimit(bytes int64) {
 	s.store.SetChronicleCap(bytes)
+}
+
+// containsFold reports whether s contains the lower-case q, ignoring case,
+// without allocating a lowered copy of s when s is plain ASCII (most chat).
+func containsFold(s, q string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), q)
+		}
+	}
+	if len(q) > len(s) {
+		return false
+	}
+	for i := 0; i+len(q) <= len(s); i++ {
+		j := 0
+		for ; j < len(q); j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != q[j] {
+				break
+			}
+		}
+		if j == len(q) {
+			return true
+		}
+	}
+	return false
 }

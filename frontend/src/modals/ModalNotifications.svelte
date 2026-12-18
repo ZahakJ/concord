@@ -2,7 +2,8 @@
   // Everything that makes noise or lights up. Split out of Settings so the
   // top level can stay a short list of places to go.
   import RailShell from "./RailShell.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import NotifySample from "./NotifySample.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
   import Select from "../Select.svelte";
@@ -88,10 +89,15 @@
   // the end, for the case where the machine is fine and the speakers are not.
   let trouble = $state(null);
   let testing = $state(false);
+  // muteNote: the test was pressed with the volume at Off. It used to play
+  // nothing and say nothing — the speakers were fine, Concord was muted, and
+  // the page looked identical either way.
+  let muteNote = $state(false);
   async function probe(withChime) {
     testing = true;
     await probeAudioOutput();
     trouble = audioTrouble();
+    muteNote = withChime && !trouble && !sounds;
     if (withChime && !trouble && sounds) playDone();
     testing = false;
   }
@@ -193,7 +199,8 @@
        and the alert-word validation line is always in the layout. A panel that
        grows a row under the control you just touched moves everything you were
        about to touch next. -->
-  <SettingGroup
+  <NotifySample {dnd} />
+  <SettingsSection
     label="Pings"
     info="Every guild and channel has its own level — all messages, only @mentions, or nothing — on its {S.isMobile
       ? 'long-press'
@@ -202,13 +209,13 @@
     <SettingRow
       icon="bell"
       title="Do Not Disturb"
-      sub="Nothing pings you, mentions included. Badges still count; you stay online."
+      sub="Nothing pings you, mentions included"
       checked={dnd}
       onclick={toggleDnd}
     />
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Sound">
+  <SettingsSection label="Sound">
     {#if trouble}
       <!-- Named, not endured. This is the one place a person can act on it. -->
       <div class="trouble" role="status">
@@ -259,9 +266,15 @@
         {testing ? "Listening…" : "Test"}
       </button>
     </SettingRow>
-  </SettingGroup>
+    {#if muteNote && vol === 0}
+      <div class="trouble" role="status">
+        <span class="t-ico"><Icon name="alert" size={15} /></span>
+        <p>Nothing played because Volume is set to Off above. Drag it up to hear mentions, messages and calls.</p>
+      </div>
+    {/if}
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Alert words"
     info="Concord matches these here, on this machine, against messages that are already on it. Any app with a server has to do this matching on the server, which means telling it what you are watching for. There is no server here to tell."
   >
@@ -278,7 +291,7 @@
           aria-label="Add an alert word"
           maxlength={MAX_LEN}
         />
-        <button type="submit" disabled={!draft.trim() || !!reason}>Add</button>
+        <button class="primary" type="submit" disabled={!draft.trim() || !!reason}>Add</button>
       </form>
       <!-- Always here, empty until there is something to say: a validation line
            that appears pushes the chip list and the counter down the page while
@@ -304,10 +317,10 @@
         <p class="count">No alert words yet. A project name, a release, a nickname.</p>
       {/if}
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
   {#if asksLazily() && osKnown}
-    <SettingGroup label="System">
+    <SettingsSection label="System">
       <SettingRow
         icon="bell"
         title="Show notifications"
@@ -319,11 +332,11 @@
           {osNotif.enabled ? "Allowed" : osNotif.canRequest ? "Allow…" : "Blocked"}
         </span>
       </SettingRow>
-    </SettingGroup>
+    </SettingsSection>
   {/if}
 
   {#if S.isMobile}
-    <SettingGroup label="Background">
+    <SettingsSection label="Background">
       <SettingRow
         icon="bell"
         title="Stay connected"
@@ -332,7 +345,7 @@
         checked={stayConnected}
         onclick={toggleStayConnected}
       />
-    </SettingGroup>
+    </SettingsSection>
   {/if}
 </RailShell>
 
@@ -343,7 +356,11 @@
     gap: var(--sp-2);
   }
   .vol input {
-    width: 130px;
+    width: 160px;
+    /* The app-wide groove is a shade of the ground, which on this card is no
+       shade at all: at "Off" the slider was a lone white dot floating in the
+       row. A visible track says what the dot is and how far it can go. */
+    --range-groove: color-mix(in srgb, var(--text-muted) 32%, transparent);
   }
   .volnum {
     /* Wide enough for "100%" AND for "Off", so the slider does not shift
@@ -401,11 +418,12 @@
     color: var(--text);
   }
 
+  /* On the rows' own edge, like every other block in a settings pane. */
   .words {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-3);
+    padding: var(--sp-3) 0;
   }
   .say {
     margin: 0;

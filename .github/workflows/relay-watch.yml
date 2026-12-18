@@ -1,0 +1,30 @@
+# Watching the call relay after it is listed (docs/CALL-RELAY.md, "So that July
+# cannot happen again", layer 5). Every hour, from outside the node, the same
+# probe a release runs: ask the built-in rendezvous for its call servers the way
+# the app does, take two allocations on every relay it lists, and carry a second
+# of voice-sized datagrams each way. A failed run is how the maintainers hear
+# that a listed relay has stopped carrying. A rendezvous that lists no relay
+# passes; whether it should list one is not this job's question.
+name: relay-watch
+
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: vars.CONCORD_RENDEZVOUS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - name: Every relay the built-in rendezvous lists carries media
+        env:
+          RENDEZVOUS: ${{ vars.CONCORD_RENDEZVOUS }}
+        run: scripts/release-rendezvous.sh relay "$RENDEZVOUS"

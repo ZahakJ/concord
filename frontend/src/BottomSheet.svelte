@@ -46,6 +46,7 @@
 </script>
 
 <button
+  type="button"
   bind:this={scrimEl}
   class="bs-scrim"
   style:z-index={400 + depth * 2}
@@ -71,7 +72,7 @@
     }}
   >
     <span class="bs-handle"></span>
-    {#if title}<div class="bs-title">{title}</div>{/if}
+    {#if title}<div class="bs-title" class:long={title.length > 60}>{title}</div>{/if}
   </div>
   <div class="bs-body" bind:this={bodyEl}>
     {@render children?.()}
@@ -82,10 +83,12 @@
   .bs-scrim {
     position: fixed;
     inset: 0;
-    background: var(--scrim);
+    /* Sheets have their own veil: a touch lighter than a dialog's in the
+       paper theme, the same in dark. */
+    background: var(--scrim-sheet, var(--scrim));
     z-index: 400;
     border: none;
-    animation: bs-fade var(--dur-standard) ease;
+    animation: bs-fade var(--dur-enter) ease;
     /* Springs the dim back in sync with the sheet on a released half-swipe;
        lib/sheet.js suppresses it for the duration of a tracked drag. */
     transition: opacity var(--dur-standard) ease;
@@ -105,7 +108,7 @@
        dvh value and is simply dropped there, leaving this one standing. */
     max-height: calc(72 * var(--vh));
     box-shadow: var(--shadow-pop);
-    animation: bs-up 0.22s var(--ease-out);
+    animation: bs-up 0.24s var(--ease-spring);
   }
   .bs-grab {
     flex-shrink: 0;
@@ -125,10 +128,10 @@
   }
   .bs-handle {
     display: block;
-    width: 38px;
+    width: 32px;
     height: 4px;
     margin: 0 auto;
-    border-radius: 2px;
+    border-radius: var(--radius-pill);
     background: var(--border);
   }
   /* This is the title of every sheet in the app, and it names a real thing —
@@ -137,12 +140,21 @@
      title read as a title. */
   .bs-title {
     padding: 8px 4px 6px;
-    font-size: var(--fs-body);
+    font-size: var(--fs-title);
     font-weight: 600;
     color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A sentence, not a name (a brought-over row's long-press sheet opens on
+     who wrote it and how it came here, MIGRATION-DISCORD 2.18): it wraps,
+     in reading size, rather than losing its end to an ellipsis. */
+  .bs-title.long {
+    white-space: normal;
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    line-height: 1.45;
   }
   .bs-body {
     flex: 1;
@@ -153,7 +165,7 @@
        remainder is handed to the message feed behind the scrim, which is the
        classic "the wrong thing moved" feeling. */
     overscroll-behavior: contain;
-    padding: 0 10px calc(12px + var(--safe-bottom));
+    padding: 0 var(--sp-edge) calc(var(--sp-5) + var(--safe-bottom));
   }
   /* The same fade the dialog sheets get: long content should look like it is
      running out under the gesture pill, not like it was cut with scissors. */
@@ -161,9 +173,9 @@
     content: "";
     display: block;
     position: sticky;
-    bottom: calc(-12px - var(--safe-bottom));
+    bottom: calc(-18px - var(--safe-bottom));
     height: calc(22px + var(--safe-bottom));
-    margin: 0 -10px calc(-12px - var(--safe-bottom));
+    margin: 0 -10px calc(-18px - var(--safe-bottom));
     pointer-events: none;
     background: linear-gradient(transparent, var(--bg-elevated, var(--bg-1)));
   }

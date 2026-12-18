@@ -3,8 +3,12 @@ package app
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // snippet.go — one message, one line, no source.
@@ -34,36 +38,43 @@ var (
 	snEventRe    = regexp.MustCompile(`\[event\]\(concord://event/v1/([A-Za-z0-9_-]+)\)`)
 	// Decorations that ride in FRONT of ordinary words: a send effect, a
 	// disappearing timer, a sealed timestamp. Never the message.
-	snRiderRe = regexp.MustCompile(`\[(?:fx|eph|ts)\]\(concord://(?:fx|eph|ts)/v1/[A-Za-z0-9_-]+\)`)
+	snRiderRe = regexp.MustCompile(`\[(?:fx|eph|ts|lp|fwd)\]\(concord://(?:fx|eph|ts|lp|fwd)/v1/[A-Za-z0-9_-]+\)`)
 	// Attachments, image and file, v1 and v2. Mirrors lib/attachments.js and
 	// internal/store's own pair.
-	snImageRe  = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]+\)`)
-	snFileRe   = regexp.MustCompile(`\[file\]\(concord://file/v1/[^)\s]+\)`)
+	snImageRe = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]+\)`)
+	snFileRe  = regexp.MustCompile(`\[file\]\(concord://file/v[12]/[^)\s]+\)`)
+	// A large file's token is followed by the line older builds show in its
+	// place (LargeFileFallbackLine); a preview drops both.
+	snLargeRe  = regexp.MustCompile(`(\[file\]\(concord://file/v2/[^)\s]+\))\n` + regexp.QuoteMeta(LargeFileFallbackLine) + `(\n|$)`)
 	snFenceRe  = regexp.MustCompile("(?s)```.*?(?:```|$)")
 	snInlineRe = regexp.MustCompile("`([^`]*)`")
 	snImgMdRe  = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
 	snLinkMdRe = regexp.MustCompile(`\[([^\]]*)\]\(([^)]*)\)`)
-	snBold3Re  = regexp.MustCompile(`\*\*\*([^*]+)\*\*\*`)
-	snBold2Re  = regexp.MustCompile(`\*\*([^*]+)\*\*`)
-	snItalicRe = regexp.MustCompile(`\*([^*]+)\*`)
-	snUnder3Re = regexp.MustCompile(`___([^_]+)___`)
-	snUnder2Re = regexp.MustCompile(`__([^_]+)__`)
-	snStrikeRe = regexp.MustCompile(`~~([^~]+)~~`)
-	snSpoilRe  = regexp.MustCompile(`\|\|([^|]+)\|\|`)
-	snDanglRe  = regexp.MustCompile(`(\*\*|~~|\|\|)`)
-	snHeadRe   = regexp.MustCompile(`(?m)^#{1,6}\s+`)
-	snQuoteRe  = regexp.MustCompile(`(?m)^\s*>\s?`)
-	snListRe   = regexp.MustCompile(`(?m)^\s*(?:[-*+]|\d{1,3}\.)\s+`)
+	// A link card's lines (linkcard.go; lib/linkcard.js parseCard).
+	snCardLineRe  = regexp.MustCompile(`^\[((?:\\.|[^\]\\\n])+)\]\((https?://[^\s)]+)\)(?: · (\S+))?$`)
+	snCardThumbRe = regexp.MustCompile(`^!\[image\]\(concord://attach/v2/[^\s)/]+/[^\s)/]+/[^\s)/]+/[^\s)/]+/(\d+)/[^\s)]*\)$`)
+	snUnescRe     = regexp.MustCompile(`\\(.)`)
+	snBold3Re     = regexp.MustCompile(`\*\*\*([^*]+)\*\*\*`)
+	snBold2Re     = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+	snItalicRe    = regexp.MustCompile(`\*([^*]+)\*`)
+	snUnder3Re    = regexp.MustCompile(`___([^_]+)___`)
+	snUnder2Re    = regexp.MustCompile(`__([^_]+)__`)
+	snStrikeRe    = regexp.MustCompile(`~~([^~]+)~~`)
+	snSpoilRe     = regexp.MustCompile(`\|\|([^|]+)\|\|`)
+	snDanglRe     = regexp.MustCompile(`(\*\*|~~|\|\|)`)
+	snHeadRe      = regexp.MustCompile(`(?m)^#{1,6}\s+`)
+	snQuoteRe     = regexp.MustCompile(`(?m)^\s*>\s?`)
+	snListRe      = regexp.MustCompile(`(?m)^\s*(?:[-*+]|\d{1,3}\.)\s+`)
 )
 
 // The names a quoted card answers to. Short: this is a label in a one-line
 // row, not a description. Kept byte-identical to TOKEN_LABELS in
 // lib/snippet.js.
 const (
-	labelGame   = "🎲 game"
-	labelDoodle = "🖌 doodle"
-	labelSound  = "🔊 sound"
-	labelCode   = "📄 code block"
+	labelGame   = "Game"
+	labelDoodle = "Doodle"
+	labelSound  = "Sound"
+	labelCode   = "code block"
 )
 
 func parseInviteSnippet(body string) (string, bool) {
@@ -117,27 +128,27 @@ func flattenBody(body string) string {
 			Q string `json:"q"`
 		}
 		if err := json.Unmarshal(snB64(m[1]), &p); err == nil && p.Q != "" {
-			return "📊 " + collapse(p.Q)
+			return "Poll: " + collapse(p.Q)
 		}
-		return "📊 Poll"
+		return "Poll"
 	}
 	if m := snAnnounceRe.FindStringSubmatch(s); m != nil {
 		var a struct {
 			Body string `json:"body"`
 		}
 		if err := json.Unmarshal(snB64(m[1]), &a); err == nil && a.Body != "" {
-			return "📣 " + collapse(flattenMarkdown(a.Body))
+			return "Announcement: " + collapse(flattenMarkdown(a.Body))
 		}
-		return "📣 Announcement"
+		return "Announcement"
 	}
 	if m := snEventRe.FindStringSubmatch(s); m != nil {
 		var e struct {
 			Title string `json:"title"`
 		}
 		if err := json.Unmarshal(snB64(m[1]), &e); err == nil && e.Title != "" {
-			return "📅 " + collapse(e.Title)
+			return "Event: " + collapse(e.Title)
 		}
-		return "📅 Event"
+		return "Event"
 	}
 	if snGameRe.MatchString(s) {
 		return labelGame
@@ -152,6 +163,16 @@ func flattenBody(body string) string {
 		return note
 	}
 
+	// A link card: the words around it if there are any, otherwise its title
+	// and where it goes. Its picture is the card's, not an image the message
+	// carries, so it never reads as "Image".
+	if title, dom, rest, ok := snCard(s); ok {
+		if strings.TrimSpace(snRiderRe.ReplaceAllString(rest, "")) == "" {
+			return "Link: " + title + " · " + dom
+		}
+		s = rest
+	}
+
 	// Block content inside prose becomes a token too. A fenced block flattened
 	// into one line is eleven lines of somebody's code with the newlines taken
 	// out, which is a preview of nothing.
@@ -159,20 +180,21 @@ func flattenBody(body string) string {
 
 	// Attachments to a placeholder. The caption, if there is one, is the
 	// preview; otherwise the placeholder is.
+	s = snLargeRe.ReplaceAllString(s, "$1$2")
 	hasImage := snImageRe.MatchString(s)
 	hasFile := snFileRe.MatchString(s)
 	if hasImage || hasFile {
 		s = snImageRe.ReplaceAllString(s, " ")
 		s = snFileRe.ReplaceAllString(s, " ")
 		rest := collapse(flattenMarkdown(s))
-		glyph, label := "🖼", "image"
+		label := "Image"
 		if hasFile && !hasImage {
-			glyph, label = "📎", "file"
+			label = "File"
 		}
 		if rest != "" {
-			return glyph + " " + rest
+			return label + ": " + rest
 		}
-		return glyph + " " + label
+		return label
 	}
 	return collapse(flattenMarkdown(s))
 }
@@ -180,17 +202,21 @@ func flattenBody(body string) string {
 // flattenMarkdown reduces formatting to the words inside it. Paired markers
 // only, so snake_case and 3 * 4 survive, then a sweep for the multi-character
 // markers a truncated excerpt can leave dangling.
+const spoilerMask = "[spoiler]"
+
 func flattenMarkdown(s string) string {
 	s = snInlineRe.ReplaceAllString(s, "$1")
 	s = snImgMdRe.ReplaceAllString(s, " ")
-	s = snLinkMdRe.ReplaceAllString(s, "$1")
+	s = snLinkMdRe.ReplaceAllStringFunc(s, snMasked)
 	s = snBold3Re.ReplaceAllString(s, "$1")
 	s = snBold2Re.ReplaceAllString(s, "$1")
 	s = snItalicRe.ReplaceAllString(s, "$1")
 	s = snUnder3Re.ReplaceAllString(s, "$1")
 	s = snUnder2Re.ReplaceAllString(s, "$1")
 	s = snStrikeRe.ReplaceAllString(s, "$1")
-	s = snSpoilRe.ReplaceAllString(s, "$1")
+	// A spoiler stays covered: the inbox printed it in clear. Same mask as
+	// SPOILER_MASK in frontend/src/lib/forum.js.
+	s = snSpoilRe.ReplaceAllString(s, spoilerMask)
 	s = snDanglRe.ReplaceAllString(s, "")
 	s = snHeadRe.ReplaceAllString(s, "")
 	s = snQuoteRe.ReplaceAllString(s, "")
@@ -215,8 +241,164 @@ func (s *Service) LastSaid(channelID string) (text string, mine bool, atMillis i
 	if err != nil || !ok {
 		return "", false, 0
 	}
+	if s.SenderBlocked(m.Sender) {
+		// A blocked member of a group DM: their words and their timing stay
+		// out of the list, as they stay out of the conversation. Look back a
+		// little for the newest line from anyone else.
+		var found bool
+		if m, found = s.newestUnblocked(channelID); !found {
+			return "", false, 0
+		}
+	}
 	if m.Deleted {
 		return "", false, m.Sent.UnixMilli()
 	}
-	return snippet(m.Content), accountFingerprintOf(m.Sender) == s.Fingerprint(), m.Sent.UnixMilli()
+	mine = accountFingerprintOf(m.Sender) == s.Fingerprint()
+	if t, ok := callPreview(m.Kind, m.Content, mine); ok {
+		// Never "You: …": the line already says who did what, from this side.
+		return t, false, m.Sent.UnixMilli()
+	}
+	return snippet(m.Content), mine, m.Sent.UnixMilli()
+}
+
+// callPreview words a call record for the DM list the way the conversation
+// words it (frontend/src/lib/callflow.js recordText). The raw content is a
+// token for the renderer, and the caller's list used to read "You: Missed
+// call" — about a call they placed and nobody missed.
+func callPreview(kind, content string, mine bool) (string, bool) {
+	switch kind {
+	case "call-missed":
+		switch {
+		case content == "Declined" && mine:
+			return "Call declined", true
+		case content == "Declined":
+			return "You declined a call", true
+		case mine:
+			return "You called — no answer", true
+		default:
+			return "Missed call", true
+		}
+	case "call":
+		if rest, ok := strings.CutPrefix(content, "ended:"); ok {
+			n, _ := strconv.Atoi(rest)
+			return "Call ended · " + callLength(n), true
+		}
+		return "Missed call", true
+	}
+	return "", false
+}
+
+// callLength is lib/callflow.js callLength: "45s", "2m", "1h 5m".
+func callLength(secs int) string {
+	if secs < 60 {
+		return strconv.Itoa(max(secs, 0)) + "s"
+	}
+	m := secs / 60
+	if m < 60 {
+		return strconv.Itoa(m) + "m"
+	}
+	if m%60 == 0 {
+		return strconv.Itoa(m/60) + "h"
+	}
+	return strconv.Itoa(m/60) + "h " + strconv.Itoa(m%60) + "m"
+}
+
+// snMasked flattens one masked link. A link to the web keeps its words and
+// gains its registrable domain after them, as the feed prints it: the words
+// can say anything, and a notification reading "paypal.com" for a link to
+// evil.example is the disguise the feed refuses. Words that are the address
+// itself become the address.
+func snMasked(m string) string {
+	sub := snLinkMdRe.FindStringSubmatch(m)
+	words, target := sub[1], sub[2]
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return words
+	}
+	if snSameAsURL(words, target) {
+		return target
+	}
+	return words + " (" + snDomain(u) + ")"
+}
+
+// snDomain is what a reader prints for a link: its registrable domain, or the
+// whole host where there is none (an address, a bare suffix).
+func snDomain(u *url.URL) string {
+	if d := cardDomain(u); d != "" {
+		return d
+	}
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+}
+
+// snSameAsURL: the words are the URL give or take the scheme, a www. and a
+// trailing slash (lib/regdomain.js sameAsURL).
+func snSameAsURL(words, target string) bool {
+	norm := func(s string) string {
+		s = strings.TrimSpace(foldForCheck(s))
+		if i := strings.Index(s, "://"); i > 0 && !strings.ContainsAny(s[:i], "/ ") {
+			s = s[i+3:]
+		}
+		s = strings.TrimSuffix(s, "/")
+		s = strings.ToLower(s)
+		return strings.TrimPrefix(s, "www.")
+	}
+	return norm(words) == norm(target)
+}
+
+// snCard recognises a link card at the end of a body, by the rule the reader
+// uses (lib/linkcard.js parseCard): an optional flagged picture last, then a
+// masked link alone on its line, optionally followed by " · <its domain>",
+// whose words are not an address of another site.
+func snCard(body string) (title, dom, rest string, ok bool) {
+	lines := strings.Split(strings.TrimRight(body, " \t\r\n"), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if m := snCardThumbRe.FindStringSubmatch(last); m != nil {
+		flags, _ := strconv.Atoi(m[1])
+		if flags&attachCardThumb == 0 || flags&1 != 0 || len(lines) < 2 {
+			return "", "", "", false
+		}
+		lines = lines[:len(lines)-1]
+		last = strings.TrimSpace(lines[len(lines)-1])
+	}
+	m := snCardLineRe.FindStringSubmatch(last)
+	if m == nil {
+		return "", "", "", false
+	}
+	u, err := url.Parse(m[2])
+	if err != nil || u.Host == "" {
+		return "", "", "", false
+	}
+	dom = snDomain(u)
+	if m[3] != "" && strings.ToLower(m[3]) != dom {
+		return "", "", "", false
+	}
+	raw := snUnescRe.ReplaceAllString(m[1], "$1")
+	title = cleanCardText(raw, cardTitleMax)
+	if title == "" || snSameAsURL(title, m[2]) {
+		return "", "", "", false
+	}
+	for _, t := range []string{raw, title} {
+		if named := namedDomain(strings.Trim(t, " \"'`*_~|()[]{}<>«»“”‘’.,:;!?")); named != "" && named != dom {
+			return "", "", "", false
+		}
+	}
+	return title, dom, strings.Join(lines[:len(lines)-1], "\n"), true
+}
+
+// lastSaidLook is how far LastSaid looks back past a blocked sender.
+const lastSaidLook = 50
+
+// newestUnblocked is the newest of the channel's last lastSaidLook messages
+// whose sender is not blocked.
+func (s *Service) newestUnblocked(channelID string) (domain.Message, bool) {
+	msgs, err := s.store.Messages(channelID, lastSaidLook)
+	if err != nil {
+		return domain.Message{}, false
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if !s.SenderBlocked(msgs[i].Sender) {
+			return msgs[i], true
+		}
+	}
+	return domain.Message{}, false
 }

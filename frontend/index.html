@@ -8,6 +8,17 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <!-- No inline script, no eval, and only this origin for code. Styles may
+         be inline (Svelte's style attributes, theme packs). The mobile core's
+         API is on loopback (main.js); YouTube and Instagram are the only
+         embeds, framed only after a tap. data: and
+         blob: carry decrypted pictures, voice and files. Steam's image hosts
+         are the ones validGameCover (internal/app/service.go) admits for game
+         box art, which loads only while "Game box art" is on. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://cdn.cloudflare.steamstatic.com https://cdn.akamai.steamstatic.com https://shared.cloudflare.steamstatic.com https://shared.akamai.steamstatic.com; media-src 'self' data: blob: http://127.0.0.1:*; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* data: blob:; frame-src https://www.youtube-nocookie.com https://www.instagram.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
     <meta name="theme-color" content="#14a394" />
     <title>Concord</title>
     <!-- Same Concord mark as public/favicon.svg (data URI = zero extra fetch);
@@ -43,7 +54,8 @@
         inset: 0;
         display: grid;
         place-items: center;
-        background: #16181c;
+        /* The dark theme's canvas (--bg-2), the ground the app mounts on. */
+        background: #171a1c;
         transition: opacity 0.22s ease;
       }
       /* Held until the app knows which screen comes next, then crossfaded out
@@ -88,6 +100,14 @@
         </svg>
       </div>
     </div>
+    <!-- Paint the splash in the theme the app will open in. The colours are the
+         ones applyAppearance last painted (state.svelte.js, concord.bootPaint),
+         so a light theme or a theme pack is right too; before that is known,
+         the saved theme choice picks light or dark. Without this every load
+         and sign-out of a light install opened on near-black and then flipped.
+         Classic and synchronous (public/boot-paint.js), so it runs before the first paint;
+         a file rather than inline, so the page's CSP allows no inline script. -->
+    <script src="/boot-paint.js"></script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

@@ -1,17 +1,75 @@
+<script module>
+  import { replyState, HIDDEN_QUOTE } from "./lib/hidden.js";
+  import { draftDir, cursive } from "./lib/bidi.js";
+  import { canRevealDeleted as revealOffered, notKept, NOT_KEPT } from "./lib/reveal.js";
+  // Holding Shift over the feed swaps Edit, Pin and Delete into the hover
+  // toolbar. One listener for the whole app, written to the root as an
+  // attribute so every row's bar answers from CSS — hundreds of rows each
+  // listening for a modifier key would be hundreds of listeners for one bit.
+  if (typeof window !== "undefined" && !window.__msgShiftWired) {
+    window.__msgShiftWired = true;
+    const set = (e) => document.documentElement.toggleAttribute("data-shift-held", !!e.shiftKey);
+    window.addEventListener("keydown", set, true);
+    window.addEventListener("keyup", set, true);
+    window.addEventListener("blur", () => document.documentElement.removeAttribute("data-shift-held"));
+  }
+
+  // Which mounted bodies are long enough to fold, decided for all of them at
+  // once and before the frame paints (see foldLong). Every read first, then
+  // every write, so a window of forty new rows is one layout, not forty.
+  const foldChecks = new Set();
+  let foldQueued = false;
+  function runFoldChecks() {
+    foldQueued = false;
+    const checks = [...foldChecks];
+    foldChecks.clear();
+    const verdicts = checks.map((c) => c.read());
+    checks.forEach((c, i) => c.write(verdicts[i]));
+  }
+  function queueFoldCheck(c) {
+    foldChecks.add(c);
+    if (!foldQueued) {
+      foldQueued = true;
+      queueMicrotask(runFoldChecks);
+    }
+  }
+</script>
+
 <script>
   // One message row. `compact` renders the grouped continuation form (no
   // avatar/header, hover timestamp). The action bar is keyboard-reachable
   // (focus-within) with labelled icon buttons.
+  import BotBadge from "./BotBadge.svelte";
+  import ArchiveCard from "./ArchiveCard.svelte";
+  import { archiveFace as archiveFaceOf } from "./lib/state.svelte.js";
+  import { rowSentence, sentenceText, timeLabel, whenText } from "./lib/provenance.js";
+  import {
+    isMirrored,
+    isUnattributed,
+    offersReactions,
+    personaCard,
+    originalTime,
+    UNATTRIBUTED_LABEL,
+    UNATTRIBUTED_TIP,
+  } from "./lib/mirror.js";
   import Icon from "./Icon.svelte";
-  import FormatBar from "./FormatBar.svelte";
+  import EditHistory from "./EditHistory.svelte";
+  import { showUnsignedMark, UNSIGNED_TIP, UNSIGNED_LABEL } from "./lib/unsigned.js";
+  const UNPROTECTED_TIP =
+    "Sent in the clear in a channel bots are kept out of, so every bot in this guild could read it. The sender's app is older, or had not yet heard the owner's bot rule.";
   import { applyFormat as formatField, chordFor } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import EmojiPicker from "./EmojiPicker.svelte";
   import Avatar from "./Avatar.svelte";
+  import QuoteLine from "./QuoteLine.svelte";
+  import ForwardCard from "./ForwardCard.svelte";
+  import { parseForward } from "./lib/forward.js";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
   import VoiceMessage from "./VoiceMessage.svelte";
   import VideoAttachment from "./VideoAttachment.svelte";
+  import AudioAttachment from "./AudioAttachment.svelte";
+  import { isVoiceClip } from "./lib/voicemsg.js";
   import PollView from "./PollView.svelte";
   import AnnouncementView from "./AnnouncementView.svelte";
   import { parsePoll } from "./lib/polls.js";
@@ -27,16 +85,20 @@
   import { gameAt, stripGame } from "./lib/games.js";
   import { parseEmbed, stripEmbedToken } from "./lib/richembed.js";
   import { ephemeralExpiry, stripEphemeral } from "./lib/ephemeral.svelte.js";
-  import { fxEffect, stripFx, playFxOnce } from "./lib/fxtoken.js";
+  import { fxEffect, stripFx, takeFx, playFx } from "./lib/fxtoken.js";
   import { plainSnippet } from "./lib/snippet.js";
   import { radialBurst } from "./lib/burst.js";
   import { playTick } from "./lib/sounds.js";
   import { saved, isSaved, toggleSaved, refreshSaved } from "./lib/saved.svelte.js";
-  import { sealedAt, stripTimestamp, sealShort, sealFull, sealAgo } from "./lib/timestamp.js";
+  import ReceiptTick from "./ReceiptTick.svelte";
+  import { sealedAt, stripTimestamp, sealShort, sealFull, sealAgo, shortWhen } from "./lib/timestamp.js";
   import YouTubeEmbed from "./YouTubeEmbed.svelte";
+  import InstagramEmbed from "./InstagramEmbed.svelte";
   import LinkPreview from "./LinkPreview.svelte";
-  import { untrack, tick } from "svelte";
+  import { untrack, tick, flushSync } from "svelte";
   import { renderMarkdown, emojiOnly, animatedEmojiSrc, twemojiCode } from "./lib/markdown.js";
+  import PanelCard from "./PanelCard.svelte";
+  import { isPanelAnchor, PANEL_MARKER } from "./lib/panels.js";
   import { markInHtml } from "./lib/alertwords.js";
   import { animateInView, animateOnHover } from "./lib/anemoji.js";
   import { highlightCode } from "./lib/highlight.js";
@@ -48,19 +110,26 @@
     copyImageToClipboard,
     saveImageSrc,
   } from "./lib/attachments.js";
+  import { stripFallback } from "./lib/largefile.js";
+  import LargeFileCard from "./LargeFileCard.svelte";
   import { knownRecipe } from "./lib/memerecipe.js";
-  import { extractLinks, youtubeID } from "./lib/embeds.js";
+  import { extractLinks, youtubeID, instagramPost } from "./lib/embeds.js";
+  import { stripLinkEmbed } from "./lib/linkembed.js";
+  import { cardFor, restForDisplay, cardEditSeed, cardEditSave, leadEmbed } from "./lib/linkcard.js";
+  import { linkDomain } from "./lib/regdomain.js";
   import {
     S,
     memberByFpr,
     nameColorFor,
     nameFor,
+    faceFor,
     customEmojiMap,
     mentionNames as sharedMentionNames,
     react,
     deleteMsg,
+    hideMsg,
     saveEdit,
-    scrollToMessage,
+    jumpToMessage,
     flash,
     openProfilePopover,
     scheduleCloseProfilePopover,
@@ -77,14 +146,19 @@
     alertWordIn,
     keySurface,
     focusComposer,
+    tintFor,
+    appLocale,
   } from "./lib/state.svelte.js";
+  import NameMark from "./NameMark.svelte";
   import { clampToBytes, TITLE_MAX_BYTES } from "./lib/postdraft.js";
+  import { humanError } from "./lib/errors.js";
   import { focusOnMount } from "./lib/focus.js";
   import { api } from "./lib/api.js";
   import { tooltip } from "./lib/tooltip.js";
   import { rectOf, viewport } from "./lib/place.js";
   import { addReminder } from "./lib/scheduled.svelte.js";
   import { longpress, haptic } from "./lib/touch.js";
+  import { holdKeyboard, keepInView } from "./lib/kbfocus.js";
   import { PERM, has } from "./lib/perms.js";
   import {
     recentEmoji,
@@ -93,6 +167,10 @@
     activeShortcode,
     searchEmoji,
   } from "./lib/emoji.js";
+  import { reducedMotion } from "./lib/motion.js";
+  import { reactionImage } from "./lib/customemoji.js";
+  import { reactionName, labelAddsToCode, reactorNames, reactorOrder, summarise, othersText, reactionAria, sentenceCase, withTally } from "./lib/reactors.js";
+  import { emojiTable } from "./lib/emojifull.svelte.js";
 
   // `entering` is set by MessageList for the newest appended message only, so
   // it fades/slides in once — history rows never animate.
@@ -108,13 +186,23 @@
     replyRef = null,
     entering = false,
     tabbable = false,
+    // Threads started from this message ([{id, name}]), found by MessageList.
+    threads = null,
   } = $props();
 
-  // Moderators (Manage Messages) can delete anyone's message.
-  const canDeleteOthers = $derived(has(activeGuild()?.myPerms || 0, PERM.MANAGE_MESSAGES));
+  // Moderators (Manage Messages) can delete anyone's message. A DM has no
+  // moderators: each side deletes only its own messages there.
+  const canDeleteOthers = $derived(
+    activeGuild()?.kind !== "dm" && has(activeGuild()?.myPerms || 0, PERM.MANAGE_MESSAGES),
+  );
   // ...and the same bit pins, because the pinned strip is one shared list every
   // member of the guild reads. A DM or a meeting has no roles in it, so both
   // sides of one may pin there; the backend draws the line the same way.
+  // Delivery / read ticks go under our own messages in a DM or group DM only;
+  // the backend sends receipts nowhere else (internal/app/receipts.go).
+  const ownInDM = $derived(
+    activeGuild()?.kind === "dm" && !!m.sender && m.sender === S.identity.fingerprint && !m.kind,
+  );
   const canPin = $derived(!!activeGuild()?.kind || canDeleteOthers);
 
   // Touch device? Drives which gesture owns the context menu (see the .msg div).
@@ -124,17 +212,56 @@
   // tap re-renders the pill, so it is never actually seen. On touch, drive the
   // pills off the viewport instead: they animate once when scrolled to.
   const reactionAnim = coarse ? animateInView : animateOnHover;
-  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+  const reduceMotion = reducedMotion();
+  // The reactions this row was drawn with. Only a pill that arrives while the
+  // row is on screen pops in, and only a count that changes ticks: the feed is
+  // virtualised, so a row scrolled back into view is drawn afresh, and every
+  // pill on it used to pop as you read past.
+  const drawnWith = untrack(() => new Map(withTally(m.reactions, m.mirror?.tally).map(([e, f, n]) => [e, f.length + n])));
+  // Members' reactions, and on a mirrored row the counts on Discord beside
+  // them under one pill per emoji.
+  const rx = $derived(withTally(m.reactions, m.mirror?.tally));
 
-  // Long-press a reaction pill: who reacted — the touch counterpart of the
-  // hover card. Rows are informational; tapping one just closes the sheet.
+  // Who reacted, in full: long-press a pill on a phone, right-click (or the
+  // context-menu key) on one at a desk, or the hover card's "N others". The
+  // sheet leads with the emoji itself, large, and its name — the question a
+  // reaction raises is as often "what IS that" as "who" — then one row per
+  // person, with their face.
   function whoReacted(emoji, fprs) {
-    return (e) =>
+    return (e) => {
+      const nm = nameOfReaction(emoji);
+      const self = S.identity.fingerprint;
+      const order = reactorOrder(fprs, self, (f) => nameFor(f));
       openContextMenu(
         e,
-        fprs.map((f) => ({ label: memberByFpr(f)?.name || f.slice(0, 9), onClick: () => {} })),
-        { title: `${emoji} reactions` },
+        order.map((f) => ({
+          label: f === self ? `${nameFor(f)} (you)` : nameFor(f),
+          avatar: faceFor(f),
+          onClick: () => {},
+        })),
+        {
+          title: "Reactions",
+          hero: {
+            char: emoji.startsWith(":") ? "" : emoji,
+            img: reactionImage(cemoji, emoji),
+            code: nm.code,
+            label: nm.custom ? "Custom emoji" : labelAddsToCode(nm) ? sentenceCase(nm.label) : "",
+            count: fprs.length,
+          },
+        },
       );
+    };
+  }
+  // A reaction's name improves when the full Unicode table lands ("thumbsup"
+  // becomes "thumbs up"); reading emojiTable() re-renders the pill then.
+  function nameOfReaction(emoji) {
+    emojiTable();
+    return reactionName(emoji);
+  }
+  // A keyboard click has no pointer position; anchor the menu to the control.
+  function atControl(ev) {
+    const r = ev.currentTarget.getBoundingClientRect();
+    return { clientX: r.left, clientY: r.bottom + 4, currentTarget: ev.currentTarget, preventDefault() {}, stopPropagation() {} };
   }
 
   // Svelte delegates touchstart at the root, so an ontouchstart attribute
@@ -164,7 +291,11 @@
   // this, keyed by emoji char).
   let bounced = $state(null);
   let bounceTimer;
+  // A brought-over row offers no reaction of its own (mirror.js).
+  const reactable = $derived(offersReactions(m));
+
   function reactWithBounce(emoji, e) {
+    if (!reactable) return;
     // Reacting is a broadcast: everyone in the channel sees it. Mid-scroll on a
     // phone the 450ms bounce is easy to miss, and a reader who misses it taps
     // again and silently un-reacts. A tick of vibration confirms it landed.
@@ -197,7 +328,47 @@
   }
 
   const mem = $derived(memberByFpr(m.sender));
+  // Someone who has left the guild (MIGRATION-DISCORD 2.18, spike S5): their
+  // rows stay, under their name in quiet ink. Only in a guild whose roster
+  // is loaded, so a roster still on its way does not dim everybody.
+  const gone = $derived(
+    !mem && m.kind === "" && !!m.sender && !!activeGuild() && activeGuild().kind !== "dm" && S.members.length > 0 && !isMirrored(m) && !isUnattributed(m),
+  );
   const cemoji = $derived(customEmojiMap());
+  // Names are ink. A role's colour is an Appearance choice ("Colour names by
+  // role", off by default), and nameColorFor already mixes it toward the ink
+  // until it clears 4.5:1 on the canvas of whichever theme is on.
+  const inkFor = (f) => (S.prefs.roleNameColors ? nameColorFor(f) : "");
+  // One avatar size per density rung (compact draws none: its CSS hides the
+  // column), and the phone's own size, so the gutter of a grouped row lines up
+  // with the face above it at every rung.
+  // A very long message folds to twenty lines behind "Show more": past thirty
+  // lines one message is a wall the reader scrolls through to reach the next
+  // one. Measured after layout, so it is the RENDERED length (wrapping, code)
+  // that counts, not the number of newlines.
+  let longBody = $state(false);
+  let expanded = $state(false);
+  //
+  // Decided before the row's first paint, not on the frame after it. The row
+  // used to be drawn once at full length and folded a frame later, so every
+  // long message the feed mounted (and the window mounts them all the time
+  // while you scroll up) stood hundreds of pixels taller for one frame. The
+  // window measured that height, the browser's scroll anchoring moved the
+  // conversation to make room for it, and the next frame took it all back:
+  // scrolling up through a channel jumped by a long message's height at a
+  // time and skipped the rows in between.
+  function foldLong(node) {
+    const check = {
+      // A row unmounted before the check ran has nothing to decide.
+      read: () => (node.isConnected ? node.scrollHeight > (parseFloat(getComputedStyle(node).lineHeight) || 24) * 30 : null),
+      write: (v) => {
+        if (v !== null) longBody = v;
+      },
+    };
+    queueFoldCheck(check);
+    return { update: () => queueFoldCheck(check) };
+  }
+  const avSize = $derived(S.isMobile ? 34 : S.prefs.density === "comfortable" ? 40 : 36);
 
   const jumbo = $derived(!!bodyText && emojiOnly(bodyText));
   // "" when there's no animation for this emoji, which is the signal to fall
@@ -230,8 +401,14 @@
   // same <mark>, keyed on the hit the row has already computed. Applied to the
   // RENDERED html rather than the source, because the source is markdown and an
   // alert word can be split across emphasis markers.
+  // Above a card, the words as the feed shows them: the card's own URL is
+  // dropped where it ends them and printed short, as its domain, elsewhere
+  // (lib/linkcard.js restForDisplay). Copy and edit keep the words as sent.
+  const shownText = $derived(card ? restForDisplay(bodyText, card.url) : bodyText);
   const bodyHtml = $derived.by(() => {
-    const html = renderMarkdown(bodyText, mentionNames, cemoji, refs);
+    // The author's own direction for the whole message (m.dir) wins over the
+    // per-line one (lib/bidi.js).
+    const html = renderMarkdown(shownText, mentionNames, cemoji, refs, { cardUrl: card?.url || "", lineDir: !m.dir });
     return alertHit ? markInHtml(html, alertHit) : html;
   });
 
@@ -246,6 +423,12 @@
   // Reveal a focused spoiler with Enter/Space (it's role=button tabindex=0).
   function onBodyKeydown(e) {
     if (e.key !== "Enter" && e.key !== " ") return;
+    const link = e.target.closest?.(".msg-link");
+    if (link) {
+      e.preventDefault();
+      jumpToMessage(link.dataset.jumpChannel, link.dataset.jumpMsg);
+      return;
+    }
     const spoiler = e.target.closest?.(".spoiler");
     if (spoiler && !spoiler.classList.contains("revealed")) {
       e.preventDefault();
@@ -259,6 +442,13 @@
     if (spoiler && !spoiler.classList.contains("revealed")) {
       e.preventDefault();
       spoiler.classList.add("revealed");
+      return;
+    }
+    // A message link goes to the message, wherever and however far back.
+    const link = e.target.closest?.(".msg-link");
+    if (link) {
+      e.preventDefault();
+      jumpToMessage(link.dataset.jumpChannel, link.dataset.jumpMsg);
       return;
     }
     // A #channel goes where it points. It carries the id, not the name, so a
@@ -283,24 +473,51 @@
   function onBodyOut(e) {
     if (mentionMember(e.target)) scheduleCloseProfilePopover();
   }
-  const poll = $derived(m.deleted ? null : parsePoll(m.content));
-  const announce = $derived(m.deleted ? null : parseAnnounce(m.content));
-  const eventTok = $derived(m.deleted ? null : parseEventToken(m.content));
+  // A forward (lib/forward.js): its token is drawn as the card around the
+  // content, and everything below reads the content without it.
+  // A panel anchor draws as its card (docs/CHANNEL-PANELS.md §14). If the
+  // core says the row is not a panel (a bot's, an unverified one, an owner
+  // no longer in the guild), it falls back to the text it is.
+  const panelAnchor = $derived(isPanelAnchor(m));
+  let panelGone = $state(false);
+  const panelTitle = $derived(
+    panelAnchor ? (m.content.slice(0, -PANEL_MARKER.length).trim().replace(/^Panel:\s*/, "").split(/\.\s/)[0] || "Panel") : "",
+  );
+  const fwd = $derived(m.deleted ? null : parseForward(m.content));
+  const mc = $derived(fwd ? fwd.rest : m.content);
+  const mv = $derived(fwd ? { ...m, content: fwd.rest } : m);
+  const poll = $derived(m.deleted ? null : parsePoll(mc));
+  const announce = $derived(m.deleted ? null : parseAnnounce(mc));
+  const eventTok = $derived(m.deleted ? null : parseEventToken(mc));
   // The announcement speaks for the guild it was published in, which is the one
   // this channel belongs to — not a remote guild, so the local guild is it.
   const announceGuild = $derived(announce ? activeGuild() : null);
-  const richEmbed = $derived(m.deleted ? null : parseEmbed(m.content));
-  const atts = $derived(m.deleted ? [] : parseAttachTokens(m.content));
-  const files = $derived(m.deleted ? [] : parseFileTokens(m.content));
+  const richEmbed = $derived(m.deleted ? null : parseEmbed(mc));
+  // A link card the sender's device built and sent inside the message
+  // (lib/linkcard.js), drawn only on a row whose signature was checked.
+  // Everything below reads the body WITHOUT the card's lines: its picture is
+  // the card's, not one of the message's attachments, and its masked link is
+  // the card's face, not a line of text. A message that was only the link is
+  // only the card.
+  const card = $derived(cardFor(mv));
+  // A video link the sender put above the words without a card: its line is
+  // the player's, drawn over the words (lib/linkcard.js placeLinkFirst).
+  const lead = $derived(card || m.deleted || (m.kind || "") !== "" ? null : leadEmbed(mc));
+  const content = $derived(card ? card.rest : lead ? lead.rest : mc);
+  const atts = $derived(m.deleted ? [] : parseAttachTokens(content));
+  const files = $derived(m.deleted ? [] : parseFileTokens(content));
+  // Two or more attachments in one message: an album, drawn with its
+  // caption under it.
+  const album = $derived(atts.length + files.length > 1);
   // A doodle: strokes, not an image (lib/doodle.js). null means either "there
   // is no doodle here" or "there is one and this client refuses to draw it" —
   // over a bound, from a version we do not know, or simply corrupt. The two
   // cases render the same, which is the whole point of failing closed.
-  const doodle = $derived(m.deleted ? null : parseDoodle(m.content));
+  const doodle = $derived(m.deleted ? null : parseDoodle(mc));
   // A sound somebody built: the recipe itself, not a reference to one. null
   // again means "no sound here" and "a sound this client refuses to play" —
   // out of range, from a version we do not know, or corrupt.
-  const sound = $derived(m.deleted ? null : parseSound(m.content));
+  const sound = $derived(m.deleted ? null : parseSound(mc));
   // A game move. What this ROW draws depends on the fold over the whole
   // channel, not on the token alone: the newest message that actually moved the
   // game carries the live board, everything else is a one-line aside — which is
@@ -316,19 +533,20 @@
   // inside the line.
   const gameAside = $derived(gameRow?.kind === "note" || gameRow?.kind === "orphan");
   const bodyText = $derived.by(() => {
-    let c = atts.length || files.length ? stripAttachTokens(m.content) : m.content;
+    // A large file's old-peer line (lib/largefile.js) goes with its token.
+    let c = atts.length || files.length ? stripAttachTokens(stripFallback(content)) : content;
     if (richEmbed) c = stripEmbedToken(c);
     // Stripped unconditionally, NOT gated on `doodle` being non-null. A doodle
     // this client refused must leave nothing behind: gating the strip on a
     // successful parse is how a rejected token ends up printing several
     // hundred characters of base64 into the message body.
-    return stripGame(stripSound(stripDoodle(stripFx(stripTimestamp(stripEphemeral(c))))));
+    return stripGame(stripSound(stripDoodle(stripFx(stripTimestamp(stripEphemeral(stripLinkEmbed(c)))))));
   });
 
-  // Send effects ([fx](concord://fx/v1/…)): the burst plays once per session
-  // when the row first scrolls into view, seeded by the message id so every
-  // peer watches the identical field. Deleted rows keep their words private
-  // AND their fireworks.
+  // Send effects ([fx](concord://fx/v1/…)): the burst plays once, as the row
+  // of a message that just arrived live mounts (lib/fxtoken.js arms it), over
+  // the whole screen and out of the emoji. Deleted rows keep their words
+  // private AND their fireworks.
   // What leaves the app when somebody copies this row, quotes it into a thread,
   // or files it as a reminder. `bodyText` strips the tokens that draw their own
   // card BELOW the text, but a poll, an announcement or an event IS the token —
@@ -336,37 +554,32 @@
   // hundred characters of base64. The readable form is the one the inbox, the
   // reply strip and search already print.
   const copyText = $derived.by(() => {
+    // A message that is only a card copies as what it says and where it goes.
+    if (card && !bodyText.trim()) return `${card.title}\n${card.url}`;
     const t = bodyText.trim();
-    return !t || t.includes("concord://") ? plainSnippet(m.content) : t;
+    return !t || t.includes("concord://") ? plainSnippet(mc) : t;
   });
 
-  const fxName = $derived(m.deleted ? "" : fxEffect(m.content));
+  const fxName = $derived(m.deleted ? "" : fxEffect(mc));
   function fxOnView(node) {
-    if (!fxName) return;
-    // Not an IntersectionObserver: a .msg row's own box measures as a
-    // degenerate 32px sliver hanging left of the viewport (its children
-    // overflow-paint the real content), so intersection never reports true.
-    // Only the row's VERTICAL geometry is trustworthy — check that by hand on
-    // mount and then on every scroll until the row crosses the screen.
-    const visible = () => {
-      const r = node.getBoundingClientRect();
-      return r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
-    };
-    let onScroll = null;
+    if (!fxName || !takeFx(m.id)) return;
+    // One frame for the row to lay out, then ONE measurement: the emoji (or
+    // the body's first line, for "/hearts happy birthday"). The effect is
+    // drawn in its own overlay from there on and never reads layout again.
+    // Not the row's own box: a .msg row measures as a degenerate sliver (its
+    // children overflow-paint the real content); the body's box is true.
     const raf = requestAnimationFrame(() => {
-      if (visible()) return playFxOnce(m.id, fxName, m.sent, node);
-      onScroll = () => {
-        if (!visible()) return;
-        window.removeEventListener("scroll", onScroll, true);
-        onScroll = null;
-        playFxOnce(m.id, fxName, m.sent, node);
-      };
-      window.addEventListener("scroll", onScroll, true);
+      const anchor = node.querySelector(".body img.emoji, .body img.cemoji") || node.querySelector(".body");
+      const r = anchor?.getBoundingClientRect();
+      // A row that drew off screen (the reader is up in history) celebrates
+      // nothing: the moment has passed by the time they get there.
+      if (!r || r.height <= 0 || r.bottom < 0 || r.top > window.innerHeight) return;
+      const big = anchor.tagName === "IMG";
+      playFx(fxName, m.id, { x: big ? r.left + r.width / 2 : r.left + 12, y: big ? r.top + r.height / 2 : r.top + 10 });
     });
     return {
       destroy() {
         cancelAnimationFrame(raf);
-        if (onScroll) window.removeEventListener("scroll", onScroll, true);
       },
     };
   }
@@ -411,11 +624,15 @@
       dx = 0;
     }
     function onStart(e) {
+      // A drag whose touchend never came (the WebView lost it) would leave the
+      // row pulled aside: any new touch puts it back first.
+      if (claimed || dx) settle();
       if (e.touches.length !== 1) return;
       // Same stand-downs as the shell's drawer: text fields keep their touches
       // (an edit-in-place textarea lives inside the row), and a live selection
       // means the finger is about to adjust handles, not swipe.
       if (e.target.closest?.("textarea, input")) return;
+      if (selecting) return; // the finger is selecting words, not swiping
       const sel = window.getSelection?.();
       if (sel && !sel.isCollapsed) return;
       sx = e.touches[0].clientX;
@@ -428,7 +645,7 @@
       if (!tracking) return;
       const t = e.touches[0];
       if (!t || e.touches.length !== 1) {
-        tracking = false;
+        settle(); // a second finger: this is not a swipe any more
         return;
       }
       dx = t.clientX - sx;
@@ -463,7 +680,7 @@
         // A claimed drag ending over a link would still synthesize a click on
         // it — same ghost-click the shell and longpress both eat.
         if (e.cancelable) e.preventDefault();
-        if (dx <= -SWIPE_COMMIT) S.replyingTo = m;
+        if (dx <= -SWIPE_COMMIT) replyHere();
       }
       settle();
     }
@@ -474,8 +691,14 @@
     node.addEventListener("touchmove", onMove, { passive: true });
     node.addEventListener("touchend", onEnd);
     node.addEventListener("touchcancel", onCancel);
+    // Leaving the app mid-drag loses the touch's end too.
+    const onHide = () => {
+      if (document.hidden && (claimed || dx)) settle();
+    };
+    document.addEventListener("visibilitychange", onHide);
     return {
       destroy() {
+        document.removeEventListener("visibilitychange", onHide);
         node.removeEventListener("touchstart", onStart);
         node.removeEventListener("touchmove", onMove);
         node.removeEventListener("touchend", onEnd);
@@ -512,7 +735,7 @@
   // A sealed timestamp: the author explicitly marked when this was sent, so it
   // is shown rather than hidden behind a hover the way the ordinary gutter time
   // is. 0 when unsealed.
-  const sealMs = $derived(m.deleted ? 0 : sealedAt(m.content));
+  const sealMs = $derived(m.deleted ? 0 : sealedAt(mc));
   let sealOpen = $state(false);
   // "3m ago" has to keep moving or it lies. One ticker per open card only.
   let sealNow = $state(Date.now());
@@ -523,23 +746,33 @@
   });
 
   // Disappearing: expiry epoch (ms) if this message carries one, else 0.
-  const ephExp = $derived(m.deleted ? 0 : ephemeralExpiry(m.content));
-  // One embed per message: the first YouTube link gets a player; otherwise
-  // the first link gets a preview card.
+  const ephExp = $derived(m.deleted ? 0 : ephemeralExpiry(mc));
+  // Link cards are built by the SENDER and ride inside the message
+  // (lib/linkcard.js); this device renders them and never fetches anything on
+  // their account. With no card, a YouTube link gets a placeholder that
+  // contacts Google only if you click it, and an Instagram post or reel one
+  // that contacts Meta only if you click it.
+  const embedFor = (url) => {
+    const yt = youtubeID(url);
+    if (yt) return { kind: "yt", id: yt, url };
+    const post = instagramPost(url);
+    if (post) return { kind: "ig", post, url };
+    return null;
+  };
   const embed = $derived.by(() => {
-    if (m.deleted || m.kind !== "") return null;
-    // Prefer a YouTube player, but keep scanning past plain links to find one —
-    // returning the first link as a card immediately meant a YouTube link after
-    // any other link never got a player. Fall back to the first link's card.
-    let firstCard = null;
-    for (const url of extractLinks(m.content)) {
-      const yt = youtubeID(url);
-      if (yt) return { kind: "yt", id: yt, url };
-      if (!firstCard) firstCard = { kind: "card", url };
+    if (m.deleted || m.kind !== "" || card) return null;
+    if (lead) {
+      const e = embedFor(lead.url);
+      if (e) return { ...e, above: true };
     }
-    return firstCard;
+    for (const url of extractLinks(mc)) {
+      const e = embedFor(url);
+      if (e) return e;
+    }
+    return null;
   });
   let editDraft = $state("");
+  let editSeed = null;
   // The direction this edit will store. Starts as the message's own, and the ⇄
   // in the edit bar cycles it — which is what makes a direction set by a
   // mis-click correctable at all: before this, EditMessage carried only content
@@ -555,7 +788,6 @@
   const editDirToken = $derived(
     editDir === (m.dir || "") ? "" : editDir === "" ? "auto" : editDir,
   );
-  let editCancelled = false;
   let wasEditing = false;
   let editEl = $state(null);
   let editPicker = $state(false);
@@ -572,16 +804,23 @@
   // Seed the edit draft ONCE, when this message becomes the edit target (via the
   // menu or ArrowUp in an empty composer). untrack keeps a later reaction/edit
   // event that swaps `m` from wiping what the user is typing.
-  $effect(() => {
+  // $effect.pre: before the DOM update, so the edit box mounts already holding
+  // the text. Seeded after it, the box existed empty for a moment, and anything
+  // typed or selected in that moment was joined onto the old text when the
+  // seed and the caret placement below landed: a fast "select all, type the
+  // correction" saved "first draft of a thoughtsecond draft".
+  $effect.pre(() => {
     const editing = S.editing?.id === m.id;
     if (editing && !wasEditing) {
-      editDraft = untrack(() => m.content);
+      // Without a link card's lines (lib/linkcard.js cardEditSeed): they go
+      // back on at save while the words still hold that link.
+      editSeed = untrack(() => cardEditSeed(m.content));
+      editDraft = editSeed.text;
       // The edit box inherits the direction the message was WRITTEN in. It used
       // to inherit none: pressing ↑ on an Arabic message threw the text ~1,100px
       // across the pane, into a box laid out left-to-right, and there was no
       // control to say so.
       editDir = untrack(() => m.dir || "");
-      editCancelled = false;
     }
     wasEditing = editing;
   });
@@ -608,6 +847,9 @@
     tick().then(() =>
       requestAnimationFrame(() => {
         if (S.editing?.id !== m.id) return;
+        // Already in the box (clicked, or typing has begun): the caret and any
+        // selection are the person's, not ours to move.
+        if (document.activeElement === el) return;
         el.focus({ preventScroll: true });
         const end = el.value.length;
         el.setSelectionRange(end, end);
@@ -635,7 +877,7 @@
     // [embed](concord://…) token would show and could be mangled) — reopen it in
     // the advanced composer, which decodes the embed back into its builder.
     if (richEmbed) {
-      S.modal = { kind: "compose", initial: m.content, editId: m.id };
+      S.modal = { kind: "compose", initial: m.content, editId: m.id, editChannelId: m.channelId };
       return;
     }
     // The other encoded bodies have no builder to reopen. Say so instead of
@@ -646,6 +888,55 @@
       return;
     }
     S.editing = m;
+    if (!coarse) return;
+    // On a phone the keyboard comes up only for a focus made inside the tap,
+    // so the box is mounted now and focused now, not by the effect above a
+    // frame later (lib/kbfocus.js).
+    flushSync();
+    if (editEl) {
+      holdKeyboard(editEl);
+      const end = editEl.value.length;
+      editEl.setSelectionRange(end, end);
+    }
+    keepInView(rowEl());
+  }
+
+  // Reply: on a phone, the composer takes focus inside the tap so the keyboard
+  // comes up with it, and the message being answered is kept in view while the
+  // feed shrinks above the keyboard.
+  function replyHere() {
+    S.replyingTo = m;
+    if (!S.isMobile) return;
+    holdKeyboard(document.querySelector("textarea.draft"));
+    keepInView(rowEl());
+  }
+  // Select text (phone): the row lets the system select its words until a tap
+  // lands somewhere else. The long-press menu and the row's user-select:none
+  // both stand down for it (lib/touch.js, the styles below).
+  let selecting = $state(false);
+  // On touch the row's menu is the long-press, so the browser's own context
+  // menu is suppressed here, except where it is the system's text handling: in
+  // the edit box (where cancelling it took select and paste with it) and in a
+  // row opened with Select text.
+  function quietContextMenu(e) {
+    if (selecting || e.target.closest?.("textarea, input")) return;
+    e.preventDefault();
+  }
+  function startSelecting() {
+    selecting = true;
+    flash("Press and hold the words to select them", "info");
+  }
+  $effect(() => {
+    if (!selecting) return;
+    const row = rowEl();
+    const off = (e) => {
+      if (!row?.contains(e.target)) selecting = false;
+    };
+    window.addEventListener("pointerdown", off, true);
+    return () => window.removeEventListener("pointerdown", off, true);
+  });
+  function rowEl() {
+    return document.querySelector(`.msg[data-msg-id="${CSS.escape(m.id)}"]`);
   }
 
   // The formatting bar and chords, applied to the edit box. Editing is where
@@ -662,7 +953,6 @@
     autosizeEdit();
   }
   function cancelEdit() {
-    editCancelled = true; // so the textarea's blur handler doesn't save it
     S.editing = null;
     // The edit box is about to be unmounted from under the caret, and every
     // other Escape rung in the app says where focus goes next. <body> is not an
@@ -671,7 +961,7 @@
   }
   function commitEdit() {
     // Same shortcode treatment as the composer: :fire: saves as 🔥.
-    if (!editCancelled) saveEdit(m, replaceShortcodes(editDraft), editDirToken);
+    saveEdit(m, cardEditSave(replaceShortcodes(editDraft).trim(), editSeed), editDirToken);
   }
 
   // The ":colon command" while editing — same autocomplete as the composer:
@@ -734,6 +1024,13 @@
       applyEditFormat(kind);
       return;
     }
+    // The composer's direction chord, here too: the edit box has no toolbar,
+    // and this is how a direction set by mistake gets corrected.
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
+      e.preventDefault();
+      cycleEditDir();
+      return;
+    }
     if (editSuggest) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -765,17 +1062,12 @@
   const fmtTime = fmtClock; // honors the 12/24h clock pref
 
   function jumpToReply() {
-    if (m.replyTo && !scrollToMessage(m.replyTo)) flash("Original message not loaded");
+    if (m.replyTo) jumpToMessage(m.channelId, m.replyTo);
   }
 
-  // Reply preview: the original message reduced to one line of prose. It used
-  // to be previewText alone, which knows about attachments and nothing else, so
-  // a reply to a code message quoted the fence and the first two tokens of the
-  // code — "here it is in eleven lines: ```js export function". The shared rule
-  // lives in lib/snippet.js and the search panel uses the same one.
-  const replySnippet = $derived(
-    replyRef && !replyRef.deleted ? plainSnippet(replyRef.content, 80) || "(empty message)" : "",
-  );
+  // Reply preview: the original message reduced to one line of prose, by
+  // QuoteLine through lib/snippet.js (the search panel uses the same rule).
+  const replyHidden = $derived(replyState(m.replyTo, replyRef, S.hiddenIds) === "hidden");
 
   function copy(text, ok) {
     navigator.clipboard?.writeText(text);
@@ -783,65 +1075,77 @@
   }
 
   const isOwn = $derived(m.sender === S.identity.fingerprint && m.kind !== "guest");
-
-  // Moderator reveal of a deleted GUILD message. The content only exists to
-  // reveal in guilds — DM deletes erase it — so this is guild-only and gated on
-  // Manage Messages (re-checked on the backend). `revealed` holds the fetched
-  // original once shown.
-  // An EXPIRED (disappeared) message was truly erased on every device — there's
-  // nothing to reveal, so it's never revealable regardless of mod powers.
-  const canRevealDeleted = $derived(
-    m.deleted && !m.expired && activeGuild()?.kind !== "dm" && canDeleteOthers,
+  // A row the guild's bridge mirrored from Discord (lib/mirror.js): drawn
+  // under the Discord author's name and portrait, at the time it was written
+  // there, always with the Discord mark. The core decided it; a member's
+  // forged origin never gets here as one.
+  const mirror = $derived(isMirrored(m));
+  const unattributed = $derived(isUnattributed(m));
+  const persona = $derived(mirror ? personaCard(m) : null);
+  let personaOpen = $state(false);
+  // A mirrored persona the owner's table matched to an archive author
+  // (DISCORD-BRIDGE 15.3): drawn as that author's archived rows are, by
+  // name, portrait and card; once a member's link holds (the core decided),
+  // as that member, exactly as the author's archived rows.
+  const mirrorAuthor = $derived(mirror && Number.isInteger(m.mirror.author) && m.mirror.author >= 0 ? m.mirror.author : -1);
+  const mirrorLink = $derived(mirrorAuthor >= 0 ? m.mirror.link || null : null);
+  const mirrorFace = $derived(
+    mirrorAuthor >= 0 && mirrorLink?.look
+      ? archiveFaceOf(mirrorAuthor, m.mirror.name, m.mirror.avatar)
+      : { name: m.mirror?.name || "", image: persona?.avatar || "", color: tintFor(m.mirror?.name || "?"), importedAs: "" },
   );
+  // Drawn as a member only where the core draws the link (look); the
+  // member's ink then, as on their live rows; quiet ink otherwise.
+  const mirrorAs = $derived(mirrorLink?.look ? mirrorLink.member : "");
+  // The dotted time and its sentence (MIGRATION-DISCORD 2.18). Composed only
+  // when it is read: hovered, tapped, or a menu opened.
+  const mirrorSentence = $derived.by(() => {
+    if (!mirror) return [];
+    const g = activeGuild();
+    return rowSentence({
+      kind: "mirror",
+      oldName: m.mirror.name,
+      when: whenText(originalTime(m), { locale: appLocale(), clock: (d) => fmtTime(d.toISOString()) }),
+      member: mirrorAs ? mirrorFace.name : "",
+      owner: g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "",
+    });
+  });
+  const mirrorSaid = $derived(sentenceText(mirrorSentence));
+  let mirrorWhy = $state(false);
+  function togglePersona(e) {
+    // A persona drawn as its member opens the member's own profile card
+    // (MIGRATION-DISCORD 2.6); the archive card is for an unlinked one.
+    if (mirrorLink?.look && e?.currentTarget) return openProfilePopover(mirrorLink.member, e.currentTarget);
+    personaOpen = !personaOpen;
+  }
+  const unsignedMark = $derived(showUnsignedMark(m, S.identity.fingerprint));
+
+  // Moderator reveal of a deleted GUILD message (lib/reveal.js): never in a
+  // direct message, never for an expired one, and gated on Manage Messages
+  // (re-checked on the backend). `revealed` holds the fetched original once
+  // shown, or the fixed "not kept" line when this device erased it.
+  const canRevealDeleted = $derived(revealOffered(m, activeGuild()?.kind, canDeleteOthers));
   let revealed = $state(null);
   let revealing = $state(false);
-  let revealDisplay = $state(""); // animated "de-crusting" text
   async function revealOriginal() {
     if (revealing || revealed !== null) return;
     revealing = true;
     try {
       revealed = (await api.revealDeleted(m.channelId, m.id)) || "(the original was empty)";
-      decrustInto(revealed);
     } catch (err) {
-      flash(err);
+      // Asking again would get the same answer: say it once, in place.
+      if (notKept(err)) revealed = NOT_KEPT;
+      else flash(err);
     } finally {
       revealing = false;
     }
   }
-  // Hover-to-reveal: fetch the original and let the deleted tombstone crust
-  // away into the real text. Click still works (touch / keyboard).
+  // Hover-to-reveal: fetch the original and show it in place of the deleted
+  // marker, as plain text. Click still works (touch / keyboard).
   function hoverReveal() {
     if (canRevealDeleted && revealed === null) revealOriginal();
   }
 
-  // decrustInto animates target text out of glitchy "crust": each not-yet-settled
-  // character flickers through random glyphs, resolving left-to-right — the
-  // corruption breaking apart into the original message.
-  const CRUST = "▓▒░#@%&$*/\\|=+<>";
-  let decrustTimer = null;
-  function decrustInto(target) {
-    if (reduceMotion) {
-      revealDisplay = target;
-      return;
-    }
-    clearInterval(decrustTimer);
-    let frame = 0;
-    const settleFrames = 3; // frames each char stays scrambled before settling
-    decrustTimer = setInterval(() => {
-      frame++;
-      const settled = Math.floor(frame / settleFrames);
-      let out = "";
-      for (let i = 0; i < target.length; i++) {
-        if (i < settled || target[i] === " ") out += target[i];
-        else out += CRUST[(Math.random() * CRUST.length) | 0];
-      }
-      revealDisplay = out;
-      if (settled >= target.length) {
-        revealDisplay = target;
-        clearInterval(decrustTimer);
-      }
-    }, 28);
-  }
   // A browser guest has no key: their message is relayed under the host's
   // signature. It is NOT the host talking, so it gets its own author row and
   // never inherits the host's name, color, avatar or fingerprint.
@@ -861,8 +1165,19 @@
   // What the sheet calls this message. On a phone it is also the only way to
   // read the send time of a GROUPED message: the compact row's gutter clock is
   // hover-revealed, and hover does not exist here.
+  // "Mira · 07:15", the way the rest of the app writes a moment: the
+  // locale's full date-and-seconds stamp ("10/11/2026, 07:15:04") read as a
+  // log line in the sheet's peek.
+  function saveAndClose() {
+    commitEdit();
+    S.editing = null;
+    focusComposer();
+  }
+
   const menuTitle = $derived(
-    `${guest ? guestName : announce ? announceGuild?.name || "Guild" : nameFor(m.sender, m.senderName)} · ${new Date(m.sent).toLocaleString()}`,
+    mirror
+      ? mirrorSaid
+      : `${guest ? guestName : announce ? announceGuild?.name || "Guild" : nameFor(m.sender, m.senderName)} · ${shortWhen(Date.parse(m.sent), clockOpts())}`,
   );
 
   // Start a thread from this message: a forum post IS a thread channel under
@@ -873,6 +1188,9 @@
   const canThread = $derived(
     activeGuild()?.kind !== "dm" && (activeChannel()?.type || "text") === "text",
   );
+  // The edit-history card, opened by the "(edited)" mark on desktop and by the
+  // long-press menu's "Edit history" on a phone.
+  let historyOpen = $state(false);
   let threadPrompt = $state(false);
   let threadTitle = $state("");
   let threadBusy = $state(false);
@@ -893,13 +1211,16 @@
       // The opening message quotes the origin (capped — a wall of text makes a
       // bad excerpt) and carries a concord://msg link back to it, in exactly
       // the shape "Copy Message Link" produces.
+      // It names who said it: the post is authored by whoever started the
+      // thread, so a bare quote read as their words.
       let src = copyText;
       if (src.length > 280) src = src.slice(0, 280) + "…";
       const quoted = src
         .split("\n")
         .map((l) => `> ${l}`)
         .join("\n");
-      const opener = `${quoted}\n\nconcord://msg/${m.channelId}/${m.id}`;
+      const who = (guest ? guestName : nameFor(m.sender, m.senderName)).replace(/[*_~|`\\]/g, "\\$&");
+      const opener = `**${who}** wrote:\n${quoted}\n\nconcord://msg/${m.channelId}/${m.id}`;
       const ch = await api.createThread(S.activeGuildId, m.channelId, title, opener, []);
       threadPrompt = false;
       threadTitle = "";
@@ -933,7 +1254,17 @@
     // user-select:none so the WebView's own "copy link address" never appears,
     // and "Copy Text" copies the whole message — neither gets you one URL out of
     // a paragraph. Same branch improves the desktop right-click.
-    const link = e.target?.closest?.("a[href]");
+    //
+    // A card, and a YouTube box, are links too even where they are not an <a>:
+    // they carry their destination in data-link-href. And a message with a card
+    // offers the card's link wherever it is held, since the URL itself is not
+    // printed: holding the words, or the row, still gets you the address.
+    const linkEl = e.target?.closest?.("a[href], [data-link-href]");
+    const href = linkEl ? linkEl.getAttribute("data-link-href") || linkEl.href : card?.url || "";
+    const link = /^https?:\/\//i.test(href || "") ? { href } : null;
+    // Where the link really goes, computed from the URL: a masked link's words
+    // and a card's title can say anything, and this is where a reader checks.
+    const linkSub = link ? linkDomain(link.href) : "";
     // Code fences scroll horizontally on desktop; on a phone the chat pane is
     // touch-action:pan-y so they cannot be panned at all (they wrap instead, see
     // the styles) — either way "copy the block" is what a reader actually wants.
@@ -952,7 +1283,7 @@
               await copyImageToClipboard(img.src);
               flash("Image copied", "success");
             } catch (err) {
-              flash(`Couldn't copy image: ${err?.message || err}`);
+              flash(`Couldn't copy image: ${humanError(err)}`, "error");
             }
           },
         },
@@ -987,69 +1318,74 @@
     // Checked at click time: the recipe index is plain module state.
     const memeTok = isOwn ? atts.find((t) => knownRecipe(t.blobId)) : null;
     openContextMenu(e, [
+      // Your own message: Edit comes first, so a quick fix is one tap at the
+      // top of the long-press sheet instead of a reach to the bottom (owner,
+      // 20 Nov). startEdit already refuses what cannot be edited; the menu
+      // hides Edit for those so it never offers a toast that says no.
+      isOwn && !uneditableReason(m.content) && { label: "Edit", icon: "edit", kbd: "E", onClick: startEdit },
       link && {
         label: "Open link",
+        sub: linkSub,
         icon: "forward",
         onClick: () => window.open(link.href, "_blank", "noopener,noreferrer"),
       },
-      link && { label: "Copy link", icon: "copy", onClick: () => copy(link.href, "Copied link") },
+      link && { label: "Copy link", sub: linkSub, icon: "copy", onClick: () => copy(link.href, "Copied link") },
       pre && {
         label: "Copy code",
         icon: "copy",
         onClick: () => copy(pre.textContent || "", "Copied code"),
       },
       (link || pre) && { sep: true },
-      { label: "Reply", icon: "reply", onClick: () => (S.replyingTo = m) },
+      // Then, in the order a reader reaches for them: answer it, pass it
+      // on, keep it, and the two that need care last.
+      { label: "Reply", icon: "reply", kbd: "R", onClick: replyHere },
       canThread && {
-        label: "Start thread",
+        label: "Start a thread",
         icon: "forum",
+        kbd: "T",
         onClick: () => {
           threadTitle = "";
           threadPrompt = true;
         },
       },
-      // The refusal already exists in startEdit; the menu had no idea, so the
-      // only possible outcome of this item was a toast saying no.
-      isOwn && !uneditableReason(m.content) && { label: "Edit", icon: "edit", onClick: startEdit },
-      memeTok && {
-        label: "Edit meme",
-        icon: "spark",
-        onClick: () =>
-          (S.modal = {
-            kind: "meme",
-            edit: { channelId: m.channelId, messageId: m.id, blobId: memeTok.blobId },
-          }),
-      },
-      { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
+      // A phone sheet has the picker as the "+" at the end of its reaction
+      // row; a row saying the same thing below it is the second way in.
+      reactable && !S.isMobile && { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
       { sep: true },
       { label: "Copy text", icon: "copy", onClick: () => copy(copyText, "Copied text") },
+      // Copy text takes all of it. On a phone a held finger opens this menu,
+      // so the system's own word selection never got a turn: this hands the
+      // next press on the words back to it, handles and Copy included.
+      coarse && copyText && { label: "Select text", icon: "textcursor", onClick: startSelecting },
       {
         label: "Copy message link",
-        icon: "copy",
+        icon: "link",
         onClick: () => copy(`concord://msg/${m.channelId}/${m.id}`, "Copied message link"),
       },
-      canPin && {
-        label: m.pinned ? "Unpin" : "Pin",
-        icon: "pin",
-        onClick: () => {
-          haptic("medium"); // pinning changes the channel for everyone; confirm it landed
-          api.pinMessage(m.channelId, m.id);
-        },
-      },
+      { label: "Forward…", icon: "forward", onClick: () => (S.modal = { kind: "forward", message: m }) },
       activeChannel()?.type === "announcement" && (isOwn || canDeleteOthers) && {
         label: "Publish",
         icon: "megaphone",
         onClick: () => (S.modal = { kind: "publish", message: m, channel: activeChannel() }),
       },
-      { label: "Forward", icon: "forward", onClick: () => (S.modal = { kind: "forward", message: m }) },
+      { sep: true },
+      canPin && {
+        label: m.pinned ? "Unpin" : "Pin",
+        icon: m.pinned ? "pinFilled" : "pin",
+        kbd: "P",
+        onClick: () => {
+          haptic("medium"); // pinning changes the channel for everyone; confirm it landed
+          api.pinMessage(m.channelId, m.id);
+        },
+      },
       {
-        label: isSaved(m.id) ? "Remove from saved" : "Save message",
-        icon: "pin",
+        label: isSaved(m.id) ? "Remove from saved" : "Save for later",
+        icon: "bookmark",
+        kbd: "S",
         onClick: () => toggleSaved(m),
       },
-      { label: "Mark unread", icon: "bell", onClick: () => markUnread(m.channelId, m) },
       {
-        label: "Remind me",
+        label: "Remind me…",
         icon: "clock",
         onClick: () =>
           (S.modal = {
@@ -1062,19 +1398,44 @@
             },
           }),
       },
+      { label: "Mark unread", icon: "bell", onClick: () => markUnread(m.channelId, m) },
+      // On a phone the "(edited)" mark is only a mark (EditHistory's plain);
+      // its versions open from here.
+      // A folded long message clips everything inside its body, the card
+      // included, so the menu unfolds it first.
+      m.edited &&
+        S.isMobile && {
+          label: "Edit history",
+          icon: "docpen",
+          onClick: () => {
+            expanded = true;
+            historyOpen = true;
+          },
+        },
+      memeTok ? { sep: true } : null,
+      memeTok && {
+        label: "Edit meme",
+        icon: "spark",
+        onClick: () =>
+          (S.modal = {
+            kind: "meme",
+            edit: { channelId: m.channelId, messageId: m.id, blobId: memeTok.blobId },
+          }),
+      },
       // Somebody else's message only: reporting your own is nothing but a
       // slower route to Delete, which is right there. This one entry serves
       // both the phone (long-press sheet) and the desktop (⋯), because they
       // render the same list.
       !isOwn && { sep: true },
       !isOwn && {
-        label: "Report message",
+        label: "Report message…",
         icon: "alert",
         onClick: () => (S.modal = { kind: "report", message: m }),
       },
-      (isOwn || canDeleteOthers) && { sep: true },
+      { sep: true },
+      !m.deleted && { label: "Delete for me", icon: "eyeOff", onClick: () => hideMsg(m) },
       (isOwn || canDeleteOthers) && {
-        label: "Delete",
+        label: "Delete for everyone",
         icon: "trash",
         danger: true,
         onClick: () => deleteMsg(m),
@@ -1084,8 +1445,26 @@
       // title that doubles as the message's timestamp (desktop's anchored
       // popover ignores these extras).
       title: menuTitle,
-      quick: { emojis: sheetEmojis, onPick: reactWithBounce, onMore: () => (S.pickerTarget = m) },
+      quick: reactable ? { emojis: sheetEmojis, onPick: reactWithBounce, onMore: () => (S.pickerTarget = m) } : null,
     });
+  }
+
+  // Single letters act on the message row that has focus (and only there:
+  // anywhere else a letter is typing). R reply, T thread, E edit, P pin,
+  // S save, Delete asks to delete, Shift+Delete deletes with an Undo.
+  function onRowKey(e) {
+    if (e.target !== e.currentTarget || e.altKey || e.ctrlKey || e.metaKey || m.deleted) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (k === "r") S.replyingTo = m;
+    else if (k === "t" && canThread) {
+      threadTitle = "";
+      threadPrompt = true;
+    } else if (k === "e" && isOwn && !uneditableReason(m.content)) startEdit();
+    else if (k === "p" && canPin) api.pinMessage(m.channelId, m.id);
+    else if (k === "s") toggleSaved(m);
+    else if (k === "Delete" && (isOwn || canDeleteOthers)) deleteMsg(m, { now: e.shiftKey });
+    else return;
+    e.preventDefault();
   }
 
   // The hover toolbar carries the common verbs; Remind Me, Mark Unread, Copy
@@ -1126,10 +1505,13 @@
   class:enter={entering}
   class:mentions-me={mentionsMe}
   class:alerts-me={!mentionsMe && !!alertHit}
+  style:--av="{avSize}px"
   data-msg-id={m.id}
+  data-selecting={selecting || undefined}
   data-menu-row
   tabindex={tabbable ? 0 : -1}
-  oncontextmenu={coarse ? (e) => e.preventDefault() : messageMenu}
+  onkeydown={onRowKey}
+  oncontextmenu={coarse ? (e) => quietContextMenu(e) : messageMenu}
   use:longpress={{ handler: messageMenu }}
   use:fxOnView
   use:swipeReply
@@ -1137,12 +1519,12 @@
   {#if compact || gameAside || emote}
     <span
       class="gutter-time muted"
-      use:tooltip={{ text: new Date(m.sent).toLocaleString() }}>{fmtTime(m.sent)}</span
+      use:tooltip={{ text: new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(m.sent)}</span
     >
   {:else}
     {#if guest}
       <span class="av-btn guest-av" role="img" use:tooltip={"A guest in this meeting"} aria-label="A guest in this meeting">
-        <Avatar name={guestName} emoji="👤" color="#5b6270" size={38} />
+        <Avatar name={guestName} color="#5b6270" size={avSize} />
       </span>
     {:else if announce}
       <!-- A published announcement is the guild talking, so it wears the
@@ -1156,9 +1538,22 @@
         <Avatar
           name={announceGuild?.name || "Guild"}
           image={announceGuild?.icon || ""}
-          size={38}
+          size={avSize}
         />
       </span>
+    {:else if mirror}
+      <!-- The old name's face, from the persona record the bridge published,
+           or the member's when the link draws; the colour comes from the
+           name, so two people without a picture are still two people. -->
+      <button
+        class="av-btn"
+        use:tooltip={mirrorFace.name}
+        aria-label={mirrorAs ? `${mirrorFace.name}'s profile` : `${mirrorFace.name}, in the old guild`}
+        aria-expanded={personaOpen}
+        onclick={togglePersona}
+      >
+        <Avatar name={mirrorFace.name} image={mirrorFace.image} color={mirrorFace.color} size={avSize} />
+      </button>
     {:else}
       <button
         class="av-btn"
@@ -1166,52 +1561,18 @@
         aria-label="View profile"
         onclick={(e) => openProfilePopover(m.sender, e.currentTarget)}
       >
-        <!-- What someone is wearing belongs HERE above anywhere else: the
-             message list is where you actually see people, and a decoration
-             that only shows in the member panel and on a profile card is one
-             almost nobody looks at. Same fields the member panel passes, so
-             the two surfaces cannot drift. -->
         <Avatar
           name={nameFor(m.sender, m.senderName)}
           emoji={mem?.emoji}
           color={mem?.color}
-          color2={mem?.color2}
           image={mem?.avatar}
-          size={38}
-          frame={mem?.frame}
-          decoration={mem?.style?.dec || ""}
-          dc={mem?.style?.dc || ""}
-          style={mem?.style}
+          size={avSize}
         />
       </button>
     {/if}
   {/if}
 
   <div class="msg-main">
-    {#if m.replyTo && !compact}
-      <button
-        class="reply-ref"
-        use:tooltip={"Jump to original message"}
-        aria-label="Jump to original message"
-        onclick={jumpToReply}
-      >
-        <span class="reply-icon"><Icon name="reply" size={11} /></span>
-        {#if replyRef}
-          <span
-            class="reply-author"
-            style={nameColorFor(replyRef.sender) ? `color:${nameColorFor(replyRef.sender)}` : ""}
-            >{nameFor(replyRef.sender, replyRef.senderName)}</span
-          >
-          {#if replyRef.deleted}
-            <em class="reply-snippet faded">message deleted</em>
-          {:else}
-            <span class="reply-snippet">{replySnippet}</span>
-          {/if}
-        {:else}
-          <em class="reply-snippet faded">original message not loaded</em>
-        {/if}
-      </button>
-    {/if}
     {#if !compact && !gameAside && !emote}
       <div class="msg-head">
         {#if guest}
@@ -1219,7 +1580,7 @@
           <span
             class="guest-badge"
             use:tooltip={"Joined from a meeting link — no account, unverified"}
-            >guest</span
+            >Guest</span
           >
         {:else if announce}
           <span class="sender guild-name">{announceGuild?.name || "Guild"}</span>
@@ -1227,15 +1588,37 @@
             class="ann-badge"
             use:tooltip={{ text: announce.from ? `Published from #${announce.from}` : "Announcement" }}
           >
-            <Icon name="megaphone" size={10} /> announcement
+            <Icon name="megaphone" size={10} /> Announcement
           </span>
+        {:else if mirror}
+          <!-- Quiet ink for a name that is not a member, the member's ink for
+               one drawn as a member; nothing else beside it (2.18). -->
+          <button
+            class="sender mirror-sender"
+            class:quiet={!mirrorAs}
+            style={mirrorAs && inkFor(mirrorAs) ? `color:${inkFor(mirrorAs)}` : ""}
+            aria-expanded={personaOpen}
+            onclick={togglePersona}>{mirrorFace.name}</button
+          >
+          {#if m.mirror.bot}<BotBadge title="A bot in the old guild" />{/if}
+          {#if mirrorAs && memberByFpr(mirrorAs)?.guard}<NameMark guard={memberByFpr(mirrorAs).guard} />{/if}
         {:else}
           <button
             class="sender"
-            style={nameColorFor(m.sender) ? `color:${nameColorFor(m.sender)}` : ""}
+            class:quiet={gone}
+            style={!gone && inkFor(m.sender) ? `color:${inkFor(m.sender)}` : ""}
             onclick={(e) => openProfilePopover(m.sender, e.currentTarget)}
             >{nameFor(m.sender, m.senderName)}</button
           >
+          {#if mem?.bot}<BotBadge owner={mem.botOwner} ownerName={mem.botOwnerName} />{/if}
+          {#if mem?.guard}<NameMark guard={mem.guard} />{/if}
+          {#if unattributed}
+            <!-- The bridge said this came from Discord and the claim did not
+                 check out: the bridge's own row, saying so (3.1 rule 2). -->
+            <span class="unattributed-mark" role="img" use:tooltip={UNATTRIBUTED_TIP} aria-label={UNATTRIBUTED_LABEL}
+              ><Icon name="info" size={11} /> {UNATTRIBUTED_LABEL}</span
+            >
+          {/if}
           <!-- The raw fingerprint used to sit on EVERY row (clutter, and
                meaningless on your own messages). Verification lives in the
                profile card now; here we show only a small check for a verified
@@ -1246,10 +1629,23 @@
             >
           {/if}
         {/if}
-        <span
-          class="muted time"
-          use:tooltip={{ text: new Date(m.sent).toLocaleString() }}>{fmtTime(m.sent)}</span
-        >
+        {#if mirror}
+          <!-- The mark: the time, underlined in dots (2.18). -->
+          <button
+            type="button"
+            class="muted time prov-time"
+            data-testid="prov-time"
+            aria-expanded={mirrorWhy}
+            aria-label={timeLabel({ kind: "mirror", oldName: m.mirror.name, time: fmtTime(originalTime(m).toISOString()), member: mirrorAs ? mirrorFace.name : "" })}
+            use:tooltip={{ text: () => mirrorSaid }}
+            onclick={() => (mirrorWhy = !mirrorWhy)}>{fmtTime(originalTime(m).toISOString())}</button
+          >
+        {:else}
+          <span
+            class="muted time"
+            use:tooltip={{ text: new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(m.sent)}</span
+          >
+        {/if}
         {#if m.pinned}<span class="pin-mark" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
             ><Icon name="pin" size={11} /></span
           >{/if}
@@ -1261,19 +1657,63 @@
              before signatures existed, or a peer running an older one. Said
              quietly, beside the timestamp, because it is a caveat on the byline
              rather than an accusation about the words. -->
-        {#if m.unverified}
+        {#if unsignedMark}
           <span
             class="unsigned-mark"
             role="img"
-            use:tooltip={"Relayed by another member and unsigned — nobody proved who wrote this"}
-            aria-label="Author unverified"><Icon name="alert" size={11} /></span
+            use:tooltip={UNSIGNED_TIP}
+            aria-label={UNSIGNED_LABEL}><Icon name="info" size={11} /></span
           >
+        {/if}
+        <!-- Sent in the clear where the guild's bot rule seals the channel
+             (docs/BOT-ACCESS.md §3.6): the sender's app is older, or had not
+             yet heard the owner mark a bot, and every bot here could read it. -->
+        {#if m.unprotected}
+          <span class="unprotected-mark" use:tooltip={UNPROTECTED_TIP}>Sent unprotected</span>
         {/if}
       </div>
     {:else if m.pinned}
       <span class="pin-mark inline" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
         ><Icon name="pin" size={11} /></span
       >
+    {/if}
+
+    {#if mirror && mirrorWhy && !compact}
+      <p class="prov-line" data-testid="prov-line">
+        {#each mirrorSentence as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
+      </p>
+    {/if}
+    {#if mirror && personaOpen && mirrorAuthor >= 0}
+      <ArchiveCard authorIx={mirrorAuthor} name={m.mirror.name} avatar={m.mirror.avatar || ""} bot={!!m.mirror.bot} mirrored
+        onClose={() => (personaOpen = false)} />
+    {:else if mirror && personaOpen && persona}
+      <ArchiveCard name={persona.name} avatar={persona.avatar} bot={persona.bot} mirrored gone={!!m.mirror.gone}
+        onClose={() => (personaOpen = false)} />
+    {/if}
+
+    {#if m.replyTo && !compact}
+      <!-- Under the author line, not above it: above, the quote read as the
+           tail of the message before. -->
+      <button
+        class="reply-ref"
+        use:tooltip={"Jump to original message"}
+        aria-label="Jump to original message"
+        onclick={jumpToReply}
+        style={replyRef && memberByFpr(replyRef.sender)?.color
+          ? `--spine:${memberByFpr(replyRef.sender).color}`
+          : ""}
+      >
+        <QuoteLine
+          ref={replyRef}
+          kind={replyHidden ? "hidden" : !replyRef ? "missing" : replyRef.deleted ? "deleted" : "ok"}
+          note={replyHidden
+            ? HIDDEN_QUOTE
+            : !replyRef
+              ? "Original message not loaded"
+              : "Original message was deleted"}
+        />
+        <span class="reply-go" aria-hidden="true"><Icon name="arrowup" size={12} /></span>
+      </button>
     {/if}
 
     {#if m.deleted}
@@ -1283,14 +1723,16 @@
         class:revealable={canRevealDeleted && revealed === null}
         onmouseenter={hoverReveal}
       >
-        {#if revealed !== null}
+        {#if revealed === NOT_KEPT}
+          <em>deleted</em> · <span class="revealed-text">{NOT_KEPT}</span>
+        {:else if revealed !== null}
           <span
             class="revealed-tag"
             use:tooltip={"Deleted — shown to you as a moderator"}
           >
             <Icon name="lock" size={10} /> deleted · original
           </span>
-          <span class="revealed-text">{revealDisplay || revealed}</span>
+          <span class="revealed-text">{revealed}</span>
         {:else if m.expired}
           <em class="disappeared"><Icon name="clock" size={11} /> message disappeared</em>
         {:else}
@@ -1306,40 +1748,20 @@
       </div>
     {:else if S.editing?.id === m.id}
       <div class="edit-wrap" class:pick-below={editPickerBelow}>
-        <!-- The same bar the composer has, over the same engine, routed at this
-             textarea. Its buttons swallow mousedown, so pressing one never
-             takes focus out of the box and never trips the blur-commits rule
-             below. -->
-        <!-- The same bar, with the same ⇄ the composer has: the control that
-             sets a direction existed only where a message is written, so the
-             one place you might need to CORRECT one had no way to say it. -->
-        <FormatBar
-          onFormat={applyEditFormat}
-          label="Text formatting for this edit"
-          dirMode={editDir}
-          onCycleDir={cycleEditDir}
-          compact
-        />
+        <!-- A plain box: no toolbar over an inline edit. The format chords work
+             here exactly as in the composer (applyEditFormat), and so does the
+             direction chord. -->
         <div class="edit-field">
           <textarea
             class="edit-input"
             class:autofit={EDIT_AUTOFIT}
-            dir={editDir || null}
-            style={editDir ? "unicode-bidi:isolate" : null}
+            dir={(editDir || draftDir(editDraft)) || null}
+            style={editDir || draftDir(editDraft) ? "unicode-bidi:isolate" : null}
             rows="1"
             bind:value={editDraft}
             bind:this={editEl}
             oninput={onEditInput}
             onkeydown={onEditKeydown}
-            onblur={(e) => {
-              // Focus moving WITHIN the edit UI must not commit-and-close. That
-              // is the emoji button and its picker (.edit-wrap) — and Cancel and
-              // Save, which live in a SIBLING .edit-actions row. A mouse never
-              // noticed the gap because those buttons swallow mousedown, but Tab
-              // does not, so tabbing to Cancel saved the edit on the way there
-              // and then cancelled nothing.
-              if (!e.relatedTarget?.closest?.(".edit-wrap, .edit-actions")) commitEdit();
-            }}
           ></textarea>
           <button
             type="button"
@@ -1363,7 +1785,7 @@
                 onclick={() => acceptEditSuggest(i)}
               >
                 <span class="es-emoji">{item[1]}</span> :{item[0]}:
-                {#if i === editSuggest.sel}<kbd class="es-enter" aria-hidden="true">↵</kbd>{/if}
+                {#if i === editSuggest.sel}<kbd class="es-enter" aria-hidden="true">Enter</kbd>{/if}
               </button>
             {/each}
           </div>
@@ -1385,41 +1807,27 @@
       <!-- Buttons as well as the shortcuts. The keyboard path is faster once you
            know it, but a hint line only TELLS you it exists; something you can
            click is what makes it discoverable — and on a touchscreen there is no
-           Escape key at all. onmousedown/preventDefault matters: the textarea's
-           blur handler commits, so a plain click on Cancel would save the edit
-           on the way down and then cancel nothing. -->
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        class="edit-actions"
-        onfocusout={(e) => {
-          // The textarea hands the edit to these buttons rather than committing;
-          // leaving THEM for somewhere else outside the edit is the real "you
-          // walked away", and still commits, exactly as before.
-          if (!e.relatedTarget?.closest?.(".edit-wrap, .edit-actions")) commitEdit();
-        }}
-      >
-        <button
-          type="button"
-          class="edit-btn"
-          onmousedown={(e) => e.preventDefault()}
-          onclick={cancelEdit}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="edit-btn save"
-          onmousedown={(e) => e.preventDefault()}
-          onclick={() => {
-            editCancelled = false;
-            commitEdit();
-            S.editing = null;
-            focusComposer();
-          }}
-        >
-          Save
-        </button>
-        <span class="edit-hint muted">escape to cancel · enter to save</span>
+           Escape key at all. onmousedown/preventDefault keeps the caret in the
+           box while they are pressed. -->
+      <!-- Leaving the box does nothing: the edit stays open until Enter/Save
+           or Escape/Cancel. It used to save on blur, so clicking anywhere else
+           published a half-finished edit to everyone — the opposite of what a
+           box that says "escape to cancel" promises. The window pins the row
+           being edited, so scrolling away cannot unmount it either. -->
+      <!-- One quiet line on a desktop: the two words in it are the buttons,
+           so the pointer path stays and the box is not trailed by a Cancel /
+           Save pair heavier than the message. A phone has no Escape key, so
+           there they are buttons at full tap size. -->
+      <div class="edit-actions">
+        {#if S.isMobile}
+          <button type="button" class="edit-btn" onmousedown={(e) => e.preventDefault()} onclick={cancelEdit}>Cancel</button>
+          <button type="button" class="edit-btn save" onmousedown={(e) => e.preventDefault()} onclick={saveAndClose}>Save</button>
+        {:else}
+          <span class="edit-hint"
+            >Esc to <button type="button" class="link edit-link" onmousedown={(e) => e.preventDefault()} onclick={cancelEdit}>cancel</button>
+            · Enter to <button type="button" class="link edit-link" onmousedown={(e) => e.preventDefault()} onclick={saveAndClose}>save</button></span
+          >
+        {/if}
       </div>
     {:else if eventTok}
       <EventPost token={eventTok} />
@@ -1427,8 +1835,67 @@
       <AnnouncementView {announce} />
     {:else if poll}
       <PollView {m} {poll} />
+    {:else if fwd}
+      <ForwardCard meta={fwd.meta}>{@render msgContent()}</ForwardCard>
     {:else}
-      {#if bodyText}
+      {@render msgContent()}
+    {/if}
+
+    {#snippet attachmentBlock()}
+      <!-- One image sizes itself, as it always has. Two or more become a grid:
+           stacked at their own sizes they were a ragged column — a portrait
+           photo, then a 60px-tall panorama, then a screenshot — and reading
+           four of those meant scrolling past three. -->
+      {#if atts.length > 1}
+        <div class="att-grid" data-n={Math.min(atts.length, 5)}>
+          {#each atts as tok (tok.blobId)}
+            <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} sent={m.sent} text={bodyText} tile />
+          {/each}
+        </div>
+      {:else}
+        {#each atts as tok (tok.blobId)}
+          <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} sent={m.sent} text={bodyText} />
+        {/each}
+      {/if}
+      {#each files as tok (tok.blobId)}
+        {#if tok.v === 2}
+          <LargeFileCard channelId={m.channelId} {tok} sender={m.sender} own={isOwn} />
+        {:else if isVoiceClip(tok)}
+          <VoiceMessage channelId={m.channelId} {tok} />
+        {:else if tok.mime?.startsWith("audio/")}
+          <AudioAttachment channelId={m.channelId} {tok} />
+        {:else if tok.mime?.startsWith("video/")}
+          <VideoAttachment channelId={m.channelId} {tok} sender={m.sender} />
+        {:else}
+          <FileAttachment channelId={m.channelId} {tok} sender={m.sender} />
+        {/if}
+      {/each}
+    {/snippet}
+    {#snippet msgContent()}
+      {#if album}
+        <!-- An album: the attachments first, the caption under them, as one
+             message (app/album.go). Builds before it draw the same message
+             with the caption above. -->
+        <div class="album">{@render attachmentBlock()}</div>
+      {/if}
+      {#if card?.above}
+        <!-- Above the words: the sender's choice, carried by the order of the
+             message's lines. -->
+        <LinkPreview {card} channelId={m.channelId} />
+      {:else if embed?.above}
+        {#if embed.kind === "ig"}
+          <InstagramEmbed post={embed.post} url={embed.url} />
+        {:else}
+          <YouTubeEmbed videoId={embed.id} url={embed.url} autoload={false} />
+        {/if}
+      {/if}
+      {#if panelAnchor && !panelGone}
+        {#if m.pinned}
+          <div class="panel-ref"><Icon name="list" size={13} /> {panelTitle} <span>· pinned at the top of the channel</span></div>
+        {:else}
+          <PanelCard inline channelId={m.channelId} panelId={m.id} onMissing={() => (panelGone = true)} />
+        {/if}
+      {:else if bodyText}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <!-- dir comes from the AUTHOR when they overrode the per-line rule
              (domain.Message.Dir). Absent — which is every message written
@@ -1439,7 +1906,7 @@
              element's own direction by definition and dir alone would be
              silently inert. Bounded to two values on the way in
              (domain.ValidDir), so this is never a string a stranger chose. -->
-        <div class="body" class:jumbo={jumbo} dir={m.dir || null} style={m.dir ? "unicode-bidi:isolate" : null} use:animateInView={jumbo} use:highlightCode={bodyText} onclick={onBodyClick} onkeydown={onBodyKeydown} onmouseover={onBodyOver} onmouseout={onBodyOut} onfocusin={onBodyOver}>
+        <div class="body" data-cursive={cursive(bodyText)} class:jumbo={jumbo} class:folded={longBody && !expanded} class:ul-links={S.prefs.underlineLinks} use:foldLong={bodyHtml} dir={m.dir || null} style={m.dir ? "unicode-bidi:isolate" : null} use:animateInView={jumbo} use:highlightCode={bodyText} onclick={onBodyClick} onkeydown={onBodyKeydown} onmouseover={onBodyOver} onmouseout={onBodyOut} onfocusin={onBodyOver}>
           {#if sealMs}
             <!-- Tap AND hover, deliberately — but the hover pair must be gated
                  on a device that HAS hover: a tap synthesizes mouseenter first
@@ -1467,21 +1934,24 @@
                 </span>
               {/if}
             </button>
-          {/if}{@html bodyHtml}{#if m.edited}<span
-              class="edited-tag">(edited)</span
-            >{/if}{#if m.unverified && (compact || gameAside)}<span
+          {/if}{@html bodyHtml}{#if m.edited}<EditHistory channelId={m.channelId} messageId={m.id} plain={S.isMobile} bind:open={historyOpen} />{/if}{#if ownInDM}<ReceiptTick id={m.id} />{/if}{#if unsignedMark && (compact || gameAside)}<span
               class="unsigned-mark trailing"
               role="img"
-              use:tooltip={"Relayed by another member and unsigned — nobody proved who wrote this"}
-              aria-label="Author unverified"><Icon name="alert" size={11} /></span
+              use:tooltip={UNSIGNED_TIP}
+              aria-label={UNSIGNED_LABEL}><Icon name="info" size={11} /></span
             >{/if}
         </div>
+        {#if longBody}
+          <button type="button" class="fold-btn" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+            {expanded ? "Show less" : "Show more"}
+          </button>
+        {/if}
       {/if}
       {#if doodle}
         <DoodleView strokes={doodle} />
       {/if}
       {#if sound}
-        <SoundChip recipe={sound} payload={soundPayload(m.content)} />
+        <SoundChip recipe={sound} payload={soundPayload(mc)} />
       {/if}
       {#if gameRow?.kind === "card"}
         <GameCard game={gameRow.game} />
@@ -1504,73 +1974,62 @@
           {/if}
         </span>
       {/if}
-      <!-- One image sizes itself, as it always has. Two or more become a grid:
-           stacked at their own sizes they were a ragged column — a portrait
-           photo, then a 60px-tall panorama, then a screenshot — and reading
-           four of those meant scrolling past three. -->
-      {#if atts.length > 1}
-        <div class="att-grid">
-          {#each atts as tok (tok.blobId)}
-            <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} tile />
-          {/each}
-        </div>
-      {:else}
-        {#each atts as tok (tok.blobId)}
-          <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} />
-        {/each}
-      {/if}
-      {#each files as tok (tok.blobId)}
-        {#if tok.mime?.startsWith("audio/")}
-          <VoiceMessage channelId={m.channelId} {tok} />
-        {:else if tok.mime?.startsWith("video/")}
-          <VideoAttachment channelId={m.channelId} {tok} sender={m.sender} />
-        {:else}
-          <FileAttachment channelId={m.channelId} {tok} sender={m.sender} />
-        {/if}
-      {/each}
+      {#if !album}{@render attachmentBlock()}{/if}
       {#if m.edited && !bodyText && (atts.length || files.length)}
         <!-- The "(edited)" tag normally rides at the end of the body text, so a
              message whose whole content is an attachment token had nowhere to
              show it — and editing a meme in place changes the PICTURE, which is
              exactly the case where a reader deserves to be told. -->
-        <span class="edited-tag att-edited">(edited)</span>
+        <EditHistory channelId={m.channelId} messageId={m.id} block plain={S.isMobile} bind:open={historyOpen} />
       {/if}
+      {#if ownInDM && !bodyText && (atts.length || files.length)}<ReceiptTick id={m.id} />{/if}
       {#if richEmbed}
         <EmbedView embed={richEmbed} {mentionNames} customEmoji={cemoji} {refs} />
       {/if}
-      {#if embed?.kind === "yt"}
-        <YouTubeEmbed videoId={embed.id} autoload={S.prefs.linkPreviews !== false} />
-      {:else if embed?.kind === "card"}
-        {#key embed.url}
-          <LinkPreview url={embed.url} />
-        {/key}
+      {#if card && !card.above}
+        <LinkPreview {card} channelId={m.channelId} />
+        {#if m.edited && !shownText.trim()}<EditHistory channelId={m.channelId} messageId={m.id} plain={S.isMobile} bind:open={historyOpen} />{/if}
+      {:else if embed?.kind === "yt" && !embed.above}
+        <YouTubeEmbed videoId={embed.id} url={embed.url} autoload={false} />
+      {:else if embed?.kind === "ig" && !embed.above}
+        <InstagramEmbed post={embed.post} url={embed.url} />
       {/if}
       {#if ephExp}
         <span
           class="eph-hint"
-          use:tooltip={{ text: `Disappears ${new Date(ephExp).toLocaleString()}` }}
+          use:tooltip={{ text: `Disappears ${new Date(ephExp).toLocaleString(appLocale())}` }}
         >
           <Icon name="clock" size={10} /> disappearing
         </span>
       {/if}
-    {/if}
+    {/snippet}
 
-    {#if !poll && m.reactions && Object.keys(m.reactions).length}
+    {#if !poll && rx.length}
       <div class="reactions" use:reactionAnim>
-        {#each Object.entries(m.reactions) as [emoji, fprs] (emoji)}
-          {@const cimg = /^:([a-z0-9_]{2,32}):$/.test(emoji) ? cemoji[emoji.slice(1, -1)] : null}
+        {#each rx as [emoji, fprs, remote] (emoji)}
+          {@const cimg = reactionImage(cemoji, emoji)}
+          {@const nm = nameOfReaction(emoji)}
+          {@const names = reactorNames(fprs, S.identity.fingerprint, (f) => nameFor(f))}
+          {@const who = summarise(names)}
           <span class="react-wrap">
             <button
               class="reaction"
+              class:still={!reactable}
+              aria-disabled={!reactable || null}
+              class:fresh={!drawnWith.has(emoji)}
               class:mine={fprs.includes(S.identity.fingerprint)}
+              aria-label={reactionAria(nm.label, names, remote)}
+              aria-pressed={fprs.includes(S.identity.fingerprint)}
               onclick={(ev) => reactWithBounce(emoji, ev)}
+              oncontextmenu={(ev) => whoReacted(emoji, fprs)(ev)}
               use:stopTouch
               use:longpress={{ handler: whoReacted(emoji, fprs) }}
             >
               <span class="remoji" class:bounce={bounced === emoji}>
-                {#if cimg}<img class="cemoji" src={cimg} alt={emoji} />
+                {#if cimg}<img class="cemoji" src={cimg} alt={emoji} draggable="false" />
                 {:else if animFor(emoji)}<img
                     class="remoji-img"
+                    draggable="false"
                     src="/twemoji/{twemojiCode(emoji)}.svg"
                     data-anim={animFor(emoji)}
                     alt={emoji}
@@ -1578,20 +2037,51 @@
                 {:else}{emoji}{/if}
               </span>
               <!-- keyed so the count re-mounts (and animates) when it changes -->
-              {#key fprs.length}<span class="rcount">{fprs.length}</span>{/key}
+              {#key fprs.length + remote}<span class="rcount" class:ticked={drawnWith.get(emoji) !== fprs.length + remote}
+                  >{fprs.length + remote}</span
+                >{/key}
             </button>
-            <!-- who reacted, on hover -->
+            <!-- What this is and who put it there, on hover or keyboard focus.
+                 The pill's own aria-label already says all of it, so the card
+                 is hidden from assistive tech except its one control. -->
             <span class="react-who">
-              <strong>
-                {#if cimg}<img class="cemoji" src={cimg} alt={emoji} />{:else}{emoji}{/if}
-                · {fprs.length}
-              </strong>
-              {#each fprs.slice(0, 12) as f (f)}
-                <span class="rw-row">{memberByFpr(f)?.name || f.slice(0, 9)}</span>
-              {/each}
-              {#if fprs.length > 12}<span class="rw-more">+{fprs.length - 12} more</span>{/if}
+              <span class="rw-head" aria-hidden="true">
+                <span class="rw-big">
+                  {#if cimg}<img src={cimg} alt="" />{:else}{emoji}{/if}
+                </span>
+                <span class="rw-names">
+                  <span class="rw-code">{nm.code ? `:${nm.code}:` : nm.label}</span>
+                  {#if nm.custom}<span class="rw-label">Custom emoji</span>
+                  {:else if nm.code && labelAddsToCode(nm)}<span class="rw-label">{sentenceCase(nm.label)}</span>{/if}
+                </span>
+              </span>
+              <span class="rw-by">
+                {#if remote}<span class="rw-remote" aria-hidden="true">{remote} on Discord{names.length ? " · " : ""}</span>{/if}
+                <span aria-hidden="true">{who.rest ? `${who.shown.join(", ")} and ` : who.text}</span
+                >{#if who.rest}<button
+                    type="button"
+                    class="rw-others"
+                    aria-label="Everyone who reacted with {nm.label}"
+                    onclick={(ev) => whoReacted(emoji, fprs)(atControl(ev))}
+                  >{othersText(who.rest)}</button
+                  >{/if}{#if remote && names.length}<span aria-hidden="true">{" here"}</span>{/if}
+              </span>
             </span>
           </span>
+        {/each}
+      </div>
+    {/if}
+
+    {#if threads?.length}
+      <!-- The message's threads, one chip each: the way into a side
+           conversation from the message it is about. -->
+      <div class="thread-chips">
+        {#each threads as t (t.id)}
+          <button type="button" class="thread-chip" onclick={() => jumpToChannel(t.id)}>
+            <Icon name="forum" size={13} />
+            <span class="tc-name"><bdi>{t.name}</bdi></span>
+            <Icon name="chevron" size={11} />
+          </button>
         {/each}
       </div>
     {/if}
@@ -1651,126 +2141,134 @@
        long-press sheet (messageMenu), which carries every action this bar has
        and several it never had, so nothing is lost by not drawing it. -->
   {#if !S.isMobile && !m.deleted && S.editing?.id !== m.id}
+    <!-- Seven controls: three reactions, Add reaction, Reply, Start thread, ⋯.
+         Holding Shift swaps Edit, Pin and Delete in after Reply (the root's
+         data-shift-held, see the module script); every one of them is also in
+         the ⋯ menu, which is where a keyboard or a menu-first reader finds
+         them. Forward lives in the menu. -->
     <div class="msg-actions" role="toolbar" aria-label="Message actions">
-      <div class="grp">
+      {#if reactable}
         {#each quickEmojis as e (e)}
           <button class="emoji-btn" class:bounce={bounced === e} use:tooltip aria-label="React {e}" onclick={(ev) => reactWithBounce(e, ev)}>{e}</button>
         {/each}
-        <button class="add-react" use:tooltip aria-label="More reactions" onclick={() => (S.pickerTarget = m)}>
-          <Icon name="smile" size={15} />
-          <span class="plus" aria-hidden="true">+</span>
-        </button>
-      </div>
-      <span class="sep"></span>
-      <div class="grp">
-        <button use:tooltip aria-label="Reply" onclick={() => (S.replyingTo = m)}>
-          <Icon name="reply" size={15} />
-        </button>
-        <button use:tooltip aria-label="Forward" onclick={() => (S.modal = { kind: "forward", message: m })}>
-          <Icon name="forward" size={15} />
-        </button>
-        {#if canPin}
-          <button
-            class:on={m.pinned}
-            use:tooltip
-            aria-label={m.pinned ? "Unpin" : "Pin"}
-            onclick={() => api.pinMessage(m.channelId, m.id)}
-          >
-            <Icon name="pin" size={15} />
-          </button>
-        {/if}
-      </div>
-      {#if m.sender === S.identity.fingerprint}
         <span class="sep"></span>
-        <div class="grp">
-          {#if !uneditableReason(m.content)}
-            <button use:tooltip aria-label="Edit" onclick={startEdit}><Icon name="edit" size={15} /></button>
-          {/if}
-          <button class="danger" use:tooltip aria-label="Delete" onclick={() => deleteMsg(m)}>
-            <Icon name="trash" size={15} />
-          </button>
-        </div>
-      {:else if canDeleteOthers}
-        <span class="sep"></span>
-        <div class="grp">
-          <button
-            class="danger"
-            use:tooltip={"Delete (moderator)"}
-            aria-label="Delete message"
-            onclick={() => deleteMsg(m)}
-          >
-            <Icon name="trash" size={15} />
-          </button>
-        </div>
+        <button use:tooltip aria-label="Add reaction" onclick={() => (S.pickerTarget = m)}>
+          <Icon name="smile" size={16} />
+        </button>
       {/if}
-      <span class="sep"></span>
-      <div class="grp grp-more">
-        <!-- The only survivor in a narrow feed, where it stands in for the whole
-             bar — so it opens the full message menu there rather than the ⋯
-             shortlist, which assumes the bar is beside it. -->
+      <button use:tooltip aria-label="Reply" onclick={() => (S.replyingTo = m)}>
+        <Icon name="reply" size={16} />
+      </button>
+      {#if isOwn && !uneditableReason(m.content)}
+        <button class="shift-only" use:tooltip aria-label="Edit" onclick={startEdit}><Icon name="edit" size={16} /></button>
+      {/if}
+      {#if canPin}
+        <button
+          class="shift-only"
+          class:on={m.pinned}
+          use:tooltip
+          aria-label={m.pinned ? "Unpin" : "Pin"}
+          onclick={() => api.pinMessage(m.channelId, m.id)}
+        >
+          <Icon name={m.pinned ? "pinFilled" : "pin"} size={16} />
+        </button>
+      {/if}
+      {#if isOwn || canDeleteOthers}
+        <button
+          class="shift-only danger"
+          use:tooltip={isOwn ? "Delete" : "Delete (moderator)"}
+          aria-label="Delete"
+          onclick={(e) => deleteMsg(m, { now: e.shiftKey })}
+        >
+          <Icon name="trash" size={16} />
+        </button>
+      {/if}
+      {#if canThread}
         <button
           use:tooltip
-          aria-label="More"
-          onclick={(ev) =>
-            ev.currentTarget.closest(".feed")?.classList.contains("bar-narrow")
-              ? messageMenu(ev)
-              : moreMenu(ev)}
+          aria-label="Start a thread"
+          onclick={() => {
+            threadTitle = "";
+            threadPrompt = true;
+          }}
         >
-          <Icon name="dots" size={15} />
+          <Icon name="forum" size={16} />
         </button>
-      </div>
+      {/if}
+      <!-- The only survivor in a narrow feed, where it stands in for the whole
+           bar — so it opens the full message menu there rather than the ⋯
+           shortlist, which assumes the bar is beside it. -->
+      <button
+        class="more-btn"
+        use:tooltip
+        aria-label="More"
+        onclick={(ev) =>
+          ev.currentTarget.closest(".feed")?.classList.contains("bar-narrow")
+            ? messageMenu(ev)
+            : moreMenu(ev)}
+      >
+        <Icon name="dots" size={16} />
+      </button>
     </div>
   {/if}
 </div>
 
 <style>
-  /* Row rhythm comes from the density vars in app.css (Appearance setting):
-     cozy is today's spacing, compact tightens padding + group pull together. */
+  /* Row rhythm comes from the density vars in app.css (Appearance setting).
+     Groups are made here, in the markup: a row that starts a group (it wears
+     its author's name) carries the group gap above it, and a continuation row
+     carries none. The feed itself has no gap between rows, so nothing has to
+     pull a row back up against one. */
   .msg {
     display: flex;
     gap: var(--sp-3);
     position: relative;
     padding: var(--msg-pad-y, 2px) 0;
     border-radius: var(--radius-sm);
+    --av: 36px;
+  }
+  .msg:not(.compact) {
+    margin-top: var(--msg-gap, 16px);
   }
   /* Row highlight is a pointer affordance, and Chromium latches :hover onto the
      last element a finger touched — unguarded, the message you last tapped
      stayed lit forever and read as a selection the app doesn't have. */
   @media (pointer: fine) {
     .msg:hover {
-      background: color-mix(in srgb, var(--bg-3) 40%, transparent);
+      background: var(--msg-surface-hover);
     }
   }
-  /* ---- @you ----
-     Warm, not red: --danger is the rail's mention colour because a rail badge
-     is a dot with no room to say anything, but a whole row painted in the alarm
-     colour reads as "this message is broken". Amber carries the same "look
-     here" without the alarm, and both --warn and the tint derived from it flip
-     with the theme, so this is one declaration for all fifty packs. The bar sits
-     in the gutter the same way the unread bar does in the channel list. */
-  .msg.mentions-me {
-    background: var(--warn-soft);
-    /* The margin and the padding cancel, so the tint reaches into the feed's
-       gutter without moving a single pixel of the row's content. */
-    margin-left: -8px;
+  /* ---- @you, and the words you asked about ----
+     One look for "this is aimed at you": the accent wash and a 2px accent bar
+     on the row's start edge (the wash alone is ~1.1:1 against the canvas, so
+     it never ships without the bar). The margin and padding cancel, so the
+     wash reaches into the feed's gutter without moving the row's content. The
+     :root[data-theme] prefix outranks app.css's pack hover fill, which would
+     otherwise wipe the wash off the row under the pointer. */
+  :global(:root[data-theme]) .msg.mentions-me,
+  :global(:root[data-theme]) .msg.alerts-me {
+    background: var(--mention-wash);
+    margin-left: calc(-1 * var(--sp-2));
     padding-left: var(--sp-2);
-    margin-right: -8px;
+    margin-right: calc(-1 * var(--sp-2));
     padding-right: var(--sp-2);
+    border-radius: 0;
   }
   @media (pointer: fine) {
-    .msg.mentions-me:hover {
-      background: color-mix(in srgb, var(--warn) 22%, transparent);
+    :global(:root[data-theme]) .msg.mentions-me:hover,
+    :global(:root[data-theme]) .msg.alerts-me:hover {
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
     }
   }
-  .msg.mentions-me::before {
+  .msg.mentions-me::before,
+  .msg.alerts-me::before {
     content: "";
     position: absolute;
     left: 0;
     top: 0;
     bottom: 0;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--warn);
+    width: 2px;
+    background: var(--accent-hover);
   }
   /* ---- the row a menu is about ----
      A menu opens at the cursor and says nothing about what it belongs to, and
@@ -1783,38 +2281,9 @@
      as long as the menu is up; :global keeps the compiler from pruning a
      selector that never appears in this file's markup. Listed after the hover
      rules, and again for @you, so it wins on both grounds. */
-  .msg:global([data-menu-target]),
-  .msg.mentions-me:global([data-menu-target]) {
+  :global(:root[data-theme]) .msg:global([data-menu-target]) {
     background: color-mix(in srgb, var(--bg-3) 78%, transparent);
     box-shadow: inset 0 0 0 1px var(--border);
-  }
-  /* ---- a word you asked about ----
-     The same shape as @you, in the accent instead of the amber, because it is
-     the same "look here" arriving through a different door. Amber says someone
-     aimed this at you; the accent says you asked to be told. Giving them one
-     colour would be a small lie every time an alert word fired, and giving the
-     alert word a THIRD colour would just be another thing to learn. */
-  .msg.alerts-me {
-    background: var(--accent-soft);
-    margin-left: -8px;
-    padding-left: var(--sp-2);
-    margin-right: -8px;
-    padding-right: var(--sp-2);
-  }
-  @media (pointer: fine) {
-    .msg.alerts-me:hover {
-      background: color-mix(in srgb, var(--accent) 20%, transparent);
-    }
-  }
-  .msg.alerts-me::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--accent);
   }
   /* The row is the feed's roving tab stop (see the `tabbable` prop). The ring
      is drawn INSIDE it: the row runs the full width of the feed, and the app's
@@ -1824,18 +2293,17 @@
     outline: var(--focus-ring);
     outline-offset: -2px;
   }
-  .msg.compact {
-    margin-top: var(--msg-group-pull, -10px);
-  }
-  /* Newest appended message only (see MessageList): quick fade + slide-up.
-     The global reduced-motion override in app.css zeroes the duration. */
+  /* Someone else's newest message, arriving while you watch (see
+     MessageList): the same 3px rise and fade your own pending row makes. Never
+     on a channel's first page, never on your own message (its pending row
+     already arrived). Reduced motion zeroes it. */
   .msg.enter {
-    animation: msg-in 0.26s var(--ease-out) backwards;
+    animation: msg-in var(--dur-standard) var(--ease-out) backwards;
   }
   @keyframes msg-in {
     from {
       opacity: 0;
-      transform: translateY(8px);
+      translate: 0 3px;
     }
   }
   /* Also the spacer that keeps a grouped row's text aligned under the author's,
@@ -1846,23 +2314,43 @@
        row's text under the text of the row that names its author, so it cannot
        simply grow. The 12-hour clock used to wrap its meridiem onto a second
        line inside it and make the row taller on hover; dropping the leading
-       zero (see fmtClock) is what makes "7:28 PM" fit, and nowrap is what makes
-       any remaining overhang hang into the feed's own gutter instead. */
-    width: 38px;
-    font-size: var(--fs-micro);
+       zero (see fmtClock) is what makes "7:28 PM" fit. "12:49 PM" still does
+       not, and right-aligned text that overflows spills to the RIGHT — into
+       the message's first word. A flex box packed to its end overflows at its
+       start instead, so the overhang goes left into the feed's own gutter. */
+    display: flex;
+    justify-content: flex-end;
+    width: var(--av);
+    font-size: var(--fs-tiny);
+    color: var(--text-faint);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
     text-align: right;
     white-space: nowrap;
     opacity: 0;
     flex-shrink: 0;
-    padding-top: var(--sp-1);
+    padding-top: 3px;
+  }
+  .msg.compact:focus-visible .gutter-time,
+  .msg.emote-row:focus-visible .gutter-time {
+    opacity: 1;
   }
   @media (pointer: fine) {
     .msg.compact:hover .gutter-time,
     .msg.emote-row:hover .gutter-time {
       opacity: 1;
     }
+  }
+  /* Compact density draws no faces: the name line leads every group, and a
+     continuation row starts at the same edge as the text above it. */
+  :global(:root[data-density="compact"]) .msg .av-btn,
+  :global(:root[data-density="compact"]) .msg .gutter-time {
+    display: none;
+  }
+  /* With no face at its start a compact row's text began at the row's edge,
+     where the inset focus ring drew straight through the first letter. */
+  :global(:root[data-density="compact"]) .msg {
+    padding-inline: var(--sp-2);
   }
   .msg-main {
     min-width: 0;
@@ -1876,60 +2364,90 @@
   .msg-head {
     max-width: calc(100% - var(--act-gutter, 0px));
   }
+  /* The quote: a quiet card under the byline, tied to the message by a spine
+     on its leading edge, with room on both sides so it reads as a thing the
+     message points at rather than the tail of the line above or the head of
+     the body below. It hugs its content, up to the action gutter. Logical
+     edges throughout, so an RTL layout mirrors it. */
   .reply-ref {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 5px;
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-    border-left: 2px solid var(--border);
-    padding: 1px 8px 1px 8px;
-    margin-bottom: 2px;
-    background: transparent;
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-    max-width: calc(100% - var(--act-gutter, 0px));
+    gap: var(--sp-2);
+    width: fit-content;
+    max-width: min(100%, calc(100% - var(--act-gutter, 0px)), 640px);
     min-width: 0;
+    margin: 4px 0 6px;
+    padding: 4px 10px 4px 12px;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+    text-align: start;
+    background: color-mix(in srgb, var(--text) 4.5%, transparent);
+    border: none;
+    border-radius: var(--radius-sm);
+    border-start-start-radius: 3px;
+    border-end-start-radius: 3px;
+    cursor: pointer;
     transition:
       background var(--dur-quick) ease,
-      border-color var(--dur-quick) ease,
       color var(--dur-quick) ease;
+  }
+  /* The spine: a rounded 3px bar inset from the card's own edge. */
+  .reply-ref::before {
+    content: "";
+    position: absolute;
+    inset-block: 4px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 3px;
+    /* In the quoted person's own colour, faded: whose words these are, at a
+       glance down a busy channel, without a second name-coloured shout. */
+    background: color-mix(in srgb, var(--spine, var(--text-faint)) 70%, transparent);
+    transition: background var(--dur-quick) ease;
+  }
+  .reply-ref > :global(.ql) {
+    flex: 0 1 auto;
+  }
+  /* Where the click goes, said on hover: an arrow up to the original. */
+  .reply-go {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--accent-hover);
+    opacity: 0;
+    translate: 0 2px;
+    transition:
+      opacity var(--dur-quick) ease,
+      translate var(--dur-quick) ease;
   }
   @media (pointer: fine) {
     .reply-ref:hover {
-      background: color-mix(in srgb, var(--bg-3) 65%, transparent);
-      border-left-color: var(--accent);
+      background: color-mix(in srgb, var(--text) 8%, transparent);
+    }
+    .reply-ref:hover::before {
+      background: var(--accent);
+    }
+    .reply-ref:hover :global(.ql-snip:not(.ql-note)) {
       color: var(--text);
     }
+    .reply-ref:hover .reply-go {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+  .reply-ref:focus-visible .reply-go {
+    opacity: 1;
+    translate: 0 0;
   }
   /* Touch's only feedback that the jump registered. */
   .reply-ref:active {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
-    border-left-color: var(--accent);
     color: var(--text);
   }
-  .reply-icon {
-    display: inline-flex;
-    flex-shrink: 0;
-    opacity: 0.75;
+  .reply-ref:active::before {
+    background: var(--accent);
   }
-  .reply-author {
-    font-weight: 600;
-    color: var(--accent-hover);
-    flex-shrink: 0;
-  }
-  .reply-snippet {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .reply-snippet.faded {
-    color: var(--text-faint);
-  }
-  @media (pointer: fine) {
-    .reply-ref:hover .reply-snippet:not(.faded) {
-      color: var(--text);
-    }
+  :global(:root[data-motion="reduced"]) .reply-go {
+    transition: none;
   }
   .msg-head {
     display: flex;
@@ -1949,31 +2467,23 @@
   .av-btn:hover {
     background: transparent;
   }
-  .av-btn :global(.avatar) {
-    transition:
-      box-shadow var(--dur-quick) ease,
-      transform var(--dur-quick) ease;
-  }
-  @media (pointer: fine) {
-    .av-btn:hover :global(.avatar) {
-      box-shadow: 0 0 0 2px var(--accent);
-    }
+  .av-btn {
+    margin-top: 2px;
   }
   .sender {
     background: transparent;
     border: none;
     padding: 0;
     font: inherit;
+    font-size: var(--fs-body);
     font-weight: 600;
-    color: var(--accent-hover);
+    color: var(--text);
     cursor: pointer;
-    /* A 32-character display name used to run under the timestamp and push the
-       pin mark off the row. Ellipsis, the way the member list has always done
-       it — the full name is one hover (and one profile card) away. */
+    text-align: start;
+    /* A name is never cut in the feed: a long one wraps with the line, so the
+       person is always who the row says. */
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .msg-head .time,
   .msg-head .guest-badge,
@@ -2005,14 +2515,12 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-hover);
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
     font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font-weight: 600;
   }
   .verify-check {
     display: inline-flex;
@@ -2025,23 +2533,39 @@
      not the problem, the absence of one is") rather than a banner. A backfilled
      channel can be hundreds of rows deep, and a shouting badge on every one of
      them would be read as chrome and stop being read at all. */
+  /* The bridge's own row whose Discord origin did not check out: a quiet
+     warning-tinted note beside the name, worded, since a bare glyph on a row
+     that otherwise looks like the bridge talking would explain nothing. */
+  .unattributed-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    font-size: var(--fs-micro);
+    color: var(--warn-text, var(--text-faint));
+  }
+  /* Quiet ink (MIGRATION-DISCORD 2.18): a name that is not a member here,
+     an old name on a mirrored row or a member who has left, is drawn in the
+     secondary text colour. Full ink is someone you can open. */
+  .sender.quiet {
+    color: var(--text-muted);
+  }
+  .unprotected-mark {
+    font-size: var(--fs-tiny);
+    color: var(--warn-text);
+  }
   .unsigned-mark {
     display: inline-flex;
     align-items: center;
-    color: var(--warn-text);
+    color: var(--text-faint);
   }
   .time {
     font-size: var(--fs-tiny);
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
   }
   .pin-mark {
-    color: var(--warn);
-    animation: pin-in 0.25s var(--ease-spring);
-  }
-  @keyframes pin-in {
-    from {
-      transform: scale(0.4) rotate(-30deg);
-      opacity: 0;
-    }
+    color: var(--text-faint);
   }
   /* A guest is visibly not a member: muted name, an explicit badge, no
      fingerprint (they have no key to show). */
@@ -2060,10 +2584,8 @@
     font-weight: 600;
     line-height: 16px;
     border-radius: var(--radius-sm);
-    background: var(--bg-3);
+    border: 1px solid var(--border);
     color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
   .guest-av {
     display: inline-flex;
@@ -2107,6 +2629,9 @@
        capped, not the text inside it, and `text-align: start` aligns within a
        box that begins where the avatar leaves off. */
     max-width: min(var(--measure, 92ch), calc(100% - var(--act-gutter, 0px)));
+    /* A one-line right-to-left message sits beside the face that wrote it
+       instead of at the far edge of the measure. */
+    width: fit-content;
     /* Direction is resolved per line — see the bidi section of app.css, which
        covers every rendered-prose container rather than just this one. */
   }
@@ -2116,8 +2641,9 @@
      word that told it. :global because the mark is inserted into rendered html,
      which Svelte's scoper never sees. */
   .body :global(mark) {
-    background: color-mix(in srgb, var(--warn) 26%, transparent);
-    color: inherit;
+    background: var(--accent-soft);
+    color: var(--text);
+    font-weight: 600;
     border-radius: 3px;
     padding: 0 1px;
   }
@@ -2147,8 +2673,6 @@
     border-radius: var(--radius-sm);
     background: var(--accent-soft);
     color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
   .revealed-text {
     color: var(--text);
@@ -2158,7 +2682,7 @@
   .body.deleted {
     color: var(--text-muted);
   }
-  /* A deleted message a moderator can un-crust: hint it's interactive. */
+  /* A deleted message a moderator can reveal: hint it's interactive. */
   .body.deleted.revealable {
     cursor: pointer;
   }
@@ -2181,20 +2705,23 @@
   .disappeared :global(svg) {
     opacity: 0.8;
   }
-  /* Standing on its own under a picture rather than trailing a line of text,
-     so it needs to be a block or it sits beside the image's baseline. */
-  .att-edited {
-    display: block;
-    margin-left: 0;
-    margin-top: 2px;
+  .body.folded {
+    max-height: calc(var(--fs-body) * 1.5 * 20);
+    overflow: hidden;
   }
-  .edited-tag {
-    margin-left: 5px;
-    font-size: var(--fs-micro);
-    color: var(--text-faint);
-    user-select: none;
-    vertical-align: baseline;
-    animation: tag-in 0.3s ease;
+  .fold-btn {
+    display: block;
+    margin-top: 2px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--accent-hover);
+    font-size: var(--fs-compact);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .fold-btn:hover {
+    text-decoration: underline;
   }
   .eph-hint {
     display: inline-flex;
@@ -2230,9 +2757,37 @@
   .gamenote :global(svg) {
     opacity: 0.8;
   }
-  @keyframes tag-in {
-    from {
-      opacity: 0;
+  .thread-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin-top: var(--sp-1);
+  }
+  .thread-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 320px;
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+  }
+  .tc-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-weight: 500;
+  }
+  @media (pointer: fine) {
+    .thread-chip:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
     }
   }
   .edit-wrap {
@@ -2330,12 +2885,14 @@
   .edit-btn.save:hover {
     background: var(--accent-hover);
   }
-  .edit-btn:focus-visible {
-    border-color: var(--accent);
-  }
   .edit-hint {
     font-size: var(--fs-small);
+    color: var(--text-faint);
     margin-top: 0;
+  }
+  .edit-link {
+    padding: 0;
+    font-size: inherit;
   }
   /* The shortcut hint is the redundant half once there are buttons — keep it
      where there is room, drop it on a phone where the row would wrap. (There is
@@ -2343,7 +2900,7 @@
      With it gone the two buttons are the ONLY way out of an edit, which is why
      they get the full tap minimum and a real gap: Cancel discards what you
      typed and it used to sit 6px from Save. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .edit-hint {
       display: none;
     }
@@ -2492,64 +3049,63 @@
   .reaction {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    background: var(--bg-3);
+    gap: 5px;
+    height: 26px;
+    background: transparent;
     border: 1px solid var(--border);
-    color: var(--text);
-    padding: 3px 9px;
-    font-size: var(--fs-ui);
-    border-radius: var(--radius-md);
-    /* springy pop when a new pill appears (overshoot bezier) */
-    animation: pill-in 0.25s var(--ease-spring);
+    color: var(--text-muted);
+    padding: 0 9px 0 7px;
+    font-size: var(--fs-small);
+    border-radius: 999px;
     transition:
-      transform var(--dur-quick) ease,
       border-color var(--dur-quick) ease,
-      background var(--dur-quick) ease,
-      box-shadow var(--dur-quick) ease;
+      background var(--dur-quick) ease;
+  }
+  /* A reaction arriving lands: 0.9 to 1 on the lift curve. */
+  .reaction.fresh {
+    animation: pill-in var(--dur-standard) var(--ease-lift);
   }
   @media (pointer: fine) {
     .reaction:hover {
-      transform: translateY(-1px);
       border-color: var(--text-faint);
-      box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
+      background: var(--bg-3);
     }
   }
-  .reaction:active {
-    transform: scale(0.93);
+  /* A brought-over row's counts: read, not pressed. */
+  .reaction.still {
+    cursor: default;
   }
+  .reaction:active {
+    filter: brightness(1.12);
+  }
+  /* Yours, in YOUR accent: the one place a reaction says "you". */
   .reaction.mine {
-    border-color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent-hover) 55%, transparent);
     background: var(--accent-soft);
-    box-shadow:
-      0 0 0 1px var(--accent),
-      0 0 8px color-mix(in srgb, var(--accent) 26%, transparent); /* accent ring + faint charge: you reacted */
   }
   @media (pointer: fine) {
     .reaction.mine:hover {
-      border-color: var(--accent);
-      box-shadow:
-        0 0 0 1px var(--accent),
-        0 2px 6px rgb(0 0 0 / 0.18);
+      border-color: var(--accent-hover);
+      background: var(--accent-soft);
     }
   }
   .reaction.mine .rcount {
     color: var(--accent-hover);
-    font-weight: 600;
   }
   /* The emoji is noticeably larger than the count — the glyph is the thing you
      read at a glance. Overrides the pill's 13px font. */
   .remoji {
     display: inline-flex;
     line-height: 1;
-    font-size: 18px;
+    font-size: 15px;
     /* On a daylight ground a pale glyph gets an edge (app.css). */
     filter: var(--emoji-edge, none);
   }
   /* Sized to match the character it replaces, so a pill doesn't change shape
      depending on whether that emoji happens to have an animation. */
   .remoji-img {
-    width: 18px;
-    height: 18px;
+    width: 15px;
+    height: 15px;
     object-fit: contain;
     display: block;
   }
@@ -2557,60 +3113,66 @@
     display: inline-block;
     min-width: 1ch;
     text-align: center;
-    font-size: var(--fs-ui);
+    font-size: var(--fs-small);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    animation: count-in 0.18s ease; /* replays on {#key} re-mount */
+  }
+  /* A count that changed ticks into place (it re-mounts on {#key}). */
+  .rcount.ticked {
+    animation: count-in var(--dur-move) var(--ease-out);
   }
   /* Click-bounce for the emoji you just tapped (pill glyph + quick bar). */
   .remoji.bounce,
   .msg-actions .emoji-btn.bounce {
-    animation: emoji-bounce 0.45s ease;
+    animation: emoji-tap var(--dur-move) var(--ease-out);
   }
   @keyframes pill-in {
     from {
-      transform: scale(0.5);
+      scale: 0.9;
       opacity: 0;
     }
   }
   @keyframes count-in {
     from {
-      transform: translateY(-7px);
+      translate: 0 -4px;
       opacity: 0;
     }
   }
-  @keyframes emoji-bounce {
-    30% {
-      transform: scale(1.35) rotate(-8deg);
-    }
-    55% {
-      transform: scale(0.92) rotate(6deg);
+  /* The emoji you tapped answers once: a small swell and back. It used to
+     spin and bounce for almost half a second, in the middle of the feed. */
+  @keyframes emoji-tap {
+    40% {
+      scale: 1.15;
     }
   }
   .react-wrap {
     position: relative;
     display: inline-flex;
   }
-  /* Who-reacted popover, on hover. */
+  /* What-and-who card, on hover or keyboard focus: the emoji large, its name,
+     then who. Reachable by the pointer (the ::after bridges the gap under it)
+     because "and 2 others" opens the full list. */
   .react-who {
     position: absolute;
     bottom: calc(100% + 6px);
     left: 0;
     z-index: 30;
-    min-width: 120px;
-    max-width: 220px;
-    padding: 7px 10px;
+    width: max-content;
+    min-width: 150px;
+    max-width: 260px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--sp-2);
     background: var(--bg-elevated, var(--bg-1));
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-pop);
     font-size: var(--fs-small);
-    white-space: nowrap;
+    color: var(--text);
+    text-align: start;
     /* Hover-intent: opacity/visibility (not display) so it can fade IN after a
-       short delay and fade OUT smoothly. The delay stops the popover strobing as
+       short delay and fade OUT smoothly. The delay stops the card strobing as
        the pointer sweeps across a row of reaction pills. */
     opacity: 0;
     visibility: hidden;
@@ -2619,6 +3181,13 @@
       opacity var(--dur-standard) ease,
       transform var(--dur-standard) ease,
       visibility 0s linear var(--dur-standard);
+  }
+  .react-who::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    height: 8px;
   }
   @media (pointer: fine) {
     .react-wrap:hover .react-who {
@@ -2631,14 +3200,78 @@
         visibility 0s;
     }
   }
-  .react-who strong {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-    margin-bottom: 2px;
+  /* Keyboard focus shows it at once — no sweep to debounce. Not :focus-within:
+     a mouse click focuses the pill too, and the card is the hover's job then. */
+  .react-wrap:has(:focus-visible) .react-who {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+    transition: none;
   }
-  .rw-more {
-    color: var(--text-faint);
-    font-size: var(--fs-small);
+  .rw-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .rw-big {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-3);
+    font-size: 30px;
+    line-height: 1;
+    filter: var(--emoji-edge, none);
+  }
+  .rw-big img {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+  }
+  .rw-names {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .rw-code {
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rw-label {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .rw-by {
+    color: var(--text-muted);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .rw-remote {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .rw-others {
+    display: inline;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--text-faint);
+    text-underline-offset: 2px;
+  }
+  .rw-others:hover {
+    text-decoration-color: currentColor;
   }
   /* The bar lives INSIDE the row it acts on. It used to hang 16px above, which
      put an opaque plate on whatever was there: the last line of the previous
@@ -2661,8 +3294,8 @@
      the quoted reply line, the header, the body — ends before it. The bar is
      then over nothing, at every width, every density, every UI scale, and on a
      grouped continuation row that has no header to hide behind.
-     A 340px reservation is affordable in a wide pane (the measure caps the text
-     first in a 1920 DM, and 1440 still reads at ~60 characters) and absurd in a
+     A 250px reservation is affordable in a wide pane (the measure caps the text
+     first in a 1920 DM, and 1440 with the inspector docked reads at ~62) and absurd in a
      483px forum panel, so a narrow feed gets `.bar-narrow` instead: the bar
      collapses to its ⋯, which opens the full message menu — the same menu the
      right-click and the phone's long-press open, carrying reply, reactions,
@@ -2670,13 +3303,15 @@
      one-click emoji. */
   .msg-actions {
     position: absolute;
-    top: 2px;
+    /* Half over the gap above the row: the author line under it is capped
+       short of the gutter, so the bar sits over nothing it would hide. */
+    top: -14px;
     right: 4px;
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
     opacity: 0;
-    transform: translateY(3px) scale(0.97);
+    visibility: hidden;
     /* Sits ON the message it acts on, so it must not let it through. */
     background: var(--bg-elevated, var(--bg-1));
     border: 1px solid var(--border);
@@ -2684,17 +3319,33 @@
     padding: 3px;
     box-shadow: var(--shadow-pop);
     z-index: 5;
+    /* Instant in, a short fade out: a hover reveal never delays a click. */
     transition:
       opacity var(--dur-quick) ease,
-      transform var(--dur-quick) var(--ease-out);
+      visibility 0s linear var(--dur-quick);
   }
   .msg:hover .msg-actions,
-  .msg:focus-within .msg-actions {
+  .msg:focus-within .msg-actions,
+  .msg:global([data-menu-target]) .msg-actions {
     opacity: 1;
-    transform: none;
+    visibility: visible;
+    transition: none;
+  }
+  /* …but only one of them: the pointer's row or the focused row, whichever
+     moved last (MessageList's data-bar-src). An open menu keeps its row's bar. */
+  :global(.feed[data-bar-src="hover"]) .msg:focus-within:not(:hover):not(:global([data-menu-target])) .msg-actions,
+  :global(.feed[data-bar-src="focus"]) .msg:hover:not(:focus-within):not(:global([data-menu-target])) .msg-actions {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .msg-actions .shift-only {
+    display: none;
+  }
+  :global(:root[data-shift-held]) .msg-actions .shift-only {
+    display: grid;
   }
   /* Narrow feed: one button, and it opens everything. */
-  :global(.feed.bar-narrow) .msg-actions > :not(.grp-more) {
+  :global(.feed.bar-narrow) .msg-actions > :not(.more-btn) {
     display: none;
   }
   /* ---- phone ------------------------------------------------------------
@@ -2726,7 +3377,7 @@
        directly above the sender name — a miss opened a profile card. */
     .reply-ref {
       min-height: 34px;
-      padding: 5px 10px;
+      padding-block: 6px;
     }
     .reveal-btn {
       min-height: 34px;
@@ -2753,10 +3404,18 @@
   @media (pointer: coarse) {
     /* Long-press opens the action sheet — don't let the WebView start a text
        selection under it, which would fight the gesture and leave selection
-       handles over the sheet. Copy Text / Copy Link / Copy Code cover copying. */
+       handles over the sheet. Copy text / Copy link / Copy code cover copying,
+       and Select text hands one row back to the system for a part of it. */
     .msg {
       -webkit-user-select: none;
       user-select: none;
+    }
+    /* ...except where text is the point: the edit box, and a row opened with
+       Select text. */
+    .msg :global(:is(textarea, input)),
+    .msg[data-selecting] .body {
+      -webkit-user-select: text;
+      user-select: text;
     }
     /* Duplicate of the who-reacted sheet that long-press already opens, and a
        harmful one: Chromium latches :hover after a tap, so toggling a reaction
@@ -2800,63 +3459,30 @@
     background: var(--accent);
     color: var(--bg-0);
   }
-  .grp {
-    display: flex;
-    gap: 1px;
-  }
   .sep {
     width: 1px;
     align-self: stretch;
-    margin: 3px 2px;
+    margin: 4px 2px;
     background: var(--border);
   }
   .msg-actions button {
     background: transparent;
     border: none;
     color: var(--text-muted);
-    padding: 5px;
-    min-width: 28px;
-    height: 28px;
-    font-size: 14px;
+    padding: 0;
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
     display: grid;
     place-items: center;
     border-radius: var(--radius-sm);
-    transition:
-      background var(--dur-quick) ease,
-      transform var(--dur-quick) ease;
   }
   .msg-actions button:hover {
     background: var(--bg-3);
     color: var(--text);
   }
-  .msg-actions .emoji-btn:hover {
-    transform: scale(1.18);
-    background: transparent;
-  }
-  /* "smiley +" picker opener. The + used to sit at top:0/right:2px, which put
-     it straight through the smiley's own outline — at 1x the two read as one
-     smudge. It sits at the baseline corner with a gap now, and carries the
-     button's ground behind it so it stays legible over the glyph whatever the
-     pack's colours are. */
-  .msg-actions .add-react {
-    position: relative;
-  }
-  .msg-actions .add-react .plus {
-    position: absolute;
-    right: -1px;
-    bottom: -1px;
-    padding: 0 1px;
-    border-radius: 3px;
-    background: var(--bg-2);
-    font-size: var(--fs-micro);
-    font-weight: 800;
-    line-height: 1;
-  }
-  .msg-actions .add-react:hover .plus {
-    background: var(--bg-3);
-  }
   .msg-actions button.on {
-    color: var(--warn);
+    color: var(--text);
   }
   .msg-actions button.danger:hover {
     background: var(--danger-soft);
@@ -2864,53 +3490,104 @@
   }
   .body :global(code) {
     background: var(--bg-3);
-    padding: 1px 5px;
-    border-radius: var(--radius-sm);
+    padding: 1px 4px;
+    border-radius: 4px;
     /* An Arabic string literal or comment inside code has no glyph in a
        monospace face and drops to whatever the system offers. Naming the
        companion keeps it the same Arabic the rest of the app is set in. */
-    font-family: ui-monospace, "Noto Sans Arabic", monospace;
-    font-size: var(--fs-compact);
+    font-family: var(--mono-font), "Noto Sans Arabic", monospace;
+    font-size: 0.88em;
   }
-  /* Two columns, 4:3 cells, capped so a grid of eight does not take over the
-     window. minmax(0,…) is load-bearing: a grid track's automatic minimum is
-     its content, so without it a wide image widens its own column and the two
-     stop matching — which is the ragged stack again, in a grid. */
+  /* A set of pictures is one composition, not a stack: two side by side,
+     three as one tall and two small, four as a square, more in pairs with a
+     wide last one when the count is odd. The set shares one outer radius and
+     a hairline gap inside, the way a contact sheet is cut. minmax(0,…) is
+     load-bearing: a grid track's automatic minimum is its content, so without
+     it a wide image widens its own column and the two stop matching — which
+     is the ragged stack again, in a grid. */
+  /* An album: the files first, the caption under them. One column as wide
+     as a large file's card, every file card stretched to it, so the files
+     read as one set rather than a ragged stack; pictures keep their own
+     size. */
+  .album {
+    display: grid;
+    justify-items: start;
+    width: min(440px, 100%);
+    row-gap: var(--sp-1);
+    margin-top: var(--sp-1);
+  }
+  .album > :global(*) {
+    margin-top: 0;
+  }
+  .album > :global(.file-card),
+  .album > :global(.lf),
+  .album > :global(.att-grid) {
+    justify-self: stretch;
+    width: 100%;
+    max-width: 100%;
+  }
+  .album + :global(.body) {
+    margin-top: var(--sp-2);
+  }
   .att-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-1);
+    gap: 3px;
     margin-top: var(--sp-1);
-    max-width: 380px;
+    max-width: 432px;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
   }
   .att-grid > :global(*) {
     aspect-ratio: 4 / 3;
     min-width: 0;
-    border-radius: var(--radius-sm);
+    min-height: 0;
     overflow: hidden;
+  }
+  .att-grid[data-n="2"] > :global(*) {
+    aspect-ratio: 4 / 5;
+  }
+  .att-grid[data-n="3"] {
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    aspect-ratio: 4 / 3;
+  }
+  .att-grid[data-n="3"] > :global(*) {
+    aspect-ratio: auto;
+  }
+  .att-grid[data-n="3"] > :global(*:first-child) {
+    grid-row: 1 / span 2;
+  }
+  .att-grid[data-n="4"] > :global(*) {
+    aspect-ratio: 1;
   }
   /* An odd count would leave a half-width orphan on the last row; let it take
      the full width instead, which is also the more useful shape for it. */
-  .att-grid > :global(*:last-child:nth-child(odd)) {
+  .att-grid[data-n="5"] > :global(*:last-child:nth-child(odd)) {
     grid-column: 1 / -1;
     aspect-ratio: 16 / 9;
   }
   .body :global(pre) {
     background: var(--bg-0);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 8px 10px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
     overflow-x: auto;
     margin: 4px 0;
+    max-width: min(var(--measure), 600px);
+  }
+  :global(:root[data-theme="light"]:where([data-ground="light"])) .body :global(pre) {
+    background: var(--bg-1);
   }
   .body :global(pre code) {
     background: transparent;
     padding: 0;
+    font-size: var(--fs-ui);
+    line-height: 1.6;
   }
   .body :global(blockquote) {
     margin: 2px 0;
-    padding: 0 0 0 8px;
-    border-left: 3px solid var(--border);
+    padding: 0 0 0 10px;
+    border-left: 2px solid var(--border);
     color: var(--text-muted);
   }
   .body :global(ul),
@@ -2922,21 +3599,22 @@
     color: var(--accent-hover);
     text-decoration: none;
   }
+  .body.ul-links :global(a),
   .body :global(a:hover) {
     text-decoration: underline;
     text-underline-offset: 3px;
     text-decoration-color: color-mix(in srgb, var(--accent) 65%, transparent);
   }
   .body :global(.mention) {
-    background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+    background: var(--bg-3);
     color: var(--text);
-    border-radius: var(--radius-sm);
+    border-radius: 4px;
     padding: 0 3px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
   }
   .body :global(.mention:hover) {
-    background: color-mix(in srgb, var(--text-muted) 34%, transparent);
+    background: var(--border);
   }
   .body :global(.mention-self) {
     background: var(--accent-soft);
@@ -2962,6 +3640,29 @@
   /* #channel is a destination, so it reads like the links next to it. */
   .body :global(.mention-channel) {
     color: var(--accent-hover);
+  }
+  .body :global(.msg-link) {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent-hover);
+    cursor: pointer;
+  }
+  /* The app's forward icon (Icon.svelte `forward`) in the chip's own ink. */
+  .body :global(.msg-link)::before {
+    content: "";
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-inline-end: 3px;
+    vertical-align: -1px;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 3.5 13 7l-3.5 3.5 M13 7H7a4 4 0 0 0-4 4v1.5'/%3E%3C/svg%3E") no-repeat center / contain;
+  }
+  .body :global(.msg-link:hover),
+  .body :global(.msg-link:focus-visible) {
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
   }
   /* Spoiler: blacked-out until clicked. */
   /* Blurred rather than blacked out: you can see there are words, roughly how
@@ -2991,10 +3692,8 @@
     user-select: text;
   }
   /* Reduced motion still gets the reveal, just without the dissolve. */
-  @media (prefers-reduced-motion: reduce) {
-    .body :global(.spoiler) {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .body :global(.spoiler) {
+    transition: none;
   }
   /* Inline headers (chat-sized). */
   .body :global(.md-h) {
@@ -3023,14 +3722,16 @@
     position: relative;
     padding-top: 20px;
   }
+  /* The language, as written ("c", "go"), in the corner with room around it:
+     a lone capital "C" flush to the edge read as a stray glyph. */
   .body :global(pre[data-lang])::before {
     content: attr(data-lang);
     position: absolute;
-    top: 3px;
-    right: 8px;
-    font-size: var(--fs-tiny);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    top: 6px;
+    right: 10px;
+    font-size: var(--fs-micro);
+    font-family: var(--ui-font);
+    text-transform: lowercase;
     color: var(--text-faint);
   }
   /* Inline (data-URI) images have no lightbox, so anything the column clips is
@@ -3083,6 +3784,27 @@
     height: 20px;
     width: auto;
     vertical-align: -3px;
+  }
+  /* A held finger on a pill asks who reacted. The picture inside must not
+     answer instead: iOS raises its own image preview on a long-pressed <img>
+     and Android its Save / Copy callout, either one in place of the sheet. So
+     the pill owns the press, and an emoji picture anywhere in a row offers no
+     system callout or drag. On a pointer the picture keeps its events: the
+     animated ones play on hover (anemoji.js). */
+  .reaction img {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  @media (pointer: coarse) {
+    .reaction img {
+      pointer-events: none;
+    }
+  }
+  .reaction img,
+  .body :global(img.emoji),
+  .body :global(img.cemoji) {
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
   }
   /* ---- sealed timestamp ------------------------------------------------
      A seal is the author saying "the time matters here", so it sits INLINE at
@@ -3141,15 +3863,11 @@
   @keyframes seal-in {
     from { opacity: 0; transform: translateY(3px); }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .seal-card { animation: none; }
-  }
+  :global(:root[data-motion="reduced"]) .seal-card { animation: none; }
   .seal-card-h {
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--text-faint);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
   }
   .seal-card-f {
     font-size: var(--fs-compact);
@@ -3172,4 +3890,14 @@
     }
   }
 
+  .panel-ref {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-ui);
+    color: var(--text);
+  }
+  .panel-ref span {
+    color: var(--text-muted);
+  }
 </style>

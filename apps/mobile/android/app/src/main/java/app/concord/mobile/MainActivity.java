@@ -11,6 +11,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
@@ -28,19 +29,43 @@ public class MainActivity extends BridgeActivity {
     // can re-push the insets onto the freshly-loaded document.
     private static volatile MainActivity current = null;
     private long splashDeadline = 0;
+    // An older WebView would get the bridge through addJavascriptInterface, in every frame: refused (WebViewGate).
+    private boolean webViewTooOld = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // A new activity builds a new WebView: a rebuild owed to a renderer that died off screen is paid.
+        rebuildPending = false;
+        // Before anything builds the bridge: no WEB_MESSAGE_LISTENER, no bridge (security review).
+        webViewTooOld = WebViewGate.refuse();
+        // A conversation link from outside Concord loses its data before the
+        // bridge reads the launch URL: opening marks read (OpenGate).
+        OpenGate.sanitize(this, getIntent());
         // Must run before super.onCreate: it swaps the launch theme for the
         // post-splash theme and installs the splash view.
         SplashScreen splash = SplashScreen.installSplashScreen(this);
         splashDeadline = System.currentTimeMillis() + 8000;
-        splash.setKeepOnScreenCondition(() -> !webReady && System.currentTimeMillis() < splashDeadline);
+        splash.setKeepOnScreenCondition(() -> !webViewTooOld && !webReady && System.currentTimeMillis() < splashDeadline);
 
+        // 0.63's fingerprint unlock kept the passphrase where any script in
+        // the page could read it. Its data goes before the WebView loads.
+        BioUnlock.sweepLegacy(getApplicationContext());
+        AppLockTimer.init(getApplicationContext());
         // Local plugins must be registered before super.onCreate wires the bridge.
         registerPlugin(ConcordCorePlugin.class);
         registerPlugin(CallAudioPlugin.class);
+        registerPlugin(PickerPlugin.class);
+        // Capacitor's WebView, CapacitorHttp and CapacitorCookies plugins, replaced by empty ones of the same
+        // name (FrameGuard). A server path an older build let page script persist is dropped before the bridge reads it.
+        registerPlugin(NoWebViewPlugin.class);
+        registerPlugin(NoHttpPlugin.class);
+        registerPlugin(NoCookiesPlugin.class);
+        getSharedPreferences("CapWebViewSettings", MODE_PRIVATE).edit().clear().commit();
         super.onCreate(savedInstanceState);
+        if (webViewTooOld) {
+            WebViewGate.showTooOld(this);
+            return;
+        }
         // A cold start straight from another app's share sheet: the intent is
         // already here, long before JS can listen — emitShareIn stashes it.
         handleShareIntent(getIntent());
@@ -58,6 +83,14 @@ public class MainActivity extends BridgeActivity {
             // opaque strip over the app's own top bar.
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Three-button navigation: without this the system lays its own
+            // grey scrim over the bar, whatever the page paints beneath it, so
+            // the light theme ended in a dark strip. The page already paints
+            // its ground under the bar and the bar icons follow the theme
+            // (applySystemBarStyle), so the scrim has nothing to fix.
+            getWindow().setNavigationBarContrastEnforced(false);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             // Without this the default cutout mode letterboxes the app in
@@ -87,23 +120,79 @@ public class MainActivity extends BridgeActivity {
         return visible;
     }
 
+    // The renderer died while Concord was off screen (FrameGuard): the page is rebuilt here, at the next start.
+    private static volatile boolean rebuildPending = false;
+
+    static void rebuildOnStart() {
+        rebuildPending = true;
+    }
+
+    // BridgeActivity.onCreate ends in load(), which builds the bridge and loads the page: not on an older WebView.
+    @Override
+    protected void load() {
+        if (webViewTooOld) return;
+        super.load();
+        // Before the page can make a frame: subframes navigate over http(s) only (FrameGuard).
+        if (bridge != null) {
+            // The replacements hold only while Capacitor registers its built-ins before ours; refuse to run if not.
+            if (!replaced("WebView", NoWebViewPlugin.class) || !replaced("CapacitorHttp", NoHttpPlugin.class)
+                || !replaced("CapacitorCookies", NoCookiesPlugin.class)) {
+                throw new IllegalStateException("Capacitor built-in plugin not replaced");
+            }
+            bridge.setWebViewClient(new FrameGuard(bridge));
+            // The page is served by the local server; it never needs file:// or content:// itself.
+            bridge.getWebView().getSettings().setAllowFileAccess(false);
+            bridge.getWebView().getSettings().setAllowContentAccess(false);
+        }
+    }
+
+    private boolean replaced(String name, Class<?> ours) {
+        com.getcapacitor.PluginHandle h = bridge.getPlugin(name);
+        return h != null && h.getPluginClass() == ours;
+    }
+
     @Override
     public void onStart() {
         super.onStart();
         visible = true;
+        if (rebuildPending) {
+            rebuildPending = false;
+            // After onStart returns: recreate() from inside a lifecycle callback is not safe.
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (!isFinishing() && !isDestroyed()) recreate();
+            });
+        }
+        NativeRing.onVisible();
         ConcordCorePlugin.setForeground(true);
+        AppLockTimer.started(this);
     }
 
     @Override
     public void onStop() {
         visible = false;
+        NativeRing.onHidden();
         ConcordCorePlugin.setForeground(false);
+        // A live call, Concord leaving the screen: "Keep calls going in the
+        // background" on, it carries on under its notification; off, it ends
+        // here, mic service first, so it never runs where nobody can see it.
+        if (CallPolicy.onAppStopped(ConcordCallService.isActive(), ConcordCallService.keepsInBackground()) == CallPolicy.END) {
+            ConcordCallService.endNow(this, "left");
+        }
+        // App Lock: the gate is the core's, so the page behind it sees nothing
+        // until it opens. It closes now with "every open", otherwise after the
+        // window in the background or at screen-off (AppLockTimer). The core
+        // decides whether it applies.
+        AppLockTimer.stopped(this);
         super.onStop();
     }
 
     @Override
     public void onDestroy() {
         if (current == this) current = null;
+        // The WebView, and any call in it, goes with this activity (Back out
+        // of the app, or the system finishing it): so do the mic service and
+        // its notification. Rotation does not come here (configChanges).
+        if (isFinishing()) ConcordCallService.endNow(this);
         super.onDestroy();
     }
 
@@ -119,6 +208,33 @@ public class MainActivity extends BridgeActivity {
         if (wv != null) wv.post(this::forcePushInsets);
     }
 
+    // ---- a call's renderer ----
+    // The WebView's renderer process runs WebRTC. Its priority binding is
+    // waived while the WebView is not visible unless told otherwise, so with
+    // Concord in the background or the screen off Android could freeze or
+    // reclaim it, mic service or not, and the call would go silent both ways.
+    // For a call the user keeps in the background it stays important until
+    // the call ends (CallPolicy.holdRendererImportant).
+    private static Boolean rendererWaivedDefault = null;
+
+    static void callRenderer(boolean important) {
+        MainActivity a = current;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            WebView wv = a.getBridge() != null ? a.getBridge().getWebView() : null;
+            if (wv == null) return;
+            if (rendererWaivedDefault == null) rendererWaivedDefault = wv.getRendererPriorityWaivedWhenNotVisible();
+            int priority = wv.getRendererRequestedPriority();
+            if (important) {
+                wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            } else {
+                wv.setRendererPriorityPolicy(priority, rendererWaivedDefault);
+            }
+            android.util.Log.i("ConcordCall", "renderer priority=" + wv.getRendererRequestedPriority()
+                + " waivedWhenNotVisible=" + wv.getRendererPriorityWaivedWhenNotVisible());
+        });
+    }
+
     // ---- share-sheet target ----
     // ACTION_SEND text/*, and ACTION_SEND / ACTION_SEND_MULTIPLE image/* and
     // video/* (the manifest filters) land here — warm via onNewIntent
@@ -128,7 +244,15 @@ public class MainActivity extends BridgeActivity {
     // stages them through the composer's own attachment flow.
     @Override
     public void onNewIntent(android.content.Intent intent) {
+        OpenGate.sanitize(this, intent);
         super.onNewIntent(intent);
+        if (webViewTooOld) return;
+        // The call notification's tap: the page opens the call, behind
+        // whatever App Lock gate is closed (the page draws the gate on top).
+        if (intent != null && ConcordCallService.ACTION_OPEN_CALL.equals(intent.getAction())) {
+            ConcordCorePlugin.emitCallEvent("opencall");
+            return;
+        }
         handleShareIntent(intent);
     }
 
@@ -217,6 +341,10 @@ public class MainActivity extends BridgeActivity {
     //     unpadded status bar again.
 
     private String lastPushed = "";
+    // One keyboard height per IME slide (ImeGate); lastImeRaw is the raw
+    // ime.bottom last published, what the gate holds before the end state.
+    private final ImeGate imeGate = new ImeGate();
+    private int lastImeRaw = 0;
 
     private void installInsetBridge() {
         WebView wv = getBridge() != null ? getBridge().getWebView() : null;
@@ -226,6 +354,9 @@ public class MainActivity extends BridgeActivity {
         // resolve env(safe-area-inset-*) itself. Deliberate: the page must see
         // ONE consistent source of truth (--sa-*), not two racing ones.
         ViewCompat.setOnApplyWindowInsetsListener(wv, (v, insets) -> {
+            // During an IME slide this dispatch carries the END state, once;
+            // the root insets read in pushInsets() are the animating ones.
+            imeGate.endState(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom);
             pushInsets();
             // The view geometry read by pushInsets() can be one layout pass
             // stale during an insets dispatch (padding changes apply on the
@@ -239,6 +370,10 @@ public class MainActivity extends BridgeActivity {
         // callback catches those, plus rotation and the gesture/3-button switch.
         wv.getViewTreeObserver().addOnGlobalLayoutListener(this::pushInsets);
         wv.post(this::pushInsets);
+        installImeAnimationGate();
+        // Plugins load in super.onCreate, but be sure ours is the callback
+        // that stays (a view holds one): set it again once the tree is up.
+        wv.post(this::installImeAnimationGate);
         // Every NAVIGATION wipes the inline --sa-* styles with the old document,
         // but lastPushed still says "already sent" — so every later push was
         // being deduplicated away and the new document rendered with 0 insets.
@@ -260,6 +395,47 @@ public class MainActivity extends BridgeActivity {
                 }
             );
         }
+    }
+
+    // The IME slide, bracketed (ImeGate): from onPrepare to onEnd the bridge
+    // publishes the end state only, so the page re-pads once per slide instead
+    // of once per stray sample of it. On the root view, because that is where
+    // the platform starts dispatching; CONTINUE_ON_SUBTREE so nothing below is
+    // cut off. A view holds one animation callback, so this replaces the one
+    // @capacitor/keyboard installs there; its keyboardWill/Did events are
+    // used nowhere in the page, and its resize path is off (capacitor.config).
+    private void installImeAnimationGate() {
+        View root = getWindow() != null ? getWindow().getDecorView() : null;
+        if (root == null) return;
+        ViewCompat.setWindowInsetsAnimationCallback(
+            root,
+            new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                private boolean ime(WindowInsetsAnimationCompat a) {
+                    return (a.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0;
+                }
+
+                @Override
+                public void onPrepare(@androidx.annotation.NonNull WindowInsetsAnimationCompat a) {
+                    if (ime(a)) imeGate.prepare();
+                }
+
+                @androidx.annotation.NonNull
+                @Override
+                public WindowInsetsCompat onProgress(
+                    @androidx.annotation.NonNull WindowInsetsCompat insets,
+                    @androidx.annotation.NonNull java.util.List<WindowInsetsAnimationCompat> running
+                ) {
+                    return insets;
+                }
+
+                @Override
+                public void onEnd(@androidx.annotation.NonNull WindowInsetsAnimationCompat a) {
+                    if (!ime(a)) return;
+                    imeGate.end();
+                    pushInsets();
+                }
+            }
+        );
     }
 
     // The status bar's height from every source this process can ask without
@@ -321,6 +497,9 @@ public class MainActivity extends BridgeActivity {
         Insets bars = wi.getInsets(
             WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
         Insets ime = wi.getInsets(WindowInsetsCompat.Type.ime());
+        // Mid-slide the live reading is a sample of the animation; the gate
+        // swaps in the slide's end state (or holds what is on the page).
+        int imeRaw = imeGate.publish(ime.bottom, lastImeRaw);
         float d = getResources().getDisplayMetrics().density;
         if (d <= 0) d = 1f;
 
@@ -344,7 +523,7 @@ public class MainActivity extends BridgeActivity {
 
         int topPx = Math.max(0, bars.top - wvTop);
         int bottomBarsPx = Math.max(0, bars.bottom - Math.max(0, winH - wvBottom));
-        int imePx = Math.max(0, ime.bottom - Math.max(0, winH - wvBottom));
+        int imePx = Math.max(0, imeRaw - Math.max(0, winH - wvBottom));
 
         int top = Math.round(topPx / d);
         // The published bar height is the MAX of every source we have: the live
@@ -371,11 +550,13 @@ public class MainActivity extends BridgeActivity {
         int bottom = Math.max(0, Math.round(bottomBarsPx / d) - kb);
 
         String js =
-            "(function(s){if(!s)return false;s.setProperty('--sa-top','" + top + "px');" +
-            "s.setProperty('--sa-bottom','" + bottom + "px');" +
-            "s.setProperty('--sa-left','" + left + "px');" +
-            "s.setProperty('--sa-right','" + right + "px');" +
-            "s.setProperty('--kb','" + kb + "px');" +
+            // The values go to the page's one inset writer (lib/kbinset.js),
+            // which writes them at most once a frame; before the page has
+            // loaded it, straight onto the style as before.
+            "(function(s){if(!s)return false;" +
+            "var v={'--sa-top':'" + top + "px','--sa-bottom':'" + bottom + "px','--sa-left':'" + left +
+            "px','--sa-right':'" + right + "px','--kb':'" + kb + "px'};" +
+            "if(window.__concordInsets)window.__concordInsets(v);else for(var k in v)s.setProperty(k,v[k]);" +
             "s.setProperty('--sa-bars-top','" + barsTopDp + "px');" +
             // A per-document history of what this bridge pushed, readable from
             // the in-app diagnostics (Settings → Connection → Stats). This is
@@ -411,13 +592,15 @@ public class MainActivity extends BridgeActivity {
         // when something actually moved.
         if (js.equals(lastPushed)) return;
         lastPushed = js;
+        lastImeRaw = imeRaw;
         lastValues = "{\"top\":" + top + ",\"bottom\":" + bottom + ",\"left\":" + left + ",\"right\":" + right +
             ",\"kb\":" + kb + ",\"floor\":" + barsTopDp + ",\"attached\":true}";
         // One line per actual change; readable on a real phone via
         //   adb logcat -s ConcordInsets
         // — the missing eyes every previous round of this bug was fixed without.
         android.util.Log.d("ConcordInsets",
-            "bars=" + bars + " ime.bottom=" + ime.bottom +
+            "bars=" + bars + " ime.bottom=" + ime.bottom + " published=" + imeRaw +
+            (imeGate.animating() ? " (sliding)" : "") +
             " wv=[" + wvTop + "," + wvBottom + "] winH=" + winH +
             " -> top=" + top + " bottom=" + bottom + " kb=" + kb);
         wv.evaluateJavascript(js, landed(js));
@@ -446,21 +629,58 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    // ---- app lock / screenshot privacy ----
+    // ---- app lock / app-switcher privacy ----
     // The app-lock gate is a WebView repaint, which happens AFTER the OS has
     // snapshotted the app for the recents carousel — so an app sold on
     // end-to-end encryption left the last open conversation sitting in the task
-    // switcher for anyone holding the phone. FLAG_SECURE blanks that snapshot
-    // (and blocks screenshots and screen recording), which is what someone
-    // turning on App Lock is asking for.
+    // switcher for anyone holding the phone. With App Lock on, that snapshot is
+    // withheld. Screenshots and screen recording stay allowed: they are the
+    // person's own, and FLAG_SECURE held for the whole session blocked them.
+    //
+    // API 33+: setRecentsScreenshotEnabled(false) — recents shows the app's
+    // icon on its ground instead of a snapshot, and nothing else changes.
+    // Below 33 there is no such switch, and the only thing the snapshot honours
+    // is FLAG_SECURE. So it is held only while Concord is not in front: set in
+    // onPause, before the snapshot is taken on the way out, and cleared in
+    // onResume. A screenshot of Concord on screen works; the switcher shows a
+    // blank card. (A native cover view drawn in onPause would leak instead: the
+    // snapshot can be taken before that frame is drawn.)
+    private volatile boolean lockPrivacy = false;
+    private boolean inFront = false; // UI thread only
+
     void applySecureFlag(final boolean secure) {
         runOnUiThread(() -> {
-            if (secure) {
-                getWindow().setFlags(
-                    WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
-            } else {
+            lockPrivacy = secure;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                setRecentsScreenshotEnabled(!secure);
+            } else {
+                holdSecure(secure && !inFront);
             }
         });
+    }
+
+    private void holdSecure(boolean on) {
+        if (on) {
+            getWindow().setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        inFront = false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) holdSecure(lockPrivacy);
+        super.onPause();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        inFront = true;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) holdSecure(false);
+        NativeRing.maybeAskFullScreen(this);
     }
 }

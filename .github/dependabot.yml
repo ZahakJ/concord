@@ -26,9 +26,17 @@ updates:
     ignore:
       # Vendored under third_party/mls-go and wired in with a `replace`, so a
       # version bump here does nothing except create noise. Updating the fork is
-      # a manual re-vendor — see THIRD-PARTY-NOTICES.md for the local changes
+      # a manual re-vendor — see docs/THIRD-PARTY-NOTICES.md for the local changes
       # that have to be carried forward.
       - dependency-name: github.com/thomas-vilte/mls-go
+      # pion/turn 4.1.4 moved to pion/transport/v4 for the Net it takes, but
+      # the pion/ice that go-libp2p's WebRTC transport pulls in (4.0.x) still
+      # hands it a transport/v3 Net, so the whole group fails to compile in
+      # pion/ice/v4/gather.go and none of the other updates can land. 4.1.3
+      # and earlier still come through. Lift this once go-libp2p requires a
+      # pion/ice built on transport/v4: `go mod graph | grep pion/ice` shows it.
+      - dependency-name: github.com/pion/turn/v4
+        versions: [">= 4.1.4"]
 
   - package-ecosystem: npm
     directory: /frontend

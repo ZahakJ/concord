@@ -4,11 +4,11 @@ How to create a guild, invite people and join one, organize channels and categor
 
 A guild is a shared, end-to-end-encrypted space with its own channels and members. It is not hosted anywhere: every member's device holds a copy, and the guild keeps running as long as members keep using it.
 
-![A guild open on its #general channel: the guild rail, the channel list with categories, the conversation and the member list](../media/manual/guild-chat.png)
+![A guild open on its #workshop channel: the guild shortcuts above the channel list with its categories, the conversation, and the side panel with the member list](../media/manual/guild-chat.webp)
 
 ## Creating a guild
 
-1. Click **+** (**Add a guild**) at the bottom of the guild rail on the left, then **Create a guild**. On a fresh install the welcome screen offers the same choice.
+1. Click **+** (**Add a guild**) at the end of the guild shortcuts at the top of the sidebar (at the bottom of the guild column in the Rail layout), then **Create a guild**. The guild switcher (click the guild's name) has **Create a guild** too. On a fresh install the welcome screen offers the same choice.
 2. Type a name (up to 48 characters). Click the round bubble above it to choose an icon, and add an optional **Description**.
 3. Under **Start with**, pick a starter layout. Each tile draws the sidebar it will build.
 
@@ -25,13 +25,13 @@ You are the guild's **owner**. The owner holds every permission and outranks eve
 
 ## Inviting people
 
-Anyone with the **Manage members** permission (and the owner) can invite. Open **Guild settings → Invite people**, or right-click the guild in the rail and choose **Invite / add people**. The **Invite a friend** panel shows:
+Anyone with the **Manage members** permission (and the owner) can invite. Open **Guild settings → Invite people**, or right-click the guild in the guild shortcuts and choose **Invite / add people**. The **Invite a friend** panel shows:
 
 - **The invite code**, as text and as a QR code. **Copy code** copies it; on a phone, **Share code…** opens the system share sheet.
 - **Or add a verified contact directly**: contacts you have verified, with an **Add** button each. No code is needed. They receive an offer they can accept or **Ignore**, and they appear in the guild only once they accept.
 - **Can people reach me?** opens a check of whether people on other networks can connect to you. See [Troubleshooting](troubleshooting.md).
 
-![The Invite a friend panel with its QR code and Copy code button; the code itself is blurred in this picture](../media/manual/guild-invite.png)
+![The Invite a friend panel with its QR code and Copy code button; the code itself is blurred in this picture](../media/manual/guild-invite.webp)
 
 ### What an invite code carries
 
@@ -51,7 +51,7 @@ Things to know:
 
 ## Joining a guild
 
-1. Click **+** in the guild rail, then **Join with an invite code** (or **Join a guild** on the welcome screen).
+1. Click **+** (**Add a guild**), then **Join with an invite code** (or **Join a guild** on the welcome screen).
 2. Paste the code. The dialog shows the guild's name once the code reads as complete.
 3. Click **Join**.
 
@@ -59,14 +59,14 @@ The person who made the code must be online and reachable while you join. If the
 
 ## Guild settings
 
-Click the guild's name at the top of the channel list, or choose **Guild settings** from the menu in the chat header. On a desktop the settings open as one window with every section listed on the left; on a phone they are a list you drill into. You see only the sections you can use.
+Click the gear beside the guild's name at the top of the sidebar, right-click the guild's name, or choose **Guild settings** from the ⋯ menu in the chat header. In the Rail layout, clicking the guild's name opens them too. If you cannot change the guild, the gear opens a short menu instead: notifications, **Mark as read**, **Invite people** (where you may) and **Leave guild**. On a desktop the settings open as one window with every section listed on the left; on a phone they are a list you drill into. You see only the sections you can use.
 
 | Group | Sections |
 |---|---|
-| Identity | **Overview**: name, icon, banner and description (editable with **Manage guild**) |
+| Identity | **Overview**: name, icon, banner and description (editable with **Manage guild**); **Channels** (with **Manage channels**) |
 | People | **Members**, **Roles**, **Banned members**, **Invite people**, **Moderation log** |
 | Expression | **Guild emoji**, **Events & calendar** |
-| Data | **Insights**, **Archive**, **Import a chat archive** (owner only), **Message history**, **Export history** |
+| Data | **Insights**, **Discord history**, **Import a chat archive** (owner only), **Message history**, **Export history** |
 | Danger zone | **Ownership & heir**, **Leave guild** (**Leave and delete my copy** for the owner) |
 
 Moderation (members, bans, mutes, the moderation log, message history limits) is covered in [Moderation and safety](moderation.md).
@@ -92,24 +92,40 @@ In an **announcement** channel, only members with **Manage messages** or **Manag
 
 Right-click a channel (long-press on a phone) for:
 
-- **Mark as read**, **Notifications** (per channel, or **Use guild default**), **Disappearing messages…**
+- **Mark as read**, **Pin to top** (or **Unpin**), **Notifications** (per channel, or **Use guild default**), **Disappearing messages…**
 - With **Manage channels**: **Change type to…**, **Move to…** a category, **Rename channel**, **Channel settings…**, **Delete channel**.
+- **Who can see this…**: for the owner, and for anyone in a channel that is already restricted.
 
-Channel names are up to 40 characters. **Channel settings…** holds the channel's **Topic** (up to 300 characters), **Slow mode** and **Message history**. Slow mode limits each member to one message per interval, up to 6 hours; members with **Manage messages** or **Manage channels** are exempt. On a desktop, channels can also be dragged between categories. Each category header has buttons to create a channel in it, rename it or delete it.
+Channel names are up to 40 characters. **Channel settings…** opens the channel editor. Its **General** page holds the channel's **Name**, **Topic** (up to 300 characters), **Category**, **Slow mode** and **Message history**, and **Delete channel**. Slow mode limits each member to one message per interval, up to 6 hours; members with **Manage messages** or **Manage channels** are exempt. On a desktop, channels can also be dragged between categories. Each category header has buttons to create a channel in it, rename it or delete it.
+
+**Guild settings → Channels** lists every channel in sidebar order under its category, with who can see each. A row opens the same editor, moves the channel up or down within its category, or deletes it.
+
+### Pinned channels
+
+**Pin to top** puts a channel in a **Pinned** section at the top of the channel list, which you see in every guild; up to twelve channels can be pinned, from any guilds. A pin opens its channel, switching guild if it is somewhere else, and while any pin is from a guild other than the one you are in, each carries its guild's small tile. Drag pins to reorder them on a desktop, or focus one and press Alt+Up or Alt+Down; on a phone, long-press a pin for **Move up**, **Move down** and **Unpin**. Pins are yours alone: they sync to your own devices and to nobody else, and are never part of the guild. A pin to a channel that is deleted, or in a guild you leave, disappears.
+
+### Who can see a channel
+
+The owner decides who can read a channel and who can post in it, on the editor's **Access** page (**Who can see this…** in the channel's menu, or the lock chip in its header). The page starts with a summary of who can see the channel and how many members that is, worked out by your device the same way it encrypts. Below it:
+
+- **Everyone**, **Everyone except…** or **Only…**.
+- **Keep out** (or **Let in**, for **Only…**): pick **Bots**, any of the guild's roles, or a person. Roles are offered as chips; people are found by name. **Bots** means every member the owner has marked as a bot, and it is chosen for you when a channel first stops being open to everyone.
+- **Who can post**: the same choice for posting, folded under the summary.
+
+**Review…** names who loses or gains access before anything is saved. A restricted channel's messages are encrypted for the members who may read it, and only for them. Its header shows the rule in a chip, such as "Everyone except bots", and its member list, member count and @-mention suggestions show only the members who can read it.
 
 ## Messages
 
 ### Sending
 
-Type in the composer and press `Enter`; `Shift+Enter` adds a new line. Next to the text box:
+Type in the composer and press `Enter`; `Shift+Enter` adds a new line. The composer is one box:
 
-- **Attach a file** (or paste or drop a file); see [Sharing files and media](files-and-media.md).
-- **Record a voice message**, shown when the box is empty.
-- **GIF**, the guild's GIF pack and a search.
-- **+** (**Add to your message**): **Poll**, **Doodle**, **Sound**, **Game**, **Start a thread**, **Advanced composer**, **Seal the send time**, and **Schedule this message** (or **Scheduled messages** when the box is empty).
+- **+** (**Add to your message**) at its start: **Photo or file** (you can also paste or drop a file; see [Sharing files and media](files-and-media.md)), **GIF**, **Voice message**, **Poll**, **Thread**, **Doodle**, **Sound**, **Game**, **Send later** (or **Scheduled** when the box is empty), **Seal time**, **Formatting** and **Advanced**.
+- **Aa**, which shows or hides the formatting bar (see below).
 - The emoji picker.
+- **Send**. It lights up once there is something to send.
 
-On a phone these are in the **Add to your message** sheet.
+On a phone the box holds **+**, the text, emoji, and the microphone, which becomes **Send** once you type; everything else is in the **Add to your message** sheet.
 
 ### Formatting
 
@@ -130,7 +146,11 @@ Messages use Markdown.
 | `[text](https://…)` | link with custom text; bare URLs link too |
 | `{red\|text}` or `{#ff8800\|text}` | colored text; named colors are red, orange, yellow, green, teal, blue, purple, pink, gray |
 
-Formatting shortcuts such as `Ctrl+B` (`Cmd+B` on macOS) are listed in [Keyboard shortcuts](shortcuts.md).
+You do not have to type the markers yourself:
+
+- **Select text** and a small toolbar appears above the box with bold, italic, strikethrough, inline code, spoiler and link.
+- **Aa** (or **+** › **Formatting**, or `Ctrl+Shift+F`) shows the formatting bar, one row along the top of the box: bold, italic, underline, strikethrough, spoiler, inline code, code block, quote, bulleted list, link, text direction, and **Advanced composer**, which opens the larger editor with headings, colours and a preview. Each button applies to the selected text, or inserts the markers at the cursor. The bar stays shown or hidden on that device until you change it again. On a phone it is a single row you scroll sideways.
+- **Keyboard shortcuts** such as `Ctrl+B` (`Cmd+B` on macOS) work whether or not the bar is shown. Each button's tooltip names its shortcut, and all of them are listed in [Keyboard shortcuts](shortcuts.md).
 
 ### Mentions
 
@@ -152,21 +172,22 @@ Type `/` at the start of a message for the list.
 | `/timestamp [message]` | Seals the exact send time onto the message |
 | `/confetti`, `/fireworks`, `/hearts` | Sends with an animation |
 | `/meme`, `/gif`, `/doodle`, `/sound`, `/game` | Opens the matching editor or picker |
-| `/clear <n>` | Deletes the last *n* messages, up to 100 (needs **Manage messages**) |
+| `/clear <n>` | Deletes the last *n* messages in a guild channel, up to 100 (needs **Manage messages**). It does not work in direct messages. |
 
 ### Acting on a message
 
 Hover a message for its toolbar, or right-click it (long-press on a phone). The menu offers:
 
 - **Reply**, **Add reaction**, **Copy text**, **Copy message link**, **Forward** (to any text channel or direct message), **Save message**, **Mark unread**, **Remind me**.
-- **Edit**, on your own messages. `↑` in an empty composer edits your last message. Edited messages show **(edited)**.
+- **Edit**, on your own messages. `↑` in an empty composer edits your last message. Edited messages show **(edited)**; click it to see the earlier versions your device received.
 - **Start thread**, in text channels.
 - **Pin** / **Unpin**. In a guild this needs **Manage messages**; the pinned list is under **Pinned messages** in the chat header.
 - **Publish**, in announcement channels.
 - **Report message**, on other people's messages; see [Moderation and safety](moderation.md).
-- **Delete**, on your own messages, and on anyone's with **Manage messages**.
+- **Delete for me**, on any message: it disappears from your own devices only, and nobody else is told. **Undo** brings it back.
+- **Delete for everyone**, on your own messages, and on anyone's with **Manage messages**.
 
-A deleted message disappears from the conversation. In a guild its text is still kept on each member's device: turn on **Settings → Privacy & safety → Show deleted messages** to leave a faint marker in its place, and a member with **Manage messages** can right-click the marker and choose **Show original**. **Empty trash** in the same section erases the kept text on your device for good. Deleting in a direct message erases the text for real.
+A message deleted for everyone disappears from the conversation, with its reactions and its pin. In a guild, the devices of members with **Manage messages** keep its text, and every other device erases it. Turn on **Settings → Privacy & safety → Show deleted messages** to leave a faint marker in its place; a member with **Manage messages** can right-click the marker and choose **Show original**. **Empty trash** in the same section erases the kept text on that device for good. Deleting in a direct message erases the text for real on every device.
 
 ### Polls
 
@@ -178,11 +199,11 @@ In a text channel, **Start thread** on a message (or **+ → Start a thread**) o
 
 ### Disappearing messages
 
-**Disappearing messages…** in a channel's or conversation's menu sets a timer of **5 minutes**, **1 hour**, **8 hours**, **1 day** or **1 week** (or **Off**). It is your choice for this conversation: messages *you* send afterwards carry the expiry and are erased on every device when it passes.
+**Disappearing messages…** in a channel's or conversation's menu sets a timer of **5 minutes**, **1 hour**, **8 hours**, **1 day** or **1 week** (or **Off**). It is your choice for this conversation: everything *you* send there afterwards, pictures and files included, carries the expiry and is erased on every device when it passes. The choice is kept on all your devices.
 
 ## Events
 
-**Guild settings → Events & calendar** (or the calendar button in the chat header) holds the guild's shared calendar. Any member can create an event with a title, details, start time, duration, location (a place or one of the guild's channels) and a repeat rule: **Never**, **Every day**, **Every week**, **Every other week** or **Every month**. Members answer **Going**, **Maybe** or **No**, and the event's menu offers **Add to calendar (.ics)**. The author can edit or delete an event, and so can anyone with **Manage messages**.
+**Guild settings → Events & calendar** (or **Events** in the chat header's ⋯ menu) holds the guild's shared calendar. **New event** in the calendar beside the sidebar's jump field, or in the command palette, starts one and asks which guild it belongs to. Any member can create an event with a title, details, start time, duration, location (a place or one of the guild's channels) and a repeat rule: **Never**, **Every day**, **Every week**, **Every other week** or **Every month**. Members answer **Going**, **Maybe** or **No**, and the event's menu offers **Add to calendar (.ics)**. The author can edit or delete an event, and so can anyone with **Manage messages**.
 
 ## Leaving a guild
 
@@ -213,6 +234,7 @@ The owner can bring a community's older history into a guild from a chat export:
 What to expect:
 
 - **Nothing is fetched.** An attachment the export points at on a remote site, rather than including as a file, becomes a line naming the file and its size.
+- **Pictures in PNG, JPEG, GIF or WebP are cleaned** of location and camera details, as when you send one (see [Sharing files and media](files-and-media.md#attaching-files)), and other files, HEIC photos and videos among them, are imported as they are. A picture too damaged to clean is left out, and a line naming the file stands in its place.
 - **The history is an archive, not live messages.** It appears above the start of each channel's live history, signed by the owner. It does not raise anyone's unread count, and archived messages cannot be reacted to.
-- **Members fetch pages as they scroll** to them, from other members, and keep what they read. **Guild settings → Archive** shows how much is on this device and offers **Keep the full archive on this device**. On a phone on a metered connection, pages are not fetched until you ask.
+- **Members fetch pages as they scroll** to them, from other members, and keep what they read. **Guild settings → Discord history** shows how much is on this device and offers **Keep the full archive on this device**. On a phone on a metered connection, pages are not fetched until you ask.
 - Importing again replaces the archive the guild carries.

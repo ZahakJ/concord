@@ -108,6 +108,12 @@ type Policy struct {
 	Source string `json:"source,omitempty"`
 	// Description is free text carried on the manifest.
 	Description string `json:"description,omitempty"`
+
+	// ReplaceArchive is the owner's say-so that this import may take the place
+	// of the archive the guild already carries. A guild holds one archive, and
+	// a second import used to replace the first without a word on any step of
+	// the wizard; now the core refuses unless it was asked to.
+	ReplaceArchive bool `json:"replaceArchive,omitempty"`
 }
 
 // DefaultPolicy is the generous starting point the wizard offers: everything,
@@ -222,6 +228,12 @@ type Estimate struct {
 	// TotalBytes is chunks + manifest + sealed attachments: everything the
 	// import writes.
 	TotalBytes int64 `json:"totalBytes"`
+	// DiskNeeded is what the import will write on this device (TotalBytes
+	// with room for the database's own overhead) and DiskFree what the disk
+	// holding Concord's data has left, or -1 when that cannot be told. Set by
+	// the app, which knows where the data lives.
+	DiskNeeded int64 `json:"diskNeeded,omitempty"`
+	DiskFree   int64 `json:"diskFree,omitempty"`
 
 	FirstNano int64 `json:"firstNano,omitempty"`
 	LastNano  int64 `json:"lastNano,omitempty"`
@@ -286,12 +298,23 @@ func EstimateChatImport(stats *Stats, policy Policy) Estimate {
 		// A voice channel imports as structure and carries no history; counting
 		// its messages as "skipped by policy" would be a lie, since there are
 		// none to skip.
-		if ChannelTypeOf(c.Type) == "voice" {
+		// A cloned server's voice room is the exception: the import takes the
+		// text chat its exporter read (Benzene's #salon, 1,455 messages), so
+		// it is estimated like any channel.
+		if ChannelTypeOf(c.Type) == "voice" && (stats.Sidecar == nil || c.Messages == 0) {
 			est.SkippedByPolicy += c.Messages
 			continue
 		}
 
 		ce, plain := estimateChannel(c, policy)
+		// A clone stores, on each message, the roles its author held, as
+		// this guild's role ids (chunk field "g"). Benzene's history was
+		// two and a half times its projection without them.
+		if perMsg := rolePlainBytesPerMessage(stats.Sidecar); perMsg > 0 && ce.Messages > 0 {
+			extra := ce.Messages * perMsg
+			plain += extra
+			ce.ChunkBytes += int64(float64(extra) / GzipRatio)
+		}
 		est.SkippedByPolicy += c.Messages - ce.Messages
 		if ce.Messages == 0 {
 			continue
@@ -595,4 +618,25 @@ func NormalizePolicy(p Policy) Policy {
 	p.Source = strings.TrimSpace(p.Source)
 	p.Description = strings.TrimSpace(p.Description)
 	return p
+}
+
+// rolePlainBytesPerMessage is what the roles field adds to an archived
+// message of a cloned server, averaged over the sidecar's members: `,"g":[`
+// and `]`, and a quoted 32-character role id and its comma per role. 0 when
+// there is no sidecar or nobody holds a role.
+func rolePlainBytesPerMessage(sc *Sidecar) int64 {
+	if sc == nil || len(sc.Members) == 0 {
+		return 0
+	}
+	var roles, holders int64
+	for _, m := range sc.Members {
+		if n := int64(len(m.Roles)); n > 0 {
+			roles += n
+			holders++
+		}
+	}
+	if holders == 0 {
+		return 0
+	}
+	return 7 + 35*roles/holders
 }

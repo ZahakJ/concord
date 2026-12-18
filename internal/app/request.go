@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
@@ -106,7 +107,8 @@ func (s *Service) MessageRequests() []MessageRequest {
 // rows, and keeps its original arrival time so the tray stays in the order
 // people actually knocked.
 func (s *Service) recordMessageRequest(fingerprint, code string) {
-	if fingerprint == "" || code == "" {
+	// A DM invite is a plain invite code; a personal invite is never one.
+	if fingerprint == "" || code == "" || isPersonalInvite(code) {
 		return
 	}
 	name := s.ProfileName(fingerprint)
@@ -176,7 +178,7 @@ func (s *Service) AcceptMessageRequest(fingerprint string) (domain.Guild, error)
 	if s.IsBlocked(fingerprint) {
 		return domain.Guild{}, fmt.Errorf("app: %s is blocked — unblock them first", shortFpr(fingerprint))
 	}
-	g, err := s.JoinViaInvite(req.Code)
+	g, fresh, err := s.joinFresh(req.Code)
 	if err != nil {
 		// Keep the request. The usual cause is that the sender is offline right
 		// now (redeeming dials them), and discarding it would throw away the only
@@ -186,8 +188,11 @@ func (s *Service) AcceptMessageRequest(fingerprint string) (domain.Guild, error)
 	oneToOne, isDM := s.dmSenderRole(g.ID, fingerprint)
 	if !isDM {
 		// The code was not a DM with them at all. Undo hard: LeaveGuild merely
-		// closes a DM, which must not leave unsolicited membership behind.
-		_ = s.deleteGuildLocal(g.ID)
+		// closes a DM, which must not leave unsolicited membership behind. A
+		// guild we held before the code is left alone.
+		if fresh {
+			_ = s.deleteGuildLocal(g.ID)
+		}
 		s.dropMessageRequest(fingerprint)
 		s.emitGuildUpdate()
 		return domain.Guild{}, fmt.Errorf("app: that invite wasn't a direct message — request discarded")
@@ -283,6 +288,11 @@ func (s *Service) knownContact(fingerprint string) bool {
 // queued. Their invite crossing ours in flight must not land in the tray: we
 // already made the decision the tray exists to ask about.
 func (s *Service) weReachedOutTo(fingerprint string) bool {
+	// A contact request we sent them (contactout.go): their invite is the
+	// answer. handleDMInvite still takes it only as a one-to-one with them.
+	if s.weSentContactRequestTo(fingerprint) {
+		return true
+	}
 	s.mu.RLock()
 	for _, f := range s.dmPeers {
 		if f == fingerprint {
@@ -300,4 +310,30 @@ func (s *Service) weReachedOutTo(fingerprint string) bool {
 		}
 	}
 	return false
+}
+
+// holdsCodeGuild reports whether this device already holds the guild an
+// invite code names. A path that redeems a code and undoes it when it is not
+// what was promised must never undo a guild that was here before.
+func (s *Service) holdsCodeGuild(code string) bool {
+	ic, err := decodeInviteCode(strings.TrimSpace(code))
+	if err != nil {
+		return false
+	}
+	s.mu.RLock()
+	_, ok := s.guilds[ic.GuildID]
+	s.mu.RUnlock()
+	return ok
+}
+
+// stripCodeBootstrap re-encodes an invite code without its rendezvous list,
+// so redeeming it adopts nothing as a bootstrap. A code that does not decode
+// is returned as it was, to fail where it would have.
+func stripCodeBootstrap(code string) string {
+	ic, err := decodeInviteCode(strings.TrimSpace(code))
+	if err != nil || len(ic.Bootstrap) == 0 {
+		return code
+	}
+	ic.Bootstrap = nil
+	return encodeInviteCode(ic)
 }

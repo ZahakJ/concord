@@ -8,9 +8,15 @@
 
 <script>
   // Floating profile card. Reads S.profilePopover ({fingerprint,
-  // rect}); positions itself above the anchor (or below when there's no room),
-  // clamped to the viewport. Rendered once at the app root so nothing clips it.
+  // rect}); positions itself beside the anchor, top edges level (the other
+  // side when there's no room), clamped to the viewport. Rendered once at the
+  // app root so nothing clips it.
+  import BotBadge from "./BotBadge.svelte";
+  import { popoverFocus } from "./lib/popoverfocus.js";
+  import { tick } from "svelte";
+  import { holdKeyboard, landKeyboard } from "./lib/kbfocus.js";
   import Icon from "./Icon.svelte";
+  import { NEW_DEVICE_MARK } from "./lib/contactdevices.js";
   import Avatar from "./Avatar.svelte";
   import GameShelf, { coverStyle, gameHue } from "./GameShelf.svelte";
   import { syncLayer } from "./lib/navstack.svelte.js";
@@ -20,6 +26,7 @@
     S,
     activeGuild,
     memberByFpr,
+    personByFpr,
     holdProfilePopover,
     scheduleCloseProfilePopover,
     closeProfilePopover,
@@ -27,17 +34,23 @@
     refreshRightPanel,
     startDM,
     flash,
+    openProfilePopover,
     roleColorFor,
+    nameInk,
     isBlocked,
     blockUser,
     unblockUser,
     openContextMenu,
   } from "./lib/state.svelte.js";
+  import PersonaSection from "./PersonaSection.svelte";
+  import { alsoWrote } from "./lib/oldname.js";
+  import NameMark from "./NameMark.svelte";
+  import { guardSentence, nickRefusal } from "./lib/nameguard.js";
   import { api } from "./lib/api.js";
-  import { PERM, PERM_ALL, has } from "./lib/perms.js";
+  import { PERM, PERM_ALL, has, adminRoleOf } from "./lib/perms.js";
   import { splitStatus } from "./lib/presence.js";
   import Banner from "./Banner.svelte";
-  import { moderationItems, closeCard } from "./lib/moderation.svelte.js";
+  import { moderationItems, closeCard, toggleAdmin as toggleAdminFor } from "./lib/moderation.svelte.js";
   // Escape with the caret in the nickname or the quick-DM box steps out of the
   // field; only the press after that closes the card. See lib/fieldescape.js.
   import { fieldEscape } from "./lib/fieldescape.js";
@@ -66,8 +79,38 @@
 
   function startEditNick() {
     nickText = mem?.username ? mem.name : "";
+    nickWhy = "";
     editingNick = true;
   }
+
+  // The name guard (MIGRATION-DISCORD 2.16): the field says, as the name is
+  // typed, why the core would refuse it, and Save waits until it would not.
+  let nickWhy = $state("");
+  let nickAsk = 0;
+  $effect(() => {
+    if (!editingNick) return;
+    const name = nickText.trim();
+    const who = mem?.isSelf ? "" : mem?.fingerprint || "";
+    const guild = S.activeGuildId;
+    const ask = ++nickAsk;
+    if (!name) {
+      nickWhy = "";
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const g = await api.nameClash(guild, who, name);
+        if (ask === nickAsk) nickWhy = nickRefusal(g);
+      } catch {
+        if (ask === nickAsk) nickWhy = "";
+      }
+    }, 180);
+    return () => clearTimeout(t);
+  });
+
+  // The card's sentence. The owner's, a bot's or an earlier member's name
+  // opens that account's own card.
+  const guardLine = $derived(guardSentence(mem?.guard));
 
   async function saveNick(e) {
     e?.preventDefault();
@@ -92,18 +135,37 @@
     dmBusy = true;
     const text = dmText;
     dmText = "";
+    // On a phone the conversation opens ready to type in, keyboard up. The DM
+    // only exists after a round trip to the core, and a focus made after that
+    // await raises no keyboard, so a stand-in takes focus inside this tap and
+    // hands it to the DM's composer once it is there (lib/kbfocus.js).
+    if (S.isMobile) holdKeyboard();
     try {
       await startDM(mem.fingerprint, text);
       closeProfilePopover();
+      if (S.isMobile) {
+        await tick();
+        landKeyboard(document.querySelector("textarea.draft"));
+      }
     } catch (err) {
       dmText = text;
+      if (S.isMobile) landKeyboard(null);
       flash(err);
     } finally {
       dmBusy = false;
     }
   }
 
-  const mem = $derived(S.profilePopover ? memberByFpr(S.profilePopover.fingerprint) : null);
+  // Anyone with a face anywhere, not only the open guild's roster.
+  const mem = $derived(S.profilePopover ? personByFpr(S.profilePopover.fingerprint) : null);
+  // The old names this member also wrote as, in the guild on screen
+  // (MIGRATION-DISCORD 2.18): every viewer sees a link the rows draw; its
+  // member and the owner also see one that does not draw yet.
+  const personas = $derived(
+    mem?.fingerprint
+      ? alsoWrote(S.chronLinks, { member: mem.fingerprint, viewer: S.identity?.fingerprint || "", isOwner: !!activeGuild()?.isOwner })
+      : [],
+  );
   // Clear per-person editor state when the card switches to a different person.
   $effect(() => {
     S.profilePopover?.fingerprint;
@@ -127,7 +189,7 @@
   let scrimEl = $state(null);
   let pos = $state(null); // {left, top} once measured
 
-  // Measure then place: above the anchor if it fits, else below; clamp to
+  // Measure then place: beside the anchor if it fits, else the other side; clamp to
   // the viewport with an 8px margin. (Desktop only — the mobile presentation
   // is a bottom sheet and ignores the anchor entirely.)
   $effect(() => {
@@ -148,11 +210,15 @@
     // below; clamped low AND high, so a card taller than the viewport sits at
     // the margin and scrolls internally rather than losing its top edge.
     const place = () => {
+      // Beside the name, its top level with the name's: a card centred
+      // above a name near the feed's edge sat over the sidebar, nowhere near
+      // what was clicked (walkthrough 084). A name in the member list, at the
+      // window's right edge, flips the card to its left.
       const p = placeCard({
         anchor: rectOf(pop.rect),
         ...sizeOf(card),
-        side: "top",
-        align: "center",
+        side: "right",
+        align: "start",
         gap: 8,
       });
       pos = { left: p.left, top: p.top };
@@ -171,7 +237,7 @@
     try {
       await api.verifyFingerprint(mem.fingerprint);
       await refreshRightPanel();
-      flash("Member verified ✓", "success");
+      flash("Member verified", "success");
     } catch (err) {
       flash(err);
     }
@@ -196,7 +262,7 @@
   // One-click admin. Making somebody an admin normally means hand-building a
   // role first; here, "Make admin" finds (or creates) an Admin role with every
   // permission and assigns it. Owner or Manage Roles only.
-  const adminRole = $derived(S.roles.find((r) => r.perms === PERM_ALL));
+  const adminRole = $derived(adminRoleOf(S.roles));
   const isAdmin = $derived(!!adminRole && !!mem?.roleIds?.includes(adminRole.id));
 
   const blocked = $derived(isBlocked(mem?.fingerprint));
@@ -216,35 +282,37 @@
       (!!activeGuild()?.isOwner || has(activeGuild()?.myPerms || 0, PERM_ALL)),
   );
 
-  async function toggleAdmin() {
-    // Capture the intent BEFORE refreshRightPanel() — that refresh updates
-    // mem.roleIds, which recomputes the isAdmin $derived to the NEW state, so
-    // reading isAdmin afterwards inverted the toast ("Admin removed" on grant).
-    const grant = !isAdmin;
+  function toggleAdmin() {
+    closeProfilePopover();
+    toggleAdminFor(mem);
+  }
+
+  // Taking a role away is one press of its ×, so it says what it did and
+  // offers it back: a slip of the keyboard or the thumb should cost an Undo,
+  // not a trip to the guild's settings to find out what was lost. The undo
+  // carries its own guild, person and role — the card may be closed or showing
+  // someone else by the time it is pressed.
+  async function assign(gid, fpr, role, on) {
     try {
-      let role = adminRole;
-      if (!role) {
-        await api.upsertRole(S.activeGuildId, "", "Admin", "#e0a63c", PERM_ALL, 100);
-        S.roles = (await api.roles(S.activeGuildId)) || [];
-        role = S.roles.find((r) => r.perms === PERM_ALL);
-      }
-      if (!role) throw new Error("couldn't create the Admin role");
-      await api.assignRole(S.activeGuildId, mem.fingerprint, role.id, grant);
-      await refreshRightPanel();
-      flash(grant ? `${mem.name || "Member"} is now an admin 👑` : "Admin removed", "success");
+      await api.assignRole(gid, fpr, role.id, on);
+      if (gid === S.activeGuildId) await refreshRightPanel();
+      return true;
     } catch (err) {
       flash(err);
+      return false;
     }
   }
 
   async function toggleRole(role) {
+    const gid = S.activeGuildId;
+    const fpr = mem.fingerprint;
+    const name = mem.name || "this member";
     const hasRole = mem.roleIds?.includes(role.id);
-    try {
-      await api.assignRole(S.activeGuildId, mem.fingerprint, role.id, !hasRole);
-      await refreshRightPanel();
-    } catch (err) {
-      flash(err);
-    }
+    if (!(await assign(gid, fpr, role, !hasRole)) || !hasRole) return;
+    flash(`Removed ${role.name} from ${name}`, "info", {
+      label: "Undo",
+      run: () => assign(gid, fpr, role, true),
+    });
   }
 
   const canMute = $derived(canModerate && has(activeGuild()?.myPerms || 0, PERM.MUTE_MEMBERS));
@@ -442,33 +510,58 @@
   // identity and roles. Items snapshot nothing: the card is held open while
   // the menu is up (see the window pointerdown guard), so handlers can keep
   // reading `mem` live exactly as the old inline buttons did.
-  const hasOverflow = $derived(
-    !!mem && (canNick || canMakeAdmin || canMute || canModerate || !mem.isSelf),
-  );
-  function openOverflow(e) {
-    openContextMenu(
-      e,
-      [
-        canNick && {
-          label: mem.isSelf
-            ? mem.username
-              ? "Change guild nickname"
-              : "Set guild nickname"
-            : mem.username
-              ? "Change their nickname"
-              : "Give them a nickname",
-          icon: "edit",
-          onClick: startEditNick,
+  //
+  // The ⋯ is drawn only when the list has something in it. It used to be drawn
+  // for anyone but you while the list held only what nickname and moderation
+  // rights allowed — none, in a DM — so the tap opened an empty menu.
+  function overflowItems() {
+    if (!mem) return [];
+    const g = activeGuild();
+    // Not inside the one conversation it would open.
+    const inTheirDM = g?.kind === "dm" && g.dmPeer === mem.fingerprint;
+    return [
+      canNick && {
+        label: mem.isSelf
+          ? mem.username
+            ? "Change guild nickname"
+            : "Set guild nickname"
+          : mem.username
+            ? "Change their nickname"
+            : "Give them a nickname",
+        icon: "edit",
+        onClick: startEditNick,
+      },
+      { sep: true },
+      !mem.isSelf &&
+        !inTheirDM && {
+          label: "Message",
+          icon: "send",
+          onClick: () => {
+            const fpr = mem.fingerprint;
+            closeProfilePopover();
+            startDM(fpr).catch((err) => flash(err));
+          },
         },
-        { sep: true },
-        // The card's ⋯ and the member list's right-click render the SAME list
-        // now. `closeCard` is the only thing that differs: a dialog opening
-        // behind a popover that is still up is how the mute picker ended up
-        // under the card it was launched from.
-        ...moderationItems(mem, { close: closeCard }),
-      ],
-      { title: mem.name || "Member" },
-    );
+      // The member list's label, so one action has one name.
+      !mem.isSelf && {
+        label: "Copy user ID",
+        icon: "copy",
+        onClick: () => {
+          navigator.clipboard?.writeText(mem.fingerprint);
+          flash("Copied user ID", "success");
+        },
+      },
+      { sep: true },
+      // The card's ⋯ and the member list's right-click render the SAME list
+      // now. `closeCard` is the only thing that differs: a dialog opening
+      // behind a popover that is still up is how the mute picker ended up
+      // under the card it was launched from.
+      ...moderationItems(mem, { close: closeCard }),
+    ].filter(Boolean);
+  }
+  const hasOverflow = $derived(overflowItems().some((it) => !it.sep));
+  function openOverflow(e) {
+    openContextMenu(e, overflowItems(), { title: mem.name || "Member" });
   }
 
   // Copy the full fingerprint; the button flips to "Copied" briefly.
@@ -503,14 +596,17 @@
      "clicked outside the card" — the menu's actions read the card's member.
      Escape is not handled here at all any more: the card is a layer like any
      other, and whichever of it and the menu was opened last is the one back
-     takes away. -->
+     takes away. A toast is not outside either: "Removed Mentor from Juno ·
+     Undo" is raised by this card, and pressing Undo used to put the role back
+     and shut the card it was being put back on. (So did the mouseleave a
+     touch screen emulates on the way to it: the sheet is not a hover card.) -->
 <svelte:window
   onscroll={closeProfilePopover}
   onresize={closeProfilePopover}
 
   onpointerdown={(e) => {
     if (!S.profilePopover || popoverJustOpened()) return;
-    if (e.target.closest(".pop-wrap, .cm, .cm-backdrop, .bs-sheet, .bs-scrim")) return;
+    if (e.target.closest(".pop-wrap, .cm, .cm-backdrop, .bs-sheet, .bs-scrim, .toasts")) return;
     closeProfilePopover();
   }}
 />
@@ -529,8 +625,9 @@
     role="dialog"
     aria-label="{mem.name || 'Member'} profile"
     use:fieldEscape
+    use:popoverFocus={!S.profilePopover.hover}
     onmouseenter={holdProfilePopover}
-    onmouseleave={() => !S.contextMenu && scheduleCloseProfilePopover()}
+    onmouseleave={() => !S.isMobile && !S.contextMenu && scheduleCloseProfilePopover()}
   >
   <div
     class="pop"
@@ -565,35 +662,49 @@
           size={72}
           online={mem.online}
           presence={mem.presence}
-          frame={mem.frame}
-          decoration={mem.style?.dec || ""}
-          style={mem.style}
-          color2={mem.color2}
         />
       </div>
       {#if mem.verified && !mem.isSelf}
-        <span class="verified" title="You've verified this identity">
-          <Icon name="check" size={12} /> Verified
+        <span class="verified" title="You checked their safety code: this is really them">
+          <Icon name="check" size={12} /> You verified them
         </span>
       {/if}
     </div>
 
     <div class="body">
       <div class="name-row">
-        <strong style={roleColorFor(mem.fingerprint) ? `color:${roleColorFor(mem.fingerprint)}` : ""}
+        <strong style={S.prefs.roleNameColors && roleColorFor(mem.fingerprint) ? `color:${nameInk(roleColorFor(mem.fingerprint))}` : ""}
           >{mem.name || mem.fingerprint.slice(0, 9)}</strong
         >
+        {#if mem.guard}<NameMark guard={mem.guard} />{/if}
         {#if mem.isSelf}<span class="tag">you</span>{/if}
+        {#if mem.bot}<BotBadge owner={mem.botOwner} ownerName={mem.botOwnerName} />{:else if mem.declaresBot}<BotBadge claimed title="Says it is a bot; no moderator has marked it" />{/if}
+        <!-- Roles are named once, in the Roles row below; a "mod" tag here
+             was a third word for authority beside the role and the member
+             list's section. Ownership is not a role, so it stays. -->
         {#if mem.isOwner}
-          <span class="role-badge owner" title="Guild owner">owner</span>
-        {:else if mem.canManage}
-          <span class="role-badge mod" title="Can manage members">mod</span>
+          <span class="role-badge owner" title="Guild owner">Owner</span>
         {/if}
         {#if isBirthday}
-          <span class="bday-chip" title="It's their birthday today">🎂</span>
+          <span class="bday-chip">Birthday today</span>
         {/if}
       </div>
       {#if mem.username}<div class="username muted">{mem.username}</div>{/if}
+      {#if guardLine.length}
+        <p class="guard-line" data-testid="guard-line">
+          {#each guardLine as p, i (i)}{#if p.name !== undefined}{#if p.other}<button
+                  type="button"
+                  class="guard-name"
+                  onclick={(e) => openProfilePopover(p.other, e.currentTarget)}>{p.name}</button
+                >{:else}<strong>{p.name}</strong>{/if}{:else}{p.text}{/if}{/each}
+        </p>
+      {/if}
+
+      {#if mem.verified && mem.newDevice && !mem.isSelf}
+        <!-- Verified, and a device has joined their account since: on its
+             chain, so a fact, not a warning. Verifying again clears it. -->
+        <div class="newdev"><Icon name="devices" size={12} /> {NEW_DEVICE_MARK}</div>
+      {/if}
       {#if sharedDMs > 0}
         <div class="mutual muted">
           <Icon name="members" size={12} />
@@ -640,7 +751,7 @@
             {#if mem.activity.artUrl}
               <img class="act-art" src={mem.activity.artUrl} alt="" />
             {:else}
-              <span class="act-art ph">🎵</span>
+              <span class="act-art ph"><Icon name="headphones" size={18} /></span>
             {/if}
             <div class="act-meta">
               <div class="act-title" title={mem.activity.title}>{mem.activity.title}</div>
@@ -668,11 +779,14 @@
       {#if propsCount > 0}
         <!-- Hidden at zero: "0 props" reads as a judgment, absence doesn't. -->
         <div class="props muted" title="Celebratory reactions received on their messages in this guild">
-          ⭐ {propsCount} {propsCount === 1 ? "prop" : "props"}
+          <Icon name="shStar" size={11} /> {propsCount} {propsCount === 1 ? "prop" : "props"}
         </div>
       {/if}
 
-      {#if (mem.games || []).length || mem.isSelf}
+      <!-- Only a shelf with games on it: an empty "add your first game"
+           prompt is the profile editor's business, not a card opened from a
+           message. -->
+      {#if (mem.games || []).length}
         <div class="divider"></div>
         <GameShelf games={mem.games || []} editable={mem.isSelf} onchange={saveGames} />
       {/if}
@@ -687,8 +801,9 @@
             maxlength="64"
             disabled={nickBusy}
           />
-          <button type="submit" class="nick-save" disabled={nickBusy}>Save</button>
+          <button type="submit" class="primary nick-save" disabled={nickBusy || !!nickWhy}>Save</button>
         </form>
+        {#if nickWhy}<p class="nick-why" role="status" data-testid="nick-why">{nickWhy}</p>{/if}
       {/if}
 
       {#if memberRoles.length || (canAssignRoles && addableRoles.length)}
@@ -701,7 +816,7 @@
               {role.name}
               {#if canAssignRoles}
                 <button
-                  class="role-x"
+                  class="role-x tap-hit"
                   aria-label="Remove the {role.name} role"
                   onclick={() => toggleRole(role)}>×</button
                 >
@@ -717,6 +832,14 @@
             </button>
           {/if}
         </div>
+      {/if}
+
+      {#if personas.length}
+        <!-- MIGRATION-DISCORD 2.18: one quiet line per old name. -->
+        <div class="divider"></div>
+        {#each personas as p (p.author)}
+          <PersonaSection link={p} />
+        {/each}
       {/if}
 
       <div class="divider"></div>
@@ -757,7 +880,16 @@
           <p class="hint muted">Compare this with them over a call; if it matches, verify.</p>
           <!-- Verify lives behind the reveal on purpose: you cannot honestly
                confirm a number you haven't looked at. -->
-          <button class="verify-btn" onclick={verify}>Verify identity</button>
+          <button
+            class="primary verify-btn"
+            onclick={() => {
+              const fingerprint = mem.fingerprint;
+              const name = mem.name;
+              closeProfilePopover();
+              S.modal = { kind: "verify", fingerprint, name };
+            }}>Verify with a QR code</button
+          >
+          <button class="ghost verify-btn" onclick={verify}>It matches, verify</button>
         {/if}
       {/if}
 
@@ -765,7 +897,7 @@
         <!-- Your own card is now what the footer opens, so the way to change
              what's on it has to live here. -->
         <button
-          class="verify-btn"
+          class="primary verify-btn"
           onclick={() => {
             closeProfilePopover();
             S.modal = { kind: "profile" };
@@ -781,8 +913,8 @@
             aria-label="Message {mem.name || 'them'}"
             disabled={dmBusy}
           />
-          <button type="submit" class="dm-send" disabled={dmBusy} aria-label="Send message">
-            <Icon name={dmBusy ? "spark" : "reply"} size={15} />
+          <button type="submit" class="primary dm-send" disabled={dmBusy} aria-label="Send message">
+            <Icon name={dmBusy ? "spark" : "send"} size={15} />
           </button>
         </form>
       {/if}
@@ -832,7 +964,7 @@
     position: fixed;
     z-index: 250;
     width: 272px;
-    animation: pop-in var(--dur-quick) ease;
+    animation: pop-in var(--dur-enter) ease;
   }
   .pop {
     position: relative;
@@ -859,10 +991,8 @@
       transform: translateY(4px) scale(0.98);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .pop-wrap {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .pop-wrap {
+    animation: none;
   }
   /* ---- mobile: the same card as a bottom sheet ---- */
   .pp-scrim {
@@ -871,7 +1001,7 @@
     background: var(--scrim);
     z-index: 400;
     border: none;
-    animation: pp-fade var(--dur-standard) ease;
+    animation: pp-fade var(--dur-enter) ease;
   }
   @keyframes pp-fade {
     from {
@@ -938,6 +1068,12 @@
   .pop.sheet .name-row strong {
     font-size: var(--fs-title);
   }
+  /* A role's × carries a 44px hit box (.tap-hit) around its 16px glyph; the
+     chips stand far enough apart that the box never lands on "+ Add" or on
+     the next chip's own ×. */
+  .pop.sheet .role-pills {
+    gap: var(--sp-3) var(--sp-4);
+  }
   .pop.sheet .bio,
   .pop.sheet .status-text {
     font-size: var(--fs-ui);
@@ -967,7 +1103,8 @@
     inset: -13px -4px;
   }
   .pop.sheet .dm-send {
-    min-width: 48px;
+    width: 40px;
+    height: 40px;
   }
   .pop :global(.banner) {
     height: 112px;
@@ -1041,11 +1178,9 @@
       transform: scale(1.05);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .av-glow {
-      animation: none;
-      opacity: 0.25;
-    }
+  :global(:root[data-motion="reduced"]) .av-glow {
+    animation: none;
+    opacity: 0.25;
   }
   .verified {
     display: inline-flex;
@@ -1059,6 +1194,13 @@
     color: var(--ok-text);
     background: color-mix(in srgb, var(--ok) 14%, transparent);
     border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+  }
+  .newdev {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-small);
+    color: var(--warn-text);
   }
   .body {
     padding: 6px 14px 14px;
@@ -1079,8 +1221,6 @@
   }
   .tag {
     font-size: var(--fs-tiny);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
     background: var(--bg-3);
     color: var(--text-muted);
     padding: 1px 6px;
@@ -1109,29 +1249,29 @@
     font-size: var(--fs-small);
     margin-top: 2px;
   }
+  /* Their status is something they said, shown as text: on a dark well it
+     looked like a field you could type into. */
   .status-box {
     display: flex;
     align-items: flex-start;
     gap: var(--sp-2);
     margin-top: var(--sp-1);
-    padding: 7px 10px;
-    background: var(--bg-0);
-    border-radius: var(--radius-sm);
+    color: var(--text-muted);
   }
   /* Now-playing card: art + track + a live progress bar. */
   .activity {
     margin-top: var(--sp-1);
     padding: 9px 10px 8px;
-    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--bg-0)), var(--bg-0) 70%);
-    border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    background: var(--bg-2);
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
   /* PLAYING variant: same card, tinted to the game's generated-cover hue
      (GameShelf's title hash) instead of the accent. Eyebrow text blends
      toward --text so any hue stays readable on its own tint. */
   .activity.playing {
-    background: linear-gradient(135deg, color-mix(in srgb, var(--game-tint) 15%, var(--bg-0)), var(--bg-0) 70%);
-    border-color: color-mix(in srgb, var(--game-tint) 26%, transparent);
+    background: var(--bg-2);
+    border-color: var(--border);
   }
   .activity.playing .act-label {
     color: color-mix(in srgb, var(--game-tint) 55%, var(--text));
@@ -1153,8 +1293,6 @@
     gap: 5px;
     font-size: var(--fs-tiny);
     font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
     color: var(--accent-hover);
     margin-bottom: 7px;
   }
@@ -1231,8 +1369,6 @@
   }
   .sec-label {
     font-size: var(--fs-tiny);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
   }
   .sec-head {
     display: flex;
@@ -1250,8 +1386,6 @@
   }
   .role-badge {
     font-size: var(--fs-tiny);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
     padding: 1px 6px;
     border-radius: var(--radius-md);
     font-weight: 600;
@@ -1259,10 +1393,6 @@
   .role-badge.owner {
     background: color-mix(in srgb, var(--accent) 22%, transparent);
     color: var(--accent-hover);
-  }
-  .role-badge.mod {
-    background: color-mix(in srgb, var(--ok) 20%, transparent);
-    color: var(--ok-text);
   }
   .role-pills {
     display: flex;
@@ -1339,6 +1469,40 @@
       background: var(--bg-3);
     }
   }
+  .guard-line {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-small, 13px);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .guard-line strong,
+  .guard-name {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .guard-name {
+    all: unset;
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+    text-underline-offset: 2px;
+  }
+  .guard-name:hover {
+    text-decoration-color: currentColor;
+  }
+  .guard-name:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  .nick-why {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-small, 13px);
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
   .nick-box {
     display: flex;
     gap: 6px;
@@ -1412,7 +1576,11 @@
     border-radius: var(--radius-sm);
   }
   .dm-send {
-    padding: 0 12px;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 50%;
     display: grid;
     place-items: center;
   }

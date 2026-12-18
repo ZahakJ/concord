@@ -114,13 +114,13 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		return nil, fmt.Errorf("app: unknown guild %s", guildID)
 	}
 	ops := append([]govOp(nil), s.govOps[guildID]...)
-	owner := append([]byte(nil), g.OwnerID...)
+	owner := s.foldAnchorLocked(g)
 	s.mu.RUnlock()
 
 	// The verdicts come from a real replay of the whole log, not from a
 	// per-op guess: whether a ban was authorized depends on what the ops before
 	// it did to the banner's roles, so there is no shortcut that is also true.
-	_, verdicts := replayGuildOpsRecording(owner, ops, true)
+	_, verdicts := replayGuildFold(guildID, accessFoldable(g), owner, ops, true, govOp.verifySig)
 
 	// Names for roles that no longer exist have to come from the log itself —
 	// a role_delete leaves nothing in the folded state to look up, and "removed
@@ -182,6 +182,16 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		}
 	}
 
+	// Each name's pid, read once and only if a line needs it.
+	var pidNameMap map[string]string
+	pidNames := func() map[string]string {
+		if pidNameMap == nil {
+			pidNameMap = s.pidNames(guildID)
+		}
+		return pidNameMap
+	}
+
+	var postAuthors map[string]string
 	// Newest first, which is the reverse of the fold order.
 	out := make([]GovLogEntry, 0, limit)
 	for i := len(ordered) - 1; i >= 0; i-- {
@@ -194,6 +204,15 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		}
 		o := ordered[i]
 		v := verdicts[o.hash()]
+		// An author's claim on a post counts only on the post they opened,
+		// which replay cannot see (loggedChannels); the row says what settle
+		// does with it.
+		if o.Type == "post_meta" && o.Target != "" && v.Applied {
+			if postAuthors == nil {
+				postAuthors = s.claimedPostAuthors(ordered)
+			}
+			v.Applied = postAuthors[o.ChannelID] == o.Target
+		}
 		e := GovLogEntry{
 			Hash:        o.hash(),
 			Seq:         o.Seq,
@@ -202,7 +221,7 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 			Target:      o.Target,
 			RoleID:      o.RoleID,
 			RoleName:    roleNames[o.RoleID],
-			Color:       o.Color,
+			Color:       logColor(o),
 			Perms:       o.Perms,
 			Position:    o.Position,
 			Add:         o.Add,
@@ -232,6 +251,31 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		case "guild_rename", "emoji_add", "emoji_remove":
 			e.Name = o.Name
 			e.PrevName = prevNames[e.Hash]
+		case "link_add", "link_remove", "persona_hold", "persona_open", "persona_offer":
+			// The name the history gives the line's pid now, where it has
+			// one: a line's own Name is the signer's word, and a renamed or
+			// twin name must not read as another (review 13b).
+			e.Name = o.Name
+			if n, ok := pidNames()[o.RoleID]; ok && o.RoleID != "" {
+				e.Name = n
+			}
+			e.RoleName = ""
+		case "persona_mode":
+			e.Name = o.Name // ask or handed
+		case "channel_topic":
+			e.Name = o.Name // the topic; "" when it was cleared
+		case "channel_view":
+			e.Name = o.Name // "dashboard", or "" for the timeline
+		case "channel_type":
+			e.Name = o.Name // the new type; "" is text
+		case "forum_banner":
+			e.Name = o.Name // "" when it was removed
+		case "post_meta":
+			field, _ := postMetaField(o.Name)
+			e.Name = field // tags, pinned, solved or locked; Add is the mark
+		case "channel_access":
+			// The record in words, names resolved here where they are known.
+			e.Name = s.describeChanACL(guildID, o.Name, roleNames)
 		case "ban", "mute", "remove_member":
 			// The three ops that carry a moderator's note. Nothing else does,
 			// and reading Name as a reason on a role op would print a role's
@@ -341,4 +385,13 @@ func (s *Service) ModerationDetails(guildID string, types ...string) map[string]
 		out[fpr] = d
 	}
 	return out
+}
+
+// logColor is an op's Color as the log shows it: a membership op's guild
+// binding is not a color.
+func logColor(o govOp) string {
+	if boundMembershipOps[o.Type] {
+		return ""
+	}
+	return o.Color
 }

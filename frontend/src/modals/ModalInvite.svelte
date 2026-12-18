@@ -2,10 +2,17 @@
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
-  import { S, flash, refreshGuilds, nameFor, openPanel } from "../lib/state.svelte.js";
+  import GuildHead from "./GuildHead.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
+  import { inviteText } from "../lib/invitetext.js";
+  import { S, flash, refreshGuilds, nameFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
-  let { code = "", onCopy, onClose } = $props();
+  let { code = "", guildId = "", onCopy, onClose } = $props();
+  // The guild the code is for: the one the caller named (a guild's menu can
+  // invite to a guild that is not open), else the open one.
+  const gid = $derived(guildId || S.activeGuildId);
+  const guild = $derived(S.guilds.find((x) => x.id === gid) || null);
 
   // Reached from the guild rail there is no code in hand: a rail entry is a
   // destination, not a call site that can go and fetch one first. So the panel
@@ -15,9 +22,9 @@
   let own = $state("");
   const shown = $derived(code || own);
   $effect(() => {
-    if (code || own || !S.activeGuildId) return;
+    if (code || own || !gid) return;
     let live = true;
-    api.inviteCode(S.activeGuildId).then(
+    api.inviteCode(gid).then(
       (c) => {
         if (live) own = c;
       },
@@ -52,13 +59,32 @@
     return () => (live = false);
   });
 
-  let copied = $state(false);
-  function copy() {
-    onCopy(shown);
+  // Copy invite sends a sentence a person can read (lib/invitetext.js): the
+  // guild, the code, where to paste it. No link: nothing the code does not
+  // already carry. The button is the one confirmation: it turns into
+  // "Copied", and no toast says it again (App's onCopy flashes one).
+  const message = $derived(shown ? inviteText(guild?.name, shown) : "");
+  let copied = $state("");
+  let copyTimer = 0;
+  async function copy(what) {
+    if (!shown) return;
+    try {
+      await navigator.clipboard.writeText(message);
+    } catch {
+      onCopy(message); // the app's own path, with its toast, when this one is refused
+      return;
+    }
     haptic("light");
-    copied = true;
-    setTimeout(() => (copied = false), 1600);
+    copied = what;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => (copied = ""), 1600);
   }
+  // An invite code carries no expiry: it works until the guild changes who
+  // may come in (Who can come in). Revoking one code is for the contact
+  // links work; when it lands, its control goes in `.terms` below.
+  const terms = $derived(
+    guild?.door === "invited" ? "Does not expire. Only people this guild invited can use it." : "Does not expire. Anyone with it can join.",
+  );
 
   // On a phone the whole point of this screen is to get the code into whatever
   // messaging app the other person is already in. Copy-then-switch-apps-then-
@@ -68,7 +94,7 @@
   const canShare = typeof navigator !== "undefined" && !!navigator.share && S.isMobile;
   async function share() {
     try {
-      await navigator.share({ text: shown });
+      await navigator.share({ text: message });
       haptic("light");
     } catch {
       /* dismissed, or the platform refused — the Copy button is still there */
@@ -78,15 +104,16 @@
   // Add verified contacts straight in — no code needed. Their client
   // auto-accepts only because they verified US, so this is safe both ways.
   const memberFprs = $derived(new Set(S.members.map((m) => m.fingerprint)));
+  // S.members is the open guild's, so the list is offered only there.
   const candidates = $derived(
-    S.contacts.filter((c) => c.verified && !memberFprs.has(c.fingerprint)),
+    gid === S.activeGuildId ? S.contacts.filter((c) => c.verified && !memberFprs.has(c.fingerprint)) : [],
   );
   let busy = $state("");
   let added = $state(new Set());
   async function add(c) {
     busy = c.fingerprint;
     try {
-      await api.addMember(S.activeGuildId, c.fingerprint);
+      await api.addMember(gid, c.fingerprint);
       added = new Set([...added, c.fingerprint]);
       flash(`Invited ${nameFor(c.fingerprint) || "them"} — they'll show up when they accept`, "success");
       setTimeout(refreshGuilds, 2500);
@@ -98,99 +125,165 @@
   }
 </script>
 
-<RailShell title="Invite a friend" {onClose}>
-  <p class="muted lead">
-    This code carries everything your friend needs — the guild, how to reach you, and your
-    relay. They pick a passphrase, paste it into <strong>Join with invite</strong>, and they're in.
-  </p>
+<RailShell title="Invite people" size="m" {onClose}>
+  <GuildHead g={guild}>
+    <h3 class="gname">{guild?.name || "This guild"}</h3>
+  </GuildHead>
 
-  <div class="code-well">
+  <!-- The invitation as it will be read: what Copy puts on the clipboard,
+       a sentence and the code, not a bare 300-character string cut off
+       mid-way. The QR is the same code for a camera in the room. -->
+  <section class="invite" aria-label="Invitation">
     {#if qr}
       <figure class="qr">
         <img src={qr} alt="This invite code, as a QR code" />
-        <figcaption>Point a camera at it</figcaption>
+        <figcaption>Scan with a phone camera</figcaption>
       </figure>
     {/if}
-    <div class="give">
-      {#if canShare}
-        <button class="share" onclick={share}>
-          <Icon name="spark" size={14} /> Share code…
-        </button>
+    <div class="code-side">
+      {#if shown}
+        <!-- No code on screen: three hundred characters cut off mid-way said
+             nothing. The QR carries it, and Copy invite copies it whole. -->
+        <p class="said" data-testid="invite-said" title={shown}>Join <strong>{guild?.name || "this guild"}</strong> on Concord</p>
+        <p class="terms">Copy invite puts the whole invitation, code included, on the clipboard.</p>
+      {:else}
+        <p class="said faint">Fetching this guild's code…</p>
       {/if}
-      <button class="copy" class:copied class:secondary={canShare} onclick={copy}>
-        <Icon name={copied ? "check" : "spark"} size={14} />
-        {copied ? "Copied" : "Copy code"}
-      </button>
+      <p class="terms" data-testid="invite-terms">{terms}</p>
+      <div class="go">
+        <button class="primary" class:ok={copied === "invite"} disabled={!shown} onclick={() => copy("invite")}>
+          <Icon name={copied === "invite" ? "check" : "copy"} size={14} />
+          {copied === "invite" ? "Copied" : "Copy invite"}
+        </button>
+        {#if canShare}
+          <button class="quiet" disabled={!shown} onclick={share}>Share…</button>
+        {/if}
+      </div>
     </div>
-    <code class="code-line" title="Copy takes the whole code">{shown || "Fetching this guild's code…"}</code>
-  </div>
-
-  <p class="hint muted">
-    <Icon name="spark" size={12} /> Anyone with this code can join, so share it directly with people
-    you trust.
-  </p>
+  </section>
 
   {#if candidates.length}
-    <div class="divider"></div>
-    <strong class="add-head">Or add a verified contact directly</strong>
-    <p class="hint muted">No code needed. They get an invite; they won't appear in the room until they accept.</p>
-    <div class="add-list">
-      {#each candidates as c (c.fingerprint)}
-        <div class="add-row">
-          <Avatar
-            name={nameFor(c.fingerprint)}
-            image={c.avatar || ""}
-            emoji={c.emoji || ""}
-            color={c.color || ""}
-            size={30}
-          />
-          <span class="who">
-            <strong>{nameFor(c.fingerprint)}</strong>
-            <span class="tiny muted mono">{c.fingerprint.slice(0, 9)}</span>
-          </span>
-          {#if added.has(c.fingerprint)}
-            <span class="done tiny"><Icon name="check" size={12} /> Invited</span>
-          {:else}
-            <button class="add-btn" disabled={busy === c.fingerprint} onclick={() => add(c)}>
-              {busy === c.fingerprint ? "Adding…" : "Add"}
-            </button>
-          {/if}
-        </div>
-      {/each}
-    </div>
+    <SettingsSection label="Add a verified contact" desc="No code needed. They join once they accept.">
+      <div class="add-list">
+        {#each candidates as c (c.fingerprint)}
+          <div class="add-row">
+            <Avatar
+              name={nameFor(c.fingerprint)}
+              image={c.avatar || ""}
+              emoji={c.emoji || ""}
+              color={c.color || ""}
+              size={28}
+            />
+            <span class="who">
+              <strong>{nameFor(c.fingerprint)}</strong>
+            </span>
+            {#if added.has(c.fingerprint)}
+              <span class="done tiny"><Icon name="check" size={12} /> Invited</span>
+            {:else}
+              <button class="quiet sm" disabled={busy === c.fingerprint} onclick={() => add(c)}>
+                {busy === c.fingerprint ? "Adding…" : "Add"}
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </SettingsSection>
   {/if}
-
-  <div class="actions">
-    <!-- Demoted from a bordered button in the middle of the flow to a link at
-         the end of it. The question it answers — "will that actually work from
-         their network?" — is a real one and worth reaching from here, but it is
-         a troubleshooting question, and putting it between the code and the
-         Copy button implied that inviting someone normally requires a
-         diagnostic first. -->
-    <button class="check" onclick={() => openPanel("reach", "invite")}>
-      Can people reach me?
-    </button>
-    <button class="ghost" onclick={onClose}>Done</button>
-  </div>
 </RailShell>
 
 <style>
-  .lead {
+  .gname {
+    margin: 0;
+    font-size: var(--fs-title);
+    font-weight: 700;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .gsub {
+    margin: 0;
+    font-size: var(--fs-compact);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  /* No card: the QR's own white plate is the one object here. */
+  .invite {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-5);
+  }
+  .qr {
+    margin: 0;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  /* White, rounded, its own quiet zone, whatever the theme. */
+  .qr img {
+    display: block;
+    width: 172px;
+    height: 172px;
+    box-sizing: border-box;
+    padding: var(--sp-3);
+    border-radius: var(--radius-lg);
+    background: #fff;
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.08),
+      0 6px 18px rgb(0 0 0 / 0.1);
+  }
+  .qr figcaption {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .code-side {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .said {
     margin: 0;
     font-size: var(--fs-ui);
-    line-height: 1.55;
+    color: var(--text-muted);
   }
-  .divider {
-    border-top: 1px solid var(--border);
-    margin: 4px 0;
+  .said strong {
+    color: var(--text);
   }
-  .add-head {
-    font-size: var(--fs-ui);
+  .terms {
+    margin: 0;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .faint {
+    color: var(--text-faint);
+  }
+  .go {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+  .go .primary {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  /* Copied: the check and the word say it; the button keeps its own colour.
+     --ok is the theme's ink, and on the dark theme that flashed a cream
+     slab (walkthrough 068). */
+  .primary.ok {
+    background: var(--accent);
+    color: var(--accent-fg);
   }
   .add-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     max-height: 240px;
     overflow-y: auto;
   }
@@ -198,10 +291,11 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 7px 9px;
-    background: var(--bg-1);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    min-height: 44px;
+    padding: 6px 0;
+  }
+  .add-row + .add-row {
+    border-top: 1px solid var(--hairline);
   }
   .who {
     display: flex;
@@ -211,26 +305,16 @@
   }
   .who strong {
     font-size: var(--fs-ui);
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .mono {
-    font-family: ui-monospace, monospace;
+    font-family: var(--mono-font);
   }
   .tiny {
     font-size: var(--fs-small);
-  }
-  .add-btn {
-    flex-shrink: 0;
-    padding: 6px 14px;
-    background: var(--accent);
-    color: var(--accent-fg);
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-ui);
-  }
-  .add-btn:disabled {
-    opacity: 0.6;
   }
   .done {
     flex-shrink: 0;
@@ -239,189 +323,13 @@
     gap: var(--sp-1);
     color: var(--ok-text);
   }
-  .code-well {
-    position: relative;
-    background: var(--bg-0);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: var(--sp-3);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
-  }
-  /* One shimmer sweep on open — "here's the valuable thing". */
-  .code-well::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      105deg,
-      transparent 30%,
-      color-mix(in srgb, var(--accent) 14%, transparent) 50%,
-      transparent 70%
-    );
-    transform: translateX(-100%);
-    animation: shimmer 1.1s ease 0.25s 1 forwards;
-    pointer-events: none;
-  }
-  @keyframes shimmer {
-    to {
-      transform: translateX(100%);
+  @media (max-width: 768px) {
+    .invite {
+      flex-direction: column;
+      align-items: stretch;
     }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .code-well::after {
-      animation: none;
-      opacity: 0;
-    }
-  }
-  /* The picture is the share surface — a few hundred characters of reach-me
-     addresses is not a thing anyone reads, and wrapping it into a wall next to
-     the QR made the dialog look like a dump. Copy still takes every byte. */
-  .code-line {
-    min-width: 0;
-    font-family: ui-monospace, monospace;
-    font-size: var(--fs-tiny);
-    line-height: 1.4;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: thin;
-  }
-  .qr {
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 5px;
-  }
-  .qr img {
-    /* White quiet zone regardless of theme — a dark-mode QR with a dark margin
-       is one a camera will not lock onto. */
-    width: 168px;
-    height: 168px;
-    display: block;
-    border-radius: var(--radius-sm);
-    background: #fff;
-    padding: 5px;
-  }
-  .qr figcaption {
-    font-size: var(--fs-tiny);
-    color: var(--text-faint);
-    text-align: center;
-    max-width: 168px;
-  }
-  .give {
-    display: flex;
-    gap: var(--sp-2);
-    justify-content: stretch;
-  }
-  .share {
-    flex: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    font-size: var(--fs-ui);
-    font-weight: 600;
-    padding: 7px 16px;
-  }
-  .copy {
-    flex: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    font-size: var(--fs-ui);
-    font-weight: 600;
-    padding: 7px 16px;
-    transition:
-      transform var(--dur-quick) ease,
-      background var(--dur-calm) ease,
-      box-shadow var(--dur-calm) ease;
-  }
-  .copy:active {
-    transform: scale(0.97);
-  }
-  .copy.copied {
-    background: var(--ok);
-    color: var(--ok-fg);
-    box-shadow: 0 0 14px color-mix(in srgb, var(--ok) 45%, transparent);
-    animation: copied-pop 0.3s var(--ease-spring);
-  }
-  @keyframes copied-pop {
-    40% {
-      transform: scale(1.06);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .copy.copied {
-      animation: none;
-    }
-  }
-  .hint {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 0;
-    font-size: var(--fs-compact);
-  }
-  /* Quiet by design: it sits beside a warning about who may join, and must not
-     compete with Copy for the eye. */
-  /* A link in the footer, not a control in the flow: no border, no fill, and
-     pushed to the left so it reads as an aside to Done rather than a choice
-     alongside it. */
-  .check {
-    margin-right: auto;
-    padding: 6px 0;
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    text-decoration-color: var(--border);
-  }
-  .check:hover,
-  .check:focus-visible {
-    color: var(--text);
-    text-decoration-color: var(--accent);
-  }
-  /* Phone: handing the code over is the whole point — make it unmissable, and
-     demote Copy to a quiet partner once the OS share sheet is available. */
-  @media (pointer: coarse), (max-width: 768px) {
-    .copy {
-      align-self: stretch;
-      flex: 1;
-      min-height: 48px;
-    }
-    .share {
-      min-height: 48px;
-    }
-    .copy.secondary {
-      flex: 0 0 auto;
-      background: var(--bg-3);
-      color: var(--text);
-    }
-    .qr img {
-      width: 148px;
-      height: 148px;
-    }
-    .qr figcaption {
-      max-width: 148px;
-    }
-    /* The footer stacks into full-width buttons here; a bare link in that stack
-       would look like a third button that forgot its chrome. */
-    .check {
-      margin-right: 0;
-      min-height: 0;
-      order: -1;
-    }
-    .add-list {
-      max-height: none;
-      overflow-y: visible;
+    .qr {
+      align-self: center;
     }
   }
 </style>

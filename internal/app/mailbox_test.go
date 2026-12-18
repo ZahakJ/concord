@@ -47,6 +47,7 @@ func startServiceWithBootstrap(t *testing.T, ctx context.Context, dir string, bo
 // B goes offline; A sends a message that lands in B's mailbox on the node; B
 // comes back, drains it, and sees the message — with no other peer online.
 func TestMailboxOfflineDelivery(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

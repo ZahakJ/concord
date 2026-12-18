@@ -9,10 +9,12 @@
 // Times from the backend are UnixNano everywhere (ForumPost.created /
 // .lastActivity and ChannelView.lastActivity all agree), so nothing in this file
 // takes milliseconds. Dividing by 1e6 happens once, in relTime.
+import { numLocale } from "./numerals.js";
 import { ATTACH_RE, FILE_RE, parseAttachTokens } from "./attachments.js";
 import { parsePoll } from "./polls.js";
 import { parseEmbed, EMBED_RE } from "./richembed.js";
 import { hash32 } from "./hash32.js";
+import { acct } from "./pagestore.js";
 
 // ---- board options -------------------------------------------------------
 
@@ -168,6 +170,20 @@ export function boardStats(posts) {
 // not "a post by nobody at the epoch".
 export const isPending = (p) => !p?.created;
 
+// PENDING_PATIENCE_MS is how long a pending card says "Syncing this post…".
+// The two frames normally land within a second of each other; past this the
+// opening message is not on its way from anyone reachable now, and the card
+// says that instead of animating forever.
+export const PENDING_PATIENCE_MS = 20000;
+
+// pendingLabel is a pending card's line, given when this board first saw the
+// post pending and the time now.
+export function pendingLabel(firstSeen, now) {
+  return now - firstSeen < PENDING_PATIENCE_MS
+    ? "Syncing this post…"
+    : "Its first message hasn't reached this device yet. It will appear when someone who has it is online.";
+}
+
 // ---- card preview --------------------------------------------------------
 
 // The backend's excerpt is the opening message's RAW text with whitespace
@@ -199,6 +215,10 @@ const LEAD_LIST = /^(?:[-*+]|\d{1,3}\.)\s+/;
 // line of prose printed somewhere that will not render it, where `**bold**`
 // and `> quoted` are noise standing between the reader and the words they
 // searched for.
+// What a spoiler reads as in a one-line preview. A word rather than a block of
+// shading, because a screen reader reads shading out glyph by glyph.
+export const SPOILER_MASK = "[spoiler]";
+
 export function stripMarkdown(input) {
   let s = input
     .replace(/```+/g, " ")
@@ -212,7 +232,10 @@ export function stripMarkdown(input) {
     .replace(/__(.+?)__/g, "$1")
     .replace(/(^|\W)_(.+?)_(\W|$)/g, "$1$2$3")
     .replace(/~~(.+?)~~/g, "$1")
-    .replace(/\|\|(.+?)\|\|/g, "$1")
+    // A spoiler stays covered in every preview: flattened to its words, it was
+    // printed in clear in the inbox, search results and post cards — the one
+    // place its author had asked it not to be.
+    .replace(/\|\|(.+?)\|\|/g, SPOILER_MASK)
     .replace(/(\*\*|~~|\|\|)/g, "") // unpaired remnants of a truncated excerpt
     .replace(/^#{1,6}\s+/, "")
     .replace(/(^|\s)>\s?/g, "$1")
@@ -318,7 +341,7 @@ export function relTime(ns, now = Date.now()) {
 // to be the only answer.
 export function absTime(ns) {
   if (!ns) return "";
-  return new Date(ns / 1e6).toLocaleString();
+  return new Date(ns / 1e6).toLocaleString(numLocale());
 }
 
 // ---- generated art -------------------------------------------------------
@@ -495,7 +518,7 @@ export const BOARD_PREFS_EVENT = "concord:board-prefs";
 
 export function readBoardPrefs(forumId) {
   try {
-    return normalizeBoardPrefs(JSON.parse(localStorage.getItem(boardPrefKey(forumId)) || "null"));
+    return normalizeBoardPrefs(JSON.parse(acct.getItem(boardPrefKey(forumId)) || "null"));
   } catch {
     // No storage (or junk in it) is not an error: fall back to the defaults.
     return normalizeBoardPrefs(null);
@@ -505,7 +528,7 @@ export function readBoardPrefs(forumId) {
 export function writeBoardPrefs(forumId, patch, current = null) {
   const next = normalizeBoardPrefs({ ...(current || readBoardPrefs(forumId)), ...patch });
   try {
-    localStorage.setItem(boardPrefKey(forumId), JSON.stringify(next));
+    acct.setItem(boardPrefKey(forumId), JSON.stringify(next));
   } catch {
     // A full or blocked localStorage must not break the board — the choice just
     // doesn't survive the session.

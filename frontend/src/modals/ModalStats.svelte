@@ -1,17 +1,25 @@
 <script>
+  import Icon from "../Icon.svelte";
   // Read-only diagnostics: this conversation's local footprint + sync health,
   // and a whole-device network/storage view. Polls every 2s while open.
   import RailShell from "./RailShell.svelte";
+  import { unlinkReport } from "../lib/unlinkresult.js";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import InfoDot from "./InfoDot.svelte";
-  import { S, activeGuild, flash } from "../lib/state.svelte.js";
+  import { S, activeGuild, flash, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
+  import { reducedMotion } from "../lib/motion.js";
+  import { shownDevices } from "../lib/linkwatch.js";
 
   let { onClose } = $props();
 
   const guildId = $derived(S.modal?.guildId || S.activeGuildId);
   const guild = $derived(S.guilds.find((g) => g.id === guildId) || activeGuild());
+  // Reached from Connection it is a diagnostics page and shows the plumbing
+  // (bytes, MLS epoch, sync). Reached from the guild it is the guild's
+  // insights, and those rows are noise to an organizer.
+  const diagnostics = $derived(S.modal?.from === "connection");
 
   let gs = $state(null); // guild stats
   let ns = $state(null); // network stats
@@ -55,7 +63,7 @@
   const weekTotal = $derived((activity?.perWeek || []).reduce((n, x) => n + x, 0));
   const weekLabel = (i) => {
     const d = new Date((activity.weekStartUnix + i * 7 * 86400) * 1000);
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
   };
   const peopleMax = $derived(Math.max(1, ...((activity?.people || []).map((p) => p.messages))));
   // Polyline over the weekly bars. x sits on each bar's centre so the line
@@ -74,13 +82,12 @@
     return `0.5,100 ${weekLine} ${w.length - 0.5},100`;
   });
 
-  const noMotion =
-    typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const noMotion = reducedMotion();
 
   // Count from zero when the panel opens. The bars grow in CSS; the headline
   // would look frozen next to them if it printed the final number immediately.
   function countUp(node, n) {
-    const fmt = (x) => Math.round(x).toLocaleString();
+    const fmt = (x) => Math.round(x).toLocaleString(appLocale());
     const target = Number(n) || 0;
     if (noMotion || target === 0) {
       node.textContent = fmt(target);
@@ -195,7 +202,7 @@
     return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
   }
   function fmtDate(sec) {
-    return sec ? new Date(sec * 1000).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : "—";
+    return sec ? new Date(sec * 1000).toLocaleDateString(appLocale(), { month: "short", day: "numeric", year: "numeric" }) : "—";
   }
   // "just now" / "14m ago" / a date. A device list is read to answer "when was
   // that thing last here", which an absolute timestamp makes you do arithmetic
@@ -229,8 +236,9 @@
   // ---- unlinking ----
   //
   // The confirm text is deliberately exact about what this can and cannot do
-  // (see internal/app/unlink.go). Removing the device's leaf from your guilds
-  // is real and immediate; the self-erase only happens if that device comes back
+  // (see internal/app/unlink.go). Removing the device's leaf is real and
+  // immediate where this device may remove members, and elsewhere waits for
+  // someone who can; the self-erase only happens if that device comes back
   // online running an honest client. Promising a remote wipe would be a promise
   // no serverless design can keep, and the one place someone would rely on it is
   // the one place it matters.
@@ -238,14 +246,13 @@
   let confirming = $state(null); // the device awaiting confirmation
   async function unlink(dev) {
     confirming = null;
-    const label = dev.name || "that device";
+    const label = dev.name || "That device";
     unlinking = dev.key;
     try {
-      await api.unlinkDevice(dev.key);
-      flash(
-        `${label} unlinked — it loses access to your guilds now, and erases itself the next time it comes online`,
-        "success",
-      );
+      const r = unlinkReport(label, await api.unlinkDevice(dev.key));
+      flash(r.success, "success");
+      if (r.pendingLine) flash(r.pendingLine, "info");
+      if (r.error) flash(r.error, "error");
     } catch (err) {
       flash(err);
     }
@@ -318,7 +325,7 @@
             class="stip"
             style="--x: {((hoverWeek + 0.5) / activity.perWeek.length) * 100}%"
           >
-            <b>{activity.perWeek[hoverWeek].toLocaleString()}</b>
+            <b>{activity.perWeek[hoverWeek].toLocaleString(appLocale())}</b>
             <span>{weekLabel(hoverWeek)}</span>
           </div>
         {/if}
@@ -395,7 +402,7 @@
              count alone, which contradicted the Archive panel three rows away
              when a guild had imported history. -->
         <p class="muted tiny note">
-          Plus {activity.archived.toLocaleString()} imported messages in this guild's archive, which the
+          Plus {activity.archived.toLocaleString(appLocale())} imported messages in this guild's archive, which the
           numbers above do not count.
         </p>
       {/if}
@@ -413,7 +420,7 @@
         {#each props as p (p.fpr)}
           <div class="peer">
             <span class="pname">{p.name}</span>
-            <span class="ptag">⭐ {p.n}</span>
+            <span class="ptag"><Icon name="shStar" size={10} /> {p.n}</span>
           </div>
         {/each}
       </div>
@@ -436,17 +443,19 @@
     <strong class="label">{guild?.kind === "dm" ? "This conversation" : guild?.name || "This guild"}</strong>
     {#if gs}
       <div class="grid">
-        <div class="stat"><span class="k">Messages</span><span class="v">{gs.messages.toLocaleString()}</span></div>
-        <div class="stat"><span class="k">Message data</span><span class="v">{fmtBytes(gs.messageBytes)}</span></div>
+        <div class="stat"><span class="k">Messages</span><span class="v">{gs.messages.toLocaleString(appLocale())}</span></div>
         <div class="stat"><span class="k">Members</span><span class="v">{gs.members}</span></div>
         <div class="stat"><span class="k">Channels</span><span class="v">{gs.channels}</span></div>
         <div class="stat"><span class="k">First message</span><span class="v">{fmtDate(gs.oldestUnix)}</span></div>
         <div class="stat"><span class="k">Latest</span><span class="v">{fmtDate(gs.newestUnix)}</span></div>
-        <div class="stat"><span class="k">MLS epoch</span><span class="v">{gs.epoch}</span></div>
-        <div class="stat">
-          <span class="k">Sync</span>
-          <span class="v" class:warn={gs.outOfSync}>{gs.outOfSync ? "healing…" : "in sync"}</span>
-        </div>
+        {#if diagnostics}
+          <div class="stat"><span class="k">Message data</span><span class="v">{fmtBytes(gs.messageBytes)}</span></div>
+          <div class="stat"><span class="k">MLS epoch</span><span class="v">{gs.epoch}</span></div>
+          <div class="stat">
+            <span class="k">Sync</span>
+            <span class="v" class:warn={gs.outOfSync}>{gs.outOfSync ? "healing…" : "in sync"}</span>
+          </div>
+        {/if}
       </div>
     {:else}
       <p class="muted tiny">Loading…</p>
@@ -463,11 +472,11 @@
        thing for your desktop to call your phone. -->
   <section>
     <strong class="label">Your devices</strong>
-    {#if ns?.deviceList?.length}
+    {#if shownDevices(ns?.deviceList).length}
       <div class="peers">
-        {#each ns.deviceList as d (d.key)}
-          <div class="peer dev" class:gone={!d.online} class:revoked={d.revokedAt}>
-            <span class="pdot" class:relay={d.relayed} class:off={!d.online} class:infra={d.revokedAt}></span>
+        {#each shownDevices(ns.deviceList) as d (d.key)}
+          <div class="peer dev" class:gone={!d.online}>
+            <span class="pdot" class:relay={d.relayed} class:off={!d.online}></span>
             <span class="pname">{d.name || "Linked device"}</span>
             <!-- What the device RUNS, not just whether it is here. A fix
                  "shipped to the phone" three times while the phone quietly ran
@@ -475,12 +484,6 @@
             {#if d.appVersion}<span class="pver">{d.appVersion}</span>{/if}
             {#if d.thisOne}
               <span class="pdev">this one</span>
-            {:else if d.revokedAt}
-              <span class="pdev">unlinked</span>
-              <InfoDot
-                text="Unlinked — it loses new traffic now and erases itself when it next connects."
-                label="What does unlinked mean?"
-              />
             {/if}
             <button class="pid" onclick={() => copyId(d.peerId)} title="Copy full ID">
               {copied === d.peerId ? "copied" : `${d.peerId.slice(0, 12)}…${d.peerId.slice(-6)}`}
@@ -491,7 +494,7 @@
             {#if d.rttMs > 0}<span class="prtt muted">{d.rttMs} ms</span>{/if}
             {#if d.transport}<span class="ptag">{transportLabel[d.transport] || d.transport}</span>{/if}
             {#if d.direction}<span class="pdir muted">{d.direction}</span>{/if}
-            {#if !d.thisOne && !d.revokedAt}
+            {#if !d.thisOne}
               <button class="unlink" disabled={unlinking === d.key} onclick={() => (confirming = d)}>
                 {unlinking === d.key ? "…" : "Unlink"}
               </button>
@@ -500,8 +503,9 @@
         {/each}
       </div>
       <p class="muted tiny note">
-        Every device signed in to this account. Unlinking one removes it from your
-        guilds immediately; it erases its own copy only if it comes back online.
+        Every device signed in to this account. Unlinking one removes it at once
+        wherever you can remove members; it erases its own copy only if it comes
+        back online.
       </p>
     {:else}
       <p class="muted tiny">Loading…</p>
@@ -540,11 +544,11 @@
         </div>
         <div class="stat">
           <span class="k">Bandwidth</span>
-          <span class="v">↓ {fmtBytes(ns.rateIn)}/s&nbsp; ↑ {fmtBytes(ns.rateOut)}/s</span>
+          <span class="v">{fmtBytes(ns.rateIn)}/s in&nbsp; {fmtBytes(ns.rateOut)}/s out</span>
         </div>
         <div class="stat">
           <span class="k">Transferred</span>
-          <span class="v">↓ {fmtBytes(ns.totalIn)}&nbsp; ↑ {fmtBytes(ns.totalOut)}</span>
+          <span class="v">{fmtBytes(ns.totalIn)} in&nbsp; {fmtBytes(ns.totalOut)} out</span>
         </div>
       </div>
       {#if ns.peerList?.length}
@@ -691,7 +695,7 @@
 {#if confirming}
   <ConfirmDialog
     title="Unlink {confirming.name || 'this device'}?"
-    body={"It stops receiving anything new from your guilds straight away — that part is immediate and cannot be undone by whoever holds it.\n\nIt erases its own copy of your messages only when it next comes online with Concord running. A device that stays off keeps what it already downloaded, and this cannot reach it. If the device is in someone else's hands, treat everything on it as already read."}
+    body={"It stops receiving anything new straight away in guilds and direct messages where you can remove members, and whoever holds it cannot undo that. Anywhere else it stays listed until someone there removes it.\n\nIt erases its own copy of your messages only when it next comes online with Concord running. A device that stays off keeps what it already downloaded, and this cannot reach it. If the device is in someone else's hands, treat everything on it as already read."}
     confirmLabel="Unlink"
     onConfirm={() => unlink(confirming)}
     onClose={() => (confirming = null)}
@@ -707,9 +711,7 @@
   }
   .label {
     font-size: var(--fs-small);
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-weight: 600;
     color: var(--text-muted);
   }
   hr {
@@ -830,13 +832,12 @@
     width: 100%;
     height: var(--h, 2%);
     border-radius: 5px 5px 2px 2px;
-    background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+    background: var(--accent);
     transform-origin: center bottom;
     animation: bar-up 0.55s var(--ease-spring) both;
     animation-delay: calc(60ms + var(--i, 0) * 28ms);
   }
   .sbar.now .sfill {
-    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 42%, transparent);
   }
   .sline {
     position: absolute;
@@ -879,9 +880,7 @@
     display: block;
     margin-top: var(--sp-2);
     font-size: var(--fs-small);
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-weight: 600;
     color: var(--text-muted);
   }
   .rows {
@@ -979,28 +978,26 @@
       transform: none;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .hero,
-    .spark,
-    .sparkline-foot,
-    .rows,
-    .qchip,
-    .sfill,
-    .rfill,
-    .sline polyline,
-    .sline .sarea {
-      animation: none;
-    }
-    .sfill,
-    .rfill {
-      transform: none;
-    }
-    .sline polyline {
-      stroke-dashoffset: 0;
-    }
-    .sline .sarea {
-      opacity: 1;
-    }
+  :global(:root[data-motion="reduced"]) .hero,
+  :global(:root[data-motion="reduced"]) .spark,
+  :global(:root[data-motion="reduced"]) .sparkline-foot,
+  :global(:root[data-motion="reduced"]) .rows,
+  :global(:root[data-motion="reduced"]) .qchip,
+  :global(:root[data-motion="reduced"]) .sfill,
+  :global(:root[data-motion="reduced"]) .rfill,
+  :global(:root[data-motion="reduced"]) .sline polyline,
+  :global(:root[data-motion="reduced"]) .sline .sarea {
+    animation: none;
+  }
+  :global(:root[data-motion="reduced"]) .sfill,
+  :global(:root[data-motion="reduced"]) .rfill {
+    transform: none;
+  }
+  :global(:root[data-motion="reduced"]) .sline polyline {
+    stroke-dashoffset: 0;
+  }
+  :global(:root[data-motion="reduced"]) .sline .sarea {
+    opacity: 1;
   }
   .rn {
     flex: 0 0 auto;
@@ -1083,9 +1080,6 @@
   }
   .peer.gone {
     opacity: 0.72;
-  }
-  .peer.revoked .pname {
-    text-decoration: line-through;
   }
   .unlink {
     flex: none;
@@ -1181,14 +1175,23 @@
   .tiny {
     font-size: var(--fs-small);
   }
-  /* One stat per row on a phone. Two columns left each cell ~148px of usable
-     width, and "↓ 12.4 KB/s ↑ 3.1 KB/s" simply does not fit in that. */
-  @media (pointer: coarse), (max-width: 768px) {
+  /* One stat per row on a phone, as a plain list: the name on the left, the
+     number on the right, a hairline between, no card around each. Two
+     columns left each cell ~148px, and "↓ 12.4 KB/s ↑ 3.1 KB/s" does not fit. */
+  @media (max-width: 768px) {
     .grid {
       grid-template-columns: 1fr;
+      gap: 0;
     }
     .stat {
       flex-wrap: wrap;
+      padding: 10px 0;
+      background: none;
+      border: none;
+      border-radius: 0;
+    }
+    .stat + .stat {
+      border-top: 1px solid var(--hairline);
     }
     /* The direction reserve is only there to line columns up on desktop; on a
        wrapped row it just pushes the last item onto a line of its own. */

@@ -161,6 +161,7 @@ func TestMessageRacingItsCommitNeedsNoReAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	msg.Sig = desk.signMessage(msg) // as every live message is signed
 	payload, _ := json.Marshal(msg)
 	ct, err := desk.mls.Encrypt(ctx, groupID, payload)
 	if err != nil {
@@ -200,6 +201,7 @@ func TestMessageRacingItsCommitNeedsNoReAdd(t *testing.T) {
 // gossip; whoever dropped one frame was stranded. Here: force the hello
 // exchange repeatedly and require the epoch to sit still.
 func TestHelloDoesNotRejoinHeldGuilds(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

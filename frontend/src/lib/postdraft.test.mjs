@@ -8,6 +8,7 @@
 // of a neighbouring pair, a 64-byte title cut through the middle of an emoji —
 // all of them look fine until someone writes a real message.
 import assert from "node:assert/strict";
+import { acct, openAccountStore } from "./pagestore.js";
 import {
   runeLen,
   utf8Bytes,
@@ -35,6 +36,9 @@ import {
   draftAge,
   DRAFT_VERSION,
   sendsAsIs,
+  pictureType,
+  sniffedType,
+  nativePicture,
   dataUrlBytes,
   prettyBytes,
   IMAGE_MAX_BYTES,
@@ -47,19 +51,9 @@ function t(name, fn) {
   void name;
 }
 
-// A tiny localStorage, because that's the only browser API this module touches.
-globalThis.localStorage = {
-  map: new Map(),
-  getItem(k) {
-    return this.map.has(k) ? this.map.get(k) : null;
-  },
-  setItem(k, v) {
-    this.map.set(k, String(v));
-  },
-  removeItem(k) {
-    this.map.delete(k);
-  },
-};
+// The account's values (lib/pagestore.js), opened on an empty account whose
+// writes go nowhere: the only storage this module touches.
+await openAccountStore({ read: async () => ({}), write: async () => {}, writeNow() {} });
 
 // ---- units ----------------------------------------------------------------
 
@@ -303,20 +297,20 @@ t("a saved draft round-trips; an emptied one is removed, not stored blank", () =
   assert.ok(got.at > 0, "an age is needed for the restored banner");
   saveDraft("post:f1", { title: "", body: "", tags: [] });
   assert.equal(loadDraft("post:f1"), null);
-  assert.equal(localStorage.getItem(draftKey("post:f1")), null);
+  assert.equal(acct.getItem(draftKey("post:f1")), null);
 });
 
 t("a draft from another shape version is dropped, never half-restored", () => {
-  localStorage.setItem(draftKey("post:f9"), JSON.stringify({ v: 99, body: "from the future" }));
+  acct.setItem(draftKey("post:f9"), JSON.stringify({ v: 99, body: "from the future" }));
   assert.equal(loadDraft("post:f9"), null);
-  localStorage.setItem(draftKey("post:f8"), "{not json");
+  acct.setItem(draftKey("post:f8"), "{not json");
   assert.equal(loadDraft("post:f8"), null);
 });
 
 t("attachments are never written to storage", () => {
   clearDraft("post:f2");
   saveDraft("post:f2", { body: "b", pending: [{ dataUrl: "data:image/png;base64," + "A".repeat(4096) }] });
-  const raw = localStorage.getItem(draftKey("post:f2"));
+  const raw = acct.getItem(draftKey("post:f2"));
   assert.ok(!raw.includes("data:image"), "a base64 image in localStorage is how you break every draft");
   assert.ok(raw.length < 200);
 });
@@ -339,6 +333,50 @@ t("sendsAsIs keeps a GIF animated and re-encodes everything else", () => {
   assert.ok(!sendsAsIs("image/heic", 1000));
   assert.ok(!sendsAsIs("image/svg+xml", 10));
 });
+
+// An AVIF or HEIC saved under a .jpg name must go through the canvas (which
+// drops its metadata), not straight to the core (which refuses it); a real
+// picture under the wrong name still goes as it is.
+const AVIF = new Uint8Array([0, 0, 0, 28, ...Array.from("ftypavif", (c) => c.charCodeAt(0)), 0, 0, 0, 0]);
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16]);
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+
+t("pictureType reads the format from the bytes, not the name", () => {
+  assert.equal(pictureType(JPEG), "image/jpeg");
+  assert.equal(pictureType(PNG), "image/png");
+  assert.equal(pictureType(new TextEncoder().encode("GIF89a\x01\x00")), "image/gif");
+  assert.equal(pictureType(new TextEncoder().encode("RIFF\x00\x00\x00\x00WEBPVP8L")), "image/webp");
+  assert.equal(pictureType(AVIF), "");
+  assert.equal(pictureType(new Uint8Array([0xff, 0xd8])), "");
+  assert.equal(pictureType(undefined), "");
+});
+
+{
+  const avifAsJpg = new File([AVIF], "photo.jpg", { type: "image/jpeg" });
+  assert.ok(sendsAsIs(avifAsJpg.type, avifAsJpg.size), "by its name alone it would go as it is");
+  assert.ok(!sendsAsIs(await sniffedType(avifAsJpg), avifAsJpg.size), "an AVIF named .jpg must go through the canvas");
+  const pngAsJpg = new File([PNG], "photo.jpg", { type: "image/jpeg" });
+  assert.ok(sendsAsIs(await sniffedType(pngAsJpg), pngAsJpg.size), "a PNG named .jpg still goes as it is");
+  n++;
+}
+
+// FileReader names a data URL after the blob's type, and the core admits only
+// data:image/(png|jpeg|gif|webp). A JPEG that a share source or document
+// provider typed image/jpg, image/pjpeg or even image/heic must be read as
+// image/jpeg, with its bytes unchanged.
+{
+  for (const type of ["image/jpg", "image/pjpeg", "image/heic", "image/jpeg", ""]) {
+    const f = new File([JPEG], "photo.jpg", { type });
+    const blob = await nativePicture(f);
+    assert.ok(blob, `a JPEG typed ${JSON.stringify(type)} goes as it is`);
+    assert.equal(blob.type, "image/jpeg", `a JPEG typed ${JSON.stringify(type)} is read as image/jpeg`);
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), JPEG, "its bytes are unchanged");
+  }
+  const png = new File([PNG], "photo.png", { type: "image/png" });
+  assert.equal(await nativePicture(png), png, "a correctly typed picture is read as it is");
+  assert.equal(await nativePicture(new File([AVIF], "photo.jpg", { type: "image/jpeg" })), null, "an AVIF needs the canvas");
+  n++;
+}
 
 t("dataUrlBytes measures the decoded size without decoding", () => {
   assert.equal(dataUrlBytes("data:image/png;base64,AAAA"), 3);

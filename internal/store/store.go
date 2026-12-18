@@ -13,20 +13,24 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/nacl/secretbox"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/textnorm"
 
 	_ "modernc.org/sqlite"
 )
@@ -35,7 +39,13 @@ const nonceSize = 24
 
 // Store is a peer's local encrypted database.
 type Store struct {
-	db  *sql.DB
+	db *sql.DB
+	// path is the database file, for asking its filesystem how much room is
+	// left (an import checks before writing gigabytes).
+	path string
+	// rdb serves plain reads (see rd). nil until the schema is migrated, and
+	// for a path it cannot open a second time.
+	rdb *sql.DB
 	key [32]byte // secretbox key for message bodies
 	// chronicleCap is the ceiling on UNPINNED archive chunks. A knob rather
 	// than a constant because the right number depends on the device: the
@@ -44,6 +54,8 @@ type Store struct {
 	// forget the pages it has read. Guarded by capMu.
 	capMu        sync.RWMutex
 	chronicleCap int64
+	// pqMu serialises read-modify-write of the mailbox pins (mbxpq.go).
+	pqMu sync.Mutex
 
 	// emoji caches each guild's custom emoji rows. The sidebar asks for every
 	// guild's set on each refresh, and each set is a handful of inline images
@@ -51,6 +63,34 @@ type Store struct {
 	// and DeleteCustomEmoji, which drop the guild's entry.
 	emojiMu sync.Mutex
 	emoji   map[string][]CustomEmojiRow
+
+	// pvol holds data cells between their disk writes (panelvolatile.go).
+	pvol panelVolatile
+
+	// Work Open leaves running after it returns (the deadline backfill): Close
+	// signals closing and waits for bg.
+	closing   chan struct{}
+	closeOnce sync.Once
+	bg        sync.WaitGroup
+
+	// mediaDraining is set while the background media drain is working
+	// through a backlog; RecentMedia then reads without draining first.
+	mediaDraining atomic.Bool
+
+	// A checkpoint that gave up is tried again later (CheckpointDeletes).
+	// ckptMu guards both flags; closed stops new retries before Close waits
+	// for bg.
+	ckptMu       sync.Mutex
+	ckptRetrying bool
+	closed       bool
+
+	// blobRefsLive is set once this process has indexed every row up to the
+	// newest (BackfillBlobRefs); until then no blob is removed or banned.
+	blobRefsLive atomic.Bool
+	// saveFault is a test's injected SaveMessage failure (InjectSaveFault).
+	saveFault atomic.Pointer[func(domain.Message) error]
+	// fault is a test's injected failure at one named step (InjectFault).
+	fault atomic.Pointer[func(op string) error]
 }
 
 // Open opens (creating if needed) the SQLite database at path and prepares the
@@ -81,18 +121,84 @@ func Open(path string, dataKey []byte) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: set busy timeout: %w", err)
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;`); err != nil {
+	// secure_delete=ON zeroes what a delete or an overwrite frees: the bytes
+	// inside a page that stays in use, and whole pages that go to the freelist
+	// (the overflow pages of a long body among them), so an erased body's sealed
+	// copy does not stay in the file. See CheckpointDeletes for the copies in
+	// the write-ahead log.
+	//
+	// temp_store=MEMORY keeps SQLite's scratch files (statement journals, sort
+	// and index spills) off TMPDIR. On a desktop /tmp is often a RAM disk, and
+	// one that is full failed message saves with "database or disk is full"
+	// while the data's own disk had room (TestTempDirFullStillSaves).
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: set pragmas: %w", err)
 	}
 
-	s := &Store{db: db, chronicleCap: defaultChronicleCap}
+	s := &Store{db: db, path: path, chronicleCap: defaultChronicleCap, closing: make(chan struct{})}
 	copy(s.key[:], dataKey)
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	// Best effort: an action id kept past its keep only costs a row.
+	_ = s.PruneAppliedActions(time.Now())
+	s.rdb = openReader(path)
+	s.bg.Add(3)
+	go s.backfillExpires(expiresBackfillDelay)
+	go s.mediaDrainLoop(expiresBackfillDelay + mediaDrainAfterBackfill)
+	go s.panelDataFlushLoop()
 	return s, nil
+}
+
+// openReader opens the pool the store's plain reads go through.
+//
+// The writer is one connection, and every statement queued behind it: while
+// a burst of incoming messages was being stored, each insert holding it for a
+// disk sync, the UI's reads (the channel it is opening, the guild list) waited
+// their turn, and a burst stalled them for 0.3-1.5 s. In WAL mode readers do not
+// block on the writer, so reads get connections of their own: query_only, so
+// nothing written can ever go through them, and the same busy timeout for the
+// moments WAL itself needs a lock (a checkpoint restarting the log). A reader
+// sees everything committed before its statement starts, which is every write
+// a caller has already been told succeeded. Durability settings are the
+// writer's and unchanged. When the second open fails, reads stay on the writer
+// as before.
+func openReader(path string) *sql.DB {
+	if path == "" || strings.HasPrefix(path, ":memory:") || strings.Contains(path, "mode=memory") {
+		return nil
+	}
+	dsn := path
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	if !strings.HasPrefix(dsn, "file:") {
+		dsn = "file:" + (&url.URL{Path: path}).EscapedPath()
+		sep = "?"
+	}
+	dsn += sep + "_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=temp_store(2)"
+	rdb, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil
+	}
+	rdb.SetMaxOpenConns(4)
+	rdb.SetMaxIdleConns(4)
+	if err := rdb.Ping(); err != nil {
+		_ = rdb.Close()
+		return nil
+	}
+	return rdb
+}
+
+// rd is where a plain read goes: the reader pool when there is one, else the
+// writer. Statements inside a transaction stay on that transaction.
+func (s *Store) rd() *sql.DB {
+	if s.rdb != nil {
+		return s.rdb
+	}
+	return s.db
 }
 
 func (s *Store) migrate() error {
@@ -164,6 +270,19 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS message_versions (
+  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id  TEXT NOT NULL,
+  content_enc BLOB NOT NULL,
+  nonce       BLOB NOT NULL,
+  at          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_message_versions ON message_versions(message_id, seq);
+CREATE TABLE IF NOT EXISTS applied_actions (
+  id TEXT PRIMARY KEY,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_applied_actions_at ON applied_actions(at);
 CREATE TABLE IF NOT EXISTS reactions (
   message_id  TEXT NOT NULL,
   fingerprint TEXT NOT NULL,
@@ -207,9 +326,32 @@ CREATE TABLE IF NOT EXISTS attachments (
   created   INTEGER NOT NULL,
   last_used INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS msg_receipts (
+  message_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  account    TEXT NOT NULL,
+  delivered  INTEGER NOT NULL DEFAULT 0,
+  read       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (message_id, account)
+);
+CREATE INDEX IF NOT EXISTS idx_msg_receipts_channel ON msg_receipts(channel_id);
 CREATE TABLE IF NOT EXISTS read_state (
   channel_id TEXT PRIMARY KEY,
   at         INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS page_values (
+  k TEXT PRIMARY KEY,
+  v BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_prefs (
+  chat_id  TEXT PRIMARY KEY,
+  pinned   INTEGER NOT NULL DEFAULT 0,
+  pin_key  REAL    NOT NULL DEFAULT 0,
+  pin_at   INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  arch_at  INTEGER NOT NULL DEFAULT 0,
+  timer    INTEGER NOT NULL DEFAULT 0,
+  timer_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS blocked (
   fingerprint TEXT PRIMARY KEY,
@@ -404,6 +546,10 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 		// chat — and unlike an ordinary attachment there is nobody else to fetch
 		// them back from, because the import happened here and nowhere else.
 		`ALTER TABLE attachments ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+		// A text channel's view: "" (the timeline) or "dashboard" (a grid of
+		// its panels). A database written before it reads back as all
+		// timelines, which is what every channel was.
+		`ALTER TABLE channels ADD COLUMN chan_view TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return fmt.Errorf("store: migrate: %w", err)
@@ -417,6 +563,57 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 		return fmt.Errorf("store: migrate: %w", err)
 	}
 	if err := s.migrateSyncMarks(); err != nil {
+		return err
+	}
+	if err := s.migrateUnprotected(); err != nil {
+		return err
+	}
+	if err := s.migrateHidden(); err != nil {
+		return err
+	}
+	if err := s.migrateBlobRefs(); err != nil {
+		return err
+	}
+	if err := s.migrateLargeFiles(); err != nil {
+		return err
+	}
+	if err := s.migrateChroniclePins(); err != nil {
+		return err
+	}
+	if err := s.migrateMailboxPQ(); err != nil {
+		return err
+	}
+	if err := s.migrateChannelKeys(); err != nil {
+		return err
+	}
+	if err := s.migrateImportPins(); err != nil {
+		return err
+	}
+	if err := s.migrateExpires(); err != nil {
+		return err
+	}
+	if err := s.migrateChatTimer(); err != nil {
+		return err
+	}
+	if err := s.migrateMedia(); err != nil {
+		return err
+	}
+	if err := s.migrateProfileRecords(); err != nil {
+		return err
+	}
+	if err := s.migrateOwnerPins(); err != nil {
+		return err
+	}
+	if err := s.migrateChronLink(); err != nil {
+		return err
+	}
+	if err := s.migratePInvite(); err != nil {
+		return err
+	}
+	if err := s.migrateBridge(); err != nil {
+		return err
+	}
+	if err := s.migratePanels(); err != nil {
 		return err
 	}
 	// Index on (channel_id, updated) — added after the column exists. Without it,
@@ -433,6 +630,15 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	// stored in the clear, so the index reveals nothing new.
 	if _, err := s.db.Exec(
 		`CREATE INDEX IF NOT EXISTS idx_messages_sent ON messages(sent, id)`); err != nil {
+		return fmt.Errorf("store: migrate: %w", err)
+	}
+	// The disappearing-message sweeper asks "which rows are due?" every 15
+	// seconds. Almost no row carries a deadline, so without this the answer was
+	// a scan of the whole messages table, sealed bodies included, on the one
+	// connection every UI call also waits for. Partial, so it holds only the
+	// rows that have a deadline and costs nothing for the rest.
+	if _, err := s.db.Exec(
+		`CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires) WHERE expires > 0`); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
 	}
 	return nil
@@ -500,7 +706,7 @@ func (s *Store) ImportVerifiedFingerprint(fingerprint string) error {
 
 // VerifiedFingerprints returns the set of fingerprints the user has verified.
 func (s *Store) VerifiedFingerprints() (map[string]bool, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT fingerprint FROM contacts WHERE verified = 1`)
+	rows, err := s.rd().Query(`SELECT DISTINCT fingerprint FROM contacts WHERE verified = 1`)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +732,7 @@ func (s *Store) VerifiedFingerprints() (map[string]bool, error) {
 // Verified contacts are never touched, whatever else is true of them —
 // verification is a human act and only a human should undo it.
 func (s *Store) PruneContacts(keep map[string]bool) (int, error) {
-	rows, err := s.db.Query(`SELECT peer_id, fingerprint FROM contacts WHERE verified = 0`)
+	rows, err := s.rd().Query(`SELECT peer_id, fingerprint FROM contacts WHERE verified = 0`)
 	if err != nil {
 		return 0, fmt.Errorf("store: prune contacts: %w", err)
 	}
@@ -555,7 +761,7 @@ func (s *Store) PruneContacts(keep map[string]bool) (int, error) {
 
 // Contacts returns all known contacts, first-seen order.
 func (s *Store) Contacts() ([]domain.Contact, error) {
-	rows, err := s.db.Query(`SELECT peer_id, fingerprint, verified, first_seen FROM contacts ORDER BY first_seen`)
+	rows, err := s.rd().Query(`SELECT peer_id, fingerprint, verified, first_seen FROM contacts ORDER BY first_seen`)
 	if err != nil {
 		return nil, err
 	}
@@ -596,16 +802,17 @@ func (s *Store) SaveGuild(g domain.Guild) error {
 	for _, c := range g.Channels {
 		if _, err := tx.Exec(
 			`INSERT INTO channels (id, guild_id, name, type, category, position, topic, parent, links,
-			   forum_tags, post_tags, pinned, solved, banner, locked, locked_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   forum_tags, post_tags, pinned, solved, banner, locked, locked_by, chan_view)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type,
 			   category=excluded.category, position=excluded.position, topic=excluded.topic,
 			   parent=excluded.parent, links=excluded.links, forum_tags=excluded.forum_tags,
 			   post_tags=excluded.post_tags, pinned=excluded.pinned, solved=excluded.solved,
-			   banner=excluded.banner, locked=excluded.locked, locked_by=excluded.locked_by`,
+			   banner=excluded.banner, locked=excluded.locked, locked_by=excluded.locked_by,
+			   chan_view=excluded.chan_view`,
 			c.ID, g.ID, c.Name, c.Type, c.Category, c.Position, c.Topic, c.Parent, encodeLinks(c.Links),
 			encodeForumTags(c.ForumTags), encodeLinks(c.Tags), boolToInt(c.Pinned), boolToInt(c.Solved),
-			c.Banner, boolToInt(c.Locked), c.LockedBy,
+			c.Banner, boolToInt(c.Locked), c.LockedBy, c.View,
 		); err != nil {
 			return fmt.Errorf("store: save channel: %w", err)
 		}
@@ -615,7 +822,7 @@ func (s *Store) SaveGuild(g domain.Guild) error {
 
 // Guilds loads all guilds with their channels.
 func (s *Store) Guilds() ([]domain.Guild, error) {
-	rows, err := s.db.Query(`SELECT id, name, group_id, owner_id, created, kind, icon, banner, description FROM guilds ORDER BY created`)
+	rows, err := s.rd().Query(`SELECT id, name, group_id, owner_id, created, kind, icon, banner, description FROM guilds ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -646,9 +853,9 @@ func (s *Store) Guilds() ([]domain.Guild, error) {
 }
 
 func (s *Store) channelsFor(guildID string) ([]domain.Channel, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT id, guild_id, name, type, category, position, topic, parent, links,
-		        forum_tags, post_tags, pinned, solved, banner, locked, locked_by FROM channels
+		        forum_tags, post_tags, pinned, solved, banner, locked, locked_by, chan_view FROM channels
 		 WHERE guild_id = ? ORDER BY position ASC, rowid ASC`, guildID)
 	if err != nil {
 		return nil, err
@@ -660,7 +867,7 @@ func (s *Store) channelsFor(guildID string) ([]domain.Channel, error) {
 		var links, forumTags, postTags string
 		var pinned, solved, locked int
 		if err := rows.Scan(&c.ID, &c.GuildID, &c.Name, &c.Type, &c.Category, &c.Position, &c.Topic, &c.Parent,
-			&links, &forumTags, &postTags, &pinned, &solved, &c.Banner, &locked, &c.LockedBy); err != nil {
+			&links, &forumTags, &postTags, &pinned, &solved, &c.Banner, &locked, &c.LockedBy, &c.View); err != nil {
 			return nil, err
 		}
 		c.Links = decodeLinks(links)
@@ -721,11 +928,15 @@ func decodeLinks(raw string) []string {
 	return out
 }
 
-// SaveCategory upserts a guild category (layout metadata).
+// SaveCategory upserts a guild category (layout metadata). Category ids are
+// one key across every guild this device holds, so an existing row is changed
+// only when it belongs to the same guild; a row of another guild is left as it
+// is.
 func (s *Store) SaveCategory(c domain.Category) error {
 	_, err := s.db.Exec(
 		`INSERT INTO categories (id, guild_id, name, position) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, position=excluded.position`,
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, position=excluded.position
+		 WHERE categories.guild_id = excluded.guild_id`,
 		c.ID, c.GuildID, c.Name, c.Position)
 	if err != nil {
 		return fmt.Errorf("store: save category: %w", err)
@@ -735,7 +946,7 @@ func (s *Store) SaveCategory(c domain.Category) error {
 
 // Categories returns a guild's categories, ordered by position.
 func (s *Store) Categories(guildID string) ([]domain.Category, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT id, guild_id, name, position FROM categories WHERE guild_id = ? ORDER BY position ASC, rowid ASC`,
 		guildID)
 	if err != nil {
@@ -753,15 +964,16 @@ func (s *Store) Categories(guildID string) ([]domain.Category, error) {
 	return out, rows.Err()
 }
 
-// UpdateChannelForumMeta writes just one channel's forum state. SaveGuild would
+// UpdateChannelForumMeta writes just one channel's forum state, and its view
+// (the other per-channel field set through mutateChannel). SaveGuild would
 // also do it, but it upserts EVERY channel in the guild — so pinning one post in
 // a forum with five hundred of them would rewrite five hundred rows, on an action
 // a moderator repeats. Narrow by design.
 func (s *Store) UpdateChannelForumMeta(c domain.Channel) error {
 	_, err := s.db.Exec(
-		`UPDATE channels SET forum_tags=?, post_tags=?, pinned=?, solved=?, banner=?, locked=?, locked_by=? WHERE id=?`,
+		`UPDATE channels SET forum_tags=?, post_tags=?, pinned=?, solved=?, banner=?, locked=?, locked_by=?, chan_view=? WHERE id=?`,
 		encodeForumTags(c.ForumTags), encodeLinks(c.Tags), boolToInt(c.Pinned), boolToInt(c.Solved),
-		c.Banner, boolToInt(c.Locked), c.LockedBy, c.ID)
+		c.Banner, boolToInt(c.Locked), c.LockedBy, c.View, c.ID)
 	if err != nil {
 		return fmt.Errorf("store: update channel forum meta: %w", err)
 	}
@@ -795,19 +1007,77 @@ func (s *Store) DeleteChannel(channelID string) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if _, err := tx.Exec(`DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id=?`, channelID); err != nil {
-		return err
-	}
-	if err := forgetSyncMarksTx(tx, channelID); err != nil {
+	if err := purgeChannelTx(tx, channelID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM channels WHERE id=?`, channelID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// PurgeChannel deletes everything a channel holds (messages, reactions,
+// receipts, versions, refused envelopes, sync marks) and keeps the channel
+// itself: what an honest client does when it is excluded from a restricted
+// channel. With the marks gone, being let back in syncs it from the start.
+func (s *Store) PurgeChannel(channelID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := purgeChannelTx(tx, channelID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func purgeChannelTx(tx *sql.Tx, channelID string) error {
+	// Media first, while the message rows still say which blobs are whose: an
+	// attachment no other channel's message names goes with this channel, and
+	// its refs with it, so the large-file sweep (OrphanLargeFiles) finds the
+	// rest. Saved and scheduled messages and the media index name the channel
+	// directly.
+	for _, q := range []string{
+		`DELETE FROM attachments WHERE blob_id IN (
+		   SELECT r.blob_id FROM blob_refs r JOIN messages m ON m.id = r.message_id
+		   WHERE m.channel_id = ?1 AND NOT EXISTS (
+		     SELECT 1 FROM blob_refs r2 JOIN messages m2 ON m2.id = r2.message_id
+		     WHERE r2.blob_id = r.blob_id AND m2.channel_id != ?1))`,
+		`DELETE FROM blob_refs WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?1)`,
+		`DELETE FROM media_index WHERE channel_id = ?1`,
+		`DELETE FROM saved_messages WHERE channel_id = ?1`,
+		`DELETE FROM scheduled_sends WHERE channel_id = ?1`,
+	} {
+		if _, err := tx.Exec(q, channelID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM msg_receipts WHERE channel_id=?`, channelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM hidden_messages WHERE channel_id=?`, channelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM unprotected_messages WHERE channel_id=?`, channelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
+		return err
+	}
+	if err := dropPanelsWhere(tx, `SELECT id FROM messages WHERE channel_id = ?`, channelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id=?`, channelID); err != nil {
+		return err
+	}
+	if err := forgetRefusedTx(tx, `channel_id = ?`, channelID); err != nil {
+		return err
+	}
+	return forgetSyncMarksTx(tx, channelID)
 }
 
 // DeleteCategory removes a category and un-categorizes its channels (they stay).
@@ -820,7 +1090,7 @@ func (s *Store) DeleteCategory(guildID, categoryID string) error {
 	if _, err := tx.Exec(`UPDATE channels SET category='' WHERE guild_id=? AND category=?`, guildID, categoryID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM categories WHERE id=?`, categoryID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM categories WHERE id=? AND guild_id=?`, categoryID, guildID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -878,7 +1148,7 @@ func (s *Store) DeleteEvent(guildID, id string) error {
 // done by looking for the announcement message itself (see announceEventStart).
 func (s *Store) EventAnnounced(id string) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM event_announced WHERE event_id=?`, id).Scan(&n)
+	err := s.rd().QueryRow(`SELECT COUNT(*) FROM event_announced WHERE event_id=?`, id).Scan(&n)
 	return n > 0, err
 }
 
@@ -910,7 +1180,7 @@ func scanEvent(scan func(dest ...any) error) (domain.Event, error) {
 // the claimed guild would report "unknown" and let an upsert overwrite another
 // guild's row through the primary key.
 func (s *Store) EventByID(id string) (domain.Event, bool, error) {
-	row := s.db.QueryRow(
+	row := s.rd().QueryRow(
 		`SELECT id, guild_id, title, details, start_unix, end_unix, location, created_by, created_at, updated_at, rsvps, guest_url, guest_host, member_code, location_channel, repeat_rule, repeat_until
 		 FROM events WHERE id=?`, id)
 	e, err := scanEvent(row.Scan)
@@ -925,7 +1195,7 @@ func (s *Store) EventByID(id string) (domain.Event, bool, error) {
 
 // Events returns a guild's calendar ordered by start time.
 func (s *Store) Events(guildID string) ([]domain.Event, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT id, guild_id, title, details, start_unix, end_unix, location, created_by, created_at, updated_at, rsvps, guest_url, guest_host, member_code, location_channel, repeat_rule, repeat_until
 		 FROM events WHERE guild_id=? ORDER BY start_unix ASC, created_at ASC, id ASC`, guildID)
 	if err != nil {
@@ -987,7 +1257,7 @@ func (s *Store) CustomEmoji(guildID string) ([]CustomEmojiRow, error) {
 	if ok {
 		return append([]CustomEmojiRow(nil), cached...), nil
 	}
-	rows, err := s.db.Query(`SELECT guild_id, name, image, author, sig FROM custom_emoji WHERE guild_id=? ORDER BY name`, guildID)
+	rows, err := s.rd().Query(`SELECT guild_id, name, image, author, sig FROM custom_emoji WHERE guild_id=? ORDER BY name`, guildID)
 	if err != nil {
 		return nil, err
 	}
@@ -1049,7 +1319,7 @@ func (s *Store) DeleteGuildGif(guildID, id string) error {
 
 // GuildGifs returns a guild's pack, newest first (how a picker wants it).
 func (s *Store) GuildGifs(guildID string) ([]GuildGifRow, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT guild_id, id, name, tags, att_keys, subtype, width, height, author, sig
 		 FROM guild_gifs WHERE guild_id=? ORDER BY created DESC`, guildID)
 	if err != nil {
@@ -1070,7 +1340,7 @@ func (s *Store) GuildGifs(guildID string) ([]GuildGifRow, error) {
 // GuildGif returns one entry of a guild's pack.
 func (s *Store) GuildGif(guildID, id string) (GuildGifRow, bool, error) {
 	var g GuildGifRow
-	err := s.db.QueryRow(
+	err := s.rd().QueryRow(
 		`SELECT guild_id, id, name, tags, att_keys, subtype, width, height, author, sig
 		 FROM guild_gifs WHERE guild_id=? AND id=?`, guildID, id).
 		Scan(&g.GuildID, &g.ID, &g.Name, &g.Tags, &g.Keys, &g.Subtype, &g.Width, &g.Height, &g.Author, &g.Sig)
@@ -1116,7 +1386,7 @@ func (s *Store) SaveGuildOp(guildID, opHash string, opJSON []byte) error {
 // GuildOps returns the raw op encodings for a guild (unordered; the caller
 // replays them in canonical order).
 func (s *Store) GuildOps(guildID string) ([][]byte, error) {
-	rows, err := s.db.Query(`SELECT op_json FROM guild_ops WHERE guild_id=?`, guildID)
+	rows, err := s.rd().Query(`SELECT op_json FROM guild_ops WHERE guild_id=?`, guildID)
 	if err != nil {
 		return nil, err
 	}
@@ -1135,7 +1405,7 @@ func (s *Store) GuildOps(guildID string) ([][]byte, error) {
 // AllGuildOps returns every stored op across all guilds as guildID → [opJSON],
 // for warming the in-memory governance state at startup.
 func (s *Store) AllGuildOps() (map[string][][]byte, error) {
-	rows, err := s.db.Query(`SELECT guild_id, op_json FROM guild_ops`)
+	rows, err := s.rd().Query(`SELECT guild_id, op_json FROM guild_ops`)
 	if err != nil {
 		return nil, err
 	}
@@ -1155,7 +1425,7 @@ func (s *Store) AllGuildOps() (map[string][][]byte, error) {
 // Nicknames returns every stored per-guild nickname as guildID → fingerprint →
 // nick, for warming the in-memory cache at startup.
 func (s *Store) Nicknames() (map[string]map[string]string, error) {
-	rows, err := s.db.Query(`SELECT guild_id, fingerprint, nick FROM nicknames`)
+	rows, err := s.rd().Query(`SELECT guild_id, fingerprint, nick FROM nicknames`)
 	if err != nil {
 		return nil, err
 	}
@@ -1202,12 +1472,34 @@ func (s *Store) DeleteGuild(guildID string) error {
 		if _, err := tx.Exec(`DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)`, ch); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM msg_receipts WHERE channel_id = ?`, ch); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM hidden_messages WHERE channel_id = ?`, ch); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM unprotected_messages WHERE channel_id = ?`, ch); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)`, ch); err != nil {
+			return err
+		}
+		if err := dropPanelsWhere(tx, `SELECT id FROM messages WHERE channel_id = ?`, ch); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id = ?`, ch); err != nil {
+			return err
+		}
+		if err := forgetRefusedTx(tx, `channel_id = ?`, ch); err != nil {
 			return err
 		}
 		if err := forgetSyncMarksTx(tx, ch); err != nil {
 			return err
 		}
+	}
+	// Refused frames with no channel are bound to the guild's group.
+	if err := forgetRefusedTx(tx, `group_id IN (SELECT group_id FROM guilds WHERE id = ?)`, guildID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM channels WHERE guild_id = ?`, guildID); err != nil {
 		return err
@@ -1217,6 +1509,35 @@ func (s *Store) DeleteGuild(guildID string) error {
 	}
 	if _, err := tx.Exec(`DELETE FROM guild_ops WHERE guild_id = ?`, guildID); err != nil {
 		return err
+	}
+	// The pictures this device pinned while reading the guild's archive go
+	// back to the cache: a device that left does not pass them on.
+	if _, err := unpinChronicleTx(tx, `guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	// The Discord bridge's policy and personas (bridge.go). Message origins
+	// went with the messages, by trigger.
+	if _, err := tx.Exec(`DELETE FROM bridge_policies WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bridge_personas WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bridge_persona_names WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bridge_policy_seqs WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bridge_status WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	// A bridge's own state for the guild (review 22, F6): its cursors,
+	// sent rows, file pool, skipped list and day's counts.
+	for _, table := range []string{"mirror_cursor", "mirror_sent", "mirror_pool", "mirror_skipped", "mirror_budget"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE guild = ?`, guildID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM guilds WHERE id = ?`, guildID); err != nil {
 		return err
@@ -1242,7 +1563,7 @@ func (s *Store) MarkGuildLeft(guildID string) error {
 // every NON-user-initiated adoption path must consult before re-adding it.
 func (s *Store) GuildIsLeft(guildID string) bool {
 	var n int
-	err := s.db.QueryRow(
+	err := s.rd().QueryRow(
 		`SELECT COUNT(1) FROM left_guilds WHERE guild_id = ?`, guildID).Scan(&n)
 	return err == nil && n > 0
 }
@@ -1255,9 +1576,39 @@ func (s *Store) ClearGuildLeft(guildID string) error {
 	return err
 }
 
+// LeftAt reports when this device's user left guildID, in unix seconds, or 0
+// when there is no tombstone.
+func (s *Store) LeftAt(guildID string) int64 {
+	var at int64
+	if err := s.rd().QueryRow(`SELECT at FROM left_guilds WHERE guild_id = ?`, guildID).Scan(&at); err != nil {
+		return 0
+	}
+	return at
+}
+
+// LeftGuildsSince lists every tombstoned guild with the time it was left, for
+// the account's other devices (see the hello's Left field).
+func (s *Store) LeftGuildsSince() (map[string]int64, error) {
+	rows, err := s.rd().Query(`SELECT guild_id, at FROM left_guilds`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+		out[id] = at
+	}
+	return out, rows.Err()
+}
+
 // LeftGuilds lists every tombstoned guild ID (debugging/inspection).
 func (s *Store) LeftGuilds() ([]string, error) {
-	rows, err := s.db.Query(`SELECT guild_id FROM left_guilds ORDER BY at`)
+	rows, err := s.rd().Query(`SELECT guild_id FROM left_guilds ORDER BY at`)
 	if err != nil {
 		return nil, err
 	}
@@ -1276,25 +1627,146 @@ func (s *Store) LeftGuilds() ([]string, error) {
 // SaveMessage stores a message, sealing its content at rest. Saving the same
 // message ID twice is a no-op, which makes gossip re-delivery and history sync
 // idempotent. The bool reports whether a new row was inserted.
+//
+// A message marked Deleted (an archive's tombstone) is stored as a tombstone:
+// no body, no signature, and labelled disappeared when it is marked Expired.
+// InjectSaveFault makes SaveMessage fail with what f returns, while f is set
+// and returns an error. Tests only: a disk that fails at the worst moment.
+func (s *Store) InjectSaveFault(f func(domain.Message) error) {
+	if f == nil {
+		s.saveFault.Store(nil)
+		return
+	}
+	s.saveFault.Store(&f)
+}
+
 func (s *Store) SaveMessage(m domain.Message) (bool, error) {
+	if err := s.failAt(OpSaveMessage); err != nil {
+		return false, fmt.Errorf("store: save message: %w", err)
+	}
+	if f := s.saveFault.Load(); f != nil {
+		if err := (*f)(m); err != nil {
+			return false, fmt.Errorf("store: save message: %w", err)
+		}
+	}
 	var nonce [nonceSize]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return false, err
 	}
+	expired := false
+	if m.Deleted {
+		m.Content, m.Sig, m.Unverified, m.Unprotected = "", nil, false, false
+		expired = m.Expired
+	}
 	sealed := secretbox.Seal(nil, []byte(m.Content), &nonce, &s.key)
 
-	res, err := s.db.Exec(
-		`INSERT INTO messages (id, channel_id, sender, name, kind, reply_to, dir, content_enc, nonce, sent, sig, unverified, quiet)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	// The row, its place on the gallery's queue and its blob references are
+	// one transaction: a row saved without them would never be indexed,
+	// since saving the same id again is a no-op.
+	blobs := BlobIDsIn(m.Content)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("store: save message: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	res, err := tx.Exec(
+		`INSERT INTO messages (id, channel_id, sender, name, kind, reply_to, dir, content_enc, nonce, sent, sig, unverified, quiet, expires, deleted, expired)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO NOTHING`,
 		m.ID, m.ChannelID, m.Sender, m.Name, m.Kind, m.ReplyTo, domain.ValidDir(m.Dir), sealed, nonce[:], m.Sent.UnixNano(),
-		nilIfEmpty(m.Sig), boolToInt(m.Unverified), boolToInt(IsQuiet(m.Content)),
+		nilIfEmpty(m.Sig), boolToInt(m.Unverified), boolToInt(IsQuiet(m.Content)), EphemeralExpiry(m.Content),
+		boolToInt(m.Deleted), boolToInt(expired),
 	)
 	if err != nil {
 		return false, fmt.Errorf("store: save message: %w", err)
 	}
 	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if m.Unprotected {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO unprotected_messages (message_id, channel_id) VALUES (?, ?)`, m.ID, m.ChannelID); err != nil {
+			return false, fmt.Errorf("store: save message: %w", err)
+		}
+	}
+	if err := s.writeOrigin(tx, m); err != nil {
+		return false, fmt.Errorf("store: save message: %w", err)
+	}
+	if err := queueMedia(tx, m); err != nil {
+		return false, fmt.Errorf("store: save message: %w", err)
+	}
+	if err := insertBlobRefs(tx, m.ID, m.Sender, blobs); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: save message: %w", err)
+	}
+	return true, nil
+}
+
+// SameAuthoredMessage reports whether two copies of a message carry the same
+// authorship claim: the fields an author signature covers (app.messageSigV1),
+// compared as stored. Proof attached to one copy says nothing about the other
+// unless every one of them agrees.
+func SameAuthoredMessage(a, b domain.Message) bool {
+	return a.ID == b.ID && a.ChannelID == b.ChannelID &&
+		bytes.Equal(a.Sender, b.Sender) && a.Name == b.Name && a.Kind == b.Kind &&
+		a.ReplyTo == b.ReplyTo && domain.ValidDir(a.Dir) == domain.ValidDir(b.Dir) &&
+		a.Sent.UnixNano() == b.Sent.UnixNano() && a.Content == b.Content
+}
+
+// ProveRelayedMessage settles a row we hold MARKED (it reached us through
+// another member's history, unsigned) against a copy of the same message that
+// has just arrived on the live lane, where MLS authenticated its sender. The
+// caller has already checked that sender and any signature the frame carries.
+//
+// When the two agree, the mark is cleared and the frame's signature adopted.
+// When they disagree, the relayed copy was never the author's word — a stale
+// or invented version under the message's id — and the authenticated one
+// replaces it, unless the held row has since been edited or deleted, which a
+// first-send frame cannot speak to. Rows that are not marked are never touched:
+// this only ever adds proof. Reports whether the stored row changed.
+func (s *Store) ProveRelayedMessage(m domain.Message) (bool, error) {
+	held, ok, err := s.MessageByID(m.ID)
+	if err != nil || !ok || !held.Unverified || held.Deleted || held.Expired {
+		return false, err
+	}
+	if SameAuthoredMessage(held, m) {
+		_, err := s.db.Exec(`UPDATE messages SET unverified = 0, sig = ? WHERE id = ? AND unverified = 1`, nilIfEmpty(m.Sig), m.ID)
+		return err == nil, err
+	}
+	// Only the person the held row names can correct it. Another member's frame
+	// reusing the id is not a correction of somebody else's words, and letting
+	// it replace them would hand any member a way to erase a relayed message.
+	if held.Edited || held.ChannelID != m.ChannelID || !bytes.Equal(held.Sender, m.Sender) {
+		return false, nil
+	}
+	var nonce [nonceSize]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return false, err
+	}
+	sealed := secretbox.Seal(nil, []byte(m.Content), &nonce, &s.key)
+	// The new body and its blob references are written together.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(
+		`UPDATE messages SET name = ?, kind = ?, reply_to = ?, dir = ?, content_enc = ?, nonce = ?, sent = ?,
+		 sig = ?, unverified = 0, quiet = ?, expires = ? WHERE id = ? AND unverified = 1`,
+		m.Name, m.Kind, m.ReplyTo, domain.ValidDir(m.Dir), sealed, nonce[:], m.Sent.UnixNano(),
+		nilIfEmpty(m.Sig), boolToInt(IsQuiet(m.Content)), EphemeralExpiry(m.Content), m.ID,
+	); err != nil {
+		return false, err
+	}
+	if err := noteBlobRefs(tx, m.ID, m.Sender, m.Content); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // LatestTimestamp returns the newest change time (UnixNano) in a channel — the
@@ -1308,11 +1780,11 @@ func (s *Store) LatestTimestamp(channelID string) (int64, error) {
 	// then the larger. The old nested MAX(MAX(sent),MAX(updated)) couldn't use
 	// either index and scanned the whole channel partition.
 	var maxSent, maxUpdated sql.NullInt64
-	if err := s.db.QueryRow(
+	if err := s.rd().QueryRow(
 		`SELECT MAX(sent) FROM messages WHERE channel_id = ?`, channelID).Scan(&maxSent); err != nil {
 		return 0, err
 	}
-	if err := s.db.QueryRow(
+	if err := s.rd().QueryRow(
 		`SELECT MAX(updated) FROM messages WHERE channel_id = ?`, channelID).Scan(&maxUpdated); err != nil {
 		return 0, err
 	}
@@ -1335,7 +1807,7 @@ func (s *Store) LatestTimestamps(channelIDs []string) (map[string]int64, error) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT j.value,
 		        (SELECT MAX(sent) FROM messages WHERE channel_id = j.value),
 		        (SELECT MAX(updated) FROM messages WHERE channel_id = j.value)
@@ -1376,14 +1848,15 @@ func (s *Store) UnreadCounts(sinceNano map[string]int64) (map[string]int, error)
 	if len(sinceNano) == 0 {
 		return out, nil
 	}
-	cursors, err := json.Marshal(sinceNano)
+	cursors, err := json.Marshal(throughMillis(sinceNano))
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT j.key, (SELECT COUNT(*) FROM messages
 		                WHERE channel_id = j.key AND sent > j.value
-		                  AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest'))
+		                  AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')
+		                  AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1))
 		 FROM json_each(?) j`, string(cursors))
 	if err != nil {
 		return nil, err
@@ -1416,11 +1889,12 @@ type SenderCount struct {
 // empty block list should not call this at all — UnreadCounts is already the
 // answer, and it is the path every login takes.
 func (s *Store) UnreadBySender(channelID string, since int64) ([]SenderCount, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT sender, COUNT(*) FROM messages
 		 WHERE channel_id = ? AND sent > ? AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')
+		 AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)
 		 GROUP BY sender`,
-		channelID, since)
+		channelID, throughMilli(since))
 	if err != nil {
 		return nil, err
 	}
@@ -1444,15 +1918,16 @@ func (s *Store) UnreadBySenderAll(sinceNano map[string]int64) (map[string][]Send
 	if len(sinceNano) == 0 {
 		return out, nil
 	}
-	cursors, err := json.Marshal(sinceNano)
+	cursors, err := json.Marshal(throughMillis(sinceNano))
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT m.channel_id, m.sender, COUNT(*)
 		 FROM json_each(?) j
 		 JOIN messages m ON m.channel_id = j.key AND m.sent > j.value
 		 WHERE m.deleted = 0 AND m.quiet = 0 AND m.kind IN ('', 'guest')
+		 AND m.id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)
 		 GROUP BY m.channel_id, m.sender`, string(cursors))
 	if err != nil {
 		return nil, err
@@ -1472,14 +1947,14 @@ func (s *Store) UnreadBySenderAll(sinceNano map[string]int64) (map[string][]Send
 // Messages returns up to limit most-recent messages for a channel, oldest
 // first, decrypting bodies. A limit <= 0 returns all messages.
 func (s *Store) Messages(channelID string, limit int) ([]domain.Message, error) {
-	q := `SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified
-	      FROM messages WHERE channel_id = ? ORDER BY sent DESC`
+	q := `SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified, EXISTS(SELECT 1 FROM unprotected_messages u WHERE u.message_id = messages.id)
+	      FROM messages WHERE channel_id = ? AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC`
 	args := []any{channelID}
 	if limit > 0 {
 		q += ` LIMIT ?`
 		args = append(args, limit)
 	}
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.rd().Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1490,14 +1965,15 @@ func (s *Store) Messages(channelID string, limit int) ([]domain.Message, error) 
 		var m domain.Message
 		var enc, nonceB []byte
 		var sent int64
-		var deleted, edited, pinned, expired, unverified int
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified); err != nil {
+		var deleted, edited, pinned, expired, unverified, unprotected int
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified, &unprotected); err != nil {
 			return nil, err
 		}
 		m.Edited = edited != 0
 		m.Pinned = pinned != 0
 		m.Expired = expired != 0
 		m.Unverified = unverified != 0
+		m.Unprotected = unprotected != 0
 		if deleted != 0 {
 			m.Deleted = true // leave content blank
 		} else {
@@ -1529,6 +2005,67 @@ func (s *Store) Messages(channelID string, limit int) ([]domain.Message, error) 
 	return msgs, nil
 }
 
+// FirstUnseenFromOthers returns the send time (UnixNano) of the oldest row in
+// a channel that counts towards its unread badge, was sent after afterNano and
+// before beforeNano, and is not from sender. It is what a send asks before it
+// moves the read mark: a mark past that row would mark read a message nobody
+// looked at.
+func (s *Store) FirstUnseenFromOthers(channelID string, afterNano, beforeNano int64, sender []byte) (int64, bool, error) {
+	var sent sql.NullInt64
+	err := s.rd().QueryRow(
+		`SELECT MIN(sent) FROM messages
+		 WHERE channel_id = ? AND sent > ? AND sent < ? AND sender != ?
+		   AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')
+		   AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)`,
+		channelID, afterNano, beforeNano, sender).Scan(&sent)
+	if err != nil {
+		return 0, false, err
+	}
+	return sent.Int64, sent.Valid, nil
+}
+
+// UnreadRows returns the newest limit rows of a channel that count towards
+// its unread badge (live, not quiet, a person speaking) and were sent after
+// afterNano, oldest first, without reactions. It is what the client needs to
+// turn a cheap unread count into an exact one (its own lines and mentions need
+// the bodies): before this the client fetched the channel's whole newest page
+// (200 rows decrypted, every reaction in the channel loaded) once per unread
+// channel, after every unlock.
+func (s *Store) UnreadRows(channelID string, afterNano int64, limit int) ([]domain.Message, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	rows, err := s.rd().Query(
+		`SELECT id, channel_id, sender, name, kind, reply_to, content_enc, nonce, sent
+		 FROM messages WHERE channel_id = ? AND sent > ? AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')
+		 AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC LIMIT ?`, channelID, throughMilli(afterNano), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var msgs []domain.Message
+	for rows.Next() {
+		var m domain.Message
+		var enc, nonceB []byte
+		var sent int64
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &enc, &nonceB, &sent); err != nil {
+			return nil, err
+		}
+		if m.Content, err = s.open(enc, nonceB); err != nil {
+			return nil, err
+		}
+		m.Sent = time.Unix(0, sent).UTC()
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, nil
+}
+
 // NewestMessage is Messages(channelID, 1) without the reactions: the DM list's
 // preview line wants the last thing said, and Messages loads every reaction in
 // the channel to decorate the one row it returns.
@@ -1537,10 +2074,10 @@ func (s *Store) NewestMessage(channelID string) (domain.Message, bool, error) {
 	var enc, nonceB []byte
 	var sent int64
 	var deleted int
-	err := s.db.QueryRow(
-		`SELECT id, channel_id, sender, deleted, content_enc, nonce, sent
-		 FROM messages WHERE channel_id = ? ORDER BY sent DESC LIMIT 1`, channelID).
-		Scan(&m.ID, &m.ChannelID, &m.Sender, &deleted, &enc, &nonceB, &sent)
+	err := s.rd().QueryRow(
+		`SELECT id, channel_id, sender, kind, deleted, content_enc, nonce, sent
+		 FROM messages WHERE channel_id = ? AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC LIMIT 1`, channelID).
+		Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Kind, &deleted, &enc, &nonceB, &sent)
 	if err == sql.ErrNoRows {
 		return domain.Message{}, false, nil
 	}
@@ -1566,9 +2103,9 @@ func (s *Store) MessagesBefore(channelID string, beforeNano int64, limit int) ([
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(
-		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified
-		 FROM messages WHERE channel_id = ? AND sent < ? ORDER BY sent DESC LIMIT ?`,
+	rows, err := s.rd().Query(
+		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified, EXISTS(SELECT 1 FROM unprotected_messages u WHERE u.message_id = messages.id)
+		 FROM messages WHERE channel_id = ? AND sent < ? AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC LIMIT ?`,
 		channelID, beforeNano, limit)
 	if err != nil {
 		return nil, err
@@ -1580,14 +2117,15 @@ func (s *Store) MessagesBefore(channelID string, beforeNano int64, limit int) ([
 		var m domain.Message
 		var enc, nonceB []byte
 		var sent int64
-		var deleted, edited, pinned, expired, unverified int
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified); err != nil {
+		var deleted, edited, pinned, expired, unverified, unprotected int
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified, &unprotected); err != nil {
 			return nil, err
 		}
 		m.Edited = edited != 0
 		m.Pinned = pinned != 0
 		m.Expired = expired != 0
 		m.Unverified = unverified != 0
+		m.Unprotected = unprotected != 0
 		if deleted != 0 {
 			m.Deleted = true
 		} else {
@@ -1632,8 +2170,13 @@ func (s *Store) open(enc, nonceB []byte) (string, error) {
 // ToggleReaction adds a reaction if absent, or removes it if present (so a
 // second tap of the same emoji un-reacts). Returns whether it is now added.
 func (s *Store) ToggleReaction(messageID, fingerprint, emoji string) (bool, error) {
+	// A deleted message takes no reactions: its delete removed them.
+	var deleted int
+	if err := s.rd().QueryRow(`SELECT deleted FROM messages WHERE id = ?`, messageID).Scan(&deleted); err == nil && deleted != 0 {
+		return false, nil
+	}
 	var one int
-	err := s.db.QueryRow(
+	err := s.rd().QueryRow(
 		`SELECT 1 FROM reactions WHERE message_id=? AND fingerprint=? AND emoji=?`,
 		messageID, fingerprint, emoji,
 	).Scan(&one)
@@ -1663,7 +2206,7 @@ func (s *Store) touchMessage(id string) {
 // reactionsForChannel loads all reactions for a channel's messages, grouped as
 // messageID -> emoji -> [fingerprints].
 func (s *Store) reactionsForChannel(channelID string) (map[string]map[string][]string, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT r.message_id, r.emoji, r.fingerprint
 		 FROM reactions r JOIN messages m ON m.id = r.message_id
 		 WHERE m.channel_id = ?`, channelID)
@@ -1732,7 +2275,7 @@ func (s *Store) PropsTally(guildID string, fprOf func(sender []byte) string) (ma
 	for _, e := range propsEmoji {
 		args = append(args, e)
 	}
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT m.sender, COUNT(*)
 		 FROM reactions r
 		 JOIN messages m ON m.id = r.message_id
@@ -1764,8 +2307,25 @@ func (s *Store) PropsFor(guildID, fingerprint string, fprOf func(sender []byte) 
 	return tally[fingerprint], nil
 }
 
+// FirstSignedSent reports when the earliest message held that carries its
+// sender's signature was sent (UnixNano). It reads every row, and is asked
+// once per account (app/unsignedrule.go).
+func (s *Store) FirstSignedSent(sender []byte) (int64, bool, error) {
+	var at sql.NullInt64
+	err := s.rd().QueryRow(
+		`SELECT MIN(sent) FROM messages WHERE sender = ? AND sig IS NOT NULL AND unverified = 0 AND deleted = 0 AND sent > 0`,
+		sender).Scan(&at)
+	if err != nil {
+		return 0, false, err
+	}
+	return at.Int64, at.Valid, nil
+}
+
 // MessageByID loads a single message (with reactions) for post-reaction refresh.
 func (s *Store) MessageByID(id string) (domain.Message, bool, error) {
+	if err := s.failAt(OpReadMessage); err != nil {
+		return domain.Message{}, false, fmt.Errorf("store: read message: %w", err)
+	}
 	return s.messageByID(s.db, id)
 }
 
@@ -1774,11 +2334,11 @@ func (s *Store) messageByID(q querier, id string) (domain.Message, bool, error) 
 	var enc, nonceB []byte
 	var sent int64
 	var deleted int
-	var edited, pinned, expired, unverified int
+	var edited, pinned, expired, unverified, unprotected int
 	err := q.QueryRow(
-		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified
+		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified, EXISTS(SELECT 1 FROM unprotected_messages u WHERE u.message_id = messages.id)
 		 FROM messages WHERE id = ?`, id,
-	).Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified)
+	).Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified, &unprotected)
 	if err == sql.ErrNoRows {
 		return domain.Message{}, false, nil
 	}
@@ -1789,6 +2349,7 @@ func (s *Store) messageByID(q querier, id string) (domain.Message, bool, error) 
 	m.Pinned = pinned != 0
 	m.Expired = expired != 0
 	m.Unverified = unverified != 0
+	m.Unprotected = unprotected != 0
 	if deleted != 0 {
 		m.Deleted = true
 	} else if content, oerr := s.open(enc, nonceB); oerr == nil {
@@ -1802,15 +2363,19 @@ func (s *Store) messageByID(q querier, id string) (domain.Message, bool, error) 
 }
 
 // TogglePinned flips a message's pinned flag. Any guild member may pin (the
-// action itself arrives over the authenticated encrypted channel).
+// action itself arrives over the authenticated encrypted channel). A deleted
+// message is not pinned again: its delete unpinned it.
 func (s *Store) TogglePinned(id string) (bool, error) {
-	var pinned int
-	err := s.db.QueryRow(`SELECT pinned FROM messages WHERE id = ?`, id).Scan(&pinned)
+	var pinned, deleted int
+	err := s.rd().QueryRow(`SELECT pinned, deleted FROM messages WHERE id = ?`, id).Scan(&pinned, &deleted)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if deleted != 0 {
+		return false, nil
 	}
 	newVal := 1 - pinned
 	if _, err := s.db.Exec(`UPDATE messages SET pinned = ?, updated = ? WHERE id = ?`, newVal, time.Now().UnixNano(), id); err != nil {
@@ -1839,7 +2404,7 @@ func (s *Store) UnbookmarkMessage(messageID string) error {
 
 func (s *Store) MessageIsBookmarked(messageID string) bool {
 	var n int
-	err := s.db.QueryRow(
+	err := s.rd().QueryRow(
 		`SELECT COUNT(1) FROM saved_messages WHERE message_id = ?`, messageID).Scan(&n)
 	return err == nil && n > 0
 }
@@ -1848,10 +2413,10 @@ func (s *Store) MessageIsBookmarked(messageID string) bool {
 // A bookmark whose message has since been deleted (or belongs to a guild the
 // user left) simply doesn't join — stale rows are pruned as they're noticed.
 func (s *Store) BookmarkedMessages() ([]domain.Message, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT m.id, m.channel_id, m.sender, m.name, m.kind, m.reply_to, m.dir, m.edited, m.pinned, m.content_enc, m.nonce, m.sent
 		 FROM saved_messages sv JOIN messages m ON m.id = sv.message_id
-		 WHERE m.deleted = 0 ORDER BY sv.at DESC LIMIT 200`)
+		 WHERE m.deleted = 0 AND m.id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sv.at DESC LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -1885,6 +2450,9 @@ func (s *Store) BookmarkedMessages() ([]domain.Message, error) {
 type InboxHit struct {
 	domain.Message
 	RepliesToYou bool
+	// Mirrored: the row carries a bridge's origin (message_origins). Its
+	// @words were written on another network and address nobody here.
+	Mirrored bool
 }
 
 // newestFirstPage is the keyset condition for one page of a newest-first walk
@@ -1946,7 +2514,9 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 		}
 	}
 
-	where := `m.deleted = 0 AND m.kind = '' AND m.sender <> ?`
+	// m.unverified = 0: a row nobody proved (it came unsigned through another
+	// member's history) addresses nobody, by name, by reply or by alert word.
+	where := `m.deleted = 0 AND m.kind = '' AND m.unverified = 0 AND m.sender <> ? ` + "AND m.id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)"
 	args := []any{self}
 	if afterNano > 0 {
 		where += ` AND m.sent > ?`
@@ -1961,7 +2531,8 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 		q := `SELECT m.id, m.channel_id, m.sender, m.name, m.kind, m.reply_to, m.dir,
 		             m.deleted, m.edited, m.pinned, m.content_enc, m.nonce, m.sent,
 		             (m.reply_to <> '' AND EXISTS(
-		                 SELECT 1 FROM messages p WHERE p.id = m.reply_to AND p.sender = ?))
+		                 SELECT 1 FROM messages p WHERE p.id = m.reply_to AND p.sender = ?)),
+		             EXISTS(SELECT 1 FROM message_origins o WHERE o.id = m.id)
 		 FROM messages m WHERE ` + where
 		pageArgs := append([]any{self}, args...)
 		clause, cargs := newestFirstPage("m.", curSent, curID)
@@ -1970,7 +2541,7 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 		q += ` ORDER BY m.sent DESC, m.id ASC LIMIT ?`
 		pageArgs = append(pageArgs, batch)
 
-		rows, err := s.db.Query(q, pageArgs...)
+		rows, err := s.rd().Query(q, pageArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -1980,9 +2551,9 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 			var m domain.Message
 			var enc, nonceB []byte
 			var sent int64
-			var deleted, edited, pinned, replied int
+			var deleted, edited, pinned, replied, mirrored int
 			if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir,
-				&deleted, &edited, &pinned, &enc, &nonceB, &sent, &replied); err != nil {
+				&deleted, &edited, &pinned, &enc, &nonceB, &sent, &replied, &mirrored); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -2009,7 +2580,7 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 			m.Edited = edited != 0
 			m.Pinned = pinned != 0
 			m.Sent = time.Unix(0, sent).UTC()
-			out = append(out, InboxHit{Message: m, RepliesToYou: replied != 0})
+			out = append(out, InboxHit{Message: m, RepliesToYou: replied != 0, Mirrored: mirrored != 0})
 		}
 		err = rows.Err()
 		rows.Close()
@@ -2077,7 +2648,7 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 	// any other query; the caller decides whether that is a question worth
 	// asking (the search box refuses to ask it).
 
-	where := `deleted = 0 AND kind = ''`
+	where := `deleted = 0 AND kind = '' AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)`
 	var args []any
 	if f.FromSender != "" {
 		where += ` AND instr(lower(name), ?) > 0`
@@ -2092,7 +2663,10 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 		args = append(args, f.AfterUnix)
 	}
 
-	needle := strings.ToLower(query)
+	// Arabic is matched however it was spelled: alef forms, alef maqsura and
+	// ya, ta marbuta and ha, with or without tashkeel (internal/textnorm).
+	// Both sides are folded here, at match time, so nothing stored changes.
+	needle := textnorm.NewNeedle(query)
 	var out []domain.Message
 
 	// Keyset cursor: the strictly-descending (sent, id) position of the last
@@ -2114,7 +2688,7 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 		q += ` ORDER BY sent DESC, id ASC LIMIT ?`
 		pageArgs = append(pageArgs, batch)
 
-		rows, err := s.db.Query(q, pageArgs...)
+		rows, err := s.rd().Query(q, pageArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -2135,7 +2709,7 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 			if err != nil {
 				continue // skip undecryptable rows rather than abort the search
 			}
-			if !strings.Contains(strings.ToLower(content), needle) {
+			if !needle.Contains(content) {
 				continue
 			}
 
@@ -2172,8 +2746,12 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 // edit set it back to per-line": both arrive as an empty newDir, and only one
 // of them should overwrite what is stored.
 func (s *Store) UpdateContent(id string, bySender []byte, newContent string, newSig []byte, newDir string, setDir bool) (bool, error) {
-	var sender []byte
-	err := s.db.QueryRow(`SELECT sender FROM messages WHERE id = ?`, id).Scan(&sender)
+	if err := s.failAt(OpEdit); err != nil {
+		return false, fmt.Errorf("store: edit: %w", err)
+	}
+	var sender, oldEnc, oldNonce []byte
+	var sent int64
+	err := s.rd().QueryRow(`SELECT sender, content_enc, nonce, sent FROM messages WHERE id = ?`, id).Scan(&sender, &oldEnc, &oldNonce, &sent)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -2196,7 +2774,22 @@ func (s *Store) UpdateContent(id string, bySender []byte, newContent string, new
 	}
 	q += ` WHERE id = ?`
 	args = append(args, id)
-	if _, err := s.db.Exec(q, args...); err != nil {
+	// The new body and its blob references are written together.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(q, args...); err != nil {
+		return false, err
+	}
+	if old, oerr := s.open(oldEnc, oldNonce); oerr == nil {
+		_ = s.recordVersion(tx, id, old, sent, newContent, time.Now().UnixNano())
+	}
+	if err := noteBlobRefs(tx, id, sender, newContent); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -2206,10 +2799,24 @@ func (s *Store) UpdateContent(id string, bySender []byte, newContent string, new
 // moderator (force=true, decided by the caller from ManageMessages) may delete
 // anyone's. Returns the deleted message and whether a row changed.
 func (s *Store) MarkDeleted(id string, bySender []byte, force bool) (domain.Message, bool, error) {
+	return s.markDeleted(id, bySender, force, false)
+}
+
+// MarkDisappeared tombstones a message whose disappearing timer ran out on
+// this device, labels it "disappeared" and unpins it, in the same write. The
+// tombstone keeps its deadline only when the row was live and proven when it
+// expired: the unstamped-attachment sweep reads such a tombstone as the
+// sender's record of the timer they had on, and a deleted row's proof is not
+// kept (the delete clears the mark along with the signature).
+func (s *Store) MarkDisappeared(id string) (domain.Message, bool, error) {
+	return s.markDeleted(id, nil, true, true)
+}
+
+func (s *Store) markDeleted(id string, bySender []byte, force, expire bool) (domain.Message, bool, error) {
 	var m domain.Message
 	var chID string
 	var sent int64
-	err := s.db.QueryRow(
+	err := s.rd().QueryRow(
 		`SELECT channel_id, sender, sent FROM messages WHERE id = ?`, id,
 	).Scan(&chID, &m.Sender, &sent)
 	if err == sql.ErrNoRows {
@@ -2223,8 +2830,27 @@ func (s *Store) MarkDeleted(id string, bySender []byte, force bool) (domain.Mess
 	}
 	// The signature dies with the body it covered. Keeping it would make every
 	// tombstone a record that fails verification on the next peer to receive it,
-	// which is how deletes would stop propagating.
-	if _, err := s.db.Exec(`UPDATE messages SET deleted = 1, updated = ?, sig = NULL, unverified = 0 WHERE id = ?`, time.Now().UnixNano(), id); err != nil {
+	// which is how deletes would stop propagating. The pin goes with the message.
+	q := `UPDATE messages SET deleted = 1, updated = ?, sig = NULL, unverified = 0, pinned = 0 WHERE id = ?`
+	if expire {
+		// The CASE reads the row as it was before this write. A row expired a
+		// second time (the core's sweeper and the view can both reach it)
+		// keeps what the first expiry decided.
+		q = `UPDATE messages SET deleted = 1, updated = ?, sig = NULL, unverified = 0, expired = 1, pinned = 0,
+		 expires = CASE WHEN expired = 1 OR (deleted = 0 AND unverified = 0) THEN expires ELSE 0 END WHERE id = ?`
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return domain.Message{}, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(q, time.Now().UnixNano(), id); err != nil {
+		return domain.Message{}, false, err
+	}
+	if err := dropRemnants(tx, id); err != nil {
+		return domain.Message{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return domain.Message{}, false, err
 	}
 	m.ID = id
@@ -2232,6 +2858,29 @@ func (s *Store) MarkDeleted(id string, bySender []byte, force bool) (domain.Mess
 	m.Deleted = true
 	m.Sent = time.Unix(0, sent).UTC()
 	return m, true, nil
+}
+
+// dropRemnants removes what a message leaves beside its row when it is deleted
+// for everyone or expires: its earlier versions, the reactions to it, the
+// receipts for it, this device's bookmark of it and any hide of it (a
+// tombstone needs no hide). The pin is a column of the row and is cleared by
+// the caller's own update.
+func dropRemnants(q querier, id string) error {
+	for _, stmt := range []string{
+		`DELETE FROM hidden_messages WHERE message_id = ?`,
+		`DELETE FROM reactions WHERE message_id = ?`,
+		`DELETE FROM msg_receipts WHERE message_id = ?`,
+		`DELETE FROM saved_messages WHERE message_id = ?`,
+	} {
+		if _, err := q.Exec(stmt, id); err != nil {
+			return fmt.Errorf("store: drop remnants: %w", err)
+		}
+	}
+	// A panel anchored here goes with it (panels.go).
+	if err := dropPanel(q, id); err != nil {
+		return err
+	}
+	return dropVersions(q, id)
 }
 
 // EraseContent overwrites a message's stored body with an encrypted empty
@@ -2249,7 +2898,13 @@ func (s *Store) EraseContent(id string) error {
 		`UPDATE messages SET content_enc = ?, nonce = ? WHERE id = ?`,
 		sealed, nonce[:], id,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := forgetRefusedTx(s.db, `message_id = ?`, id); err != nil {
+		return err
+	}
+	return dropVersions(s.db, id)
 }
 
 // MessageContent returns one message's decrypted body (empty if the row is
@@ -2257,7 +2912,7 @@ func (s *Store) EraseContent(id string) error {
 // soft-deleted guild message's original text.
 func (s *Store) MessageContent(id string) (string, error) {
 	var enc, nonceB []byte
-	err := s.db.QueryRow(`SELECT content_enc, nonce FROM messages WHERE id = ?`, id).Scan(&enc, &nonceB)
+	err := s.rd().QueryRow(`SELECT content_enc, nonce FROM messages WHERE id = ?`, id).Scan(&enc, &nonceB)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -2267,12 +2922,89 @@ func (s *Store) MessageContent(id string) (string, error) {
 	return s.open(enc, nonceB)
 }
 
-// MarkExpired flags a tombstoned message as having disappeared via a timer
-// (rather than a manual delete), so the UI can label it "disappeared".
-func (s *Store) MarkExpired(id string) error {
-	_, err := s.db.Exec(`UPDATE messages SET expired = 1 WHERE id = ?`, id)
-	return err
+// CheckpointDeletes writes the write-ahead log back into the database and
+// truncates it, after a batch of deletes. Until then the log holds the pages
+// as they were before the batch, the erased bodies' sealed copies with them,
+// and the database file holds its own old copies of the pages.
+//
+// The checkpoint runs on the one writer connection, and a TRUNCATE checkpoint
+// waits for every reader to leave the old snapshot. Under the store's usual
+// five-second busy timeout one open read held every write for five seconds,
+// so the checkpoint waits at most checkpointWait and then gives up; the work
+// left over is tried again in the background, a few times over about a
+// minute (checkpointRetries), each try bounded the same way. Past that it is
+// done by the next batch's checkpoint, or by SQLite's own automatic
+// checkpoint as the log grows. A one-time batch (ClearDeletedBodies at
+// start-up) may have no next batch for a long while.
+func (s *Store) CheckpointDeletes() {
+	if !s.checkpoint() {
+		s.retryCheckpoint()
+	}
 }
+
+// checkpoint runs one bounded TRUNCATE checkpoint and reports whether it
+// finished: the whole log written back and truncated.
+func (s *Store) checkpoint() bool {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA busy_timeout=%d`, checkpointWait.Milliseconds())); err != nil {
+		return false
+	}
+	var busy, logPages, done int
+	err = conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logPages, &done)
+	_, _ = conn.ExecContext(ctx, `PRAGMA busy_timeout=5000`)
+	return err == nil && busy == 0
+}
+
+// retryCheckpoint starts the background retries, unless they are already
+// running or the store is closing.
+func (s *Store) retryCheckpoint() {
+	s.ckptMu.Lock()
+	defer s.ckptMu.Unlock()
+	if s.closed || s.ckptRetrying {
+		return
+	}
+	s.ckptRetrying = true
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		defer func() {
+			s.ckptMu.Lock()
+			s.ckptRetrying = false
+			s.ckptMu.Unlock()
+		}()
+		wait := checkpointRetryFirst
+		for i := 0; i < checkpointRetries; i++ {
+			t := time.NewTimer(wait)
+			select {
+			case <-s.closing:
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			if s.checkpoint() {
+				return
+			}
+			wait *= 2
+		}
+	}()
+}
+
+// checkpointWait bounds how long CheckpointDeletes holds the writer while a
+// reader finishes.
+const checkpointWait = 50 * time.Millisecond
+
+// A checkpoint that gave up is tried again checkpointRetries times, the first
+// after checkpointRetryFirst and each wait twice the one before (1 s to 32 s,
+// about a minute in all). Variables so the tests can shorten them.
+var (
+	checkpointRetries    = 6
+	checkpointRetryFirst = time.Second
+)
 
 // PurgeDeletedContent permanently erases the retained body of every soft-deleted
 // message (guild deletes keep content for moderator reveal). Returns how many
@@ -2300,8 +3032,107 @@ func (s *Store) PurgeDeletedContent(channelIDs []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := forgetRefusedTx(s.db, `message_id IN (SELECT id FROM messages WHERE deleted = 1)`); err != nil {
+		return 0, err
+	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.CheckpointDeletes()
+	}
 	return int(n), nil
+}
+
+// ClearDeletedBodies erases the body still held at rest by every deleted row
+// outside keepChannels, and returns how many rows it cleared. It works in
+// batches of at most pruneBatch rows, one transaction each, so the single
+// connection is given back between them. A cleared body is the sealed empty
+// string, as EraseContent writes, and is not matched again: the loop ends on
+// its own. Once anything was cleared the log is written back, as after any
+// batch of deletes (CheckpointDeletes).
+//
+// Before a body is erased, the blobs it names are recorded under its row in
+// the blob index, whether or not the backfill has reached that row yet, so
+// ReleaseErasedBlobs can let them go once the index is complete.
+func (s *Store) ClearDeletedBodies(keepChannels []string) (int, error) {
+	total := 0
+	for {
+		n, err := s.clearDeletedBodiesChunk(keepChannels, pruneBatch)
+		total += n
+		// A batch can stop short of pruneBatch at the byte bound, so only an
+		// empty one ends the loop.
+		if err != nil || n == 0 {
+			if total > 0 {
+				s.CheckpointDeletes()
+			}
+			return total, err
+		}
+	}
+}
+
+func (s *Store) clearDeletedBodiesChunk(keepChannels []string, limit int) (int, error) {
+	var nonce [nonceSize]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return 0, err
+	}
+	sealed := secretbox.Seal(nil, []byte(""), &nonce, &s.key)
+	// A sealed empty body is exactly secretbox.Overhead bytes long, so a row
+	// still holding words is told apart without opening it.
+	where := `deleted = 1 AND length(content_enc) > ?`
+	args := []any{secretbox.Overhead}
+	if len(keepChannels) > 0 {
+		ph := make([]string, len(keepChannels))
+		for i, id := range keepChannels {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		where += ` AND channel_id NOT IN (` + strings.Join(ph, ",") + `)`
+	}
+	args = append(args, limit)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	rows, err := tx.Query(`SELECT id, content_enc, nonce FROM messages WHERE `+where+` LIMIT ?`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("store: clear deleted bodies: %w", err)
+	}
+	type held struct {
+		id         string
+		enc, nonce []byte
+	}
+	var batch []held
+	size := 0
+	for rows.Next() {
+		var h held
+		if err := rows.Scan(&h.id, &h.enc, &h.nonce); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		batch = append(batch, h)
+		// The same byte bound as a backfill batch: the bodies are opened.
+		if size += len(h.enc); size >= blobRefsBatchBytes {
+			break
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, h := range batch {
+		if body, err := s.open(h.enc, h.nonce); err == nil {
+			if err := insertBlobRefs(tx, h.id, nil, BlobIDsIn(body)); err != nil {
+				return 0, err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE messages SET content_enc = ?, nonce = ? WHERE id = ?`, sealed, nonce[:], h.id); err != nil {
+			return 0, fmt.Errorf("store: clear deleted bodies: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(batch), nil
 }
 
 // PruneMessagesBefore deletes messages in the given channels sent before cutoff
@@ -2327,6 +3158,16 @@ func (s *Store) PurgeDeletedContent(channelIDs []string) (int, error) {
 const pruneBatch = 2000
 
 func (s *Store) PruneMessagesBefore(channelIDs []string, cutoff int64) (int, error) {
+	if len(channelIDs) > 0 {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(channelIDs)), ",")
+		args := make([]any, 0, len(channelIDs)+1)
+		for _, id := range channelIDs {
+			args = append(args, id)
+		}
+		if err := forgetRefusedTx(s.db, `channel_id IN (`+ph+`) AND sent < ?`, append(args, cutoff)...); err != nil {
+			return 0, err
+		}
+	}
 	total := 0
 	for {
 		n, err := s.pruneMessagesChunk(channelIDs, cutoff)
@@ -2335,6 +3176,9 @@ func (s *Store) PruneMessagesBefore(channelIDs []string, cutoff int64) (int, err
 		}
 		total += n
 		if n < pruneBatch {
+			if total > 0 {
+				s.CheckpointDeletes()
+			}
 			return total, nil
 		}
 	}
@@ -2367,8 +3211,25 @@ func (s *Store) pruneMessagesChunk(channelIDs []string, cutoff int64) (int, erro
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 
+	if _, err := tx.Exec(`DELETE FROM hidden_messages WHERE message_id IN (`+victims+`)`, args...); err != nil {
+		return 0, fmt.Errorf("store: prune hidden: %w", err)
+	}
 	if _, err := tx.Exec(`DELETE FROM reactions WHERE message_id IN (`+victims+`)`, args...); err != nil {
 		return 0, fmt.Errorf("store: prune reactions: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM msg_receipts WHERE message_id IN (`+victims+`)`, args...); err != nil {
+		return 0, fmt.Errorf("store: prune receipts: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (`+victims+`)`, args...); err != nil {
+		return 0, fmt.Errorf("store: prune versions: %w", err)
+	}
+	if err := dropPanelsWhere(tx, victims, args...); err != nil {
+		return 0, err
+	}
+	// A pruned row names no blob any more; the blob itself stays a cached,
+	// evictable entry, as before.
+	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE message_id IN (`+victims+`)`, args...); err != nil {
+		return 0, fmt.Errorf("store: prune blob refs: %w", err)
 	}
 	res, err := tx.Exec(`DELETE FROM messages WHERE id IN (`+victims+`)`, args...)
 	if err != nil {
@@ -2409,7 +3270,7 @@ func (s *Store) AddReaction(messageID, fingerprint, emoji string) error {
 // including bookmarks whose message is soft-deleted, or a restore would quietly
 // drop them.
 func (s *Store) SavedMessageIDs() (map[string]bool, error) {
-	rows, err := s.db.Query(`SELECT message_id FROM saved_messages`)
+	rows, err := s.rd().Query(`SELECT message_id FROM saved_messages`)
 	if err != nil {
 		return nil, err
 	}
@@ -2440,7 +3301,7 @@ func (s *Store) SaveBookmark(messageID, channelID string, at int64) error {
 // by least-recent use, so what comes back is whatever survived, never a
 // guarantee of every file ever shared.
 func (s *Store) AttachmentBlobs() (map[string][]byte, error) {
-	rows, err := s.db.Query(`SELECT blob_id, ct FROM attachments`)
+	rows, err := s.rd().Query(`SELECT blob_id, ct FROM attachments`)
 	if err != nil {
 		return nil, err
 	}
@@ -2459,6 +3320,9 @@ func (s *Store) AttachmentBlobs() (map[string][]byte, error) {
 
 // SetSetting stores a key/value app setting (e.g. the display name).
 func (s *Store) SetSetting(key, value string) error {
+	if err := s.failAt(OpSetSetting); err != nil {
+		return fmt.Errorf("store: set setting: %w", err)
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO settings (key, value) VALUES (?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -2481,7 +3345,7 @@ func (s *Store) DeleteSetting(key string) error {
 // GetSetting returns a stored setting, or "" if unset.
 func (s *Store) GetSetting(key string) (string, error) {
 	var v string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	err := s.rd().QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -2525,7 +3389,7 @@ func (s *Store) SaveProfile(p ProfileRow) error {
 
 // Profiles returns every learned peer profile.
 func (s *Store) Profiles() ([]ProfileRow, error) {
-	rows, err := s.db.Query(`SELECT fingerprint, name, status, emoji, color, avatar, banner, presence, bio, birthday, mailbox_pub, games, color2, frame, effect, style FROM profiles`)
+	rows, err := s.rd().Query(`SELECT fingerprint, name, status, emoji, color, avatar, banner, presence, bio, birthday, mailbox_pub, games, color2, frame, effect, style FROM profiles`)
 	if err != nil {
 		return nil, err
 	}
@@ -2560,6 +3424,56 @@ func (s *Store) AdvanceReadState(channelID string, at int64) (bool, error) {
 	return n > 0, nil
 }
 
+// ReadMark returns one channel's read-through time (UnixMilli), 0 for none.
+func (s *Store) ReadMark(channelID string) (int64, error) {
+	var at int64
+	err := s.rd().QueryRow(`SELECT at FROM read_state WHERE channel_id = ?`, channelID).Scan(&at)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return at, err
+}
+
+// CapReadState lowers every read cursor above limit to to (both UnixMilli),
+// reporting how many moved. It is the only write that moves a cursor back,
+// and exists to repair cursors stamped from a clock running fast.
+func (s *Store) CapReadState(limit, to int64) (int64, error) {
+	res, err := s.db.Exec(`UPDATE read_state SET at = ? WHERE at > ?`, to, limit)
+	if err != nil {
+		return 0, fmt.Errorf("store: cap read state: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// NewestSent returns the newest message send time (UnixNano) per channel;
+// channels with no messages map to 0.
+func (s *Store) NewestSent(channelIDs []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(channelIDs))
+	if len(channelIDs) == 0 {
+		return out, nil
+	}
+	ids, err := json.Marshal(channelIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.rd().Query(
+		`SELECT j.value, (SELECT MAX(sent) FROM messages WHERE channel_id = j.value)
+		 FROM json_each(?) j`, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var sent sql.NullInt64
+		if err := rows.Scan(&id, &sent); err != nil {
+			return nil, err
+		}
+		out[id] = sent.Int64
+	}
+	return out, rows.Err()
+}
+
 // DeleteReadState drops the read cursors for channels that no longer exist
 // (guild left, channel removed), so the table doesn't accumulate orphans.
 func (s *Store) DeleteReadState(channelIDs []string) error {
@@ -2573,7 +3487,7 @@ func (s *Store) DeleteReadState(channelIDs []string) error {
 
 // ReadState returns every channel's read-through time (UnixMilli).
 func (s *Store) ReadState() (map[string]int64, error) {
-	rows, err := s.db.Query(`SELECT channel_id, at FROM read_state`)
+	rows, err := s.rd().Query(`SELECT channel_id, at FROM read_state`)
 	if err != nil {
 		return nil, err
 	}
@@ -2615,7 +3529,7 @@ func (s *Store) SaveCommit(groupID []byte, epoch uint64, commit []byte) error {
 // CommitsAfter returns a group's logged commits with epoch > afterEpoch, in
 // ascending epoch order.
 func (s *Store) CommitsAfter(groupID []byte, afterEpoch uint64) ([]CommitRow, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT epoch, commit_b FROM mls_commits WHERE group_id = ? AND epoch > ? ORDER BY epoch ASC`,
 		groupID, int64(afterEpoch),
 	)
@@ -2713,8 +3627,8 @@ func (s *Store) MessagesChangedSince(channelID string, sinceNano int64, limit in
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(
-		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, content_enc, nonce, sent, updated, sig
+	rows, err := s.rd().Query(
+		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, content_enc, nonce, sent, updated, sig, unverified
 		 FROM messages WHERE channel_id = ? AND (sent > ? OR updated > ?) AND kind IN `+syncedKindsSQL+`
 		 ORDER BY sent ASC LIMIT ?`, channelID, sinceNano, sinceNano, limit)
 	if err != nil {
@@ -2727,10 +3641,16 @@ func (s *Store) MessagesChangedSince(channelID string, sinceNano int64, limit in
 		var m domain.Message
 		var enc, nonceB []byte
 		var sent, updated int64
-		var deleted, edited, pinned int
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &enc, &nonceB, &sent, &updated, &m.Sig); err != nil {
+		var deleted, edited, pinned, unverified int
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &enc, &nonceB, &sent, &updated, &m.Sig, &unverified); err != nil {
 			return nil, err
 		}
+		// Served as it is held: a row this device keeps marked goes out saying
+		// so (an optional field every older reader ignores, and every reader
+		// recomputes for itself anyway). It is what stops an author's own device
+		// from vouching for a relayed row that merely carries the author's name —
+		// see app.messageAttestationFrom.
+		m.Unverified = unverified != 0
 		if deleted != 0 {
 			m.Deleted = true // tombstone: content stays blank
 		} else {
@@ -2768,7 +3688,8 @@ func (s *Store) MessagesChangedSince(channelID string, sinceNano int64, limit in
 // adopted only when the remote copy changed more recently than ours; reaction
 // rows for fingerprints other than selfFingerprint are replaced by the remote
 // snapshot (own reactions are never touched, so un-synced local toggles
-// survive). Reports whether anything changed.
+// survive). Reports whether anything changed. A deleted row is stored with no
+// body, whether it is inserted or deletes a row held live.
 //
 // trusted gates the DESTRUCTIVE reconcile branches (tombstoning or overwriting a
 // message we already hold). Those mutate an existing, already-authenticated
@@ -2777,15 +3698,68 @@ func (s *Store) MessagesChangedSince(channelID string, sinceNano int64, limit in
 // allowed so ordinary-member catch-up keeps working; only the caller-designated
 // trusted sources (guild owner / SyncHost) may mutate existing rows.
 func (s *Store) UpsertSyncedMessage(m domain.Message, selfFingerprint string, trusted bool) (bool, error) {
-	return s.upsertSyncedMessage(s.db, m, selfFingerprint, trusted)
+	// One transaction, as a batch is: an inserted row and its place on the
+	// gallery's queue are written together or not at all.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	changed, err := s.upsertSyncedMessage(tx, m, selfFingerprint, SyncRules{Trusted: trusted})
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return changed, nil
 }
 
-func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint string, trusted bool) (bool, error) {
-	var curDeleted, curEdited, curPinned int
-	var curUpdated int64
+// SyncRules is what the caller decided about the rows one source served for
+// one channel.
+type SyncRules struct {
+	// Trusted lets the rows change rows already held (see UpsertSyncedMessage).
+	Trusted bool
+	// NotBefore (UnixNano, 0 for none) is the channel's retention cutoff: a
+	// row sent before it that this device does not hold is skipped, unless it
+	// is pinned, which retention keeps, and the source is trusted. A row
+	// already held is reconciled as usual.
+	NotBefore int64
+}
+
+func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint string, rules SyncRules) (bool, error) {
+	trusted := rules.Trusted
+	// A deleted row taken from history sync never keeps a body: not the one
+	// the serving member put in the tombstone, and not the one held here.
+	if m.Deleted {
+		m.Content = ""
+	}
+	var curDeleted, curEdited, curPinned, curUnverified int
+	var curUpdated, curSent int64
+	var cur domain.Message
+	var curEnc, curNonce []byte
+	var curChannel string
 	err := q.QueryRow(
-		`SELECT deleted, edited, pinned, updated FROM messages WHERE id = ?`, m.ID,
-	).Scan(&curDeleted, &curEdited, &curPinned, &curUpdated)
+		`SELECT deleted, edited, pinned, updated, unverified, sender, name, kind, reply_to, dir, sent, content_enc, nonce, channel_id
+		 FROM messages WHERE id = ?`, m.ID,
+	).Scan(&curDeleted, &curEdited, &curPinned, &curUpdated, &curUnverified,
+		&cur.Sender, &cur.Name, &cur.Kind, &cur.ReplyTo, &cur.Dir, &curSent, &curEnc, &curNonce, &curChannel)
+	// A row is the same message only in the same channel. A served row whose id
+	// we hold in another channel changes nothing here, reactions included.
+	if err == nil && curChannel != m.ChannelID {
+		return false, nil
+	}
+	// sameWords: the served copy says exactly what the row we hold says, by the
+	// same person, in the same place, stamped the same moment. Only then can
+	// what one copy proves about authorship be carried over to the other.
+	sameWords := false
+	if err == nil && curDeleted == 0 && !m.Deleted {
+		if content, oerr := s.open(curEnc, curNonce); oerr == nil {
+			cur.ID, cur.ChannelID, cur.Content = m.ID, m.ChannelID, content
+			cur.Sent = time.Unix(0, curSent).UTC()
+			sameWords = SameAuthoredMessage(cur, m)
+		}
+	}
 
 	remoteUpdated := int64(0)
 	if !m.Updated.IsZero() {
@@ -2795,6 +3769,11 @@ func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint
 	changed := false
 	inserted := false
 	switch {
+	case err == sql.ErrNoRows && !RetainedAt(servedForRetention(m, trusted), rules.NotBefore):
+		// Past the channel's retention: every device that keeps the policy
+		// has pruned it, so it is not taken back. Skipped, not refused: the
+		// rest of the batch goes on, and the cursor moves past it.
+		return false, nil
 	case err == sql.ErrNoRows:
 		var nonce [nonceSize]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
@@ -2802,28 +3781,75 @@ func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint
 		}
 		sealed := secretbox.Seal(nil, []byte(m.Content), &nonce, &s.key)
 		if _, err := q.Exec(
-			`INSERT INTO messages (id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, content_enc, nonce, sent, updated, sig, unverified, quiet)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO messages (id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, content_enc, nonce, sent, updated, sig, unverified, quiet, expires)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			m.ID, m.ChannelID, m.Sender, m.Name, m.Kind, m.ReplyTo, domain.ValidDir(m.Dir),
-			boolToInt(m.Deleted), boolToInt(m.Edited), boolToInt(m.Pinned),
+			boolToInt(m.Deleted), boolToInt(m.Edited), boolToInt(m.Pinned && !m.Deleted),
 			sealed, nonce[:], m.Sent.UnixNano(), remoteUpdated,
-			nilIfEmpty(m.Sig), boolToInt(m.Unverified), boolToInt(IsQuiet(m.Content)),
+			nilIfEmpty(m.Sig), boolToInt(m.Unverified), boolToInt(IsQuiet(m.Content)), EphemeralExpiry(m.Content),
 		); err != nil {
 			return false, fmt.Errorf("store: upsert synced message: %w", err)
+		}
+		if err := s.writeOrigin(q, m); err != nil {
+			return false, fmt.Errorf("store: upsert synced message: %w", err)
+		}
+		if err := queueMedia(q, m); err != nil {
+			return false, fmt.Errorf("store: upsert synced message: %w", err)
+		}
+		if err := noteBlobRefs(q, m.ID, m.Sender, m.Content); err != nil {
+			return false, err
 		}
 		changed = true
 		inserted = true
 	case err != nil:
 		return false, err
+	case curUnverified != 0 && !m.Unverified && sameWords:
+		// We hold the row marked and this copy proves it: the author's signature
+		// checked out, or the author's own account served it (the caller decides
+		// which, app.messageAttestation). Proof needs no trusted messenger — it is
+		// about words we already hold — so any member may bring it.
+		if _, err := q.Exec(`UPDATE messages SET unverified = 0, sig = ? WHERE id = ?`, nilIfEmpty(m.Sig), m.ID); err != nil {
+			return false, err
+		}
+		if trusted && remoteUpdated > curUpdated {
+			if _, err := q.Exec(`UPDATE messages SET edited = ?, pinned = ?, updated = ? WHERE id = ?`,
+				boolToInt(m.Edited), boolToInt(m.Pinned), remoteUpdated, m.ID); err != nil {
+				return false, err
+			}
+		}
+		changed = true
 	case !trusted:
 		// Row already exists and the serving peer isn't a trusted sync source:
 		// refuse to tombstone or overwrite it. Only reaction reconciliation (below,
 		// which never touches our own rows) is allowed from an untrusted backfill.
+	case curUnverified == 0 && m.Unverified && sameWords:
+		// A trusted member's copy is newer — a reaction, a pin — but carries no
+		// signature, and the same words are proven here (by MLS on the live lane,
+		// or by a signature). The newer state is adopted and the proof kept.
+		// Taking the responder's unsigned copy wholesale is how a message that
+		// arrived live and signed came to be flagged as unproven the first time
+		// somebody reacted to it on an older owner's device.
+		if remoteUpdated > curUpdated {
+			if _, err := q.Exec(`UPDATE messages SET edited = ?, pinned = ?, updated = ? WHERE id = ?`,
+				boolToInt(m.Edited), boolToInt(m.Pinned), remoteUpdated, m.ID); err != nil {
+				return false, err
+			}
+			changed = true
+		}
 	default:
 		if m.Deleted && curDeleted == 0 {
+			var nonce [nonceSize]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return false, err
+			}
+			sealed := secretbox.Seal(nil, []byte(""), &nonce, &s.key)
 			if _, err := q.Exec(
-				`UPDATE messages SET deleted = 1, updated = ?, sig = NULL, unverified = 0 WHERE id = ?`, maxInt64(remoteUpdated, curUpdated), m.ID,
+				`UPDATE messages SET deleted = 1, updated = ?, sig = NULL, unverified = 0, pinned = 0, content_enc = ?, nonce = ? WHERE id = ?`,
+				maxInt64(remoteUpdated, curUpdated), sealed, nonce[:], m.ID,
 			); err != nil {
+				return false, err
+			}
+			if err := dropRemnants(q, m.ID); err != nil {
 				return false, err
 			}
 			changed = true
@@ -2840,6 +3866,19 @@ func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint
 			); err != nil {
 				return false, err
 			}
+			// A trusted peer served a newer body for a row we already hold: that
+			// is an edit we are only now hearing about, and the body it replaced
+			// is text we had already received.
+			if old, oerr := s.open(curEnc, curNonce); oerr == nil {
+				at := remoteUpdated
+				if at == 0 {
+					at = time.Now().UnixNano()
+				}
+				_ = s.recordVersion(q, m.ID, old, curSent, m.Content, at)
+			}
+			if err := noteBlobRefs(q, m.ID, m.Sender, m.Content); err != nil {
+				return false, err
+			}
 			changed = true
 		}
 	}
@@ -2847,13 +3886,30 @@ func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint
 	// Reconcile reactions when the remote copy is at least as fresh as ours — but
 	// only from a trusted source, or for a message we just inserted (whose reaction
 	// set arrives with it). An untrusted backfill peer must not rewrite the
-	// reaction rows of a message we already hold.
-	if remoteUpdated >= curUpdated && (trusted || inserted) {
+	// reaction rows of a message we already hold. A deleted message has none.
+	if remoteUpdated >= curUpdated && (trusted || inserted) && !m.Deleted && curDeleted == 0 {
 		if rc, err := replaceReactionsExceptSelf(q, m.ID, m.Reactions, selfFingerprint); err == nil && rc {
 			changed = true
 		}
 	}
 	return changed, nil
+}
+
+// servedForRetention is m as the retention skip judges it: the pin a served
+// row claims counts only from a trusted source, the one whose pins this
+// device adopts for rows it holds.
+func servedForRetention(m domain.Message, trusted bool) domain.Message {
+	if !trusted {
+		m.Pinned = false
+	}
+	return m
+}
+
+// RetainedAt reports whether a channel whose retention cutoff is notBefore
+// (UnixNano, 0 for none) keeps m: it was sent at or after the cutoff, or it is
+// a pinned message, which retention never prunes (PruneMessagesBefore).
+func RetainedAt(m domain.Message, notBefore int64) bool {
+	return notBefore <= 0 || m.Sent.UnixNano() >= notBefore || (m.Pinned && !m.Deleted)
 }
 
 // querier is what *sql.DB and *sql.Tx share, so a statement sequence can run
@@ -2883,6 +3939,11 @@ const syncBatchRows = 256
 // whole and reported, with the rows already returned from earlier batches
 // still applied.
 func (s *Store) UpsertSyncedMessages(msgs []domain.Message, selfFingerprint string, trusted bool) ([]domain.Message, error) {
+	return s.UpsertSyncedMessagesWith(msgs, selfFingerprint, SyncRules{Trusted: trusted})
+}
+
+// UpsertSyncedMessagesWith is UpsertSyncedMessages under the given rules.
+func (s *Store) UpsertSyncedMessagesWith(msgs []domain.Message, selfFingerprint string, rules SyncRules) ([]domain.Message, error) {
 	var out []domain.Message
 	for start := 0; start < len(msgs); start += syncBatchRows {
 		end := min(start+syncBatchRows, len(msgs))
@@ -2892,7 +3953,7 @@ func (s *Store) UpsertSyncedMessages(msgs []domain.Message, selfFingerprint stri
 		}
 		var applied []domain.Message
 		for _, m := range msgs[start:end] {
-			changed, err := s.upsertSyncedMessage(tx, m, selfFingerprint, trusted)
+			changed, err := s.upsertSyncedMessage(tx, m, selfFingerprint, rules)
 			if err != nil || !changed {
 				continue
 			}
@@ -2994,18 +4055,23 @@ func maxInt64(a, b int64) int64 {
 // maxAttachmentStore caps the local attachment cache; least-recently-used
 // blobs are evicted past it. Evicting the last replica of a blob is accepted
 // for now — availability spreads to every member who has viewed the image.
-const maxAttachmentStore = 1 << 30 // 1 GiB
+var maxAttachmentStore int64 = 1 << 30 // 1 GiB; a var so tests can lower it
 
 // SaveAttachment stores an attachment blob (already-encrypted ciphertext; the
 // key travels inside the referencing message, never here). Content-addressed
 // and idempotent: saving the same blob twice is a no-op.
 func (s *Store) SaveAttachment(blobID string, ct []byte) error {
+	if err := s.failAt(OpSaveAttachment); err != nil {
+		return fmt.Errorf("store: save attachment: %w", err)
+	}
 	now := time.Now().UnixNano()
+	// A banned blob (ReleaseBlobs) is not stored again, from a fetch, an
+	// archive or anywhere else.
 	_, err := s.db.Exec(
 		`INSERT INTO attachments (blob_id, ct, size, created, last_used)
-		 VALUES (?, ?, ?, ?, ?)
+		 SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM banned_blobs WHERE blob_id = ?)
 		 ON CONFLICT(blob_id) DO NOTHING`,
-		blobID, ct, len(ct), now, now,
+		blobID, ct, len(ct), now, now, blobID,
 	)
 	if err != nil {
 		return fmt.Errorf("store: save attachment: %w", err)
@@ -3017,7 +4083,7 @@ func (s *Store) SaveAttachment(blobID string, ct []byte) error {
 // GetAttachment loads a blob's ciphertext, bumping its recency.
 func (s *Store) GetAttachment(blobID string) ([]byte, bool, error) {
 	var ct []byte
-	err := s.db.QueryRow(`SELECT ct FROM attachments WHERE blob_id = ?`, blobID).Scan(&ct)
+	err := s.rd().QueryRow(`SELECT ct FROM attachments WHERE blob_id = ?`, blobID).Scan(&ct)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -3051,7 +4117,7 @@ func (s *Store) PinAttachment(blobID string, pinned bool) error {
 // swept.
 func (s *Store) AttachmentPinned(blobID string) (pinned, ok bool, err error) {
 	var v int
-	err = s.db.QueryRow(`SELECT pinned FROM attachments WHERE blob_id = ?`, blobID).Scan(&v)
+	err = s.rd().QueryRow(`SELECT pinned FROM attachments WHERE blob_id = ?`, blobID).Scan(&v)
 	if err == sql.ErrNoRows {
 		return false, false, nil
 	}
@@ -3069,7 +4135,15 @@ func (s *Store) AttachmentPinned(blobID string) (pinned, ok bool, err error) {
 func (s *Store) evictAttachments() {
 	for i := 0; i < 64; i++ { // hard bound on the loop, just in case
 		var total sql.NullInt64
-		if err := s.db.QueryRow(`SELECT SUM(size) FROM attachments`).Scan(&total); err != nil || total.Int64 <= maxAttachmentStore {
+		// The cache budget is everything but an importer's own pictures
+		// (import_pins): those are the archive, held for the guild, and are
+		// never evicted. Counting them made a large import evict each picture
+		// it had just stored, before it could be pinned, once the first
+		// gigabyte was in. The planner answers it from idx_attachments_budget: size
+		// sits after the blob in the row, so a scan of the table read every
+		// picture to sum them.
+		if err := s.rd().QueryRow(`SELECT SUM(size) FROM attachments a
+			WHERE a.pinned = 0 OR NOT EXISTS (SELECT 1 FROM import_pins p WHERE p.blob_id = a.blob_id)`).Scan(&total); err != nil || total.Int64 <= maxAttachmentStore {
 			return
 		}
 		res, err := s.db.Exec(
@@ -3146,7 +4220,7 @@ func (s *Store) SaveChronicleManifest(chronicleID, guildID string, raw []byte) (
 
 // ChronicleManifests returns a guild's manifests, newest first.
 func (s *Store) ChronicleManifests(guildID string) ([]ChronicleManifestRow, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT chronicle_id, guild_id, raw, created FROM chronicle_manifests
 		  WHERE guild_id = ? ORDER BY created DESC, chronicle_id ASC`, guildID)
 	if err != nil {
@@ -3160,6 +4234,27 @@ func (s *Store) ChronicleManifests(guildID string) ([]ChronicleManifestRow, erro
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ChronicleIDs returns the ids of a guild's manifests, newest first, without
+// their bytes.
+func (s *Store) ChronicleIDs(guildID string) ([]string, error) {
+	rows, err := s.rd().Query(
+		`SELECT chronicle_id FROM chronicle_manifests
+		  WHERE guild_id = ? ORDER BY created DESC, chronicle_id ASC`, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("store: chronicle ids: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }
@@ -3191,7 +4286,7 @@ func (s *Store) SaveChronicleChunk(chunkID string, ct []byte, pinned bool) error
 // ChronicleChunk loads a chunk's ciphertext, bumping its recency.
 func (s *Store) ChronicleChunk(chunkID string) ([]byte, bool, error) {
 	var ct []byte
-	err := s.db.QueryRow(`SELECT ct FROM chronicle_chunks WHERE chunk_id = ?`, chunkID).Scan(&ct)
+	err := s.rd().QueryRow(`SELECT ct FROM chronicle_chunks WHERE chunk_id = ?`, chunkID).Scan(&ct)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -3211,7 +4306,7 @@ func (s *Store) ChronicleChunk(chunkID string) ([]byte, bool, error) {
 // one keystroke and make the pages the reader actually visits look cold.
 func (s *Store) ChronicleChunkStale(chunkID string) ([]byte, bool, error) {
 	var ct []byte
-	err := s.db.QueryRow(`SELECT ct FROM chronicle_chunks WHERE chunk_id = ?`, chunkID).Scan(&ct)
+	err := s.rd().QueryRow(`SELECT ct FROM chronicle_chunks WHERE chunk_id = ?`, chunkID).Scan(&ct)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -3272,7 +4367,7 @@ func (s *Store) ChronicleChunkPresence(chunkIDs []string) (present map[string]bo
 		}
 		q := `SELECT chunk_id, size, pinned FROM chronicle_chunks WHERE chunk_id IN (?` +
 			strings.Repeat(",?", len(ids)-1) + `)`
-		rows, qerr := s.db.Query(q, args...)
+		rows, qerr := s.rd().Query(q, args...)
 		if qerr != nil {
 			return nil, 0, 0, fmt.Errorf("store: chronicle chunk presence: %w", qerr)
 		}
@@ -3305,7 +4400,7 @@ func (s *Store) evictChronicleChunks() {
 	ceiling := s.chronicleCapBytes()
 	for i := 0; i < 4096; i++ {
 		var total sql.NullInt64
-		if err := s.db.QueryRow(
+		if err := s.rd().QueryRow(
 			`SELECT SUM(size) FROM chronicle_chunks WHERE pinned = 0`).Scan(&total); err != nil || total.Int64 <= ceiling {
 			return
 		}
@@ -3337,7 +4432,7 @@ func (s *Store) RemovePendingMember(guildID, fpr string) error {
 // PendingMembers returns guildID -> [fingerprints] for every recorded pending
 // member (loaded into memory at startup).
 func (s *Store) PendingMembers() (map[string][]string, error) {
-	rows, err := s.db.Query("SELECT guild_id, fingerprint FROM pending_members")
+	rows, err := s.rd().Query("SELECT guild_id, fingerprint FROM pending_members")
 	if err != nil {
 		return nil, err
 	}
@@ -3369,7 +4464,7 @@ func (s *Store) UnblockFingerprint(fpr string) error {
 
 // BlockedFingerprints lists every blocked account fingerprint.
 func (s *Store) BlockedFingerprints() ([]string, error) {
-	rows, err := s.db.Query("SELECT fingerprint FROM blocked")
+	rows, err := s.rd().Query("SELECT fingerprint FROM blocked")
 	if err != nil {
 		return nil, err
 	}
@@ -3434,7 +4529,7 @@ func (s *Store) ScheduledSends() ([]ScheduledSend, error) {
 }
 
 func (s *Store) scheduledSendsWhere(where string, args ...any) ([]ScheduledSend, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT id, channel_id, content_enc, nonce, reply_to, fire_at, created
 		 FROM scheduled_sends `+where+` ORDER BY fire_at ASC`, args...)
 	if err != nil {
@@ -3520,7 +4615,7 @@ func (s *Store) SaveStory(r StoryRow) (bool, error) {
 // relying on the sweep having run — a story must never be shown past its time
 // just because the hourly GC hasn't fired yet.
 func (s *Store) GuildStories(guildID string, nowUnix int64) ([]StoryRow, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT story_id, guild_id, author, preset, content_enc, nonce, color1, color2, posted_at, expires_at, sig
 		 FROM stories WHERE guild_id = ? AND expires_at > ?
 		 ORDER BY posted_at DESC, story_id ASC`, guildID, nowUnix)
@@ -3571,7 +4666,7 @@ func (s *Store) DeleteExpiredStories(nowUnix int64) (int, error) {
 func (s *Store) StoryByID(storyID string) (StoryRow, error) {
 	var w StoryRow
 	var enc, nonceB []byte
-	err := s.db.QueryRow(
+	err := s.rd().QueryRow(
 		`SELECT story_id, guild_id, author, preset, content_enc, nonce, color1, color2, posted_at, expires_at, sig
 		 FROM stories WHERE story_id = ?`, storyID).
 		Scan(&w.StoryID, &w.GuildID, &w.Author, &w.Preset, &enc, &nonceB, &w.Color1, &w.Color2, &w.PostedAt, &w.ExpiresAt, &w.Sig)
@@ -3615,13 +4710,13 @@ func (s *Store) DeleteStory(storyID string) error {
 
 func (s *Store) StoryIsTombstoned(storyID string) bool {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM story_tombstones WHERE story_id = ?`, storyID).Scan(&n)
+	err := s.rd().QueryRow(`SELECT COUNT(*) FROM story_tombstones WHERE story_id = ?`, storyID).Scan(&n)
 	return err == nil && n > 0
 }
 
 // StoryTombstones returns a guild's still-relevant retractions, newest first.
 func (s *Store) StoryTombstones(guildID string, nowUnix int64) ([]StoryTombstone, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rd().Query(
 		`SELECT story_id, guild_id, author, at, expires_at, sig FROM story_tombstones
 		 WHERE guild_id = ? AND expires_at > ? ORDER BY at DESC LIMIT 40`, guildID, nowUnix)
 	if err != nil {
@@ -3650,7 +4745,7 @@ func (s *Store) MarkStorySeen(storyID string) error {
 // StoryIsSeen reports whether the user has opened a story on this device.
 func (s *Store) StoryIsSeen(storyID string) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM story_seen WHERE story_id = ?`, storyID).Scan(&n)
+	err := s.rd().QueryRow(`SELECT COUNT(*) FROM story_seen WHERE story_id = ?`, storyID).Scan(&n)
 	return n > 0, err
 }
 
@@ -3659,10 +4754,10 @@ func (s *Store) StoryIsSeen(storyID string) (bool, error) {
 // DBSizeBytes is the on-disk size of the SQLite database.
 func (s *Store) DBSizeBytes() (int64, error) {
 	var pageCount, pageSize int64
-	if err := s.db.QueryRow("PRAGMA page_count").Scan(&pageCount); err != nil {
+	if err := s.rd().QueryRow("PRAGMA page_count").Scan(&pageCount); err != nil {
 		return 0, err
 	}
-	if err := s.db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+	if err := s.rd().QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
 		return 0, err
 	}
 	return pageCount * pageSize, nil
@@ -3693,7 +4788,7 @@ func (s *Store) GuildStorage(channelIDs []string) (GuildStorageStats, error) {
 	q := "SELECT COUNT(*), COALESCE(SUM(LENGTH(content_enc)),0), " +
 		"COALESCE(MIN(sent),0)/1000000000, COALESCE(MAX(sent),0)/1000000000 " +
 		"FROM messages WHERE deleted = 0 AND channel_id IN (" + strings.Join(ph, ",") + ")"
-	err := s.db.QueryRow(q, args...).Scan(&st.Messages, &st.Bytes, &st.Oldest, &st.Newest)
+	err := s.rd().QueryRow(q, args...).Scan(&st.Messages, &st.Bytes, &st.Oldest, &st.Newest)
 	return st, err
 }
 
@@ -3711,6 +4806,7 @@ type PostStats struct {
 	AuthorName string // sender's self-asserted name at post time (decorative)
 	Opening    string // opening message body, full text — callers truncate
 	Created    int64  // opening message time, UnixNano; 0 if unsynced
+	OpeningID  string // the opening message's id: a mirrored post is drawn by its origin
 	Replies    int    // real messages after the opening one; never negative
 	LastAt     int64  // newest sent/updated time in the post, UnixNano
 	// Media is the first image attachment token belonging to the POST ITSELF —
@@ -3799,22 +4895,22 @@ func (s *Store) postStatsInto(channelIDs []string, out map[string]PostStats) err
 	// produced the minimum, so this is one grouped scan instead of a correlated
 	// subquery per post. (Only guaranteed with a single MIN/MAX aggregate, which
 	// is why the reply count below is its own query rather than another column.)
-	rows, err := s.db.Query(
-		`SELECT channel_id, sender, name, content_enc, nonce, MIN(sent) FROM messages
+	rows, err := s.rd().Query(
+		`SELECT channel_id, id, sender, name, content_enc, nonce, MIN(sent) FROM messages
 		 WHERE channel_id IN `+in+realMsg+` GROUP BY channel_id`, args...)
 	if err != nil {
 		return fmt.Errorf("store: post openings: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var chID, name string
+		var chID, msgID, name string
 		var sender, enc, nonceB []byte
 		var sent int64
-		if err := rows.Scan(&chID, &sender, &name, &enc, &nonceB, &sent); err != nil {
+		if err := rows.Scan(&chID, &msgID, &sender, &name, &enc, &nonceB, &sent); err != nil {
 			return err
 		}
 		st := out[chID]
-		st.AuthorKey, st.AuthorName, st.Created = sender, name, sent
+		st.AuthorKey, st.AuthorName, st.Created, st.OpeningID = sender, name, sent, msgID
 		// A body we cannot open is not a reason to drop the whole board: show the
 		// post with an empty excerpt, which is also what a deleted opening gives.
 		if body, err := s.open(enc, nonceB); err == nil {
@@ -3836,7 +4932,7 @@ func (s *Store) postStatsInto(channelIDs []string, out map[string]PostStats) err
 	// Bounded by openingBatchScan rows per post: a window function does the
 	// limiting in SQLite so this stays one query, and the bound means a post
 	// with a thousand messages costs the same as one with ten.
-	lead, err := s.db.Query(
+	lead, err := s.rd().Query(
 		`SELECT channel_id, sender, content_enc, nonce FROM (
 		   SELECT channel_id, sender, content_enc, nonce, sent,
 		          ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY sent ASC) rn
@@ -3904,7 +5000,7 @@ func (s *Store) postStatsInto(channelIDs []string, out map[string]PostStats) err
 	// the board's "3h ago" is when the post last moved, not when it last gained
 	// a reply. Matches LatestTimestamp, which is what ChannelView.LastActivity
 	// already reports for the same channels.
-	act, err := s.db.Query(
+	act, err := s.rd().Query(
 		`SELECT channel_id, MAX(sent), MAX(updated) FROM messages
 		 WHERE channel_id IN `+in+` GROUP BY channel_id`, args...)
 	if err != nil {
@@ -3926,7 +5022,7 @@ func (s *Store) postStatsInto(channelIDs []string, out map[string]PostStats) err
 
 // groupedCount runs a "SELECT key, COUNT(*) … GROUP BY key" and collects it.
 func (s *Store) groupedCount(query string, args []any) (map[string]int64, error) {
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.rd().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -3946,12 +5042,54 @@ func (s *Store) groupedCount(query string, args []any) (map[string]int64, error)
 // AttachmentTotals is the global blob store footprint. Blobs are content-
 // addressed + deduped and not guild-tagged, so this is a whole-device total.
 func (s *Store) AttachmentTotals() (count int64, bytes int64, err error) {
-	err = s.db.QueryRow("SELECT COUNT(*), COALESCE(SUM(LENGTH(ct)),0) FROM attachments").Scan(&count, &bytes)
+	err = s.rd().QueryRow("SELECT COUNT(*), COALESCE(SUM(LENGTH(ct)),0) FROM attachments").Scan(&count, &bytes)
 	return count, bytes, err
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.ckptMu.Lock()
+	s.closed = true
+	s.ckptMu.Unlock()
+	if s.closing != nil {
+		s.closeOnce.Do(func() { close(s.closing) })
+	}
+	s.bg.Wait()
+	s.noteBlobRefsThrough()
+	if s.rdb != nil {
+		_ = s.rdb.Close()
+	}
+	err := s.db.Close()
+	// sql.DB.Close refuses new statements and shuts idle connections, but it
+	// does not wait for one in use: a write already running finished after
+	// Close returned, after the service had closed, racing a process exit or,
+	// in the tests, the removal of the data directory. The connection is shut
+	// as it is given back, so wait for that, bounded by the busy timeout's
+	// order of magnitude so a wedged statement cannot hold shutdown forever.
+	//
+	// The read pool needs the same wait. A read still running when Close
+	// returned held the last connection to the file, and closing that
+	// connection checkpoints the log and deletes concord.db-wal and -shm: the
+	// data directory was still changing after the store said it was closed,
+	// and a backup copy taken right then found a file gone from under it.
+	deadline := time.Now().Add(closeDrain)
+	for s.openConnections() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return err
+}
+
+// openConnections counts the connections both pools still hold.
+func (s *Store) openConnections() int {
+	n := s.db.Stats().OpenConnections
+	if s.rdb != nil {
+		n += s.rdb.Stats().OpenConnections
+	}
+	return n
+}
+
+// closeDrain bounds how long Close waits for a statement in flight.
+const closeDrain = 10 * time.Second
 
 // IsQuiet: a message body that is bookkeeping rather than something a person
 // said. Today that is exactly one thing — a bare game-move token, and nothing
@@ -4012,7 +5150,7 @@ func (s *Store) GuildActivitySince(channelIDs []string, sinceNano int64, weeks i
 	in := "(" + strings.Join(ph, ",") + ")"
 	where := " FROM messages WHERE deleted = 0 AND kind = '' AND channel_id IN " + in
 
-	rows, err := s.db.Query("SELECT channel_id, COUNT(*)"+where+" GROUP BY channel_id", base...)
+	rows, err := s.rd().Query("SELECT channel_id, COUNT(*)"+where+" GROUP BY channel_id", base...)
 	if err != nil {
 		return out, err
 	}
@@ -4037,7 +5175,7 @@ func (s *Store) GuildActivitySince(channelIDs []string, sinceNano int64, weeks i
 	out.WeekStart = sinceNano / 1e9
 	out.PerWeek = make([]int64, weeks)
 	args := append(append([]any{}, base...), sinceNano)
-	rows2, err := s.db.Query("SELECT sent"+where+" AND sent >= ?", args...)
+	rows2, err := s.rd().Query("SELECT sent"+where+" AND sent >= ?", args...)
 	if err != nil {
 		return out, err
 	}
@@ -4057,7 +5195,7 @@ func (s *Store) GuildActivitySince(channelIDs []string, sinceNano int64, weeks i
 		return out, err
 	}
 
-	rows3, err := s.db.Query("SELECT sender, COUNT(*)"+where+" AND sent >= ? GROUP BY sender", args...)
+	rows3, err := s.rd().Query("SELECT sender, COUNT(*)"+where+" AND sent >= ? GROUP BY sender", args...)
 	if err != nil {
 		return out, err
 	}
@@ -4072,4 +5210,24 @@ func (s *Store) GuildActivitySince(channelIDs []string, sinceNano int64, weeks i
 	}
 	rows3.Close()
 	return out, rows3.Err()
+}
+
+// Read marks are kept in whole milliseconds (readstate.go) while a message's
+// sent time is in nanoseconds, so a mark made "through" a message's own time
+// truncates below it. An unread cursor therefore covers the whole millisecond
+// it names: a row is unread only if it was sent in a later millisecond. 0 (from
+// the beginning) stays 0.
+func throughMilli(ns int64) int64 {
+	if ns <= 0 {
+		return ns
+	}
+	return ns - ns%int64(time.Millisecond) + int64(time.Millisecond) - 1
+}
+
+func throughMillis(sinceNano map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(sinceNano))
+	for ch, ns := range sinceNano {
+		out[ch] = throughMilli(ns)
+	}
+	return out
 }

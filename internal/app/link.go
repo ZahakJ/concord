@@ -2,13 +2,19 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
+	lcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 
@@ -18,19 +24,32 @@ import (
 	cnet "github.com/ZahakJ/concord/internal/net"
 )
 
-// Device linking (Phase 4), app layer. An already-unlocked device (the issuer)
-// shows a QR/code carrying a single-use secret + its address. A new device (the
-// joiner) scans it, dials over /concord/link/1.0.0, and both prove knowledge of
-// the secret. The issuer then hands over the account seed, a device certificate
-// it signs for the joiner's device key, and an invite code per guild so the new
-// device can join every existing group. The joiner rewrites its keystore with
-// the received account seed (keeping its own device seed), drops a device marker
+// Device linking, app layer. An already-unlocked device (the issuer) shows a
+// QR/code carrying a single-use secret + its address. A new device (the joiner)
+// scans it, dials over /concord/link/2.0.0 from a host keyed by its device key,
+// and proves knowledge of the secret. The issuer takes the code for that one
+// request, then asks its owner: it shows the requesting device's name and a
+// six-digit code (link.SAS), the joiner shows the same six digits, and only on
+// the owner's yes, within linkConfirmWindow, does the issuer hand over the
+// account seed, a device certificate it signs for the joiner's device key, and
+// an invite code per guild. The joiner rewrites its keystore with the received
+// account seed (keeping its own device seed), drops a device marker
 // (device.go), and restarts in linked mode.
 //
-// Security: the libp2p stream is Noise-encrypted; the mutual HMAC proof over the
-// out-of-band secret authenticates both ends, so a network attacker can neither
-// impersonate the issuer (and feed a bogus account) nor the joiner. The secret
-// is single-use and short-lived (see internal/link).
+// Security. The libp2p stream is Noise-encrypted, and the joiner dials the
+// PeerID in the code, so nobody on the network can stand in for the issuer.
+// The secret's HMAC proofs show knowledge of the code; they do not stop
+// somebody else who saw it (a photographed QR, the clipboard) from asking.
+// What stops them is the rest of the issuer side:
+//   - the device key to certify must be the dialler's own key (its PeerID), so
+//     the six digits the issuer shows are about the device that is connected;
+//   - the code is taken in the same critical section that checks it, so one
+//     request per code gets that far, and the joiner shows its digits only
+//     after its request was the one taken;
+//   - the issuer refuses a code older than link.OfferTTL by its own clock;
+//   - the seed leaves only after the owner confirms on the issuer.
+// The pre-0.61 protocol, /concord/link/1.0.0, is answered only with a refusal
+// telling the older device to update (refuseOldLinkRequest).
 
 // linkRequest is the joiner→issuer frame.
 type linkRequest struct {
@@ -72,9 +91,95 @@ type LinkResult struct {
 	MissingGuilds []string
 }
 
+// linkConfirmWindow is how long the owner has to answer on the issuer once a
+// device has asked. The code's own two minutes bound when a device may ask.
+const linkConfirmWindow = 60 * time.Second
+
+// issuedOffer is the issuer's record of the code it is showing.
+type issuedOffer struct {
+	secret []byte
+	peerID string    // our PeerID as written into the code
+	made   time.Time // our clock: the code dies OfferTTL after this
+}
+
+// expired: the code is past OfferTTL by either clock. The monotonic reading
+// is immune to the wall clock being set back; it also stands still while the
+// machine sleeps on Linux and macOS, so the wall clock is checked as well, or
+// a code shown before a suspend would come back alive after it.
+func (o *issuedOffer) expired() bool {
+	return time.Since(o.made) > link.OfferTTL || time.Now().Round(0).Sub(o.made.Round(0)) > link.OfferTTL
+}
+
+// linkAsk is a device that proved the code and waits for the owner's answer.
+type linkAsk struct {
+	id       string
+	name     string
+	sas      string
+	deadline time.Time
+	answer   chan bool // buffered: the first answer is the one that counts
+	auto     bool      // tests only: answer yes without a person
+}
+
+// linkWait is the body of the issuer's wait frame.
+type linkWait struct {
+	Seconds int `json:"s"` // how long the owner has to answer
+}
+
+// LinkPrompt is the question the issuer's dialog puts to its owner.
+type LinkPrompt struct {
+	ID          string `json:"id"`
+	DeviceName  string `json:"deviceName"`
+	SAS         string `json:"sas"` // "123 456"; the new device shows the same
+	SecondsLeft int    `json:"secondsLeft"`
+}
+
+// LinkStatus is what the issuer's dialog shows besides the QR code.
+type LinkStatus struct {
+	// Prompt is a device waiting for the owner's yes, or nil.
+	Prompt *LinkPrompt `json:"prompt,omitempty"`
+	// Used: a device took the code and nothing is waiting any more (it was
+	// linked, declined, or not answered in time). The code no longer works.
+	Used bool `json:"used,omitempty"`
+	// Expired: the code is past its two minutes and no longer works.
+	Expired bool `json:"expired,omitempty"`
+	// OldDevice: a device with this code tried to link over the pre-0.61
+	// protocol and was refused; it needs updating.
+	OldDevice bool `json:"oldDevice,omitempty"`
+}
+
+// LinkWaiting is what the new device shows while the issuer asks its owner.
+type LinkWaiting struct {
+	SAS        string `json:"sas"`
+	DeviceName string `json:"deviceName"`
+	Seconds    int    `json:"seconds"`
+}
+
+// The issuer's refusals, sent to the joiner as the response's Error. The
+// front end matches on these words (frontend/src/lib/errors.js).
+const (
+	linkErrBadRequest = "bad link request"
+	linkErrNoOffer    = "no active link offer"
+	linkErrProof      = "link proof failed"
+	linkErrUsed       = "that code was already used by another device"
+	linkErrExpired    = "code expired"
+	linkErrKey        = "the link request did not come from the device it asks to add"
+	linkErrDeclined   = "the other device declined this link"
+	linkErrUnanswered = "nobody confirmed this link on the other device in time"
+	// linkErrOldJoiner is all a pre-0.61 device gets. Its front end shows
+	// any refusal as "already used or closed", so the issuer's dialog says
+	// it too (LinkStatus.OldDevice).
+	linkErrOldJoiner = "this device runs an older Concord: linking now asks for a yes on the device that shows the code. Update Concord on this device, then scan a new code"
+)
+
+// testLinkAutoConfirm answers yes for the owner, for tests that link devices
+// without a person. Only a _test.go file sets it; Service.linkManual opts a
+// test's issuer out.
+var testLinkAutoConfirm bool
+
 // LinkOffer starts an issuer-side linking session: it mints a single-use offer,
-// remembers its secret, and returns the code to render as a QR. Only one offer
-// is active at a time (a new call supersedes the previous).
+// remembers its secret and when it made it, and returns the code to render as
+// a QR. Only one offer is active at a time: a new call supersedes the previous
+// one and drops any question still open about it.
 func (s *Service) LinkOffer() (string, error) {
 	ai := s.host.AddrInfo()
 	// Same address set as an invite code, including relay paths for the
@@ -87,40 +192,249 @@ func (s *Service) LinkOffer() (string, error) {
 	}
 	off.Bootstrap = LoadNetConfig(s.dataDir).Bootstrap
 	s.linkMu.Lock()
-	s.linkSecret = off.Secret
+	s.linkOffer = &issuedOffer{secret: off.Secret, peerID: off.PeerID, made: time.Now()}
+	s.linkSpent = nil
+	s.linkOldDevice = false
+	s.dropLinkAskLocked()
 	s.linkMu.Unlock()
 	return off.Encode(), nil
 }
 
-// CancelLinkOffer clears any active offer (the user closed the QR).
+// CancelLinkOffer clears any active offer (the user closed the QR), and says
+// no to a device still waiting.
 func (s *Service) CancelLinkOffer() {
 	s.linkMu.Lock()
-	s.linkSecret = nil
+	s.linkOffer = nil
+	s.linkSpent = nil
+	s.linkOldDevice = false
+	s.dropLinkAskLocked()
 	s.linkMu.Unlock()
 }
 
-// handleLinkRequest is the issuer-side stream responder: verify the joiner's
-// proof, then return the account material with a freshly-issued device cert.
-func (s *Service) handleLinkRequest(_ context.Context, _ peer.ID, reqBytes []byte) ([]byte, error) {
-	var req linkRequest
-	if json.Unmarshal(reqBytes, &req) != nil {
-		return nil, errors.New("app: bad link request")
+// dropLinkAskLocked answers no to the device waiting, if any. linkMu held.
+func (s *Service) dropLinkAskLocked() {
+	if a := s.linkAsk; a != nil {
+		select {
+		case a.answer <- false:
+		default:
+		}
+		s.linkAsk = nil
+	}
+}
+
+// LinkStatus reports the issuer's linking state for its dialog.
+func (s *Service) LinkStatus() LinkStatus {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	var st LinkStatus
+	if a := s.linkAsk; a != nil {
+		left := int((time.Until(a.deadline) + time.Second - 1) / time.Second)
+		st.Prompt = &LinkPrompt{ID: a.id, DeviceName: a.name, SAS: a.sas, SecondsLeft: max(left, 0)}
+	} else if s.linkOffer == nil && s.linkSpent != nil {
+		st.Used = true
+	}
+	if o := s.linkOffer; o != nil && o.expired() {
+		st.Expired = true
+	}
+	st.OldDevice = s.linkOldDevice
+	return st
+}
+
+// ConfirmLink is the owner's answer on the issuer to the device in the prompt
+// with this id: yes releases the account to it, no refuses it. A yes after the
+// window, or for a device no longer waiting, is refused.
+func (s *Service) ConfirmLink(id string, yes bool) error {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	a := s.linkAsk
+	if a == nil || a.id != id {
+		return errors.New("app: that device is no longer waiting; make a new code")
+	}
+	if yes && time.Now().After(a.deadline) {
+		return errors.New("app: too late to confirm that device; make a new code")
+	}
+	select {
+	case a.answer <- yes:
+	default:
+	}
+	return nil
+}
+
+// linkCertTime is the issue time written into a device certificate. A
+// variable only so a test can make two links of one device carry different
+// times without waiting for the clock's second to turn.
+var linkCertTime = func() int64 { return time.Now().Unix() }
+
+// linkRefusal is a final answer that refuses the link, with the reason.
+func linkRefusal(reason string) ([]byte, error) {
+	return json.Marshal(linkResponse{Error: reason})
+}
+
+// diallerIs reports whether the dialler's PeerID is the Ed25519 key pub.
+func diallerIs(from peer.ID, pub []byte) bool {
+	pk, err := from.ExtractPublicKey()
+	if err != nil {
+		return false
+	}
+	raw, err := pk.Raw()
+	return err == nil && pk.Type() == lcrypto.Ed25519 && subtle.ConstantTimeCompare(raw, pub) == 1
+}
+
+// linkDeviceLabel is the requesting device's name as the prompt shows it.
+func linkDeviceLabel(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 64 {
+		name = string(r[:64]) + "…"
+	}
+	if name == "" {
+		return "A new device"
+	}
+	return name
+}
+
+// takeLinkOffer checks a request against the code on show and, if it proves
+// the code, takes the code for it, all in one hold of linkMu: of any number of
+// requests for one code, exactly one gets past here. It returns the question
+// to put to the owner, or the reason for refusing.
+func (s *Service) takeLinkOffer(req linkRequest) (*linkAsk, []byte, string) {
+	id, err := link.Nonce()
+	if err != nil {
+		return nil, nil, linkErrBadRequest
 	}
 	s.linkMu.Lock()
-	secret := s.linkSecret
-	s.linkMu.Unlock()
-	if secret == nil {
-		return nil, errors.New("app: no active link offer")
+	defer s.linkMu.Unlock()
+	window := s.linkWindow
+	if window <= 0 {
+		window = linkConfirmWindow
 	}
-	if len(req.DevicePub) != 32 || !link.VerifyProof(secret, link.RoleJoiner, req.JoinerNonce, req.JoinerProof) {
-		return nil, errors.New("app: link proof failed")
+	o := s.linkOffer
+	if o == nil {
+		if s.linkSpent != nil && link.VerifyProof(s.linkSpent, link.RoleJoiner, req.JoinerNonce, req.JoinerProof) {
+			return nil, nil, linkErrUsed
+		}
+		return nil, nil, linkErrNoOffer
 	}
+	if !link.VerifyProof(o.secret, link.RoleJoiner, req.JoinerNonce, req.JoinerProof) {
+		return nil, nil, linkErrProof
+	}
+	// Past its two minutes the code stays on record only to be refused as
+	// expired, to this request and any later one, and so the dialog keeps
+	// saying it expired.
+	if o.expired() {
+		return nil, nil, linkErrExpired
+	}
+	s.linkOffer = nil
+	s.linkSpent = o.secret
+	s.dropLinkAskLocked()
+	a := &linkAsk{
+		id:       hex.EncodeToString(id[:16]),
+		name:     linkDeviceLabel(req.DeviceName),
+		sas:      link.SAS(o.secret, o.peerID, req.DevicePub),
+		deadline: time.Now().Add(window),
+		answer:   make(chan bool, 1),
+		auto:     testLinkAutoConfirm && !s.linkManual,
+	}
+	s.linkAsk = a
+	return a, o.secret, ""
+}
 
-	issuerNonce, err := link.Nonce()
+// endLinkAsk clears the question once its request is answered.
+func (s *Service) endLinkAsk(a *linkAsk) {
+	s.linkMu.Lock()
+	if s.linkAsk == a {
+		s.linkAsk = nil
+	}
+	s.linkMu.Unlock()
+}
+
+// handleLinkRequest is the issuer side of /concord/link/2.0.0: check the
+// request, take the code for it, tell the joiner to wait, ask the owner, and
+// on a yes return the account material with a freshly issued device cert.
+// Every refusal is a final answer naming the reason, so the new device can
+// say what happened.
+func (s *Service) handleLinkRequest(ctx context.Context, from peer.ID, reqBytes []byte, wait func([]byte) error) ([]byte, error) {
+	var req linkRequest
+	if json.Unmarshal(reqBytes, &req) != nil || len(req.DevicePub) != ed25519.PublicKeySize {
+		return linkRefusal(linkErrBadRequest)
+	}
+	// The key to certify must be the key of this connection. Then the digits
+	// shown to the owner are about the device actually connected, and the
+	// device the owner holds shows the same digits only if it is that device.
+	if !diallerIs(from, req.DevicePub) {
+		return linkRefusal(linkErrKey)
+	}
+	ask, secret, refused := s.takeLinkOffer(req)
+	if refused != "" {
+		return linkRefusal(refused)
+	}
+	defer s.endLinkAsk(ask)
+
+	body, _ := json.Marshal(linkWait{Seconds: int(time.Until(ask.deadline).Round(time.Second) / time.Second)})
+	if err := wait(body); err != nil {
+		return nil, err
+	}
+	if ask.auto {
+		select {
+		case ask.answer <- true:
+		default:
+		}
+	}
+	timer := time.NewTimer(time.Until(ask.deadline))
+	defer timer.Stop()
+	var yes bool
+	select {
+	case yes = <-ask.answer:
+	case <-timer.C:
+		// ConfirmLink takes a yes only before the deadline, so an answer
+		// already waiting here was given in time.
+		select {
+		case yes = <-ask.answer:
+		default:
+			return linkRefusal(linkErrUnanswered)
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if !yes {
+		return linkRefusal(linkErrDeclined)
+	}
+	resp, err := s.linkHandover(secret, req)
 	if err != nil {
 		return nil, err
 	}
-	cert := s.id.IssueDeviceCertFor(req.DevicePub, req.DeviceName, time.Now().Unix())
+	return json.Marshal(resp)
+}
+
+// refuseOldLinkRequest answers the pre-0.61 protocol. That protocol handed the
+// seed to anyone who knew the code, so it never links now: a device on it is
+// told to update. A request that proves the code on show also tells the
+// owner's dialog, because the older device's own screen will only say the
+// code was used or closed. The code itself is left as it was.
+func (s *Service) refuseOldLinkRequest(_ context.Context, _ peer.ID, reqBytes []byte) ([]byte, error) {
+	var req linkRequest
+	if json.Unmarshal(reqBytes, &req) == nil {
+		s.linkMu.Lock()
+		if o := s.linkOffer; o != nil && link.VerifyProof(o.secret, link.RoleJoiner, req.JoinerNonce, req.JoinerProof) {
+			s.linkOldDevice = true
+		}
+		s.linkMu.Unlock()
+	}
+	return linkRefusal(linkErrOldJoiner)
+}
+
+// linkHandover builds the account material for a confirmed request.
+func (s *Service) linkHandover(secret []byte, req linkRequest) (linkResponse, error) {
+	issuerNonce, err := link.Nonce()
+	if err != nil {
+		return linkResponse{}, err
+	}
+	cert := s.id.IssueDeviceCertFor(req.DevicePub, req.DeviceName, linkCertTime())
 	// Keep a copy: we are the only peer that can state this mapping from
 	// authority rather than hearsay, and without it the new device is only
 	// recognisable through the group rosters it manages to join. See
@@ -169,11 +483,7 @@ func (s *Service) handleLinkRequest(_ context.Context, _ peer.ID, reqBytes []byt
 		MissingGuilds: missing,
 		Verified:      verified,
 	}
-	// Single-use: burn the secret so the offer can't be redeemed twice.
-	s.linkMu.Lock()
-	s.linkSecret = nil
-	s.linkMu.Unlock()
-	return json.Marshal(resp)
+	return resp, nil
 }
 
 // linkGuildInvites builds the invite codes handed to a newly linked device: one
@@ -197,6 +507,16 @@ func (s *Service) handleLinkRequest(_ context.Context, _ peer.ID, reqBytes []byt
 // honour, and a code naming the owner is not one of those. The recipient is
 // another device of an account the group already contains.
 func (s *Service) linkGuildInvites() (codes, missing []string) {
+	codes, left := s.ownGuildOffers()
+	for _, g := range left {
+		missing = append(missing, g.Name)
+	}
+	return codes, missing
+}
+
+// ownGuildOffers is linkGuildInvites with the guilds it could not hand over
+// returned whole.
+func (s *Service) ownGuildOffers() (codes []string, missing []domain.Guild) {
 	for _, g := range s.Guilds() {
 		if code, err := s.InviteCode(g.ID); err == nil {
 			codes = append(codes, code)
@@ -206,7 +526,7 @@ func (s *Service) linkGuildInvites() (codes, missing []string) {
 			codes = append(codes, code)
 			continue
 		}
-		missing = append(missing, g.Name)
+		missing = append(missing, g)
 	}
 	return codes, missing
 }
@@ -220,6 +540,9 @@ func (s *Service) ownerInviteCode(g domain.Guild) (string, bool) {
 	// manage-members holder) can actually commit the linked device in — a code
 	// addressed to the dethroned founder would dial someone whose commits
 	// honest peers refuse.
+	if withholdOwnerCodes.Load() {
+		return "", false
+	}
 	ownerFpr := s.effectiveOwner(g.ID)
 	if ownerFpr == "" || ownerFpr == s.id.Fingerprint() {
 		return "", false // our own guild — InviteCode already had its say
@@ -258,7 +581,7 @@ func (s *Service) ownerInviteCode(g domain.Guild) (string, bool) {
 func (s *Service) ownerAddrs(fingerprint string) (peer.ID, []string, bool) {
 	if pid, ok := s.peerForFingerprint(fingerprint); ok {
 		var addrs []string
-		for _, a := range s.host.DialableAddrs(pid) {
+		for _, a := range s.host.HandOnAddrs(pid) {
 			addrs = append(addrs, a.String())
 		}
 		return pid, addrs, true
@@ -298,6 +621,14 @@ func (s *Service) ownerAddrs(fingerprint string) (peer.ID, []string, bool) {
 	return fallback, nil, found
 }
 
+// errLinkRaced: the keystore changed between the link reading it and the
+// link writing it. Nothing on this device was changed.
+var errLinkRaced = errors.New("this device's account changed while it was being linked (another Concord window, or a passphrase change) — nothing was changed; link again")
+
+// testHookLinkBeforeWrite runs after the link has its answer from the issuer
+// and has decided what to keep or erase, before it writes. Nil outside tests.
+var testHookLinkBeforeWrite func()
+
 // RedeemLink performs the joiner side of device linking: it dials the issuer
 // named in the scanned code over a temporary libp2p host (keyed by a fresh
 // device key), proves the shared secret, receives and MITM-verifies the account
@@ -306,9 +637,32 @@ func (s *Service) ownerAddrs(fingerprint string) (peer.ID, []string, bool) {
 // starts in linked mode. It returns the guild invites, profile, and verified
 // fingerprints for the caller to apply after logging in, so the new device
 // joins every existing group and knows who the account has verified.
-func RedeemLink(ctx context.Context, dataDir, code, passphrase string) (LinkResult, error) {
+//
+// confirm is the ConfirmToken of the replacement the user agreed to (the
+// incoming account, over the keystore they were shown); "" when they have
+// agreed to nothing. A different account is refused before anything is written, with a
+// *ReplaceRefusedError naming both accounts.
+func RedeemLink(ctx context.Context, dataDir, code, passphrase, confirm string) (LinkResult, error) {
+	return RedeemLinkWatch(ctx, dataDir, code, passphrase, confirm, nil)
+}
+
+// RedeemLinkWatch is RedeemLink that reports the wait for the owner's yes:
+// onWait, if set, is called once the issuer has taken the code for this device
+// and is asking its owner, with the six digits this device must show (the
+// issuer shows the same). It is not called before that point, so a device
+// whose request was not the one taken never shows digits.
+//
+// An issuer from before 0.61 is refused with net.ErrLinkPeerTooOld: it would
+// hand the account over without asking, and this device does not fall back
+// to that.
+func RedeemLinkWatch(ctx context.Context, dataDir, code, passphrase, confirm string, onWait func(LinkWaiting)) (LinkResult, error) {
 	if passphrase == "" {
 		return LinkResult{}, errors.New("app: passphrase required")
+	}
+	// An erase of this device that did not finish is finished first: the
+	// device being linked is the erased one, not what the erase left.
+	if _, err := finishInterruptedErase(dataDir); err != nil {
+		return LinkResult{}, err
 	}
 	off, err := link.DecodeOffer(code)
 	if err != nil {
@@ -334,7 +688,19 @@ func RedeemLink(ctx context.Context, dataDir, code, passphrase string) (LinkResu
 	if err != nil {
 		return LinkResult{}, err
 	}
-	if existing, lerr := identity.LoadKeystore(keystorePathIn(dataDir), passphrase); lerr == nil {
+	// snap is the keystore as it is now. Everything decided below — reuse its
+	// device seed, keep or erase what is here — is decided on these bytes, and
+	// the write at the end goes through only if the file is still them: the
+	// link can spend a minute and a half on the network in between, and a
+	// passphrase changed in that time (another window, another process) must
+	// not be sealed back to this one.
+	ksPath := keystorePathIn(dataDir)
+	snap, serr := identity.ReadKeystore(ksPath)
+	seen := dataIdentity(dataDir)
+	if serr != nil && !os.IsNotExist(serr) {
+		return LinkResult{}, serr
+	}
+	if existing, lerr := identity.OpenKeystoreBytes(snap, passphrase); snap != nil && lerr == nil {
 		if ds := existing.DeviceSeed(); ds != nil {
 			if reused, ferr := identity.FromSeeds(joiner.Seed(), ds); ferr == nil {
 				joiner = reused
@@ -348,6 +714,7 @@ func RedeemLink(ctx context.Context, dataDir, code, passphrase string) (LinkResu
 		EnableMDNS:     true,
 		EnableDHT:      len(bootstrap) > 0,
 		BootstrapPeers: bootstrap,
+		ListenAddrs:    testListenAddrs,
 	})
 	if err != nil {
 		return LinkResult{}, fmt.Errorf("app: link host: %w", err)
@@ -362,18 +729,31 @@ func RedeemLink(ctx context.Context, dataDir, code, passphrase string) (LinkResu
 	if err != nil {
 		return LinkResult{}, err
 	}
+	deviceName := defaultDeviceName()
 	reqBytes, _ := json.Marshal(linkRequest{
 		JoinerNonce: joinerNonce,
 		JoinerProof: link.Proof(off.Secret, link.RoleJoiner, joinerNonce),
 		DevicePub:   joiner.DevicePublicKey(),
-		DeviceName:  defaultDeviceName(),
+		DeviceName:  deviceName,
 	})
-	// Generous overall budget: RequestLink retries the connect/hole-punch with
-	// backoff inside this window, so a first-attempt miss (common off-LAN) doesn't
-	// surface as a failure — it just tries again over a freshly-formed path.
+	// Generous budget for reaching the issuer: RequestLinkConfirmed retries the
+	// connect/hole-punch with backoff inside this window, so a first-attempt
+	// miss (common off-LAN) doesn't surface as a failure — it just tries again
+	// over a freshly-formed path. The wait for the owner's yes, once the
+	// issuer has said it is asking, runs on the stream's own deadline.
 	dialCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	respBytes, err := host.RequestLink(dialCtx, issuerAI, reqBytes)
+	respBytes, err := host.RequestLinkConfirmed(dialCtx, issuerAI, reqBytes, func(body []byte) {
+		var w linkWait
+		_ = json.Unmarshal(body, &w)
+		if onWait != nil {
+			onWait(LinkWaiting{
+				SAS:        link.SAS(off.Secret, issuerID.String(), joiner.DevicePublicKey()),
+				DeviceName: deviceName,
+				Seconds:    w.Seconds,
+			})
+		}
+	})
 	if err != nil {
 		return LinkResult{}, err
 	}
@@ -386,13 +766,42 @@ func RedeemLink(ctx context.Context, dataDir, code, passphrase string) (LinkResu
 		return LinkResult{}, err
 	}
 
-	// Adopt the account: keystore = received account seed + our device seed;
-	// marker = the issuer-signed cert. Next login runs in linked mode.
+	// Whose account is this? Only now can we know — the code does not say —
+	// and nothing has been written yet. The same account keeps this device's
+	// data, as re-linking always has. Another account would erase it, so that
+	// needs the user's word for exactly this account; and its data goes, all
+	// of it, before the new keystore lands. Keeping the database is what used
+	// to publish the erased account's profile over the real one: its edit
+	// stamp was newer, so the handover lost to it and every device adopted it.
+	keep, err := replaceGate(dataDir, accountSeed, confirm, resp.Profile.Name, snap)
+	if err != nil {
+		return LinkResult{}, err
+	}
 	linked, err := identity.FromSeeds(accountSeed, joiner.DeviceSeed())
 	if err != nil {
 		return LinkResult{}, err
 	}
-	if err := identity.SaveKeystore(keystorePathIn(dataDir), passphrase, linked); err != nil {
+	// With no keystore whatever else is here belongs to nobody that can open
+	// it, and its settings are readable: unless kept, they must not become
+	// the new account's. They go only once the new keystore is safely beside
+	// the old one, in the same hold of the keystore lock, so a failure before
+	// it is in place leaves the old one there.
+	var eraseOld func() error
+	if !keep {
+		eraseOld = eraseIfUnchanged(dataDir, seen)
+	}
+	if testHookLinkBeforeWrite != nil {
+		testHookLinkBeforeWrite()
+	}
+
+	// Adopt the account: keystore = received account seed + our device seed;
+	// marker = the issuer-signed cert. Next login runs in linked mode.
+	err = identity.ReplaceKeystoreWith(ksPath, passphrase, linked, snap, eraseOld)
+	endReplaceErase(dataDir, err)
+	if err != nil {
+		if errors.Is(err, identity.ErrKeystoreChanged) || errors.Is(err, identity.ErrKeystoreExists) {
+			return LinkResult{}, errLinkRaced
+		}
 		return LinkResult{}, err
 	}
 	if err := saveDeviceMarker(dataDir, resp.Cert); err != nil {
@@ -415,7 +824,9 @@ func RedeemLink(ctx context.Context, dataDir, code, passphrase string) (LinkResu
 // device key). Returns the account seed on success.
 func verifyLinkResponse(secret, devicePub []byte, resp *linkResponse) ([]byte, error) {
 	if resp.Error != "" {
-		return nil, errors.New("app: link rejected: " + resp.Error)
+		// The issuer's own words (the linkErr* reasons): it was authenticated
+		// by Noise as the PeerID in the code.
+		return nil, errors.New("app: " + resp.Error)
 	}
 	if !link.VerifyProof(secret, link.RoleIssuer, resp.IssuerNonce, resp.IssuerProof) {
 		return nil, errors.New("app: issuer proof failed (possible MITM)")

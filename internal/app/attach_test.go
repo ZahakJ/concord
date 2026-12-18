@@ -1,15 +1,24 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	stdimage "image"
+	"image/png"
+	"math"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
+
+var imageTokenOnlyRe = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]*\)`)
 
 // TestAttachmentSendAndFetch is the attachments acceptance test: A sends an
 // image as an encrypted blob reference; B (who never held the bytes) resolves
@@ -37,28 +46,30 @@ func TestAttachmentSendAndFetch(t *testing.T) {
 	}
 	waitMembers(t, 20*time.Second, 2, a, b)
 
-	// A "3 MB image" (bytes don't need to be a real image at this layer).
-	plain := make([]byte, 3<<20)
-	if _, err := rand.Read(plain); err != nil {
-		t.Fatal(err)
-	}
+	// A 3 MB picture: noise does not compress, so 900×900 RGBA is about that.
+	plain := noisePNG(t, 900, 900)
 	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(plain)
 
 	rb := &recorder{}
 	b.OnMessage(rb.add)
-	msg, err := a.SendAttachment(channel, dataURL, 800, 600, "", false, "", "")
+	msg, err := a.SendAttachment(channel, dataURL, 800, 600, "", false, "", "", "", "")
 	if err != nil {
 		t.Fatalf("SendAttachment: %v", err)
 	}
-	if len(msg.Content) > 512 || !strings.Contains(msg.Content, "concord://attach/v1/") {
-		t.Fatalf("token not compact: %d bytes: %.120s", len(msg.Content), msg.Content)
+	// The picture's token and, after it, its preview's rider (imagescale.go).
+	token := imageTokenOnlyRe.FindString(msg.Content)
+	if len(token) > 256 || !strings.Contains(token, "concord://attach/v1/") {
+		t.Fatalf("token not compact: %d bytes: %.120s", len(token), msg.Content)
+	}
+	if rider := strings.TrimPrefix(msg.Content, token); len(rider) > 400 {
+		t.Fatalf("preview rider not compact: %d bytes", len(rider))
 	}
 
 	// B receives the tiny token over gossip...
 	waitUntil(t, 20*time.Second, func() bool { return rb.has(msg.Content) }, "B never received the token message")
 
 	// ...and resolves it to the original bytes by fetching the blob from A.
-	parts := strings.Split(strings.TrimSuffix(strings.SplitAfter(msg.Content, "concord://attach/v1/")[1], ")"), "/")
+	parts := strings.Split(strings.TrimSuffix(strings.SplitAfter(token, "concord://attach/v1/")[1], ")"), "/")
 	blobID, keys := parts[0], parts[1]
 	got, err := b.FetchAttachment(channel, blobID, keys, "png")
 	if err != nil {
@@ -129,7 +140,7 @@ func TestFileAttachment(t *testing.T) {
 
 	rb := &recorder{}
 	b.OnMessage(rb.add)
-	msg, err := a.SendFile(channel, dataURL, "report.pdf", "")
+	msg, err := a.SendFile(channel, dataURL, "report.pdf", "", "", "")
 	if err != nil {
 		t.Fatalf("SendFile: %v", err)
 	}
@@ -188,7 +199,7 @@ func TestAttachmentTokenVersionFollowsOptions(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, err := a.SendAttachment(channel, dataURL, 10, 10, "", tc.spoiler, tc.fname, tc.desc)
+			msg, err := a.SendAttachment(channel, dataURL, 10, 10, "", tc.spoiler, tc.fname, tc.desc, "", "")
 			if err != nil {
 				t.Fatalf("SendAttachment: %v", err)
 			}
@@ -200,7 +211,7 @@ func TestAttachmentTokenVersionFollowsOptions(t *testing.T) {
 
 	// The description rides in the message body, so it has to be bounded.
 	long := strings.Repeat("x", maxAttachDescLen+500)
-	msg, err := a.SendAttachment(channel, dataURL, 10, 10, "", false, "", long)
+	msg, err := a.SendAttachment(channel, dataURL, 10, 10, "", false, "", long, "", "")
 	if err != nil {
 		t.Fatalf("SendAttachment: %v", err)
 	}
@@ -229,7 +240,7 @@ func TestEditAttachmentReplacesInPlace(t *testing.T) {
 	first := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("before"))
 	second := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("after"))
 
-	msg, err := a.SendAttachment(channel, first, 10, 10, "", false, "", "")
+	msg, err := a.SendAttachment(channel, first, 10, 10, "", false, "", "", "", "")
 	if err != nil {
 		t.Fatalf("SendAttachment: %v", err)
 	}
@@ -274,5 +285,60 @@ func TestEditAttachmentReplacesInPlace(t *testing.T) {
 	}
 	if !edited.Edited {
 		t.Fatal("the message is not flagged as edited")
+	}
+}
+
+// noisePNG is a real PNG of w×h random pixels: the receive path reads the
+// header, so test pictures must be pictures.
+func noisePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := stdimage.NewNRGBA(stdimage.Rect(0, 0, w, h))
+	if _, err := rand.Read(img.Pix); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// picOf is a real, random PNG of about n bytes, for tests that need a picture
+// of some size rather than particular pixels.
+func picOf(t *testing.T, n int) []byte {
+	t.Helper()
+	side := int(math.Sqrt(float64(n)/4)) + 1
+	return noisePNG(t, side, side)
+}
+
+// A picture is shown inline only if its header names at most 50 MP and it is
+// within the 5 MiB a sender may seal; anything else is offered as a file.
+func TestShowableBoundsPixelsAndBytes(t *testing.T) {
+	gif := func(w, h uint16) []byte {
+		b := []byte("GIF89a")
+		b = binary.LittleEndian.AppendUint16(b, w)
+		b = binary.LittleEndian.AppendUint16(b, h)
+		return append(b, 0, 0, 0)
+	}
+	if err := showable(gif(4000, 3000)); err != nil {
+		t.Fatalf("a 12 MP picture: %v", err)
+	}
+	if err := showable(gif(10000, 10000)); !errors.Is(err, errAttachTooLarge) {
+		t.Fatalf("a 100 MP header in 13 bytes: %v", err)
+	}
+	vp8x := []byte("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00")
+	vp8x = append(vp8x, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff) // 16M × 16M
+	if err := showable(vp8x); !errors.Is(err, errAttachTooLarge) {
+		t.Fatalf("an extended WebP claiming 2^48 pixels: %v", err)
+	}
+	if err := showable([]byte("not a picture")); !errors.Is(err, errAttachUnreadable) {
+		t.Fatalf("bytes with no header: %v", err)
+	}
+	big := append(gif(100, 100), make([]byte, maxAttachmentPlain)...)
+	if err := showable(big); !errors.Is(err, errAttachTooLarge) {
+		t.Fatalf("over 5 MiB: %v", err)
+	}
+	if err := showable(noisePNG(t, 64, 64)); err != nil {
+		t.Fatalf("a real PNG: %v", err)
 	}
 }

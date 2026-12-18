@@ -5,7 +5,7 @@
   import { saveBlob } from "./lib/savefile.js";
   import { api } from "./lib/api.js";
   import { flash, S, memberByFpr, nameFor } from "./lib/state.svelte.js";
-  import { fmtBytes, unavailableNote, worthRetrying } from "./lib/attachments.js";
+  import { fmtBytes, fileLabel, midTrunc, unavailableNote, worthRetrying } from "./lib/attachments.js";
 
   // `sender` is the fingerprint of whoever posted the file — see
   // Attachment.svelte for why a failed fetch has to be able to name them.
@@ -15,7 +15,7 @@
   // Set when a download failed for want of a source. Unlike a picture this is
   // not fetched until asked for, so the card can't know in advance — but once
   // the answer is "nobody has it", saying so on the card beats a toast that
-  // disappears in five seconds and leaves "click to download" standing there
+  // disappears in five seconds and leaves the plain meta line standing there
   // as if nothing happened.
   let errMsg = $state("");
 
@@ -42,11 +42,6 @@
   });
 
   const sizeLabel = $derived(fmtBytes(tok.size));
-  // Only show an extension badge when the name actually has one (so "README"
-  // doesn't render a bogus "READM" badge).
-  const ext = $derived(
-    tok.name.includes(".") ? tok.name.split(".").pop().slice(0, 5).toUpperCase() : "",
-  );
 
   async function download() {
     if (busy) return;
@@ -64,6 +59,12 @@
       busy = false;
     }
   }
+  // The type, written on the file's own tile: "PDF", "ZIP", "TXT". Four
+  // letters at most; anything longer (or none) keeps the clip glyph.
+  const ext = $derived.by(() => {
+    const m = /\.([a-z0-9]{1,4})$/i.exec(tok.name || "");
+    return m ? m[1].toUpperCase() : "";
+  });
 </script>
 
 <button
@@ -75,14 +76,18 @@
   <span class="thumb">
     {#if busy}
       <span class="spin"></span>
+    {:else if ext}
+      <span class="ext">{ext}</span>
     {:else}
       <Icon name="attach" size={18} />
     {/if}
-    {#if ext && !busy}<span class="ext">{ext}</span>{/if}
   </span>
   <span class="meta">
-    <span class="name">{tok.name}</span>
-    <span class="muted sub">{sizeLabel} · {errMsg ? note : "click to download"}</span>
+    <!-- Cut from the middle, so the extension survives (lib/attachments.js);
+         the full name is the card's title. The type leads the meta line when
+         the name has one ("TXT · 120 B"), else the size alone. -->
+    <span class="name"><bdi>{midTrunc(tok.name, 36)}</bdi></span>
+    <span class="muted sub">{errMsg ? `${sizeLabel} · ${note}` : fileLabel(tok.name, tok.size)}</span>
   </span>
   <span class="dl"><Icon name="download" size={16} /></span>
 </button>
@@ -93,11 +98,16 @@
     align-items: center;
     gap: 10px;
     margin-top: var(--sp-1);
-    max-width: 340px;
-    padding: 10px 12px;
-    background: var(--bg-1);
+    /* 340 on a wide screen, and never wider than the message it sits in: a
+       bare 340 cap ran a long name's card off the right edge of a phone,
+       where the column beside the avatar is under 300. */
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: min(340px, 100%);
+    padding: 10px 12px 10px 10px;
+    background: var(--bg-2);
     border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
     text-align: left;
     color: var(--text);
     transition:
@@ -107,35 +117,26 @@
   }
   @media (pointer: fine) {
     .file-card:hover {
-      background: var(--bg-3);
-      border-color: var(--accent);
-      box-shadow: 0 2px 8px rgb(0 0 0 / 0.14);
+      border-color: var(--border-strong);
     }
   }
   .file-card:active {
-    background: var(--bg-2);
+    background: var(--bg-3);
   }
   .thumb {
     position: relative;
-    width: 38px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
     flex-shrink: 0;
     display: grid;
     place-items: center;
-    border-radius: var(--radius-sm);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--aurora-2) 16%, var(--bg-2));
+    color: color-mix(in srgb, var(--aurora-2) 72%, var(--text));
   }
   .ext {
-    position: absolute;
-    bottom: -3px;
-    right: -3px;
     font-size: var(--fs-micro);
-    font-weight: 700;
-    background: var(--accent);
-    color: var(--accent-fg);
-    padding: 1px 3px;
-    border-radius: 3px;
+    font-weight: 800;
     letter-spacing: 0.02em;
   }
   .meta {
@@ -146,8 +147,10 @@
     flex: 1;
   }
   .name {
+    display: block;
+    min-width: 0;
     font-size: var(--fs-ui);
-    font-weight: 600;
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -167,22 +170,21 @@
     line-height: 1.35;
   }
   .dl {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
     color: var(--text-muted);
     flex-shrink: 0;
     transition:
       color var(--dur-quick) ease,
-      transform var(--dur-quick) ease;
+      background var(--dur-quick) ease;
   }
   @media (pointer: fine) {
     .file-card:hover .dl {
-      color: var(--accent-hover);
-      /* the arrow dips toward the "download" — a small directional cue */
-      transform: translateY(2px);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .file-card:hover .dl {
-      transform: none;
+      color: var(--text);
+      background: var(--bg-3);
     }
   }
   .spin {

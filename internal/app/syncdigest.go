@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/store"
@@ -108,6 +109,30 @@ type syncDigest struct {
 	// entry here spends. One archive is nineteen bytes on the wire, which is
 	// what an idle guild pays for the whole feature.
 	Chronicles []string `json:"chron,omitempty"`
+	// LinkTable is the held link table's digest; LinkClaims and LinkUnlinks
+	// inventory the claims and unlinks held, one digest each, so a responder
+	// sends only what the requester lacks. Claims are capped at 256 a guild.
+	// Unlinks are not (a withdrawal of something held is stored past every
+	// cap), so past maxDigestLinkUnlinks the inventory is LinkUnlinkBuckets
+	// instead: one digest for each of linkUnlinkBuckets fixed buckets, and the
+	// responder sends every unlink in a bucket that differs. The request stays
+	// the same size however many unlinks a guild holds.
+	LinkTable string `json:"lnkT,omitempty"`
+	// LinkFork is the held fork record's digest (chronlink_fork.go).
+	LinkFork          string   `json:"lnkF,omitempty"`
+	LinkClaims        []string `json:"lnkC,omitempty"`
+	LinkUnlinks       []string `json:"lnkU,omitempty"`
+	LinkUnlinkBuckets []string `json:"lnkUB,omitempty"`
+	// BridgePolicies is per-record, like Chronicles: a guild holds one policy
+	// per network. BridgePersonas is per bucket of persona ids (mirror.go):
+	// a guild may hold thousands of personas, and an inventory of each would
+	// cost more than the records it saves.
+	BridgePolicies []string          `json:"bpol,omitempty"`
+	BridgePersonas map[string]string `json:"bper,omitempty"`
+	// LinkLooks inventories the members' look records the same way, with
+	// the same bound and buckets.
+	LinkLooks       []string `json:"lnkL,omitempty"`
+	LinkLookBuckets []string `json:"lnkLB,omitempty"`
 }
 
 // maxDigestOps bounds the op inventory. Past it the oldest ops are left out and
@@ -130,6 +155,11 @@ const maxDigestOps = 4096
 // selfWireProfile), which is what makes this hash stand still.
 func digestProfile(p Profile) string {
 	p.Activity = nil
+	// Mailbox adverts are pinned on arrival and never kept in a stored
+	// profile, so our own copy (which carries them) and a peer's copy of it
+	// (which does not) must digest alike, or sync would resend it forever.
+	p.MailboxPQ = nil
+	p.Bot = false // live-only, like Activity
 	return digestOf(p)
 }
 
@@ -207,6 +237,67 @@ func digestChronicles(raws []json.RawMessage) []string {
 	return out
 }
 
+const (
+	maxDigestLinkUnlinks = 256
+	linkUnlinkBuckets    = 64
+)
+
+// linkUnlinkBucket is the bucket an unlink's digest falls in.
+func linkUnlinkBucket(digest string) int {
+	if len(digest) < 2 {
+		return 0
+	}
+	b, err := hex.DecodeString(digest[:2])
+	if err != nil || len(b) == 0 {
+		return 0
+	}
+	return int(b[0]) % linkUnlinkBuckets
+}
+
+// digestLinkUnlinks is the unlink inventory: one digest per unlink up to
+// maxDigestLinkUnlinks, else nil and the bucket digests.
+func digestLinkUnlinks(raws []json.RawMessage) (each, buckets []string) {
+	if len(raws) <= maxDigestLinkUnlinks {
+		return digestChronicles(raws), nil
+	}
+	return nil, unlinkBucketDigests(raws)
+}
+
+// unlinkBucketDigests hashes each bucket's sorted member digests.
+func unlinkBucketDigests(raws []json.RawMessage) []string {
+	var members [linkUnlinkBuckets][]string
+	for _, raw := range raws {
+		d := digestRaw(raw)
+		i := linkUnlinkBucket(d)
+		members[i] = append(members[i], d)
+	}
+	out := make([]string, linkUnlinkBuckets)
+	for i, m := range members {
+		sort.Strings(m)
+		out[i] = digestRaw([]byte(strings.Join(m, ",")))
+	}
+	return out
+}
+
+// haveList is the requester's inventory of unlinks or of claims.
+func haveList(have *syncDigest, unlinks bool) []string {
+	if have == nil {
+		return nil
+	}
+	if unlinks {
+		return have.LinkUnlinks
+	}
+	return have.LinkClaims
+}
+
+// digestLinkTable is the held table's digest, or "" for none.
+func digestLinkTable(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	return digestRaw(raw)
+}
+
 func digestOps(ops []json.RawMessage) []string {
 	if len(ops) == 0 {
 		return nil
@@ -230,7 +321,7 @@ func guildText(g domain.Guild) string { return g.Name + "\x00" + g.Description }
 // same thing" is decided by one function rather than by two that have to be
 // kept agreeing.
 func sourceDigest(src syncSource) *syncDigest {
-	return &syncDigest{
+	d := &syncDigest{
 		GuildText:   digestOf(guildText(src.guild)),
 		GuildIcon:   digestOf(src.guild.Icon),
 		GuildBanner: digestOf(src.guild.Banner),
@@ -242,7 +333,15 @@ func sourceDigest(src syncSource) *syncDigest {
 		Stories:     digestStories(src.stories, src.storyDels),
 		GovOps:      digestOps(src.govOps),
 		Chronicles:  digestChronicles(src.chronicles),
+		LinkTable:   digestLinkTable(src.linkTable),
+		LinkFork:    digestLinkTable(src.linkFork),
+		LinkClaims:  digestChronicles(src.linkClaims),
+		// Same per-record digest as an archive: raw bytes, raw hash.
+		BridgePolicies: digestChronicles(src.bridgePolicies),
 	}
+	d.LinkUnlinks, d.LinkUnlinkBuckets = digestLinkUnlinks(src.linkUnlinks)
+	d.LinkLooks, d.LinkLookBuckets = digestLinkUnlinks(src.linkLooks)
+	return d
 }
 
 // syncSourceFor gathers this peer's copy of a guild. Messages are left to the
@@ -259,6 +358,10 @@ func (s *Service) syncSourceFor(guildID string, guild domain.Guild, nowUnix int6
 		storyDels:  s.storyDelsForSync(guildID, nowUnix),
 		chronicles: s.chroniclesForSync(guildID),
 		selfFpr:    s.id.Fingerprint(),
+		// Persona records are not gathered here: the responder picks them by
+		// the requester's buckets (personasForSync), and the requester's own
+		// inventory is read from digests alone (syncDigestFor).
+		bridgePolicies: s.bridgePoliciesForSync(guildID),
 	}
 	if cats, err := s.store.Categories(guildID); err == nil {
 		src.categories = cats
@@ -272,6 +375,8 @@ func (s *Service) syncSourceFor(guildID string, guild domain.Guild, nowUnix int6
 	if evs, err := s.store.Events(guildID); err == nil {
 		src.events = evs
 	}
+	src.linkTable, src.linkClaims, src.linkUnlinks, src.linkLooks = s.linkRecordsForSync(guildID)
+	src.linkFork = s.linkForkForSync(guildID)
 	return src
 }
 
@@ -284,6 +389,7 @@ func (s *Service) syncDigestFor(guildID string, guild domain.Guild, nowUnix int6
 	src.profiles = nil
 	d := sourceDigest(src)
 	d.Profiles = s.profileDigests(guildID)
+	d.BridgePersonas = s.personaBucketDigests(guildID)
 	return d
 }
 
@@ -388,7 +494,19 @@ type syncSource struct {
 	// chronicles are owner-signed history-archive manifests, raw. Raw here and
 	// raw all the way out: the signature is over these exact bytes.
 	chronicles []json.RawMessage
-	channels   []syncChannelRows
+	// linkTable, linkClaims and linkUnlinks are the archive-link records,
+	// raw (chronlink.go).
+	linkTable   json.RawMessage
+	linkFork    json.RawMessage
+	linkClaims  []json.RawMessage
+	linkUnlinks []json.RawMessage
+	// bridgePolicies are owner-signed, bridgePersonas bridge-signed
+	// (bridgepolicy.go, mirror.go), raw. bridgePersonas is already only the
+	// buckets the requester lacks.
+	bridgePolicies []json.RawMessage
+	bridgePersonas []json.RawMessage
+	linkLooks      []json.RawMessage
+	channels       []syncChannelRows
 	// selfFpr is the responder's own account fingerprint, reqFpr the
 	// certificate-authenticated fingerprint of whoever asked.
 	selfFpr string
@@ -513,6 +631,86 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 			}
 			out.Chronicles = append(out.Chronicles, raw)
 		}
+	}
+
+	// 3b. Archive links: the owner's table, then unlinks, then claims, each
+	//     against the requester's inventory. Small records, and an unlink is
+	//     the one thing here that must never be starved: a withdrawal a member
+	//     has not heard is a link they still draw.
+	if len(src.linkTable) > 0 && (have == nil || have.LinkTable != digestRaw(src.linkTable)) {
+		if b.take(jsonCost(src.linkTable)) {
+			out.LinkTable = src.linkTable
+		}
+	}
+	if len(src.linkFork) > 0 && (have == nil || have.LinkFork != digestRaw(src.linkFork)) {
+		if b.take(jsonCost(src.linkFork)) {
+			out.LinkFork = src.linkFork
+		}
+	}
+	var unlinkBuckets, lookBuckets, looksHave []string
+	if have != nil {
+		unlinkBuckets, lookBuckets, looksHave = have.LinkUnlinkBuckets, have.LinkLookBuckets, have.LinkLooks
+	}
+	for _, set := range []struct {
+		raws    []json.RawMessage
+		have    []string
+		buckets []string
+		dst     *[]json.RawMessage
+	}{
+		{src.linkUnlinks, haveList(have, true), unlinkBuckets, &out.LinkUnlinks},
+		{src.linkLooks, looksHave, lookBuckets, &out.LinkLooks},
+		{src.linkClaims, haveList(have, false), nil, &out.LinkClaims},
+	} {
+		held := make(map[string]bool, len(set.have))
+		for _, h := range set.have {
+			held[h] = true
+		}
+		// A requester past the unlink inventory's bound sent bucket digests:
+		// an unlink is sent when its bucket differs from ours.
+		var theirs, ours []string
+		if len(set.buckets) == linkUnlinkBuckets {
+			theirs, ours = set.buckets, unlinkBucketDigests(set.raws)
+		}
+		for _, raw := range set.raws {
+			d := digestRaw(raw)
+			if theirs != nil {
+				if i := linkUnlinkBucket(d); theirs[i] == ours[i] {
+					continue
+				}
+			} else if held[d] {
+				continue
+			}
+			if !b.take(jsonCost(raw)) {
+				break
+			}
+			*set.dst = append(*set.dst, raw)
+		}
+	}
+
+	// 3c. The bridge policy, then its personas: a client draws a mirrored
+	//     row from these, and the policy is what says whether to at all.
+	if len(src.bridgePolicies) > 0 {
+		havePol := map[string]bool{}
+		if have != nil {
+			for _, h := range have.BridgePolicies {
+				havePol[h] = true
+			}
+		}
+		for _, raw := range src.bridgePolicies {
+			if havePol[digestRaw(raw)] {
+				continue
+			}
+			if !b.take(jsonCost(raw)) {
+				break
+			}
+			out.BridgePolicies = append(out.BridgePolicies, raw)
+		}
+	}
+	for _, raw := range src.bridgePersonas {
+		if !b.take(jsonCost(raw)) {
+			break
+		}
+		out.BridgePersonas = append(out.BridgePersonas, raw)
 	}
 
 	// 4. Messages, per channel in the guild's own order. A row that doesn't fit

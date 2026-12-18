@@ -3,20 +3,33 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ZahakJ/concord/internal/chanseal"
 	"log"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 
+	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/panel"
 	"github.com/ZahakJ/concord/internal/store"
+
+	"github.com/thomas-vilte/mls-go/secrettree"
 )
 
 // This file implements the guild lifecycle: creating a guild, generating and
@@ -49,6 +62,29 @@ type inviteRequest struct {
 	KeyPackage []byte  `json:"keyPackage"`
 	Credential []byte  `json:"credential"` // joiner's account key, for retry recovery
 	Profile    Profile `json:"profile"`
+	// Heal marks the automatic re-add a stranded member asks for, as opposed to
+	// a join a person started by pasting a code. The sender writes it, so it
+	// buys no authority; what it buys is honesty from honest clients. A
+	// committer may serve a join to anyone holding the code, but it serves a
+	// heal only to someone its own tree already seats: a heal asks to be
+	// RE-added, and an account the guild never added has nothing to be re-added
+	// to. Older committers ignore the field and answer as they always did.
+	Heal bool `json:"heal,omitempty"`
+	// Probe marks a code pasted by a device that believes it is already a
+	// seated member. It is a question ("am I still in?"), not a request to be
+	// added: a committer that finds the sender's leaf live in its tree answers
+	// Member and commits nothing. It must still carry a real KeyPackage, because
+	// an older committer ignores the field and serves the probe as the join it
+	// looks like, removing the live leaf and re-adding it; without a key package
+	// that re-add would fail after the removal and leave the sender out.
+	Probe bool `json:"probe,omitempty"`
+	// Personal redeems a personal invite, or carries the consent that
+	// follows one (pinvite.go). Older committers ignore it.
+	Personal *personalRequest `json:"personal,omitempty"`
+	// BotToken redeems a bot invite (botinvite.go). Older committers ignore
+	// it, which is why a bot invite names its owner's device as the one to
+	// dial: only that device knows the token.
+	BotToken string `json:"botToken,omitempty"`
 }
 
 // inviteResponse is returned by the owner over the invite stream. Profiles is
@@ -59,6 +95,12 @@ type inviteResponse struct {
 	Guild    domain.Guild       `json:"guild"`
 	Profiles map[string]Profile `json:"profiles,omitempty"`
 	Error    string             `json:"error,omitempty"`
+	// Member answers a Probe whose sender's leaf is live: nothing was
+	// committed and there is no Welcome. Only ever sent in reply to a Probe,
+	// which older joiners never send.
+	Member bool `json:"member,omitempty"`
+	// Personal tells a personal invite's redeemer whose persona it is.
+	Personal *personalBlock `json:"personal,omitempty"`
 }
 
 // The two refusals that mean "you are not a member and asking again will not
@@ -69,20 +111,26 @@ type inviteResponse struct {
 const (
 	bannedRefusal  = "you are banned from this guild"
 	removedRefusal = "you were removed from this guild"
+	// unseatedRefusal answers a heal from an account the committer's tree does
+	// not hold: whoever "admitted" it was not seating it in this guild.
+	unseatedRefusal = "you were never admitted to this guild"
 )
 
 // CreateGuild creates a new guild (a fresh MLS group) owned by this peer,
 // persists it, and subscribes to its topics.
 func (s *Service) CreateGuild(name string) (domain.Guild, error) {
-	gid, err := s.mls.CreateGroup(s.ctx)
+	id, gid, err := s.foundGroup()
 	if err != nil {
 		return domain.Guild{}, fmt.Errorf("app: create group: %w", err)
 	}
-	g := domain.NewGuild(name, gid, s.PublicKey())
+	g := domain.NewGuildWithID(id, name, gid, s.PublicKey())
 	if err := s.store.SaveGuild(g); err != nil {
 		return domain.Guild{}, err
 	}
 	s.trackGuild(&g)
+	// Founded here: this device holds the guild's whole log, so its door is
+	// not out of date (door.go, D2).
+	s.noteGovSynced(g.ID)
 	return s.offerAfter(g, nil)
 }
 
@@ -203,11 +251,11 @@ func (s *Service) saveMeetingLife() {
 // participant's client deletes expired meetings on startup, so the room
 // cleans itself up.
 func (s *Service) StartMeeting() (domain.Guild, string, error) {
-	gid, err := s.mls.CreateGroup(s.ctx)
+	id, gid, err := s.foundGroup()
 	if err != nil {
 		return domain.Guild{}, "", fmt.Errorf("app: create meeting group: %w", err)
 	}
-	g := domain.NewMeetingGuild("⚡ Meeting "+time.Now().Format("Jan 2, 15:04"), gid, s.PublicKey())
+	g := domain.NewMeetingGuildWithID(id, "⚡ Meeting "+time.Now().Format("Jan 2, 15:04"), gid, s.PublicKey())
 	if err := s.store.SaveGuild(g); err != nil {
 		return domain.Guild{}, "", err
 	}
@@ -314,12 +362,17 @@ func (s *Service) Messages(channelID string, limit int) ([]domain.Message, error
 	msgs, err := s.store.Messages(channelID, limit)
 	if err == nil {
 		for _, m := range msgs {
-			if m.Name != "" {
+			if m.Kind == "" && m.Name != "" { // only a member's own words carry their name
 				s.learnNameHint(accountFingerprintOf(m.Sender), m.Name)
 			}
 		}
 	}
 	return msgs, err
+}
+
+// UnreadRows is store.UnreadRows (the rows an exact unread count is made of).
+func (s *Service) UnreadRows(channelID string, afterNano int64, limit int) ([]domain.Message, error) {
+	return s.store.UnreadRows(channelID, afterNano, limit)
 }
 
 // UnreadCounts returns the per-channel count of normal messages newer than each
@@ -378,7 +431,7 @@ func (s *Service) MessagesBefore(channelID string, beforeNano int64, limit int) 
 	msgs, err := s.store.MessagesBefore(channelID, beforeNano, limit)
 	if err == nil {
 		for _, m := range msgs {
-			if m.Name != "" {
+			if m.Kind == "" && m.Name != "" { // only a member's own words carry their name
 				s.learnNameHint(accountFingerprintOf(m.Sender), m.Name)
 			}
 		}
@@ -406,6 +459,9 @@ func (s *Service) MemberCount(guildID string) (int, error) {
 
 // RenameGuild changes a guild's name (owner only) and syncs it to all members.
 func (s *Service) RenameGuild(guildID, name string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("app: guild name is empty")
@@ -439,12 +495,22 @@ func (s *Service) RenameGuild(guildID, name string) error {
 // them to members. Icon/banner are data-URI images (an animated GIF banner just
 // works). Requires ManageGuild.
 func (s *Service) SetGuildProfile(guildID, name, icon, banner, description string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageGuild) {
 		return fmt.Errorf("app: you don't have permission to manage this guild")
 	}
 	name = strings.TrimSpace(name)
 	if len(description) > 1000 {
 		description = description[:1000]
+	}
+	var err error
+	if icon, err = cleanImageURI(icon); err != nil {
+		return err
+	}
+	if banner, err = cleanImageURI(banner); err != nil {
+		return err
 	}
 	// A banner may also be a named preset from the shared library — the same
 	// "preset:<id>" form profile banners already travel as, which is a dozen
@@ -526,6 +592,19 @@ func (s *Service) LeaveGuild(guildID string) error {
 		s.hideDM(guildID)
 		return nil
 	}
+	if isDM {
+		// Say so before going: a group DM left in silence kept the leaver on
+		// everyone's list, and kept encrypting to them. Best effort — an older
+		// member ignores the word, and one offline right now does not hear it.
+		s.publishMeta(g.GroupID, guildMeta{Type: "member_left", Fingerprint: s.id.Fingerprint()})
+	}
+	if !isDM && g.Kind == "" && s.EvictedFrom(guildID) == "" {
+		first := ""
+		if len(g.Channels) > 0 {
+			first = g.Channels[0].ID
+		}
+		s.announceLeave(guildID, g.GroupID, first)
+	}
 	return s.deleteGuildLocal(guildID)
 }
 
@@ -575,11 +654,15 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 			chIDs = append(chIDs, c.ID)
 		}
 		delete(s.guilds, guildID)
+		delete(s.ownerUnverified, guildID)
 		delete(s.hiddenDMs, guildID)
 		delete(s.dmPeers, guildID)
 	}
 	s.mu.Unlock()
 	_ = s.store.DeleteReadState(chIDs)
+	s.dropChatPrefs(append(chIDs, guildPrefKey(guildID)))
+	s.forgetGuildChannelSecrets(guildID)
+	s.forgetOwnerPins(guildID)
 	if !ok {
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
@@ -596,14 +679,20 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.untrackGuildTopics(groupID, chIDs)
 	s.dmInviteMu.Lock()
 	delete(s.pendingDMInvites, guildID)
+	delete(s.linkDMs, guildID)
+	delete(s.openDMs, guildID)
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 	_ = s.store.DeleteGuild(guildID)
+	s.bridgePolicies.drop(guildID)
+	s.reapOrphanFiles()
 	// The arrival floor goes with the history it was floored under. It is
 	// written once per guild, so a stamp that outlived the leave would floor a
 	// later rejoin at the FIRST arrival, and everything said between the two
 	// would come back on the rejoin's catch-up as unread news.
 	s.forgetGuildArrival(guildID)
+	// The owner's notes of declined requests go with the guild too.
+	_ = s.store.SetSetting(declineNotesKey(guildID), "")
 	s.emitGuildUpdate()
 	return nil
 }
@@ -691,6 +780,9 @@ func (s *Service) RemoveMember(guildID string, memberCredential []byte) error {
 	if !s.canManageMembers(guildID) {
 		return fmt.Errorf("app: you don't have permission to remove members")
 	}
+	if err := s.mintBarred(guildID); err != nil {
+		return err
+	}
 	// Compare on the account fingerprint so a device leaf is recognized as its
 	// account (owner protection and self-check must hold across all of an
 	// account's devices) — against the EFFECTIVE owner, so a transferred crown
@@ -739,6 +831,23 @@ func (s *Service) AddMember(guildID, fingerprint string) error {
 		if err := s.ReadmitMember(guildID, fingerprint); err != nil {
 			return err
 		}
+	}
+	// A group DM gathers people the way it was created: a DM invite the
+	// invitee's client redeems by itself (handleDMInvite), queued until they
+	// are reachable. The guild invite below is a prompt for joining a guild —
+	// a group DM offered that way never appeared anywhere for the person
+	// added, while this call reported success.
+	s.mu.RLock()
+	g, isGuild := s.guilds[guildID]
+	isDM := isGuild && g.Kind == "dm"
+	s.mu.RUnlock()
+	if isDM {
+		if n, _ := s.MemberCount(guildID); n+len(s.PendingDMInvitees(guildID)) >= groupDMMax+1 {
+			return fmt.Errorf("app: a group DM tops out at %d people", groupDMMax)
+		}
+		s.queueDMInvite(guildID, fingerprint)
+		s.emitGuildUpdate()
+		return nil
 	}
 	// Remember the invite so we can re-push it when they come online. They do
 	// not show in the roster until they accept — membership is the join, not
@@ -795,6 +904,32 @@ func (s *Service) InviteCode(guildID string) (string, error) {
 	}), nil
 }
 
+// ShareableInviteCode is InviteCode for a code a person will hand to someone
+// else. Notes is one person's scratchpad and a 1:1 is two people's: a code for
+// either let whoever held it join and read what was there, and turned the
+// owner's Notes into a group they no longer had. The core's own uses of
+// InviteCode (a DM inviting its other half, a linked device adopting Notes)
+// stay as they are; people join a DM through AddMember, which makes it a group.
+func (s *Service) ShareableInviteCode(guildID string) (string, error) {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var gc domain.Guild
+	if ok {
+		gc = g.Clone()
+	}
+	s.mu.RUnlock()
+	if ok && gc.Kind == "dm" && (isNotesGuild(gc, s.PublicKey()) || !s.isGroupDM(guildID)) {
+		return "", fmt.Errorf("app: Notes and one-to-one conversations can't be shared with an invite code")
+	}
+	code, err := s.InviteCode(guildID)
+	if err == nil && ok && gc.Kind == "dm" {
+		// A group DM shared on purpose: a code for it is the same guild as
+		// the one-use link it may have started as, and must admit people.
+		s.openLinkDM(guildID)
+	}
+	return code, err
+}
+
 // JoinViaInvite redeems an invite code: it contacts the owner, exchanges an MLS
 // KeyPackage for a Welcome, joins the group, and subscribes to guild topics.
 // offerAfter tells this account's other devices about a guild we just gained, so
@@ -812,9 +947,42 @@ func (s *Service) offerAfter(g domain.Guild, err error) (domain.Guild, error) {
 // invite) must honour it — the human just said "I want back in", and it is the
 // only voice allowed to override an earlier "get me out".
 func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
+	return s.joinViaInvite(code, nil)
+}
+
+// errNotAutoCode: a path that redeems a code on its own and undoes what it
+// was not promised takes only a plain invite code (see joinFresh).
+var errNotAutoCode = errors.New("app: not a plain invite code")
+
+// joinFresh is JoinViaInvite for a path that redeems a code on its own (a
+// pushed DM invite, a message request, a contact answer) and may undo the
+// result: fresh reports whether this call created the membership, decided
+// under the guild's join claim so that a join the user made at the same
+// moment is never taken for this one. Only a plain invite code is taken;
+// a personal invite (CP1) is refused, since nothing that arrives this way
+// is one.
+func (s *Service) joinFresh(code string) (g domain.Guild, fresh bool, err error) {
+	if isPersonalInvite(code) {
+		return domain.Guild{}, false, errNotAutoCode
+	}
+	g, err = s.joinViaInvite(code, &fresh)
+	return g, fresh, err
+}
+
+func (s *Service) joinViaInvite(code string, fresh *bool) (domain.Guild, error) {
+	// A personal invite, as a code or as either spelling of its link.
+	if isPersonalInvite(code) {
+		return s.JoinPersonalInvite(code)
+	}
 	ic, err := decodeInviteCode(strings.TrimSpace(code))
 	if err != nil {
 		return domain.Guild{}, err
+	}
+	// A guild id of any other shape than the one every client mints is
+	// refused, unless it names a guild already on this device: nothing
+	// that is already here may become unreachable.
+	if !s.admitsInviteGuild(ic.GuildID) {
+		return domain.Guild{}, errors.New("app: bad invite code")
 	}
 	// Cleared even if the join then fails (owner offline): the intent stands,
 	// and a half-lifted state would leave the user unable to be re-offered the
@@ -829,7 +997,47 @@ func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
 	// declines the redundant case entirely.
 	release := s.claimJoin(ic.GuildID)
 	defer release()
+	if fresh != nil {
+		s.mu.RLock()
+		_, held := s.guilds[ic.GuildID]
+		s.mu.RUnlock()
+		*fresh = !held
+	}
+	// Believing we are a healthy member is not knowing it: a ban or kick lands
+	// on our device only when its commit or op arrives, and a code pasted in
+	// between used to be told "joined" while the guild had already put us out.
+	// So we still ask, but as a probe: a committer that holds our leaf answers
+	// "already a member" without a commit (asking as a plain join removed our
+	// live leaf, re-added it, and posted a second "has joined the guild"), and
+	// one that has us banned or removed says so.
+	if g, ok := s.healthyMembership(ic.GuildID); ok {
+		return s.redeemInvite(ic, &g)
+	}
+	// A bot invite carries its token to the owner's device (botinvite.go).
+	if tok := botInviteToken(strings.TrimSpace(code)); tok != "" {
+		var block *personalBlock
+		return s.redeemInviteBody(ic, nil, nil, &block, tok)
+	}
 	return s.joinViaInviteLocked(ic)
+}
+
+// healthyMembership returns the guild when this device is a seated, readable
+// member of it with nothing for a committer to repair.
+func (s *Service) healthyMembership(guildID string) (domain.Guild, bool) {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var gc domain.Guild
+	if ok {
+		gc = g.Clone()
+	}
+	s.mu.RUnlock()
+	if !ok || s.EvictedFrom(guildID) != "" || s.OutOfSync(guildID) {
+		return domain.Guild{}, false
+	}
+	if !s.guildHasMember(guildID, s.id.Fingerprint()) {
+		return domain.Guild{}, false
+	}
+	return gc, true
 }
 
 // joinOfferedInvite redeems a code offered by one of our own devices, joining
@@ -842,26 +1050,99 @@ func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
 // re-join loop that churned the guild epoch several times a second and
 // stranded every member who dropped one commit frame).
 func (s *Service) joinOfferedInvite(code string) {
+	_ = s.joinOfferedInviteErr(code)
+}
+
+// joinOfferedInviteErr is joinOfferedInvite that returns why a join that was
+// attempted failed. nil when the guild was joined, was already held, or was
+// declined here without asking anyone (a leave-tombstone, a malformed code).
+func (s *Service) joinOfferedInviteErr(code string) error {
 	ic, err := decodeInviteCode(strings.TrimSpace(code))
-	if err != nil {
-		return
+	if err != nil || !s.admitsInviteGuild(ic.GuildID) {
+		return nil
 	}
 	// Leave-tombstone veto, enforced RECEIVE-side: this path runs on nothing
 	// but another device's say-so, and a guild the user deliberately left must
 	// not ride back in on it. Only the user's own JoinViaInvite clears the
 	// tombstone.
 	if s.store.GuildIsLeft(ic.GuildID) {
-		return
+		s.noteOfferedRetry(ic.GuildID, "")
+		return nil
 	}
+	s.noteNotesOffer(code, ic)
 	release := s.claimJoin(ic.GuildID)
 	defer release()
 	s.mu.RLock()
 	_, already := s.guilds[ic.GuildID]
 	s.mu.RUnlock()
 	if already && s.guildHasMember(ic.GuildID, s.id.Fingerprint()) {
+		s.noteOfferedRetry(ic.GuildID, "")
+		return nil
+	}
+	_, err = s.joinViaInviteLocked(ic)
+	// A failure here used to be the end of it. The offer arrives once per
+	// connection to our other device, and that connection usually outlives
+	// the reason the join failed (the owner was offline, or answered "catching
+	// up", or the connection to them dropped mid-request), so a guild joined on
+	// one device stayed missing from the other until one of them restarted.
+	if err != nil && offeredJoinWorthRetrying(err) {
+		s.noteOfferedRetry(ic.GuildID, code)
+	} else {
+		s.noteOfferedRetry(ic.GuildID, "")
+	}
+	return err
+}
+
+// offeredJoinWorthRetrying separates a join that may well work later from a
+// refusal that will not change by asking again (banned, removed, not allowed).
+// Only one refusal is temporary: an owner catching up on its own group state.
+func offeredJoinWorthRetrying(err error) bool {
+	msg := err.Error()
+	if !strings.Contains(msg, "invite rejected") {
+		return true
+	}
+	return strings.Contains(msg, "catching up")
+}
+
+// noteOfferedRetry records (code != "") or forgets (code == "") the offered
+// code to try again for a guild.
+func (s *Service) noteOfferedRetry(guildID, code string) {
+	s.joiningMu.Lock()
+	defer s.joiningMu.Unlock()
+	if code == "" {
+		delete(s.offeredRetry, guildID)
 		return
 	}
-	_, _ = s.joinViaInviteLocked(ic)
+	if s.offeredRetry == nil {
+		s.offeredRetry = map[string]string{}
+	}
+	s.offeredRetry[guildID] = code
+}
+
+// retryOfferedInvites tries again every offered code that failed for a reason
+// that may since have gone away. Runs on the heal tick, in the background: a
+// join to an owner who is still unreachable can take the full dial timeout,
+// and the heal loop has other work. One pass at a time.
+func (s *Service) retryOfferedInvites() {
+	if !s.offeredRetrying.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.offeredRetrying.Store(false)
+		s.retryOfferedInvitesNow()
+	}()
+}
+
+func (s *Service) retryOfferedInvitesNow() {
+	s.joiningMu.Lock()
+	codes := make([]string, 0, len(s.offeredRetry))
+	for _, c := range s.offeredRetry {
+		codes = append(codes, c)
+	}
+	s.joiningMu.Unlock()
+	for _, c := range codes {
+		s.joinOfferedInvite(c)
+	}
 }
 
 // JoinLinkedInvite redeems one of the invite codes a device-link handover
@@ -877,6 +1158,34 @@ func (s *Service) JoinLinkedInvite(code string) {
 // joinViaInviteLocked is the join proper; the caller holds the guild's join
 // lock (claimJoin).
 func (s *Service) joinViaInviteLocked(ic inviteCode) (domain.Guild, error) {
+	return s.redeemInvite(ic, nil)
+}
+
+// redeemInvite asks the code's inviter to admit us. held is the guild when
+// this device believes it is already a healthy member: the request then goes
+// as a Probe, and every answer that is not a verdict about us (unreachable,
+// "catching up", "not authorized", unknown guild) leaves us holding what we
+// held. Caller holds the guild's join lock.
+func (s *Service) redeemInvite(ic inviteCode, held *domain.Guild) (domain.Guild, error) {
+	g, _, err := s.redeemInviteAs(ic, held, nil)
+	return g, err
+}
+
+// redeemInviteAs is redeemInvite carrying a personal invite's redemption,
+// and returning what the host said about the persona.
+func (s *Service) redeemInviteAs(ic inviteCode, held *domain.Guild, pers *personalRequest) (domain.Guild, *personalBlock, error) {
+	var block *personalBlock
+	g, err := s.redeemInviteBody(ic, held, pers, &block, "")
+	return g, block, err
+}
+
+func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *personalRequest, blockOut **personalBlock, botToken string) (domain.Guild, error) {
+	// Every join path ends here, so the guild id is checked here too (a held
+	// or already-known guild is always admitted; see admitsInviteGuild).
+	if held == nil && !s.admitsInviteGuild(ic.GuildID) {
+		return domain.Guild{}, errors.New("app: bad invite code")
+	}
+	probe := held != nil
 	// Adopt any rendezvous nodes carried by the invite: persist them for future
 	// restarts (DHT bootstrap) and connect to them right now so relayed dials
 	// to a NAT'd owner can resolve during this session.
@@ -895,7 +1204,7 @@ func (s *Service) joinViaInviteLocked(ic inviteCode) (domain.Guild, error) {
 	}
 	reqBytes, _ := json.Marshal(inviteRequest{
 		GuildID: ic.GuildID, KeyPackage: kp, Credential: s.myCredential,
-		Profile: s.selfWireProfile(),
+		Profile: s.selfWireProfile(), Probe: probe, Personal: pers, BotToken: botToken,
 	})
 
 	// Generous timeout: a relayed/hole-punched dial to a NAT'd owner can take a
@@ -904,26 +1213,118 @@ func (s *Service) joinViaInviteLocked(ic inviteCode) (domain.Guild, error) {
 	defer cancel()
 	respBytes, err := s.host.RequestInvite(dialCtx, owner, reqBytes)
 	if err != nil {
+		if probe {
+			return *held, nil
+		}
+		if pers != nil {
+			// A personal invite waits for its host (pinvite_retry.go).
+			return domain.Guild{}, fmt.Errorf("%w: %v", errPinvHostUnreachable, err)
+		}
 		return domain.Guild{}, err
 	}
 	var resp inviteResponse
 	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		if probe {
+			return *held, nil
+		}
 		return domain.Guild{}, fmt.Errorf("app: bad invite response: %w", err)
 	}
+	if probe && resp.Member && resp.Error == "" {
+		return *held, nil
+	}
 	if resp.Error != "" {
+		verdict := isEvictionRefusal(resp.Error)
+		if probe && !verdict {
+			return *held, nil
+		}
 		// A refusal that names moderation is also the guild telling us where we
 		// stand, so record it: pasting the code again is exactly what someone
 		// does when the app has not said why nothing works.
 		s.noteEvictionRefusal(ic.GuildID, resp.Error)
 		return domain.Guild{}, fmt.Errorf("app: invite rejected: %s", resp.Error)
 	}
+	if probe && len(resp.Welcome) == 0 {
+		return *held, nil
+	}
+	if pers != nil {
+		// What the host says about the persona is checked before anything is
+		// joined: an answer this device cannot read joins nothing.
+		if resp.Personal != nil {
+			if err := resp.Personal.check(pers.IID); err != nil {
+				return domain.Guild{}, err
+			}
+		}
+		*blockOut = resp.Personal
+	}
+	if probe {
+		// A Welcome in reply to a probe means the committer re-seated us: an
+		// older build that does not know the probe (it has already removed our
+		// leaf and re-added it, two commits nothing can take back now), or one
+		// whose tree did not hold our leaf. Either way our old leaf may be gone,
+		// so the Welcome must be joined exactly as a join's would be; all that
+		// is spared is the second "has joined the guild", since we were in the
+		// guild as far as we knew a moment ago.
+		log.Printf("concord/app: guild %s: the inviter re-seated us in reply to a membership probe", ic.GuildID)
+	}
 
-	if _, err := s.mls.Join(s.ctx, resp.Welcome); err != nil {
+	// The record the inviter sends must be the guild the code names, and its
+	// channels and categories must be well formed (sanitizeChannelRefs).
+	if resp.Guild.ID != ic.GuildID {
+		return domain.Guild{}, fmt.Errorf("app: invite answered with a different guild")
+	}
+	// A record shaped as this account's Notes comes only from one of this
+	// account's own devices.
+	if isNotesGuild(resp.Guild, s.PublicKey()) && (!s.ownDevice(owner.ID) || s.revocationFor(owner.ID) != nil) {
+		return domain.Guild{}, fmt.Errorf("app: invite answered with this account's Notes by a device that is not this account's")
+	}
+	sanitizeGuildRecord(&resp.Guild)
+	// And the group. The join lands only in the group named here, checked
+	// inside the join before anything is stored (founderpin.go joinWant):
+	//   - a device that already holds the guild requires its own group, and
+	//     keeps its own record whole; only the welcome is taken;
+	//   - a guild with a founder-scheme group id must name, as owner, the key
+	//     its group id was derived from;
+	//   - a device that holds a record for the guild but is not seated (out of
+	//     sync, removed, without a leaf) keeps a founder-scheme group, and the
+	//     answer must name that group's founder;
+	//   - a guild from before the scheme must be joined in the group its
+	//     record names.
+	var stored *domain.Guild
+	if held == nil {
+		s.mu.RLock()
+		if cur, ok := s.guilds[ic.GuildID]; ok {
+			c := cur.Clone()
+			stored = &c
+		}
+		s.mu.RUnlock()
+	}
+	want, err := joinWant(ic.GuildID, resp.Guild, held, stored)
+	if err != nil {
+		return domain.Guild{}, err
+	}
+	if _, err := s.mls.JoinAs(s.ctx, resp.Welcome, want); err != nil {
+		if errors.Is(err, mls.ErrWrongGroup) {
+			return domain.Guild{}, errInviteMismatch
+		}
 		return domain.Guild{}, fmt.Errorf("app: join group: %w", err)
+	}
+	if probe {
+		// The device's own record as it stands now, not as it was read before
+		// the round trip, so an update that landed meanwhile is kept.
+		resp.Guild = held.Clone()
+		s.mu.RLock()
+		if cur, ok := s.guilds[ic.GuildID]; ok && bytes.Equal(cur.GroupID, want) {
+			resp.Guild = cur.Clone()
+		}
+		s.mu.RUnlock()
+	} else {
+		resp.Guild.GroupID = append([]byte(nil), want...)
 	}
 	// Seated again — by a committer that consulted the same governance log that
 	// put us out, so this is the one event that lifts the terminal state.
 	s.clearEvicted(ic.GuildID)
+	// The join replaced the group state an owner's device was taken out of.
+	s.clearTakenOut(ic.GuildID)
 	// A welcome installs a fresh roster (this may be a REJOIN, so a cached one
 	// from the previous membership could still be sitting there).
 	s.forgetMemberSet(ic.GuildID)
@@ -932,6 +1333,9 @@ func (s *Service) joinViaInviteLocked(ic inviteCode) (domain.Guild, error) {
 	}
 	g := resp.Guild
 	s.trackGuild(&g)
+	// The record just saved was checked against its group; the audit settles
+	// any owner-unverified state left from before.
+	s.auditFounder(g.ID)
 	// Adopt the member roster carried by the response so real names show
 	// immediately, without waiting for gossip announces.
 	for fpr, p := range resp.Profiles {
@@ -958,7 +1362,7 @@ func (s *Service) joinViaInviteLocked(ic inviteCode) (domain.Guild, error) {
 	// When this is an additional DEVICE of an account already in the guild (device
 	// linking), the account has another leaf here already, so stay quiet rather
 	// than posting a bogus "joined the guild" for a member who never left.
-	if len(g.Channels) > 0 && s.accountLeafCount(g.GroupID) <= 1 {
+	if !probe && len(g.Channels) > 0 && s.accountLeafCount(g.GroupID) <= 1 {
 		if line := joinSystemLine(g); line != "" {
 			s.sendSystem(g.Channels[0].ID, line)
 		}
@@ -987,18 +1391,11 @@ func (s *Service) claimJoin(guildID string) func() {
 // accountLeafCount returns how many MLS leaves in a group belong to THIS account
 // (>1 means this install's account already has another device in the group).
 func (s *Service) accountLeafCount(groupID []byte) int {
-	creds, err := s.mls.Members(s.ctx, groupID)
+	own, _, err := s.ownDeviceLeaves(groupID)
 	if err != nil {
 		return 0
 	}
-	mine := s.id.Fingerprint()
-	n := 0
-	for _, c := range creds {
-		if accountFingerprintOf(c) == mine {
-			n++
-		}
-	}
-	return n
+	return len(own)
 }
 
 // handleInviteRequest is the owner side of the join handshake: it adds the
@@ -1026,10 +1423,36 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	// they would fork the group at a dead epoch and drag the joiner onto the
 	// fork. Refusing makes the requester try another committer (heals iterate
 	// candidates), which is strictly better than serving them poison.
-	if s.OutOfSync(req.GuildID) {
+	if s.catchingUp(req.GuildID) {
 		return json.Marshal(inviteResponse{Error: "inviter is catching up; ask another member"})
 	}
+	// A personal invite (pinvite.go). The consent and a redemption onto a
+	// seated account admit nobody and are answered here; a redemption that
+	// joins runs every gate below, and is spent just before admission.
+	if req.Personal != nil {
+		if refusal := personalShape(&req); refusal != "" {
+			return json.Marshal(inviteResponse{Error: refusal})
+		}
+		fromPeer := len(req.Credential) > 0 && credentialBoundToPeer(req.Credential, from)
+		if len(req.Personal.Accept) > 0 {
+			return json.Marshal(s.handlePersonalAccept(req.GuildID, req, fromPeer))
+		}
+		if req.Personal.Mode == pinvModeBind {
+			return json.Marshal(s.handlePersonalBind(req.GuildID, req, from.String(), fromPeer))
+		}
+	}
 
+	// The leaf we would add keeps the credential inside the key package, not
+	// req.Credential, so the two must be the same before the binding below
+	// means anything about the leaf.
+	if refusal := bindKeyPackageCredential(&req); refusal != "" {
+		return json.Marshal(inviteResponse{Error: refusal})
+	}
+	// An account key of small order verifies forgeries and cannot receive a
+	// channel key; no honest client has one (identity/keyorder.go).
+	if !usableAccountKey(accountKeyOf(req.Credential)) {
+		return json.Marshal(inviteResponse{Error: "this account's key is not usable"})
+	}
 	// Bind the claimed credential to the AUTHENTICATED caller. The libp2p PeerID
 	// is the account key, so presenceFor(from) is who actually dialed us.
 	// Without this, req.Credential is attacker-supplied and drives both the ban
@@ -1042,8 +1465,27 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	// caller's account key, a device cert to the caller's device key (and the cert
 	// must chain to an account). This works for both a legacy account-key PeerID
 	// and a linked device's device-key PeerID.
-	if len(req.Credential) > 0 && !credentialBoundToPeer(req.Credential, from) {
+	if !credentialBoundToPeer(req.Credential, from) {
 		return json.Marshal(inviteResponse{Error: "credential does not match caller"})
+	}
+	// A device this account unlinked still holds a certificate that verifies
+	// and names the key it dials with, so the binding above passes it. This
+	// device holds the revocation and refuses it; a door held by another
+	// account holds it too once the account's devices have greeted it
+	// (peerrevoke.go).
+	if s.leafRevoked(req.Credential) {
+		return json.Marshal(inviteResponse{Error: "this device was unlinked"})
+	}
+	// Notes admits this account's own devices and nobody else, whatever code
+	// they hold (one minted before ShareableInviteCode refused it, say). It is
+	// judged here, on the credential the leaf would carry, so a request that
+	// leaves its own credential out is judged too.
+	if isNotesGuild(*g, s.PublicKey()) && accountFingerprintOf(req.Credential) != s.id.Fingerprint() {
+		return json.Marshal(inviteResponse{Error: "unknown guild"})
+	}
+	// An approved agent's pairing DM admits that agent and nobody else.
+	if s.pairingClosedTo(req.GuildID, accountFingerprintOf(req.Credential)) {
+		return json.Marshal(inviteResponse{Error: "unknown guild"})
 	}
 	// Learn this joiner's device→account mapping so their PeerID resolves to the
 	// account in presence/roster (a device cert; a no-op for a bare credential).
@@ -1051,7 +1493,7 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 
 	// Enforce the banlist at the gate: a banned fingerprint cannot rejoin, even
 	// with a fresh invite code. This is what makes a ban survive rejoin.
-	if len(req.Credential) > 0 && s.isBanned(req.GuildID, accountFingerprintOf(req.Credential)) {
+	if s.isBanned(req.GuildID, accountFingerprintOf(req.Credential)) {
 		return json.Marshal(inviteResponse{Error: bannedRefusal})
 	}
 	// And the kick tombstone, on the same footing and for the same reason.
@@ -1063,8 +1505,70 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	// caller, checked here on every member's device. Until this existed the
 	// heal walked a kicked member straight back in, one beat after the toast
 	// said "Member kicked".
-	if len(req.Credential) > 0 && s.isRemoved(req.GuildID, accountFingerprintOf(req.Credential)) {
+	if s.isRemoved(req.GuildID, accountFingerprintOf(req.Credential)) {
 		return json.Marshal(inviteResponse{Error: removedRefusal})
+	}
+	// The door (door.go). Under "invited" only an account the guild seats,
+	// or a personal redemption that pinvite.go verifies below, goes further.
+	// A heal and a probe are from seated accounts and pass; a new device of
+	// a seated account passes, the seat being by account.
+	if refusal := s.doorAdmits(req.GuildID, accountFingerprintOf(req.Credential), req.Personal != nil); refusal != "" {
+		return json.Marshal(inviteResponse{Error: refusal})
+	}
+	// A heal from someone our tree has never seated. The way that happens is a
+	// member who had already been thrown out — still holding the old epoch's
+	// keys and a client that let them — welcoming a newcomer onto that dead
+	// epoch: a copy of the guild only the two of them can read. The newcomer's
+	// client then finds the real guild unreadable, takes itself for stranded and
+	// asks a real committer to "re-add" it, and serving that request is what
+	// used to fold the phantom into the guild, newcomer and all, with nobody who
+	// could admit them ever having done so. A real stranded member still holds
+	// a leaf here; a first-time joiner arrives as a join, not a heal.
+	//
+	// The owner is the exception: governance never removes the owner
+	// (govstate), so a heal from the owner's account is served whether or not
+	// this tree still seats it.
+	if req.Heal && accountFingerprintOf(req.Credential) != s.effectiveOwner(req.GuildID) &&
+		!s.guildHasMember(req.GuildID, accountFingerprintOf(req.Credential)) {
+		return json.Marshal(inviteResponse{Error: unseatedRefusal})
+	}
+	// A probe from a device whose leaf our tree still holds, past every refusal
+	// above: it is in, and saying so is the whole answer. Serving it as a join
+	// would find the key package refused (the leaf is already there), remove
+	// the live leaf, re-add it, and have the device announce a second arrival.
+	if req.Probe && !ignoreProbes.Load() && s.leafIsLive(g.GroupID, req.Credential) {
+		return json.Marshal(inviteResponse{Guild: *g, Member: true})
+	}
+
+	// A personal invite's proof, state and spend (PERSONAL-INVITES 1.4
+	// steps 1 to 3 and 5), under the invite's lock until the answer is made.
+	var block *personalBlock
+	if req.Personal != nil {
+		b, release, refusal := s.personalJoin(req, from.String())
+		if refusal != "" {
+			return json.Marshal(inviteResponse{Error: refusal})
+		}
+		defer release()
+		block = b
+	}
+
+	// Bot access (BOT-ACCESS.md §7): a bot invite marks its redeemer before
+	// it is admitted; with the bot rule on, a declared bot the owner has not
+	// decided on waits for the owner's mark.
+	if !req.Heal && !req.Probe {
+		if refusal := s.botAdmission(req.GuildID, req); refusal != "" {
+			return json.Marshal(inviteResponse{Error: refusal})
+		}
+	}
+
+	// A DM admits a newcomer only at a device that holds a reason to (dm.go
+	// dmDoorRefusal); a DM made by "Invite by link" admits the first account
+	// that redeems its code and refuses the rest. A link claim is taken here,
+	// after every refusal above, and handed back if the admission below
+	// fails.
+	refusal, releaseLink := s.dmDoorRefusal(req.GuildID, accountFingerprintOf(req.Credential))
+	if refusal != "" {
+		return json.Marshal(inviteResponse{Error: refusal})
 	}
 
 	// Queue behind whatever admission is in flight and ride its successor's
@@ -1073,11 +1577,65 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	// this used to do inline).
 	welcome, refusal := s.admit(g, req, from)
 	if refusal != "" {
+		if releaseLink != nil {
+			releaseLink()
+		}
 		return json.Marshal(inviteResponse{Error: refusal})
 	}
 	return json.Marshal(inviteResponse{
-		Welcome: welcome, Guild: *g, Profiles: s.joinRoster(req.GuildID),
+		Welcome: welcome, Guild: *g, Profiles: s.joinRoster(req.GuildID), Personal: block,
 	})
+}
+
+// bindKeyPackageCredential makes the credential in a join request's key package
+// the one every later check in handleInviteRequest judges, and returns a
+// refusal when they differ.
+//
+// Everything that reads a member after the add (the roster, who may commit,
+// who owns the guild, whose name a leaf shows) reads the credential stored in
+// the leaf, and the leaf's credential is the one in the key package. MLS checks
+// only that the key package is signed by its own leaf key; the credential
+// beside that key is whatever the sender wrote. Without this, a requester could
+// prove one credential to the committer and enter the group under another, the
+// owner's included.
+//
+// An honest client builds both from the same bytes (Service.myCredential is
+// the credential its MLS engine was made with), so they are always equal. A
+// request that carries no Credential takes the key package's, so the binding
+// to the caller and the ban and kick checks apply to it as well.
+func bindKeyPackageCredential(req *inviteRequest) string {
+	cred, err := mls.KeyPackageCredential(req.KeyPackage)
+	if err != nil {
+		return "invalid key package"
+	}
+	if len(req.Credential) == 0 {
+		req.Credential = cred
+		return ""
+	}
+	if !bytes.Equal(cred, req.Credential) {
+		return "key package credential does not match caller"
+	}
+	return ""
+}
+
+// ignoreProbes makes this build's committers answer a Probe the way builds
+// before it do, as a plain join, so a test can meet an older committer.
+// Nothing in the product ever sets it.
+var ignoreProbes atomic.Bool
+
+// leafIsLive reports whether this exact leaf credential (a device, not just
+// its account) is in the group's current tree.
+func (s *Service) leafIsLive(groupID, cred []byte) bool {
+	creds, err := s.mls.Members(s.ctx, groupID)
+	if err != nil {
+		return false
+	}
+	for _, c := range creds {
+		if bytes.Equal(c, cred) {
+			return true
+		}
+	}
+	return false
 }
 
 // joinRoster is the member roster handed to a brand-new joiner: everyone's
@@ -1152,6 +1710,7 @@ func (s *Service) guildProfileRoster(guildID string) map[string]Profile {
 			continue // don't relay someone we only know as "unknown" — it would
 			// blank the name for a peer who already learned it
 		}
+		p.Bot = p.Bot || s.declaredBots[fpr] // so a late joiner learns it (L3)
 		out[fpr] = p
 	}
 	s.mu.RUnlock()
@@ -1217,6 +1776,10 @@ func (s *Service) logCommit(groupID, commit []byte) {
 		return
 	}
 	_ = s.store.SaveCommit(groupID, epoch, commit)
+	// And so the one place that re-reads who holds each leaf (seatcheck.go).
+	if guildID := s.guildIDForGroup(groupID); guildID != "" {
+		s.auditSeats(guildID, groupID)
+	}
 }
 
 // SendMessage encrypts and publishes a normal chat message to a channel.
@@ -1229,6 +1792,149 @@ func (s *Service) logCommit(groupID, commit []byte) {
 // is not the message anyone wrote; see domain.Message.Dir.
 func (s *Service) SendMessage(channelID, content, replyTo, dir string) (domain.Message, error) {
 	return s.sendAs(channelID, content, "", replyTo, "", dir)
+}
+
+// SendMessageOnce is SendMessage made safe to repeat. The client picks sendID
+// once per message it means to send and passes the same one on every attempt:
+// a retry after a send that timed out, failed on the way back, or was cut off
+// by the page going away. The message's id is derived from it, so
+//
+//   - a repeat that finds the message already stored here returns it and
+//     sends nothing (the store keeps a message only after it was published);
+//   - two attempts racing each other are serialised, and the second finds the
+//     first's row;
+//   - should a copy go out twice anyway (a publish whose answer was lost
+//     before the row was saved), every receiver keeps one: a message id is
+//     stored once (ON CONFLICT DO NOTHING), whichever path or reconnect
+//     delivers it. Older receivers behave the same way.
+//
+// The id is bound to this account and channel, so the same sendID used
+// elsewhere names a different message.
+func (s *Service) SendMessageOnce(channelID, content, replyTo, dir, sendID string) (domain.Message, error) {
+	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+		return s.sendCore(channelID, content, "", replyTo, "", dir, nil, true, id)
+	})
+}
+
+// sendOnceAs runs a send under a client's send id: send is called with the
+// message id to use ("" for a fresh one), or not at all when the message the
+// id stands for already went out, in which case that message is returned.
+// Without a send id, send runs as it would have.
+func (s *Service) sendOnceAs(channelID, sendID string, send func(msgID string) (domain.Message, error)) (domain.Message, error) {
+	if sendID == "" {
+		return send("")
+	}
+	if len(sendID) > 128 {
+		return domain.Message{}, fmt.Errorf("app: send id too long")
+	}
+	key, err := s.sendOnceSecret()
+	if err != nil {
+		return domain.Message{}, err
+	}
+	id := onceMessageID(key, s.PublicKey(), channelID, sendID)
+	unlock := s.sendOnceLock(id)
+	defer unlock()
+	// Published already, its row still being written (saveOwn): it went out.
+	if m, ok := s.unsavedMessage(id); ok {
+		return m, nil
+	}
+	held, ok, err := s.store.MessageByID(id)
+	if err != nil {
+		// Not knowing whether it went out is no reason to send it again.
+		return domain.Message{}, err
+	}
+	if !ok {
+		// An action is no row: one this id stands for that is applied here
+		// went out.
+		if done, err := s.store.ActionApplied(actionKey(s.PublicKey(), id)); err != nil {
+			return domain.Message{}, err
+		} else if done {
+			return domain.Message{ID: id, ChannelID: channelID}, nil
+		}
+	}
+	if ok {
+		if bytes.Equal(held.Sender, s.PublicKey()) && held.ChannelID == channelID {
+			return held, nil
+		}
+		// Somebody else's message holds this id (it is keyed by a secret of
+		// this install, so only by forging): this one goes under a fresh id.
+		id = ""
+	}
+	return send(id)
+}
+
+// sendOnceKeySetting stores the install's send-once secret.
+const sendOnceKeySetting = "sendonce.key"
+
+// sendOnceSecret is this install's key for send-once ids, made on first use.
+// A peer who sees a message id cannot tell from it which send id or channel
+// it came from, or name the id a future send will take.
+func (s *Service) sendOnceSecret() ([]byte, error) {
+	s.sendOnceMu.Lock()
+	defer s.sendOnceMu.Unlock()
+	if s.sendOnceKey != nil {
+		return s.sendOnceKey, nil
+	}
+	v, err := s.store.GetSetting(sendOnceKeySetting)
+	if err != nil {
+		return nil, err
+	}
+	if k, err := hex.DecodeString(v); err == nil && len(k) == 32 {
+		s.sendOnceKey = k
+		return k, nil
+	}
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		return nil, err
+	}
+	if err := s.store.SetSetting(sendOnceKeySetting, hex.EncodeToString(k)); err != nil {
+		return nil, err
+	}
+	s.sendOnceKey = k
+	return k, nil
+}
+
+// onceMessageID is the message id a client's send id stands for: 16 bytes of
+// an HMAC, under this install's secret, over the account, the channel and the
+// send id; the shape NewID has.
+func onceMessageID(key, sender []byte, channelID, sendID string) string {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte("concord/send-once/v2\x00"))
+	h.Write(sender)
+	h.Write([]byte{0})
+	h.Write([]byte(channelID))
+	h.Write([]byte{0})
+	h.Write([]byte(sendID))
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// sendOnceLock serialises the attempts at one message.
+func (s *Service) sendOnceLock(id string) func() {
+	s.sendOnceMu.Lock()
+	if s.sendOnce == nil {
+		s.sendOnce = map[string]*sendOnceSlot{}
+	}
+	slot := s.sendOnce[id]
+	if slot == nil {
+		slot = &sendOnceSlot{}
+		s.sendOnce[id] = slot
+	}
+	slot.users++
+	s.sendOnceMu.Unlock()
+	slot.mu.Lock()
+	return func() {
+		slot.mu.Unlock()
+		s.sendOnceMu.Lock()
+		if slot.users--; slot.users == 0 {
+			delete(s.sendOnce, id)
+		}
+		s.sendOnceMu.Unlock()
+	}
+}
+
+type sendOnceSlot struct {
+	mu    sync.Mutex
+	users int
 }
 
 // sendSystem posts a system notice (join/create) to a channel. Errors are
@@ -1248,6 +1954,57 @@ func (s *Service) SendCallNotice(channelID, kind, content string) (domain.Messag
 	return s.send(channelID, content, kind, "")
 }
 
+// NoteCall writes this side's own record of a DM call — "Call ended · 2m",
+// or a group call it was rung for and never answered — as kind "call". It is
+// stored and shown here and goes nowhere else: no publish, no mailbox, and the
+// sync ingest drops the kind (store.syncedKinds), the way it drops "device".
+//
+// Local because the two sides of one call are two different events. Only one
+// of them answered, or both did a second apart, and a shared line has to pick
+// one wording for both; an older client would also render a new shared kind as
+// an ordinary message from the sender. The shared "call-missed" line remains
+// for the case that has to travel: a ring that nobody answered, which the
+// callee may have been offline for.
+func (s *Service) NoteCall(channelID, content string) (domain.Message, error) {
+	if !validCallNote(content) {
+		return domain.Message{}, fmt.Errorf("app: bad call note %q", content)
+	}
+	s.mu.RLock()
+	_, ok := s.channelToGuild[channelID]
+	s.mu.RUnlock()
+	if !ok {
+		return domain.Message{}, fmt.Errorf("app: unknown channel %s", channelID)
+	}
+	msg, err := domain.NewMessage(channelID, s.PublicKey(), content)
+	if err != nil {
+		return domain.Message{}, err
+	}
+	msg.Kind = "call"
+	if _, err := s.store.SaveMessage(msg); err != nil {
+		return domain.Message{}, err
+	}
+	s.emitMessage(msg)
+	return msg, nil
+}
+
+// validCallNote accepts "ended:<seconds>" and "missed:<fingerprint>" — the two
+// records the frontend's call machine writes (frontend/src/lib/callflow.js).
+// Anything else would be free text sitting in a conversation as if it were a
+// call, so it is refused rather than stored.
+func validCallNote(content string) bool {
+	if len(content) > 200 {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(content, "ended:"); ok {
+		n, err := strconv.Atoi(rest)
+		return err == nil && n >= 0
+	}
+	if rest, ok := strings.CutPrefix(content, "missed:"); ok {
+		return rest != "" && !strings.ContainsAny(rest, " \n")
+	}
+	return false
+}
+
 func (s *Service) send(channelID, content, kind, replyTo string) (domain.Message, error) {
 	return s.sendAs(channelID, content, kind, replyTo, "", "")
 }
@@ -1260,7 +2017,34 @@ func (s *Service) sendAs(channelID, content, kind, replyTo, guestName, dir strin
 
 // sendAsWith is sendAs with a hook that sees the finished, signed message just
 // before it is published, and can stop the send by returning an error.
+//
+// A plain message written here by the user moves the user's own read mark
+// (see sendCore). System notices, invites, call notices and relayed guest
+// messages are not the user reading anything, and do not.
 func (s *Service) sendAsWith(channelID, content, kind, replyTo, guestName, dir string, beforePublish func(domain.Message) error) (domain.Message, error) {
+	return s.sendCore(channelID, content, kind, replyTo, guestName, dir, beforePublish, kind == "" && guestName == "", "")
+}
+
+// sendScheduled posts a message the user queued earlier. It fires whether or
+// not anyone is looking, so it does not move the read mark: that would clear
+// the unread badges here and on every own device, and, with read receipts on,
+// report as read whatever arrived since.
+func (s *Service) sendScheduled(channelID, content, replyTo string) (domain.Message, error) {
+	return s.sendCore(channelID, content, "", replyTo, "", "", nil, false, "")
+}
+
+// sendCore is the one send path. markRead says whether the user is writing in
+// the chat now, which means having read it up to the message.
+//
+// msgID, when set, is the message's id (SendMessageOnce); otherwise a fresh one.
+func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir string, beforePublish func(domain.Message) error, markRead bool, msgID string) (domain.Message, error) {
+	return s.sendCoreWith(channelID, content, kind, replyTo, guestName, dir, beforePublish, markRead, msgID, nil)
+}
+
+// sendCoreWith is sendCore with prep, which may set what the author signs
+// (a mirrored message's original time and origin, mirror.go) after the row is
+// made and before it is signed.
+func (s *Service) sendCoreWith(channelID, content, kind, replyTo, guestName, dir string, beforePublish func(domain.Message) error, markRead bool, msgID string, prep func(*domain.Message)) (domain.Message, error) {
 	s.mu.RLock()
 	guildID, ok := s.channelToGuild[channelID]
 	var groupID []byte
@@ -1271,39 +2055,72 @@ func (s *Service) sendAsWith(channelID, content, kind, replyTo, guestName, dir s
 	if !ok {
 		return domain.Message{}, fmt.Errorf("app: unknown channel %s", channelID)
 	}
+	// A copy that fell behind and that nothing can repair encrypts to the tree
+	// it was restored to, and a member removed since still holds that epoch's
+	// keys. It sends nothing: edits, reactions and deletes included.
+	if err := s.mintBarred(guildID); err != nil {
+		return domain.Message{}, err
+	}
+	// Every kind that is not an action is a posted row, and the receivers'
+	// gates below (deliverMessage) hold for all of them: a "system", "guest",
+	// "invite" or "call-missed" row is as visible as a message. The send side
+	// holds the same gates, so the sender never keeps a row nobody else will.
+	posted := !isMessageAction(kind)
 	// A muted member can't post new messages (moderation actions like delete are
 	// still allowed).
-	if kind == "" && s.isMuted(guildID, s.id.Fingerprint()) {
+	if posted && s.isMuted(guildID, s.id.Fingerprint()) {
 		return domain.Message{}, fmt.Errorf("app: you're muted in this guild")
 	}
 	// Announcement channel, send side. Every other peer drops this on receive
 	// anyway, so the value here is honesty: an error beats writing into a room
 	// where nobody will ever see it.
-	if kind == "" && s.channelIsAnnouncement(channelID) {
+	if posted && s.channelIsAnnouncement(channelID) {
 		self := s.id.Fingerprint()
 		if !s.memberHasPerm(guildID, self, PermManageMessages) &&
 			!s.memberHasPerm(guildID, self, PermManageChannels) {
 			return domain.Message{}, fmt.Errorf("app: only moderators can post in an announcement channel")
 		}
 	}
+	// A dashboard channel takes panels only, send side (dashlock.go). The
+	// owner is not exempt: the rule is what the channel is.
+	if s.dashboardLocked(channelID, kind, content, replyTo) {
+		return domain.Message{}, ErrDashboardPost
+	}
+	// A room mirrored from Discord, send side (mirrorOnlyRefuses).
+	if posted && s.mirrorOnlyRefuses(guildID, channelID, s.id.Fingerprint(), time.Now()) {
+		return domain.Message{}, ErrMirrorOnly
+	}
 	// Slow mode, send side: the composer's countdown should make this error
 	// rare, but the composer is UI and this is the contract. Moderators are
 	// exempt — the interval exists to pace the room, not the people running it.
-	if kind == "" {
-		if wait := s.slowModeWait(guildID, channelID, s.id.Fingerprint(), time.Now()); wait > 0 {
+	if posted {
+		if wait := s.slowModeWait(guildID, channelID, s.id.Fingerprint(), kind, time.Now()); wait > 0 {
 			return domain.Message{}, fmt.Errorf("app: slow mode: wait %ds", int(wait/time.Second))
 		}
 	}
 	// A closed forum post takes no more messages. Moderators are not exempt:
 	// the point of closing a thread is that the conversation is over, and a
 	// moderator who wants the last word can reopen it, which leaves a trace.
-	if kind == "" && s.postIsLocked(channelID) {
+	if posted && s.postIsLocked(channelID) {
 		return domain.Message{}, fmt.Errorf("app: this post is closed")
 	}
+	// An action names a message in the channel it is sent on. Receivers refuse
+	// any other target, so sending one would change only this device.
+	if isMessageAction(kind) && !s.targetInChannel(replyTo, channelID) {
+		return domain.Message{}, ErrTargetNotHeld
+	}
 
+	// Whatever sent it, a message into a chat with a disappearing timer
+	// carries the timer (chattimer.go).
+	if kind == "" || kind == "guest" {
+		content = s.withChatTimer(channelID, content)
+	}
 	msg, err := domain.NewMessage(channelID, s.PublicKey(), content)
 	if err != nil {
 		return domain.Message{}, err
+	}
+	if msgID != "" {
+		msg.ID = msgID
 	}
 	msg.Name = s.DisplayName()
 	if kind == "guest" && guestName != "" {
@@ -1335,6 +2152,9 @@ func (s *Service) sendAsWith(channelID, content, kind, replyTo, guestName, dir s
 	} else {
 		msg.Dir = domain.ValidDir(dir)
 	}
+	if prep != nil {
+		prep(&msg)
+	}
 	// Sign the message as its author, before anything encrypts or stores it.
 	// MLS already proves who sent this frame; the signature is what survives the
 	// frame — a member serving this message back to a peer years from now attests
@@ -1364,6 +2184,12 @@ func (s *Service) sendAsWith(channelID, content, kind, replyTo, guestName, dir s
 		}
 	}
 	payload, _ := json.Marshal(msg)
+	// A restricted channel's message is sealed under its channel key first
+	// (chanlane.go); every other channel's payload passes through unchanged.
+	payload, err = s.sealForSend(guildID, channelID, payload, posted)
+	if err != nil {
+		return domain.Message{}, err
+	}
 	ct, err := s.mls.Encrypt(s.ctx, groupID, payload)
 	if err != nil {
 		return domain.Message{}, fmt.Errorf("app: encrypt: %w", err)
@@ -1372,51 +2198,223 @@ func (s *Service) sendAsWith(channelID, content, kind, replyTo, guestName, dir s
 		return domain.Message{}, err
 	}
 	// Also stash a sealed copy in the mailbox of any member who is offline, so
-	// they receive it on reconnect even if no peer is online to sync from.
-	go s.depositForOffline(groupID, ct)
-	if msg.Kind == "" {
-		s.noteSlowSend(channelID, s.id.Fingerprint(), msg.Sent)
+	// they receive it on reconnect even if no peer is online to sync from. For a
+	// restricted channel, only members allowed in it: an excluded device gets
+	// neither the envelope nor the push wake.
+	// A frame of data cells is not: an offline member needs the newest value
+	// when they return, which panel sync gives them, and nothing in between;
+	// and a metric must not wake a phone (docs/CHANNEL-PANELS.md §11).
+	if !(kind == panelCellKind && panelFrameIsData(content)) {
+		s.depositsQueued.Add(1)
+		go s.depositForOfflineIn(groupID, ct, guildID, channelID)
 	}
-	switch msg.Kind {
-	case "delete":
-		s.applyDelete(msg.ReplyTo, msg.Sender, channelID)
-		return msg, nil
-	case "reaction":
-		s.applyReaction(msg.ReplyTo, msg.Content, msg.Sender)
-		return msg, nil
-	case "edit":
-		s.applyEdit(msg.ReplyTo, msg.Content, msg.Sender, msg.RowSig, msg.Dir)
-		return msg, nil
-	case "pin":
-		s.applyPin(msg.ReplyTo, msg.Sender, channelID)
+	if !isMessageAction(msg.Kind) {
+		s.noteSlowSend(channelID, slowKind(s.id.Fingerprint(), msg.Kind), msg.Sent)
+	}
+	// An action is out too, and what fails from here is only this device's
+	// copy of it: applied again in the background, once (actionsonce.go).
+	if isMessageAction(msg.Kind) {
+		if err := s.applyAction(msg); err != nil {
+			s.applyOwnLater(msg, err)
+		}
 		return msg, nil
 	}
-	if _, err := s.store.SaveMessage(msg); err != nil {
-		return domain.Message{}, err
+	// The message is out. Nothing that fails from here may say otherwise: a
+	// caller told "failed" offers Retry, and a retry of a message that went
+	// out is the same message twice.
+	switch s.saveOwn(msg) {
+	case ownSaved:
+		s.emitMessage(msg)
+		// Writing in a chat means having read it up to here: our own message
+		// must not sit past our own read mark, here or on our other devices.
+		if markRead {
+			s.markReadThroughOwn(channelID, msg)
+		}
+	case ownPending:
+		s.emitMessage(msg)
+	case ownHeld:
+		// The id was already stored: whatever row holds it is what this
+		// device shows, and a second copy is not announced.
 	}
-	s.emitMessage(msg)
 	return msg, nil
 }
 
+type ownSave int
+
+const (
+	ownSaved   ownSave = iota // stored now
+	ownPending                // not stored yet; saveOwnLater keeps trying
+	ownHeld                   // the id was already stored
+)
+
+// saveOwnTries paces the first attempts at storing a message we sent: a
+// busy or briefly failing disk usually clears within these.
+var saveOwnTries = []time.Duration{0, 50 * time.Millisecond, 250 * time.Millisecond}
+
+// saveOwn stores a message this device has just published.
+func (s *Service) saveOwn(msg domain.Message) ownSave {
+	var err error
+	for _, wait := range saveOwnTries {
+		time.Sleep(wait)
+		var inserted bool
+		if inserted, err = s.store.SaveMessage(msg); err == nil {
+			if inserted {
+				return ownSaved
+			}
+			return ownHeld
+		}
+	}
+	log.Printf("concord/app: message %s was sent but could not be saved yet: %v; retrying in the background", msg.ID, err)
+	s.unsavedMu.Lock()
+	if s.unsaved == nil {
+		s.unsaved = map[string]domain.Message{}
+	}
+	s.unsaved[msg.ID] = msg
+	s.unsavedMu.Unlock()
+	go s.saveOwnLater(msg)
+	return ownPending
+}
+
+// saveOwnLater keeps trying to store a sent message, backing off to a try a
+// minute, for as long as the service runs.
+func (s *Service) saveOwnLater(msg domain.Message) {
+	wait := time.Second
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		if _, err := s.store.SaveMessage(msg); err == nil {
+			s.unsavedMu.Lock()
+			delete(s.unsaved, msg.ID)
+			s.unsavedMu.Unlock()
+			return
+		}
+		wait = min(wait*2, time.Minute)
+	}
+}
+
+// unsavedMessage is a sent message whose row is still being written, or an
+// action still being applied. One whose row is held, by whichever path wrote
+// it (a peer's history can bring it back before the background save's next
+// try), or whose action is applied, is done, and is dropped here.
+func (s *Service) unsavedMessage(id string) (domain.Message, bool) {
+	s.unsavedMu.Lock()
+	defer s.unsavedMu.Unlock()
+	m, ok := s.unsaved[id]
+	if !ok {
+		return m, false
+	}
+	var held bool
+	if isMessageAction(m.Kind) {
+		held, _ = s.store.ActionApplied(actionKey(s.PublicKey(), id))
+	} else {
+		_, held, _ = s.store.MessageByID(id)
+	}
+	if held {
+		delete(s.unsaved, id)
+		return domain.Message{}, false
+	}
+	return m, true
+}
+
+// markReadThroughOwn moves the read mark up to a message we just sent, so our
+// own words do not sit past our own mark, here or on our other devices. It
+// never moves it past a message from anyone else that is still unread: sending
+// is not reading, and a mark over that row would clear its badge and send a
+// read receipt for it. With one waiting, the mark stops just short of it.
+func (s *Service) markReadThroughOwn(channelID string, msg domain.Message) {
+	at := msg.Sent.UnixMilli()
+	prior, err := s.store.ReadMark(channelID)
+	if err != nil {
+		return
+	}
+	first, waiting, err := s.store.FirstUnseenFromOthers(channelID, prior*int64(time.Millisecond), msg.Sent.UnixNano(), msg.Sender)
+	if err != nil {
+		return
+	}
+	if waiting {
+		// A mark of m covers rows sent at or before m ms.
+		at = min(at, (first-1)/int64(time.Millisecond))
+	}
+	if at > prior {
+		_, _ = s.MarkRead(channelID, at)
+	}
+}
+
 // ToggleReaction adds/removes an emoji reaction on a message.
-func (s *Service) ToggleReaction(channelID, targetID, emoji string) error {
-	_, err := s.send(channelID, emoji, "reaction", targetID)
-	return err
+//
+// sendID, when given, is the client's id for this one tap: a retry of it is
+// the same action, never a second toggle that takes the reaction off again.
+func (s *Service) ToggleReaction(channelID, targetID, emoji string, sendID ...string) error {
+	return s.sendActionOnce(channelID, emoji, "reaction", targetID, "", oneID(sendID))
+}
+
+// wireMessageKind reports whether a message kind may arrive from a peer:
+// a stored kind history sync carries (store.IsSyncedKind), or an action on a
+// message. "system" is one: a member's join or event notice, sent as theirs.
+func wireMessageKind(kind string) bool {
+	return store.IsSyncedKind(kind) || isMessageAction(kind)
+}
+
+// actionKey is the key an applied action is held under: its sender's
+// account and its id. Ids are the sender's to choose, so held globally one
+// member could use up another's by sending its id first.
+//
+// A message row stays keyed by its bare id: that id is the key history sync,
+// replies, reactions and every 0.63 peer use, so scoping it would split one
+// message into two across versions. The exposure is narrower than an
+// action's: a send-once id (onceMessageID) is keyed by this install's secret
+// and unknown to anyone until it is published, a fresh one is random, and a
+// row another sender already holds under our id makes sendOnceAs send under a
+// fresh id rather than report it sent. What remains is a race against a peer
+// that has not yet received a published message: a member who saw it first
+// can store a row of their own under its id there, shown as theirs, never as
+// the original sender's.
+func actionKey(sender []byte, id string) string {
+	return accountFingerprintOf(sender) + "/" + id
+}
+
+// isMessageAction reports whether a message kind acts on another message (the
+// one its ReplyTo names) instead of being stored as a row of its own.
+func isMessageAction(kind string) bool {
+	switch kind {
+	case "delete", "reaction", "edit", "pin", "tally", panelCellKind:
+		return true
+	}
+	return false
+}
+
+// targetInChannel reports whether this device holds message targetID in
+// channelID. Message ids are one key across every guild, so an action is
+// matched to its target by both.
+func (s *Service) targetInChannel(targetID, channelID string) bool {
+	if targetID == "" || channelID == "" {
+		return false
+	}
+	m, ok, err := s.store.MessageByID(targetID)
+	return err == nil && ok && m.ChannelID == channelID
 }
 
 // applyReaction toggles a reaction in the store and re-emits the target message
 // (now carrying the updated reactions) so the UI refreshes.
-func (s *Service) applyReaction(targetID, emoji string, bySender []byte) {
+//
+// actionID is the reaction action's own message id: a toggle applied twice is
+// undone, so it is applied once per id (store.ToggleReactionOnce).
+func (s *Service) applyReaction(actionID, targetID, emoji string, bySender []byte) error {
 	if targetID == "" || emoji == "" {
-		return
+		return nil
 	}
 	fpr := accountFingerprintOf(bySender)
-	if _, err := s.store.ToggleReaction(targetID, fpr, emoji); err != nil {
-		return
+	_, applied, err := s.store.ToggleReactionOnce(actionKey(bySender, actionID), targetID, fpr, emoji)
+	if err != nil || !applied {
+		return err
 	}
 	if m, ok, err := s.store.MessageByID(targetID); err == nil && ok {
 		s.emitMessage(m)
 	}
+	return nil
 }
 
 // PropsTally is a guild's received-props ledger (see store.PropsTally), keyed
@@ -1431,9 +2429,10 @@ func (s *Service) PropsTally(guildID string) (map[string]int, error) {
 // dir is the direction the author is setting on the TARGET: "rtl", "ltr",
 // "auto" for back-to-per-line, or "" to leave it as it is. A direction set by a
 // mis-click used to be uncorrectable without deleting and reposting.
-func (s *Service) EditMessage(channelID, targetID, newContent, dir string) error {
-	_, err := s.sendAs(channelID, newContent, "edit", targetID, "", dir)
-	return err
+//
+// sendID, when given, makes a retried edit the same edit (ToggleReaction).
+func (s *Service) EditMessage(channelID, targetID, newContent, dir string, sendID ...string) error {
+	return s.sendActionOnce(channelID, newContent, "edit", targetID, dir, oneID(sendID))
 }
 
 // applyEdit updates a target message's content (if bySender authored it) and
@@ -1445,9 +2444,16 @@ func (s *Service) EditMessage(channelID, targetID, newContent, dir string) error
 // author signed this exact body against this exact message, and one that does
 // not is simply not stored — the edit still applies (it arrived authenticated),
 // the row just stops claiming a proof it does not have.
-func (s *Service) applyEdit(targetID, newContent string, bySender []byte, rowSig []byte, dirTok string) {
+//
+// actionID is the edit's own message id. Applying an edit twice changes no
+// text, but it would record the same version twice in the edit history, so an
+// edit is applied once per id too.
+func (s *Service) applyEdit(actionID, targetID, newContent string, bySender []byte, rowSig []byte, dirTok string) error {
 	if targetID == "" || newContent == "" {
-		return
+		return nil
+	}
+	if done, err := s.store.ActionApplied(actionKey(bySender, actionID)); err != nil || done {
+		return err
 	}
 	newDir, setDir := domain.EditDir(dirTok)
 	var keep []byte
@@ -1462,12 +2468,55 @@ func (s *Service) applyEdit(targetID, newContent string, bySender []byte, rowSig
 		}
 	}
 	ok, err := s.store.UpdateContent(targetID, bySender, newContent, keep, newDir, setDir)
-	if err != nil || !ok {
-		return
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	// After the change: an edit applied and not yet recorded is applied again
+	// on a retry, which changes nothing but the history, and that is the lesser
+	// fault than an edit recorded and never applied.
+	if _, err := s.store.NoteActionApplied(actionKey(bySender, actionID)); err != nil {
+		log.Printf("concord/app: edit %s applied but not recorded: %v", actionID, err)
 	}
 	if m, found, err := s.store.MessageByID(targetID); err == nil && found {
 		s.emitMessage(m)
 	}
+	return nil
+}
+
+// MessageVersion is one body a message has held and when it took effect.
+type MessageVersion struct {
+	Content string    `json:"content"`
+	At      time.Time `json:"at"`
+}
+
+// MessageVersions returns a message's edit history, oldest first (the original
+// first, the current text last). An unedited message returns an empty list.
+//
+// It is read from this device's own copy: versions are recorded as edits
+// arrive, so history only ever shows text this member already received. A
+// member who joined later, or caught up by sync, holds the latest body and
+// builds history from there; there is deliberately no way to ask a peer for
+// versions we missed.
+func (s *Service) MessageVersions(channelID, messageID string) ([]MessageVersion, error) {
+	m, ok, err := s.store.MessageByID(messageID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || m.ChannelID != channelID || m.Deleted {
+		return []MessageVersion{}, nil
+	}
+	vs, err := s.store.MessageVersions(messageID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MessageVersion, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, MessageVersion{Content: v.Content, At: v.At})
+	}
+	return out, nil
 }
 
 // mayPin reports whether fpr may toggle a pin in the guild a channel belongs to.
@@ -1497,38 +2546,50 @@ func (s *Service) mayPin(guildID, fpr string) bool {
 	return s.memberHasPerm(guildID, fpr, PermManageMessages)
 }
 
+// MessageByID returns one stored message, for a caller that holds its id and
+// needs its state (a bot's "pin", which must not unpin what is pinned).
+func (s *Service) MessageByID(id string) (domain.Message, bool, error) {
+	return s.store.MessageByID(id)
+}
+
 // PinMessage toggles a message's pinned state for everyone in the guild.
-func (s *Service) PinMessage(channelID, targetID string) error {
+//
+// sendID, when given, makes a retried pin the same pin, not an unpin.
+func (s *Service) PinMessage(channelID, targetID string, sendID ...string) error {
 	s.mu.RLock()
 	guildID := s.channelToGuild[channelID]
 	s.mu.RUnlock()
 	if !s.mayPin(guildID, s.id.Fingerprint()) {
 		return fmt.Errorf("app: you need the Manage messages permission to pin")
 	}
-	_, err := s.send(channelID, "pin", "pin", targetID)
-	return err
+	if err := s.botPanelSkewRefusal(targetID); err != nil {
+		return err
+	}
+	return s.sendActionOnce(channelID, "pin", "pin", targetID, "", oneID(sendID))
 }
 
 // applyPin toggles the pin locally and re-emits the message so UIs refresh.
 // The pin's author is the MLS-authenticated sender of the frame, so the
 // permission is re-checked HERE on every receiving device: a patched client
 // that skips its own check convinces nobody, the same way applyDelete works.
-func (s *Service) applyPin(targetID string, bySender []byte, channelID string) {
+func (s *Service) applyPin(actionID, targetID string, bySender []byte, channelID string) error {
 	if targetID == "" {
-		return
+		return nil
 	}
 	s.mu.RLock()
 	guildID := s.channelToGuild[channelID]
 	s.mu.RUnlock()
 	if !s.mayPin(guildID, accountFingerprintOf(bySender)) {
-		return
+		return nil
 	}
-	if _, err := s.store.TogglePinned(targetID); err != nil {
-		return
+	_, applied, err := s.store.TogglePinnedOnce(actionKey(bySender, actionID), targetID)
+	if err != nil || !applied {
+		return err
 	}
 	if m, ok, err := s.store.MessageByID(targetID); err == nil && ok {
 		s.emitMessage(m)
 	}
+	return nil
 }
 
 // SearchMessages searches this peer's full local history (all guilds/channels).
@@ -1556,8 +2617,32 @@ func (s *Service) BookmarkedMessages() ([]domain.Message, error) {
 const maxPurge = 100
 
 func (s *Service) DeleteMessage(channelID, targetID string) error {
+	s.mu.RLock()
+	guildID := s.channelToGuild[channelID]
+	s.mu.RUnlock()
+	if s.noModerators(guildID) {
+		if m, ok, err := s.store.MessageByID(targetID); err == nil && ok && !bytes.Equal(m.Sender, s.PublicKey()) {
+			return fmt.Errorf("app: in a direct message you can delete only your own messages")
+		}
+	}
+	if err := s.botPanelSkewRefusal(targetID); err != nil {
+		return err
+	}
 	_, err := s.send(channelID, "deleted", "delete", targetID)
 	return err
+}
+
+// noModerators reports whether guildID is a direct message, one-to-one or
+// with several people. CreateGroupDM makes a group DM with Kind "dm" as well;
+// Kind "group" is made by no build, but mayPin and the inbox already read it as
+// a DM, so it is read alike here. A DM has no moderators: its creator holds no
+// power over anyone else's messages, and each person deletes only their own. A
+// meeting is not one: its host moderates it as in a guild.
+func (s *Service) noModerators(guildID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	return ok && (g.Kind == "dm" || g.Kind == "group")
 }
 
 // PurgeMessages deletes the most recent n messages in a channel — the "/clear
@@ -1581,6 +2666,9 @@ func (s *Service) PurgeMessages(channelID string, n int) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("app: unknown channel %s", channelID)
 	}
+	if s.noModerators(guildID) {
+		return 0, fmt.Errorf("app: in a direct message you can delete only your own messages")
+	}
 	if !s.hasPerm(guildID, PermManageMessages) {
 		return 0, fmt.Errorf("app: you need the Manage messages permission to clear messages")
 	}
@@ -1593,6 +2681,14 @@ func (s *Service) PurgeMessages(channelID string, n int) (int, error) {
 	for i := len(msgs) - 1; i >= 0 && len(targets) < n; i-- {
 		m := msgs[i]
 		if m.Deleted || (m.Kind != "" && m.Kind != "guest") {
+			continue
+		}
+		// A panel is a fixture of the channel, not clutter someone posted:
+		// the broom leaves its anchor, and with it every cell. Removing a
+		// panel is a deliberate delete of that one message (panels.go), which
+		// is also what keeps a bot's sweep from doing what its DeleteMessage
+		// is refused.
+		if isPanelAnchorRow(m) {
 			continue
 		}
 		targets = append(targets, m.ID)
@@ -1608,31 +2704,65 @@ func (s *Service) PurgeMessages(channelID string, n int) (int, error) {
 // applyDelete tombstones a target message and pushes the update to the UI. The
 // author may delete their own; a member with ManageMessages may delete anyone's
 // (the deleter is the MLS-authenticated sender, so this is enforceable).
-func (s *Service) applyDelete(targetID string, bySender []byte, channelID string) {
+//
+// signed says the delete carried an author signature that verified against
+// bySender (deliverMessage refuses one that does not verify; this device's own
+// sends are always signed). Authority over someone else's message is granted
+// only to a signed delete. An unsigned delete is what v0.57 and older send; it
+// is accepted only as the author deleting their own message (MarkDeleted with
+// force false compares the row's sender), never as a moderator's.
+//
+// Unsigned deletes are to be refused entirely once v0.57 and older are retired.
+// Nothing enforces that yet: no build refuses a peer by version, and a build
+// constant would split a guild between members that do and do not refuse. The
+// switch belongs to the guild-wide minimum protocol level that the seated
+// credential work proposes (a level declared per leaf, plus an owner-signed
+// minimum for the guild): when that minimum excludes v0.57, deliverMessage
+// drops a delete with no signature. Until then this function is the limit.
+func (s *Service) applyDelete(targetID string, bySender []byte, channelID string, signed bool) {
 	force := false
 	s.mu.RLock()
 	guildID := s.channelToGuild[channelID]
 	s.mu.RUnlock()
-	if guildID != "" {
+	if signed && guildID != "" && !s.noModerators(guildID) {
 		force = s.memberHasPerm(guildID, accountFingerprintOf(bySender), PermManageMessages)
 	}
 	deleted, ok, err := s.store.MarkDeleted(targetID, bySender, force)
 	if err != nil || !ok {
 		return
 	}
-	// DMs get a REAL delete: wipe the content at rest so neither side can recover
-	// it in-app (the chosen model — unsend actually unsends). Guild deletes keep
-	// the content so a moderator can reveal it (see RevealDeleted).
-	s.mu.RLock()
-	isDM := false
-	if g, gok := s.guilds[guildID]; gok {
-		isDM = g.Kind == "dm"
-	}
-	s.mu.RUnlock()
-	if isDM {
-		_ = s.store.EraseContent(targetID)
+	if s.erasesDeletedBodies(guildID) {
+		if s.store.EraseContent(targetID) == nil {
+			s.releaseBlobs(targetID)
+		}
+	} else {
+		// The body stays for reveal; a large file it named does not.
+		s.reapOrphanFiles()
 	}
 	s.emitMessage(deleted)
+}
+
+// erasesDeletedBodies reports whether this device erases the body of a
+// message deleted for everyone in guildID by a live delete. (A tombstone that
+// history sync brings never keeps a body; see store.UpsertSyncedMessage.)
+//
+// Only a device that may reveal a deleted message keeps its body: one whose
+// account holds ManageMessages in a guild that has moderators (see
+// RevealDeleted). Every other device erases it at rest. A direct message, one
+// to one or a group, has no moderators, so there unsend actually unsends on
+// every side.
+//
+// The decision is made once, when the delete is applied. A device that gains
+// ManageMessages later has nothing to reveal for what it erased before, and a
+// device that loses it keeps what it kept until Empty trash.
+func (s *Service) erasesDeletedBodies(guildID string) bool {
+	s.mu.RLock()
+	_, ok := s.guilds[guildID]
+	s.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	return s.noModerators(guildID) || !s.hasPerm(guildID, PermManageMessages)
 }
 
 // ExpireMessage erases THIS device's copy of a disappearing message whose
@@ -1643,12 +2773,13 @@ func (s *Service) applyDelete(targetID string, bySender []byte, channelID string
 // without any extra coordination. Idempotent; the content is wiped for real
 // (EraseContent), so an expired message leaves no recoverable trace here.
 func (s *Service) ExpireMessage(channelID, messageID string) error {
-	deleted, ok, err := s.store.MarkDeleted(messageID, s.PublicKey(), true)
+	deleted, ok, err := s.store.MarkDisappeared(messageID) // labelled "disappeared", not "deleted"
 	if err != nil || !ok {
 		return err
 	}
-	_ = s.store.EraseContent(messageID)
-	_ = s.store.MarkExpired(messageID) // label it "disappeared", not "deleted"
+	if s.store.EraseContent(messageID) == nil {
+		s.releaseBlobs(messageID)
+	}
 	deleted.Expired = true
 	s.emitMessage(deleted)
 	return nil
@@ -1660,15 +2791,34 @@ func (s *Service) ExpireMessage(channelID, messageID string) error {
 func (s *Service) EmptyTrash(guildID string) (int, error) {
 	var channelIDs []string
 	if guildID != "" {
+		// An empty list means every channel to the store, so a guild this
+		// device does not know, or one with no channels left, must stop here
+		// rather than empty the whole device's trash (review 23).
 		s.mu.RLock()
-		if g, ok := s.guilds[guildID]; ok {
+		g, ok := s.guilds[guildID]
+		if ok {
 			for _, c := range g.Channels {
 				channelIDs = append(channelIDs, c.ID)
 			}
 		}
 		s.mu.RUnlock()
+		if !ok {
+			return 0, fmt.Errorf("app: unknown guild %s", guildID)
+		}
+		if len(channelIDs) == 0 {
+			return 0, nil
+		}
+	}
+	withBlobs, err := s.store.DeletedWithBlobs(channelIDs)
+	if err != nil {
+		return 0, err
 	}
 	n, err := s.store.PurgeDeletedContent(channelIDs)
+	if err == nil {
+		for _, id := range withBlobs {
+			s.releaseBlobs(id)
+		}
+	}
 	if err == nil && n > 0 {
 		s.emitGuildUpdate() // reloads messages; revealed content is now gone
 	}
@@ -1679,24 +2829,38 @@ func (s *Service) EmptyTrash(guildID string) (int, error) {
 // moderator. It is gated on MANAGE_MESSAGES here, but the real protection is
 // that the content only EXISTS to reveal in guilds — DM deletes erase it (see
 // applyDelete), so there is nothing to return for a DM even to its participant.
+// It answers only for a deleted message held in the channel it names, the
+// channel whose guild the permission was checked in.
 func (s *Service) RevealDeleted(channelID, messageID string) (string, error) {
 	s.mu.RLock()
 	guildID, ok := s.channelToGuild[channelID]
-	isDM := false
-	if g, gok := s.guilds[guildID]; ok && gok {
-		isDM = g.Kind == "dm"
-	}
 	s.mu.RUnlock()
 	if !ok {
 		return "", fmt.Errorf("app: unknown channel %s", channelID)
 	}
-	if isDM {
+	if s.noModerators(guildID) {
 		return "", fmt.Errorf("app: deleted direct messages can't be recovered")
 	}
 	if !s.hasPerm(guildID, PermManageMessages) {
 		return "", fmt.Errorf("app: only moderators can view deleted messages")
 	}
-	return s.store.MessageContent(messageID)
+	m, held, err := s.store.MessageByID(messageID)
+	if err != nil {
+		return "", err
+	}
+	if !held || m.ChannelID != channelID || !m.Deleted {
+		return "", fmt.Errorf("app: no deleted message %s in this channel", messageID)
+	}
+	body, err := s.store.MessageContent(messageID)
+	if err != nil {
+		return "", err
+	}
+	if body == "" {
+		// Erased when the delete was applied (this device could not reveal it
+		// then), when history sync brought the delete, or by Empty trash.
+		return "", fmt.Errorf("app: this device did not keep the deleted message")
+	}
+	return body, nil
 }
 
 // trackGuild records a guild in memory and subscribes to its control and
@@ -1707,6 +2871,8 @@ func (s *Service) RevealDeleted(channelID, messageID string) (string, error) {
 func (s *Service) trackGuild(g *domain.Guild) {
 	s.noteGuildArrival(g)
 	s.trackGuildFromDisk(g)
+	// Arriving is being level: a create, or a Welcome at the group's epoch.
+	s.markCaughtUp(g.ID)
 }
 
 // trackGuildFromDisk is trackGuild without the arrival stamp: the guild was
@@ -1721,10 +2887,24 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 	// or from a prior sync) now that we know its owner.
 	s.rebuildGovStateLocked(g.ID)
 	s.mu.Unlock()
+	// A direct conversation's topics go behind the gate before any of them
+	// is subscribed (dmgate.go).
+	s.gateDMTopics(g)
+	// A founder-scheme guild's owner must match its group id (founderpin.go).
+	s.auditFounder(g.ID)
+	// A handover that landed while this device was off: sign the old
+	// reign's access records again (ownerpin.go).
+	s.maybeResign(g.ID)
+	// A restricted channel this account was excluded from while it was away
+	// is purged before anything from it is shown (chanlane.go).
+	s.enforceExclusions(g.ID)
 
 	// Recover which leaves are linked devices before anyone can ask us about
 	// them; without this a restart makes every quiet second device a stranger.
 	s.relearnDevices(g.GroupID)
+	// Read who holds each leaf before any frame from them is judged
+	// (seatcheck.go). Flag-only: it changes nothing in the group.
+	s.auditSeats(g.ID, g.GroupID)
 
 	groupID := g.GroupID
 	guildID := g.ID
@@ -1757,14 +2937,26 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 		// without asking first, the only thing we would learn is that the guild
 		// stopped making sense, which is indistinguishable from missing an
 		// epoch. Asking is what turns "something is wrong" into "you were
-		// removed", and it is safe to ask because the commit is MLS-signed by a
-		// member we just confirmed holds manage-members.
-		if s.commitEvictsUs(groupID, data) {
+		// removed", and it is safe to ask once screenCommit has checked the
+		// commit's signature against the sender leaf, a member we just
+		// confirmed holds manage-members.
+		verdict, seats := s.screenCommit(guildID, groupID, data)
+		switch verdict {
+		case commitRemovesThisDevice:
 			s.noteEvicted(guildID, evictedKicked)
+			return
+		case commitRefused:
+			return
+		case commitUnverified:
+			// Not signed at our epoch: most often one we have not reached.
+			// ApplyCommit would refuse it too; history sync re-validates.
+			go s.syncGuildFromAnyPeer(guildID)
 			return
 		}
 		if err := s.mls.ApplyCommit(s.ctx, groupID, data); err == nil {
+			s.recordCommitSeats(guildID, seats)
 			s.logCommit(groupID, data)
+			s.clearDisprovedEviction(guildID, groupID)
 			// A commit is how a leaf appears, and a linked device's leaf carries
 			// the certificate that says which account it belongs to. Reading it
 			// only at startup (see trackGuild above) meant a device that joined
@@ -1774,6 +2966,8 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 			// only became itself after a restart. The roster is already in hand
 			// here; re-reading it is cheap and commits are rare.
 			s.relearnDevices(groupID)
+			// A new device of a contact is news now, not on the next heal tick.
+			go s.noteDeviceLeaves()
 			// Membership just moved, which is rememberMembers' whole trigger: the
 			// peer we could not place a moment ago may be a member now. Off the
 			// gossip callback's goroutine — it writes contacts and flushes the
@@ -1830,37 +3024,77 @@ type guildMeta struct {
 	// Opener is a new post's opening message, carried in its channel_added
 	// (CreateThread). An older peer ignores it and gets the message from the
 	// channel's own topic, or failing that from sync, as before.
-	Opener      *domain.Message    `json:"opener,omitempty"`
-	Category    domain.Category    `json:"category,omitempty"`
-	Fingerprint string             `json:"fingerprint,omitempty"`
-	Name        string             `json:"name,omitempty"`
-	Status      string             `json:"status,omitempty"`
-	Emoji       string             `json:"emoji,omitempty"`
-	Color       string             `json:"color,omitempty"`
-	Avatar      string             `json:"avatar,omitempty"`
-	Banner      string             `json:"banner,omitempty"` // user profile banner (not the guild banner below)
-	Presence    string             `json:"presence,omitempty"`
-	Bio         string             `json:"bio,omitempty"`
-	MailboxPub  []byte             `json:"mbx,omitempty"`
-	Activity    *Activity          `json:"activity,omitempty"`  // profile + activity: structured now-playing
-	Games       []Game             `json:"games,omitempty"`     // profile: curated game collection
-	Color2      string             `json:"color2,omitempty"`    // profile: gradient partner color
-	Frame       string             `json:"frame,omitempty"`     // profile: avatar frame enum id
-	Effect      string             `json:"effect,omitempty"`    // profile: card effect enum id
-	Style       *Style             `json:"style,omitempty"`     // profile: fine-grained style dials
-	UpdatedAt   int64              `json:"updatedAt,omitempty"` // profile: owner's edit stamp (Profile.UpdatedAt)
+	Opener *domain.Message `json:"opener,omitempty"`
+	// OpenerSealed replaces Opener for a thread of a restricted channel: the
+	// opening message sealed under the thread's channel key, with the grant
+	// for that key in Grant (receivers take grants only for channels they
+	// know, and this frame is how they learn this one). The announcement
+	// itself goes to the whole guild; the opener must not (stage 7).
+	OpenerSealed []byte          `json:"openerSealed,omitempty"`
+	Category     domain.Category `json:"category,omitempty"`
+	Fingerprint  string          `json:"fingerprint,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Status       string          `json:"status,omitempty"`
+	Emoji        string          `json:"emoji,omitempty"`
+	Color        string          `json:"color,omitempty"`
+	Avatar       string          `json:"avatar,omitempty"`
+	Banner       string          `json:"banner,omitempty"` // user profile banner (not the guild banner below)
+	Presence     string          `json:"presence,omitempty"`
+	TypingOn     *bool           `json:"typingOn,omitempty"` // typing_pref (Notes only): the account's choice, stamped by UpdatedAt
+	Bio          string          `json:"bio,omitempty"`
+	MailboxPub   []byte          `json:"mbx,omitempty"`
+	MailboxPQ    [][]byte        `json:"mbxpq,omitempty"`     // profile: signed hybrid mailbox adverts (mailboxpq.go)
+	Activity     *Activity       `json:"activity,omitempty"`  // profile + activity: structured now-playing
+	Games        []Game          `json:"games,omitempty"`     // profile: curated game collection
+	Color2       string          `json:"color2,omitempty"`    // profile: gradient partner color
+	Frame        string          `json:"frame,omitempty"`     // profile: avatar frame enum id
+	Effect       string          `json:"effect,omitempty"`    // profile: card effect enum id
+	Style        *Style          `json:"style,omitempty"`     // profile: fine-grained style dials
+	UpdatedAt    int64           `json:"updatedAt,omitempty"` // profile: owner's edit stamp (Profile.UpdatedAt)
+	// ProfileSeal is the account-key signature over this profile, sealed so
+	// only the account can open it (profilerecord.go). Members keep it to hand
+	// the account its profile back after a phrase restore. Older builds neither
+	// send nor read it.
+	ProfileSeal []byte             `json:"pseal,omitempty"`
 	CustomEmoji domain.CustomEmoji `json:"customEmoji,omitempty"`
 	// Gif carries a guild GIF-pack record (gifs.go). Only the reference travels
 	// here — the image itself is an encrypted attachment blob, fetched out of
 	// band, because a GIF would not fit in a gossip frame.
 	Gif   *GuildGif       `json:"gif,omitempty"`
 	GovOp json.RawMessage `json:"govOp,omitempty"` // a signed governance op (roles/bans)
+	// KeyID rides a "chan_key_bad" frame: the channel key the sender cannot
+	// unwrap from its grant (chankeys.go).
+	KeyID []byte `json:"keyId,omitempty"`
+	// Bot rides a "profile" frame: the sender's own bot declaration (Profile.Bot).
+	Bot bool `json:"bot,omitempty"`
+	// Sealed is a "sealed" frame: a channel-naming meta frame (a receipt) for
+	// a restricted channel, sealed under its key (chanlane.go).
+	Sealed []byte `json:"sealed,omitempty"`
+	// Grant is a chan_key: a signed channel-key grant (chankeys.go), verbatim,
+	// for the same reason GovOp is raw. An older build ignores the type.
+	Grant json.RawMessage `json:"grant,omitempty"`
 	// Chronicle carries the owner-signed manifest of a history archive
 	// (chronicle.go), verbatim. A RawMessage for the same reason GovOp is one:
 	// the signature covers the exact bytes, and a decode-then-re-encode on the
 	// way past would strip anything this build does not know about and leave a
 	// record nobody could re-verify.
 	Chronicle json.RawMessage `json:"chronicle,omitempty"`
+	// LinkRecord carries an archive-link record verbatim (chronlink.go): the
+	// owner's link_table, a member's link_claim, link_unlink or link_look. Raw for the
+	// same reason as Chronicle; each proves itself, so any member may relay.
+	LinkRecord json.RawMessage `json:"linkRecord,omitempty"`
+	// BridgePolicy carries the owner-signed bridge policy (bridgepolicy.go),
+	// and Persona a bridge-signed persona record (mirror.go), verbatim for the
+	// reason Chronicle is. An older build ignores both types.
+	BridgePolicy json.RawMessage `json:"bridgePolicy,omitempty"`
+	Persona      json.RawMessage `json:"persona,omitempty"`
+	// PersonaMap is the bridge's proposal of which persona each archive
+	// author is (DISCORD-BRIDGE 15.2); LinkCheck its check of a claim's code
+	// (15.5). Taken only from the bridge in force, by the owner's device.
+	PersonaMap json.RawMessage `json:"personaMap,omitempty"`
+	LinkCheck  json.RawMessage `json:"linkCheck,omitempty"`
+	// BridgeStatus carries the bridge's signed status (bridgestatus.go).
+	BridgeStatus json.RawMessage `json:"bridgeStatus,omitempty"`
 	// guild_profile: icon/banner/description (Name reused from above).
 	GuildIcon        string `json:"gIcon,omitempty"`
 	GuildBanner      string `json:"gBanner,omitempty"`
@@ -1872,6 +3106,21 @@ type guildMeta struct {
 	ChannelID string           `json:"channelId,omitempty"`
 	At        int64            `json:"at,omitempty"`
 	Markers   map[string]int64 `json:"markers,omitempty"`
+	// call_take (Notes only): the peer id of the device taking the call in
+	// ChannelID, stamped At (calltake.go).
+	Device string `json:"device,omitempty"`
+	// delivered: ids (in ChannelID) the sender has received and applied.
+	// read_receipt: our messages in ChannelID sent after Since and up to At
+	// (both UnixMilli) have been read. receipts_pref (Notes only): the
+	// account's read-receipts setting. See receipts.go.
+	MsgIDs   []string      `json:"msgIds,omitempty"`
+	Since    int64         `json:"since,omitempty"`
+	Receipts *receiptsPref `json:"receipts,omitempty"`
+	// hide_marker (Notes self-group only): "Delete for me" ops, channel → ids.
+	Hides []store.HideRec `json:"hides,omitempty"`
+	// chat_prefs (Notes self-group only, like read_marker): the changed chats'
+	// pin and archive records. Never sent to any other group.
+	ChatPrefs map[string]store.ChatPref `json:"chatPrefs,omitempty"`
 
 	// forum_tags: replace the tag palette of the forum named by ChannelID.
 	// Its own type rather than a field on channel_updated, because that message
@@ -1883,6 +3132,11 @@ type guildMeta struct {
 	// the two ride the same struct and confusing them would put a member's
 	// picture on a channel.
 	ForumBanner string `json:"forumBanner,omitempty"`
+	// channel_view: how the text channel named by ChannelID is drawn, "" or
+	// "dashboard" (dashboard.go). Its own type for the reason forum_tags has
+	// one: channel_updated carries a bare Channel, and a build that predates
+	// views would send every move without it and clear the view on arrival.
+	ChannelView string `json:"chView,omitempty"`
 	// post_meta: board state for the forum post named by ChannelID. POINTERS,
 	// so "field absent" is distinguishable from "field set to false" — a nil
 	// PostSolved means unchanged, not reopen. Each is authorized separately
@@ -1938,6 +3192,11 @@ func (s *Service) applyProfileMeta(guildID, actor string, m guildMeta) {
 	if s.learnProfile(actor, profileFromFrame(m)) {
 		s.announceProfileForce(guildID)
 	}
+	if m.Bot {
+		s.noteDeclaredBot(actor)
+		s.autoMarkBot(guildID, actor, false)
+	}
+	s.keepProfileRecord(actor, profileFromFrame(m), m.ProfileSeal)
 }
 
 // profileFrame and profileFromFrame are the profile announce's encoder and its
@@ -1948,25 +3207,28 @@ func profileFrame(p Profile, fingerprint string) guildMeta {
 	return guildMeta{
 		Type: "profile", Fingerprint: fingerprint,
 		Name: p.Name, Status: p.Status, Emoji: p.Emoji, Color: p.Color, Avatar: p.Avatar,
-		Banner: p.Banner, Presence: p.Presence, Bio: p.Bio, MailboxPub: p.MailboxPub,
+		Banner: p.Banner, Presence: p.Presence, Bio: p.Bio, MailboxPub: p.MailboxPub, MailboxPQ: p.MailboxPQ,
 		Activity: p.Activity, Games: p.Games,
 		Color2: p.Color2, Frame: p.Frame, Effect: p.Effect, Style: p.Style,
-		UpdatedAt: p.UpdatedAt,
+		UpdatedAt: p.UpdatedAt, Bot: p.Bot,
 	}
 }
 
 func profileFromFrame(m guildMeta) Profile {
 	return Profile{
 		Name: m.Name, Status: m.Status, Emoji: m.Emoji, Color: m.Color, Avatar: m.Avatar,
-		Banner: m.Banner, Presence: m.Presence, Bio: m.Bio, MailboxPub: m.MailboxPub,
+		Banner: m.Banner, Presence: m.Presence, Bio: m.Bio, MailboxPub: m.MailboxPub, MailboxPQ: m.MailboxPQ,
 		Activity: m.Activity, Games: m.Games,
 		Color2: m.Color2, Frame: m.Frame, Effect: m.Effect, Style: m.Style,
-		UpdatedAt: m.UpdatedAt,
+		UpdatedAt: m.UpdatedAt, Bot: m.Bot,
 	}
 }
 
 // announceProfileAll broadcasts this peer's display name to every guild it is in.
 func (s *Service) announceProfileAll() {
+	if s.host == nil {
+		return // no network (unit tests), as tellOwnDevices
+	}
 	s.mu.RLock()
 	ids := make([]string, 0, len(s.guilds))
 	for id := range s.guilds {
@@ -2040,6 +3302,10 @@ func (s *Service) announceProfileForce(guildID string) { s.publishProfile(guildI
 
 // publishProfile does the work and reports whether anything went on the wire.
 func (s *Service) publishProfile(guildID string, force bool) bool {
+	// A profile (name, avatar, bio) is content too; see publishMeta.
+	if s.mintBarred(guildID) != nil {
+		return false
+	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
 	var groupID []byte
@@ -2051,6 +3317,7 @@ func (s *Service) publishProfile(guildID string, force bool) bool {
 		return false
 	}
 	meta := profileFrame(s.selfWireProfile(), s.id.Fingerprint())
+	meta.ProfileSeal = s.profileSealFor(profileFromFrame(meta))
 	payload, _ := json.Marshal(meta)
 	// The nickname rides along, so it is part of what "unchanged" means.
 	nick := s.NickOf(guildID, s.id.Fingerprint())
@@ -2125,10 +3392,16 @@ func (s *Service) nickAllowed(guildID, actor, target string) bool {
 // action). The same gate runs on every peer that receives it, so a client that
 // skips this check convinces nobody.
 func (s *Service) SetMemberNickname(guildID, fingerprint, nick string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	nick = strings.TrimSpace(nick)
 	nick = clampBytes(nick, maxNameBytes)
 	if !s.nickAllowed(guildID, s.id.Fingerprint(), fingerprint) {
 		return fmt.Errorf("app: you can't change that member's nickname")
+	}
+	if err := s.refuseCollidingNick(guildID, fingerprint, nick); err != nil {
+		return err
 	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
@@ -2147,8 +3420,16 @@ func (s *Service) SetMemberNickname(guildID, fingerprint, nick string) error {
 }
 
 func (s *Service) SetNickname(guildID, nick string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	nick = strings.TrimSpace(nick)
 	nick = clampBytes(nick, maxNameBytes)
+	// A nickname that would be drawn with the guard's mark is refused, with
+	// the reason (nameguard.go). A profile name is global and is not.
+	if err := s.refuseCollidingNick(guildID, s.id.Fingerprint(), nick); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
 	var groupID []byte
@@ -2169,6 +3450,16 @@ func (s *Service) SetNickname(guildID, nick string) error {
 // the other members so they add it too. ctype is "" (text), "voice", or
 // "announcement"; category is a category ID or "".
 func (s *Service) CreateChannel(guildID, name, ctype, category string) (domain.Channel, error) {
+	return s.createChannelWithID(guildID, domain.NewID(), name, ctype, category)
+}
+
+// createChannelWithID is CreateChannel under a given id: the bridge's rooms
+// take derived ids (bridgeChannelID), so two of the owner's devices adding
+// the same Discord channel make one channel, not two.
+func (s *Service) createChannelWithID(guildID, id, name, ctype, category string) (domain.Channel, error) {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return domain.Channel{}, err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return domain.Channel{}, fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2194,10 +3485,19 @@ func (s *Service) CreateChannel(guildID, name, ctype, category string) (domain.C
 	}
 
 	ch := domain.Channel{
-		ID: domain.NewID(), GuildID: guildID, Name: strings.TrimSpace(name),
+		ID: id, GuildID: guildID, Name: strings.TrimSpace(name),
 		Type: ctype, Category: category, Position: pos,
 	}
 	s.addChannel(guildID, ch)
+	// addChannel refuses an id bound elsewhere (another guild's channel) or
+	// already held; nothing is announced for a channel this device lacks
+	// (review 25, G2).
+	s.mu.RLock()
+	bound := s.channelToGuild[ch.ID] == guildID
+	s.mu.RUnlock()
+	if !bound {
+		return domain.Channel{}, fmt.Errorf("app: channel id %s is taken", ch.ID)
+	}
 
 	// Announce to members (encrypted so non-members never learn the channel).
 	payload, _ := json.Marshal(guildMeta{Type: "channel_added", Channel: ch})
@@ -2245,6 +3545,9 @@ func (s *Service) logGuildOp(guildID, kind, name string) {
 
 // CreateCategory adds a sidebar category and announces it to members.
 func (s *Service) CreateCategory(guildID, name string) (domain.Category, error) {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return domain.Category{}, err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return domain.Category{}, fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2278,6 +3581,9 @@ func (s *Service) CreateCategory(guildID, name string) (domain.Category, error) 
 // id and orphans every channel pointing at the old one on any peer that had
 // not yet applied the removal.
 func (s *Service) RenameCategory(guildID, categoryID, name string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2319,6 +3625,9 @@ func (s *Service) RenameCategory(guildID, categoryID, name string) error {
 
 // DeleteChannel removes a channel for everyone. Requires ManageChannels.
 func (s *Service) DeleteChannel(guildID, channelID string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	// A forum POST is member content — CreateThread needs no permission, so
 	// requiring one to remove it would let anyone start a thread nobody but a
 	// moderator could ever take back. Its author may delete it; so may a
@@ -2435,13 +3744,20 @@ func (s *Service) applyChannelRemoved(guildID, channelID string) {
 	}
 	s.mu.Unlock()
 	_ = s.store.DeleteChannel(channelID)
+	s.forgetChannelSecrets(channelID)
+	s.sealedWaiting.dropChannel(channelID)
+	s.reapOrphanFiles()
 	_ = s.store.DeleteReadState([]string{channelID})
+	s.dropChatPrefs([]string{channelID})
 	s.emitGuildUpdate()
 }
 
 // DeleteCategory removes a category (its channels stay, un-categorized).
 // Requires ManageChannels.
 func (s *Service) DeleteCategory(guildID, categoryID string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2473,16 +3789,50 @@ func (s *Service) DeleteCategory(guildID, categoryID string) error {
 }
 
 // applyCategoryRemoved drops a category locally and un-categorizes its channels.
+//
+// Positions are per category, so a channel at the top of a category is at 0,
+// and dropping it into the uncategorized list as it was put it between
+// channels already there ("general, news, general…"). The orphans now follow
+// the existing uncategorized channels, in their old order. Every peer holds the
+// same positions, so every peer that runs this lands on the same order.
 func (s *Service) applyCategoryRemoved(guildID, categoryID string) {
+	type moved struct {
+		id, typ, topic string
+		pos            int
+	}
+	var out []moved
 	s.mu.Lock()
 	if g, ok := s.guilds[guildID]; ok {
+		next := 0
+		var orphans []int
 		for i := range g.Channels {
-			if g.Channels[i].Category == categoryID {
-				g.Channels[i].Category = ""
+			c := g.Channels[i]
+			switch {
+			case c.Category == categoryID:
+				orphans = append(orphans, i)
+			case c.Category == "" && c.Parent == "" && c.Position >= next:
+				next = c.Position + 1
 			}
+		}
+		sort.SliceStable(orphans, func(a, b int) bool {
+			ca, cb := g.Channels[orphans[a]], g.Channels[orphans[b]]
+			if ca.Position != cb.Position {
+				return ca.Position < cb.Position
+			}
+			return ca.ID < cb.ID
+		})
+		for _, i := range orphans {
+			g.Channels[i].Category = ""
+			g.Channels[i].Position = next
+			next++
+			c := g.Channels[i]
+			out = append(out, moved{c.ID, c.Type, c.Topic, c.Position})
 		}
 	}
 	s.mu.Unlock()
+	for _, m := range out {
+		_ = s.store.UpdateChannelMeta(m.id, m.typ, "", m.pos, m.topic)
+	}
 	_ = s.store.DeleteCategory(guildID, categoryID)
 	s.emitGuildUpdate()
 }
@@ -2503,6 +3853,9 @@ func validChannelType(t string) bool {
 }
 
 func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, position int, topic string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2520,15 +3873,18 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
 	topic = strings.TrimSpace(topic)
-	wasCategory := ""
+	wasCategory, wasTopic, wasType, wasPosition := "", "", "", 0
+	var links []string
 	s.mu.RLock()
 	for _, c := range g.Channels {
 		if c.ID == channelID {
-			wasCategory = c.Category
+			wasCategory, wasTopic, wasType, wasPosition = c.Category, c.Topic, c.ChannelType(), c.Position
+			links = slices.Clone(c.Links)
 		}
 	}
 	s.mu.RUnlock()
 	_ = s.store.UpdateChannelMeta(channelID, ctype, category, position, topic)
+	unviewed, viewedCh := false, domain.Channel{}
 	s.mu.Lock()
 	for i := range g.Channels {
 		if g.Channels[i].ID == channelID {
@@ -2536,22 +3892,61 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 			g.Channels[i].Category = category
 			g.Channels[i].Position = position
 			g.Channels[i].Topic = topic
+			if g.Channels[i].View != "" {
+				sanitizeChannelView(&g.Channels[i]) // a view lives only on text
+				unviewed = g.Channels[i].View == ""
+				viewedCh = g.Channels[i]
+			}
 		}
 	}
 	s.mu.Unlock()
+	if unviewed {
+		_ = s.store.UpdateChannelForumMeta(viewedCh)
+	}
 	if ctype == "voice" {
 		s.watchVoice(groupID, channelID) // idempotent; see receiveGuildMeta
 	}
 	s.emitGuildUpdate()
-	s.publishMeta(groupID, guildMeta{Type: "channel_updated",
-		Channel: domain.Channel{ID: channelID, GuildID: guildID, Type: ctype, Category: category, Position: position, Topic: topic}})
+	// The ops go out before the frame: a receiver settles from its log right
+	// after applying the frame, and an op that arrived second would have it
+	// put the old type back for a moment.
+	//
 	// Only a MOVE is worth a row. This call is also how a drag within a category
 	// settles positions and how a topic gets edited, and a log that prints a
 	// line every time somebody nudges a channel up two places is a log nobody
 	// reads. The category is what changes who can find the channel.
+	//
+	// The move and the topic are also what a member who was offline catches up
+	// from: the meta frame reaches only who is online, the log reaches everyone
+	// (channelname.go). So the move says where to, in fields older builds
+	// already relay (Add marks it as one that does), and a topic and a type
+	// each get an op of their own; a build that does not know that type lists
+	// it as an operation it does not recognise and relays it untouched.
 	if category != wasCategory {
-		s.logChannelOp(guildID, "channel_move", channelID, s.channelName(guildID, channelID))
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_move", ChannelID: channelID,
+			Name: s.channelName(guildID, channelID), Target: category, Add: true})
 	}
+	if topic != wasTopic {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_topic", ChannelID: channelID, Name: topic})
+	}
+	// A conversion: without it a device that was away for one kept the old
+	// type for good, and an announcement turned into a dashboard never drew
+	// its grid there.
+	if wasType != "" && (domain.Channel{Type: ctype}).ChannelType() != wasType {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_type", ChannelID: channelID, Name: ctype})
+	}
+	// The order within the category, for the same reason. It names the
+	// category it is an order in, so a place logged in a category that was
+	// later deleted does not pull the channel about (loggedChannels). The
+	// moderation log does not print these (govlog.js).
+	if wasType != "" && (position != wasPosition || category != wasCategory) {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_position", ChannelID: channelID, Position: position, Target: category})
+	}
+	s.publishMeta(groupID, guildMeta{Type: "channel_updated",
+		// The links ride along: a receiver takes the frame's list as it is
+		// (receiveGuildMeta), and a frame without it cleared where an
+		// announcement channel publishes every time somebody moved it.
+		Channel: domain.Channel{ID: channelID, GuildID: guildID, Type: ctype, Category: category, Position: position, Topic: topic, Links: links}})
 	return nil
 }
 
@@ -2559,6 +3954,9 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 // its own meta type — channel_updated deliberately carries a bare four-field
 // Channel, so folding the name in there would erase it on every move.
 func (s *Service) RenameChannel(guildID, channelID, name string) error {
+	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2609,6 +4007,9 @@ func (s *Service) applyChannelRename(guildID, actor, channelID, name string) {
 		return true
 	})
 	_ = s.store.UpdateChannelName(channelID, name)
+	// A frame that lost a concurrent rename must not get the last word just by
+	// arriving last; the log decides (channelname.go).
+	s.settleChannelLayout(guildID)
 }
 
 // SetChannelLinks records which channels an ANNOUNCEMENT channel publishes to
@@ -2616,6 +4017,9 @@ func (s *Service) applyChannelRename(guildID, actor, channelID, name string) {
 // announcement channel itself and anything unknown are dropped. Synced to
 // members over the channel_updated meta lane, like categories.
 func (s *Service) SetChannelLinks(guildID, channelID string, links []string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageChannels) {
 		return fmt.Errorf("app: you don't have permission to manage channels")
 	}
@@ -2635,6 +4039,19 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	if !ok {
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
+	// A restricted announcement channel publishes nowhere: a published copy
+	// lands in a channel the whole guild reads (chanaccess.go).
+	if len(links) > 0 && s.channelRestricted(guildID, channelID) {
+		return fmt.Errorf("app: a channel with restricted access can't publish to other channels")
+	}
+	// The bot rule does not refuse publishing outright (BOT-ACCESS.md §3.4):
+	// channel X may publish into Y when every bot that reads Y reads X too,
+	// so no copy lands where a bot reads what it may not read at the source.
+	for _, l := range links {
+		if b := s.botReadsOnly(guildID, l, channelID); b != "" {
+			return fmt.Errorf("app: a bot reads a channel this one would publish to and not this one; let it read here first, or leave that channel out")
+		}
+	}
 	var clean []string
 	seen := map[string]bool{}
 	for _, l := range links {
@@ -2645,8 +4062,10 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	}
 	s.mu.Lock()
 	var updated domain.Channel
+	var was []string
 	for i := range g.Channels {
 		if g.Channels[i].ID == channelID {
+			was = g.Channels[i].Links
 			g.Channels[i].Links = clean
 			updated = g.Channels[i]
 		}
@@ -2658,6 +4077,12 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	}
 	_ = s.store.SaveGuild(gc)
 	s.emitGuildUpdate()
+	// Logged as well, before the frame: the frame reaches only who is
+	// online, and catch-up adopts no field of a channel a device already
+	// has (channelname.go).
+	if !slices.Equal(was, clean) {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_links", ChannelID: channelID, Name: encodeChannelLinks(clean)})
+	}
 	s.publishMeta(groupID, guildMeta{Type: "channel_updated", Channel: updated})
 	return nil
 }
@@ -2668,6 +4093,22 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 // the tags they picked (validated against the forum's own palette, which we
 // certainly hold on this path).
 func (s *Service) CreateThread(guildID, forumID, title, firstMessage string, tagIDs []string) (domain.Channel, error) {
+	return s.createThreadWith(guildID, forumID, title, firstMessage, tagIDs, domain.NewThreadID(forumID))
+}
+
+// createThreadWith is CreateThread under a thread id made for forumID.
+func (s *Service) createThreadWith(guildID, forumID, title, firstMessage string, tagIDs []string, threadID string) (domain.Channel, error) {
+	if !domain.ThreadOf(threadID, forumID) {
+		return domain.Channel{}, fmt.Errorf("app: that thread id is not of that channel")
+	}
+	if s.mirrorOnlyRefuses(guildID, threadID, s.id.Fingerprint(), time.Now()) {
+		return domain.Channel{}, ErrMirrorOnly
+	}
+	// Asked first: the opening message would be refused below and the post
+	// announced without it, title and all, as a success (see sendAsWith).
+	if err := s.mintBarred(guildID); err != nil {
+		return domain.Channel{}, err
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return domain.Channel{}, fmt.Errorf("app: a post needs a title")
@@ -2710,13 +4151,24 @@ func (s *Service) CreateThread(guildID, forumID, title, firstMessage string, tag
 		}
 	}
 
+	// The id names its parent (domain.NewThreadID): a thread of a restricted
+	// channel is read only by who may read that channel, and the record's
+	// parent is unsigned, so no record can say otherwise.
 	ch := domain.Channel{
-		ID: domain.NewID(), GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
+		ID: threadID, GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
 		Tags: sanitizePostTags(tagIDs),
+	}
+	restricted := s.channelSealed(guildID, forumID)
+	if restricted && !s.canSeeChannel(guildID, forumID, s.id.Fingerprint()) {
+		return domain.Channel{}, errCannotSeeHere
 	}
 	s.addChannel(guildID, ch)
 	announce := func(opener *domain.Message) error {
-		payload, _ := json.Marshal(guildMeta{Type: "channel_added", Channel: ch, Opener: opener})
+		meta, err := s.threadAnnouncement(guildID, ch, opener, restricted)
+		if err != nil {
+			return err
+		}
+		payload, _ := json.Marshal(meta)
 		ct, err := s.mls.Encrypt(s.ctx, groupID, payload)
 		if err != nil {
 			return fmt.Errorf("app: encrypt guild meta: %w", err)
@@ -2767,11 +4219,46 @@ func (s *Service) Categories(guildID string) ([]domain.Category, error) {
 }
 
 // publishMeta MLS-encrypts and publishes a guild-meta update (best-effort).
+//
+// Nothing leaves a copy that CannotRepairHere (mintBarred) but its way out
+// (member_left) and the governance ops issueGovOp has already let through
+// (gov_op, which it bars itself). Everything else on this lane carries
+// content (story captions, events, forum banners and tags, GIFs, channel
+// links, nicknames), encrypted to the tree the copy was restored to, which can
+// still seat a member removed since.
 func (s *Service) publishMeta(groupID []byte, meta guildMeta) {
+	if meta.Type != "member_left" && meta.Type != "gov_op" {
+		if id := s.guildIDForGroup(groupID); id != "" && s.mintBarred(id) != nil {
+			return
+		}
+	}
+	if sealableMeta[meta.Type] {
+		if id := s.guildIDForGroup(groupID); id != "" {
+			var ok bool
+			if meta, ok = s.sealMetaFor(id, meta); !ok {
+				return
+			}
+		}
+	}
+	if s.mls == nil || s.ps == nil {
+		return // a Service without its network (unit tests)
+	}
 	payload, _ := json.Marshal(meta)
 	if ct, err := s.mls.Encrypt(s.ctx, groupID, payload); err == nil {
 		_ = s.ps.Publish(s.ctx, domain.GuildMetaTopicID(groupID), ct)
 	}
+}
+
+// guildIDForGroup is the guild whose MLS group is groupID, or "".
+func (s *Service) guildIDForGroup(groupID []byte) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for id, g := range s.guilds {
+		if bytes.Equal(g.GroupID, groupID) {
+			return id
+		}
+	}
+	return ""
 }
 
 // addChannel records a channel in memory, persists it, subscribes to its topics,
@@ -2785,6 +4272,7 @@ func (s *Service) addChannel(guildID string, ch domain.Channel) {
 	// hand us a ten-thousand-entry tag palette whose colour is
 	// "#fff;background:url(…)" — and sync is the call site that gets forgotten.
 	sanitizeForumMeta(&ch)
+	sanitizeChannelView(&ch)
 	s.mu.Lock()
 	g, ok := s.guilds[guildID]
 	if !ok {
@@ -2797,6 +4285,12 @@ func (s *Service) addChannel(guildID string, ch domain.Channel) {
 			return // already known
 		}
 	}
+	// A channel id already bound to another guild stays where it is, whichever
+	// source announced it.
+	if other, bound := s.channelToGuild[ch.ID]; bound && other != guildID {
+		s.mu.Unlock()
+		return
+	}
 	g.Channels = append(g.Channels, ch)
 	s.channelToGuild[ch.ID] = guildID
 	groupID := g.GroupID
@@ -2804,6 +4298,7 @@ func (s *Service) addChannel(guildID string, ch domain.Channel) {
 	s.mu.Unlock()
 
 	_ = s.store.SaveGuild(guildCopy)
+	s.gateDMTopics(&guildCopy)
 
 	channelID := ch.ID
 	_ = s.ps.Subscribe(s.ctx, domain.TopicID(groupID, channelID), func(_ peer.ID, ct []byte) {
@@ -2844,33 +4339,67 @@ func (s *Service) emitGuildUpdate() {
 // topic we have just left. gossipsub's flood-publish sends it to every peer
 // subscribed to the topic and opens a fanout set for the next minute, which is
 // the whole saving the leave just bought, spent by a stray keystroke.
+//
+// An invisible user sends nothing: "Bea is typing…" beside a grey dot is the
+// one sentence that says she is not offline.
 func (s *Service) SendTyping(channelID string) error {
-	if !s.TypingEnabled() || s.backgrounded() {
+	return s.sendTypingSignal(channelID, typingStart)
+}
+
+// StopTyping tells the channel the draft was emptied or abandoned, so the
+// line ends now instead of on the receivers' four-second timer.
+//
+// An older peer treats any payload on the topic as "typing", so to it a stop
+// reads as one more keystroke: its line lingers the same four seconds it
+// always did after the last one, no longer.
+func (s *Service) StopTyping(channelID string) error {
+	return s.sendTypingSignal(channelID, typingStop)
+}
+
+// The typing topic's one-byte payloads. Receivers before the stop signal
+// ignore the byte entirely.
+const (
+	typingStop  byte = 0
+	typingStart byte = 1
+)
+
+func (s *Service) sendTypingSignal(channelID string, b byte) error {
+	if !s.TypingEnabled() || s.backgrounded() || s.invisible() {
 		return nil
+	}
+	if gid, ok := s.channelGuild(channelID); ok {
+		if err := s.mintBarred(gid); err != nil {
+			return err
+		}
 	}
 	groupID, err := s.groupForChannel(channelID)
 	if err != nil {
 		return err
 	}
-	return s.ps.Publish(s.ctx, domain.TypingTopicID(groupID, channelID), []byte{1})
+	payload, ok := s.sealSide(channelID, []byte{b})
+	if !ok {
+		return nil // not ours to signal in
+	}
+	return s.ps.Publish(s.ctx, domain.TypingTopicID(groupID, channelID), payload)
 }
 
-// OnTyping fires when a peer signals typing in a channel.
-func (s *Service) OnTyping(fn func(from, channelID string)) {
+// OnTyping fires when a peer signals typing in a channel; stop is true for an
+// explicit end of typing.
+func (s *Service) OnTyping(fn func(from, channelID string, stop bool)) {
 	s.mu.Lock()
 	s.onTyping = append(s.onTyping, fn)
 	s.mu.Unlock()
 }
 
-func (s *Service) emitTyping(from, channelID string) {
+func (s *Service) emitTyping(from, channelID string, stop bool) {
 	if !s.TypingEnabled() {
 		return // reciprocal: not sending means not seeing
 	}
 	s.mu.RLock()
-	cbs := append([]func(string, string){}, s.onTyping...)
+	cbs := append([]func(string, string, bool){}, s.onTyping...)
 	s.mu.RUnlock()
 	for _, cb := range cbs {
-		cb(from, channelID)
+		cb(from, channelID, stop)
 	}
 }
 
@@ -2890,30 +4419,161 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 	// profile) must re-check the sender's permission on the receive side, or a
 	// patched client could rewrite the guild on every honest peer.
 	actor := accountFingerprintOf(msg.SenderID)
+	// A leaf that seatcheck.go flags carries no authority here: everything
+	// below rests on the MLS sender alone, except a governance op, which
+	// carries its author's own signature and is checked on that.
+	flagged := s.frameFlagged(guildID, msg)
+	if flagged && m.Type != "gov_op" {
+		return
+	}
 	switch m.Type {
+	case "agent_seal":
+		s.learnAgentSeal(guildID, actor, m.Fingerprint)
+		return
+	case "member_left":
+		// A member left a group DM and said so on the way out. MLS
+		// authenticates the sender, so only the leaver can announce their own
+		// leave. A member who may commit removals takes their leaves out of
+		// the group, so the conversation stops being encrypted to them and
+		// every member's list drops them; anyone else just refreshes. The
+		// remove is MLS-only, with no governance record: leaving is not being
+		// kicked, and AddMember can bring them back.
+		if actor == "" || actor != m.Fingerprint {
+			return
+		}
+		if actor == s.id.Fingerprint() {
+			// Another device of this account left: MLS authenticated the leaf,
+			// and it is not ours. Leaving is the account's decision; see
+			// leave.go.
+			if !bytes.Equal(msg.SenderID, s.myCredential) && s.fromOwnDevice(msg) {
+				go s.leaveWithSibling(guildID)
+			}
+			return
+		}
+		s.mu.RLock()
+		lg, ok := s.guilds[guildID]
+		isDM := ok && lg.Kind == "dm"
+		isGuild := ok && lg.Kind == ""
+		s.mu.RUnlock()
+		if isGuild {
+			// A guild has many committers, and two commits at one epoch fork
+			// it, so exactly one of them takes the leaf out (leave.go).
+			s.handleMemberLeft(guildID, msg.SenderID, msg.SenderLeaf, msg.SenderKey)
+			return
+		}
+		if !isDM {
+			return
+		}
+		if s.canManageMembers(guildID) && s.guildHasMember(guildID, actor) {
+			go func() {
+				_ = s.removeMemberByFingerprint(guildID, actor)
+				s.emitGuildUpdate()
+			}()
+		}
+		s.emitGuildUpdate()
+		return
+	case "delivered", "read_receipt":
+		// A restricted channel's receipts travel sealed; an unsealed one for
+		// it is from an older build or a modified client, and names messages
+		// in a room its sender is not meant to be telling the guild about.
+		if s.channelRestricted(guildID, m.ChannelID) || !s.canSeeChannel(guildID, m.ChannelID, actor) {
+			return
+		}
+		s.receiveReceipt(guildID, actor, m)
+		return
+	case "sealed":
+		inner, ok := s.openSealedMeta(guildID, m.Sealed)
+		if !ok || !s.canSeeChannel(guildID, inner.ChannelID, actor) {
+			return
+		}
+		s.receiveReceipt(guildID, actor, inner)
+		return
+	case "receipts_pref":
+		// The account's own setting, from one of its own devices, over the
+		// Notes group only.
+		if !s.fromOwnDevice(msg) || m.Receipts == nil {
+			return
+		}
+		if g, ok := s.findNotesDM(); !ok || g.ID != guildID {
+			return
+		}
+		_ = s.applyReceiptsPref(*m.Receipts, false)
+		return
+	case "chat_prefs":
+		// Pins and archive state: ours alone, so only another device of this
+		// account may set them. MLS authenticates the sender.
+		if !s.fromOwnDevice(msg) {
+			return
+		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
+			return
+		}
+		s.applyRemoteChatPrefs(m.ChatPrefs)
+		return
 	case "read_marker":
 		// Read markers only ever travel the Notes self-group, and only OUR OWN
 		// account's devices may move our read cursor — a marker authored by
 		// anyone else is dropped (MLS authenticates the sender, so this holds).
-		if actor != s.id.Fingerprint() {
+		if !s.fromOwnDevice(msg) {
+			return
+		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
 			return
 		}
 		if m.ChannelID != "" {
 			s.applyRemoteReadMarker(m.ChannelID, m.At)
 		}
-		for ch, at := range m.Markers {
-			if ch != "" {
-				s.applyRemoteReadMarker(ch, at)
-			}
+		takeMarks(m.Markers, s.applyRemoteReadMarker)
+		return
+	case "hide_marker":
+		// "Delete for me" travels only the Notes self-group, and only from a
+		// leaf of our OWN account: anyone else's op is dropped (MLS
+		// authenticates the sender), so no one can hide messages for us.
+		if !s.fromOwnDevice(msg) {
+			return
 		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
+			return
+		}
+		s.applyRemoteHides(m.Hides)
+		return
+	case "call_take":
+		// Own devices only, over the Notes group, and never our own echo:
+		// the device taking a call must not read its own request as one to
+		// leave it (calltake.go).
+		if !s.fromOwnDevice(msg) {
+			return
+		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
+			return
+		}
+		if mine, err := s.mls.OwnLeaf(s.ctx, groupID); err != nil || mine == msg.SenderLeaf {
+			return
+		}
+		s.applyCallTake(m.ChannelID, m.Device, m.At)
+		return
+	case "typing_pref":
+		// Own devices only, over the Notes group (typingsync.go).
+		if !s.fromOwnDevice(msg) || m.TypingOn == nil {
+			return
+		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
+			return
+		}
+		s.applyRemoteTypingPref(*m.TypingOn, m.UpdatedAt)
 		return
 	case "channel_added":
-		if !s.mayAddChannel(guildID, actor, m.Channel) {
+		if !sanitizeChannelRefs(&m.Channel) || !s.mayAddChannel(guildID, actor, m.Channel) {
 			return
 		}
 		// Refuse to bind a channel ID that already belongs to another guild — a
 		// stray/hostile channel_added must not hijack an existing mapping.
 		if g, ok := s.channelGuild(m.Channel.ID); ok && g != guildID {
+			return
+		}
+		// A thread under a mirror-only room is opened by its bridge or the
+		// owner only, as its rows are posted (mirrorOnlyRefuses).
+		if s.threadRecordRefused(guildID, actor, m.Channel) {
 			return
 		}
 		m.Channel.GuildID = guildID
@@ -2929,10 +4589,20 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// Same lane, same checks as a live message from the same authenticated
 		// sender; only an ordinary message for this very channel is taken.
 		if o := m.Opener; o != nil && o.ChannelID == m.Channel.ID && o.Kind == "" {
-			s.deliverMessage(*o, msg.SenderID)
+			s.deliverMessage(guildID, *o, msg.SenderID, msg.SenderKey, flagged)
+		}
+		if len(m.OpenerSealed) > 0 && chanseal.IsSealed(m.OpenerSealed) {
+			// A channel frame must name the thread; an audience frame names
+			// its channel inside, and openChannelFrame checks the row is for it.
+			if sc, _, aud, ok := chanseal.PeekScope(m.OpenerSealed); ok && (aud || sc == m.Channel.ID) {
+				if len(m.Grant) > 0 {
+					s.acceptGrant(guildID, m.Grant, actor)
+				}
+				s.deliverInner(guildID, m.OpenerSealed, msg.SenderID, msg.SenderKey, flagged)
+			}
 		}
 	case "channel_updated":
-		if m.Channel.ID == "" {
+		if m.Channel.ID == "" || !sanitizeChannelRefs(&m.Channel) {
 			return
 		}
 		if !s.memberHasPerm(guildID, actor, PermManageChannels) || !s.channelInGuild(m.Channel.ID, guildID) {
@@ -2952,6 +4622,7 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 					g.Channels[i].Position = m.Channel.Position
 					g.Channels[i].Topic = m.Channel.Topic
 					g.Channels[i].Links = m.Channel.Links
+					sanitizeChannelView(&g.Channels[i]) // a view lives only on text
 				}
 			}
 			gc = g.Clone()
@@ -2969,9 +4640,11 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		if m.Channel.Type == "voice" && gc.ID != "" {
 			s.watchVoice(gc.GroupID, m.Channel.ID)
 		}
+		// A frame that lost a concurrent edit must not win by arriving last.
+		s.settleChannelLayout(guildID)
 		s.emitGuildUpdate()
 	case "category_added":
-		if m.Category.ID == "" {
+		if !validEntityID(m.Category.ID) {
 			return
 		}
 		if !s.memberHasPerm(guildID, actor, PermManageChannels) {
@@ -3070,6 +4743,10 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.applyForumBanner(guildID, actor, m.ChannelID, m.ForumBanner)
 	case "post_meta":
 		s.applyPostMeta(guildID, actor, m)
+	case "channel_view":
+		// Manage Channels, a text channel, a value this build draws: the same
+		// checks as the local path (dashboard.go).
+		s.applyChannelView(guildID, actor, m.ChannelID, m.ChannelView)
 	case "gif_added", "gif_removed":
 		// Permission gating and strict field validation live in gifs.go, so the
 		// receive path and the local add path share one implementation.
@@ -3078,7 +4755,9 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		if strings.TrimSpace(m.Name) == "" {
 			return
 		}
-		if !s.memberHasPerm(guildID, actor, PermManageGuild) {
+		// In a group DM any member may rename it (RenameDM); there are no
+		// roles there to hold ManageGuild, so only the creator's got through.
+		if !s.memberHasPerm(guildID, actor, PermManageGuild) && !s.dmMemberActor(guildID, actor) {
 			return
 		}
 		s.mu.Lock()
@@ -3112,6 +4791,10 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.mu.Unlock()
 		s.saveMeetingLife()
 		s.emitGuildUpdate()
+	case "guild_icon":
+		// A group DM's photo (SetDMIcon). Any member may set it; the gating
+		// and the image check live in dm.go beside the local path.
+		s.applyDMIcon(guildID, actor, m.GuildIcon)
 	case "guild_profile":
 		if !s.memberHasPerm(guildID, actor, PermManageGuild) {
 			return
@@ -3159,6 +4842,23 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.applyStoryMeta(guildID, actor, m)
 	case "story_del":
 		s.applyStoryDelMeta(guildID, actor, m)
+	case "bridge_policy":
+		// Owner-signed; any member may relay it. The owner check is in
+		// ingestBridgePolicy, shared with the sync path.
+		s.applyBridgePolicyMeta(guildID, m)
+	case "bridge_status":
+		// Bridge-signed; taken only from the bridge the policy names.
+		s.applyBridgeStatusMeta(guildID, m)
+	case "persona":
+		// Bridge-signed; any member may relay it. Taken only from the key the
+		// policy in force names (ingestPersona).
+		s.applyPersonaMeta(guildID, m)
+	case "persona_map":
+		// The bridge's proposal; the group authenticates actor, and only the
+		// owner's device keeps it from the bridge in force.
+		s.applyPersonaMapMeta(guildID, actor, m)
+	case "link_check":
+		s.applyLinkCheckMeta(guildID, actor, m)
 	case "chronicle":
 		// A history archive's manifest. The authenticated actor is deliberately
 		// not passed on: unlike a story, which speaks for its author, an archive
@@ -3167,6 +4867,11 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// archive reachable once the machine that imported it is gone. The owner
 		// check itself lives in ingestChronicle, shared with the sync path.
 		s.applyChronicleMeta(guildID, m)
+	case "link_table", "link_claim", "link_unlink", "link_look", "link_fork":
+		// Archive links. Like a chronicle, each record carries the signature
+		// that authorizes it, so the relaying sender is not consulted; every
+		// check lives in the ingest funnels of chronlink.go, shared with sync.
+		s.applyLinkMeta(guildID, m)
 	case "nickname":
 		// A per-guild nickname. Two legitimate authors: the member themselves,
 		// or a moderator with MANAGE_MEMBERS renaming someone.
@@ -3200,6 +4905,23 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 			var o govOp
 			if json.Unmarshal(m.GovOp, &o) == nil {
 				s.ingestGovOp(guildID, o, true)
+			}
+		}
+	case "bot_asks":
+		// A declared bot is waiting for the owner's decision (botinvite.go).
+		s.receiveBotAsks(guildID, actor, m.Fingerprint, m.Name)
+		return
+	case "chan_key_bad":
+		// An allowed recipient cannot open its wrap in a grant (chankeys.go).
+		s.receiveKeyComplaint(guildID, actor, m.ChannelID, m.KeyID)
+		return
+	case "chan_key":
+		// A channel-key grant. Its minter must be the MLS sender, and allowed
+		// in the channel by our own fold; whether it is ever used to send is
+		// decided by channelSeal, never by the grant.
+		if len(m.Grant) > 0 {
+			if _, learned := s.acceptGrant(guildID, m.Grant, actor); learned {
+				s.onChannelKeyLearned(guildID)
 			}
 		}
 	}
@@ -3251,6 +4973,7 @@ func (s *Service) flagUndecryptable(groupID []byte) {
 type pendingCipher struct {
 	ct    []byte
 	added time.Time
+	lane  *mbxLane // set when it came in a mailbox envelope (mailboxpq.go)
 }
 
 // pendingCipherTTL bounds how long an unreadable ciphertext is kept for retry.
@@ -3264,6 +4987,10 @@ const pendingCipherCap = 64
 
 // stashCiphertext keeps an undecryptable channel message for a later retry.
 func (s *Service) stashCiphertext(groupID, ct []byte) {
+	s.stashCiphertextVia(groupID, ct, nil)
+}
+
+func (s *Service) stashCiphertextVia(groupID, ct []byte, lane *mbxLane) {
 	key := string(groupID)
 	s.pendingCTMu.Lock()
 	defer s.pendingCTMu.Unlock()
@@ -3274,7 +5001,7 @@ func (s *Service) stashCiphertext(groupID, ct []byte) {
 	if len(q) >= pendingCipherCap {
 		q = q[1:]
 	}
-	s.pendingCT[key] = append(q, pendingCipher{ct: ct, added: time.Now()})
+	s.pendingCT[key] = append(q, pendingCipher{ct: ct, added: time.Now(), lane: lane})
 }
 
 // retryPendingCiphertexts re-attempts every stashed ciphertext for a group.
@@ -3297,7 +5024,7 @@ func (s *Service) retryPendingCiphertexts(groupID []byte) {
 		// deliverCiphertext, not receiveCiphertext: a still-unreadable entry
 		// must be re-queued by age here, not re-stashed as brand new (which
 		// would also re-kick recovery and make the stash immortal).
-		if !s.deliverCiphertext(groupID, p.ct) && time.Since(p.added) < pendingCipherTTL {
+		if !s.deliverCiphertextVia(groupID, p.ct, p.lane) && time.Since(p.added) < pendingCipherTTL {
 			keep = append(keep, p)
 		}
 	}
@@ -3323,7 +5050,14 @@ func (s *Service) pendingCiphertexts(groupID []byte) int {
 // notify the UI. A message we cannot read yet is kept and retried — see
 // deliverCiphertext for the delivery half and the stash for the retry half.
 func (s *Service) receiveCiphertext(groupID, ct []byte) {
-	if s.deliverCiphertext(groupID, ct) {
+	s.receiveCiphertextVia(groupID, ct, nil)
+}
+
+// receiveCiphertextVia is receiveCiphertext for a ciphertext that may have
+// come in a mailbox envelope (lane non-nil), whose downgrade check must run
+// after decryption, now or on a retry from the stash.
+func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) {
+	if s.deliverCiphertextVia(groupID, ct, lane) {
 		return
 	}
 	// A message arrived, was addressed to a group we are in, and we could not
@@ -3342,7 +5076,7 @@ func (s *Service) receiveCiphertext(groupID, ct []byte) {
 	// re-add heal if no reachable member can bridge us. The "Catching up…"
 	// banner appears only when recovery finds a real gap — not for a
 	// two-millisecond race.
-	s.stashCiphertext(groupID, ct)
+	s.stashCiphertextVia(groupID, ct, lane)
 	s.flagUndecryptable(groupID)
 }
 
@@ -3351,37 +5085,89 @@ func (s *Service) receiveCiphertext(groupID, ct []byte) {
 // channel, mutes, duplicates) still counts as delivered — those messages are
 // finished, not pending.
 func (s *Service) deliverCiphertext(groupID, ct []byte) bool {
+	return s.deliverCiphertextVia(groupID, ct, nil)
+}
+
+func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 	msg, err := s.mls.Decrypt(s.ctx, groupID, ct)
 	if err != nil {
-		return false
+		// A frame naming a generation far past its sender's (secrettree) can
+		// never be read: it is consumed here, so neither the stash nor its
+		// retries pay for it again.
+		return errors.Is(err, secrettree.ErrGenerationTooFar)
 	}
-	var m domain.Message
-	if err := json.Unmarshal(msg.Plaintext, &m); err != nil {
-		return true
+	var carrier string
+	s.mu.RLock()
+	for id, g := range s.guilds {
+		if bytes.Equal(g.GroupID, groupID) {
+			carrier = id
+			break
+		}
 	}
-	s.deliverMessage(m, msg.SenderID)
+	s.mu.RUnlock()
+	flagged := s.frameFlagged(carrier, msg)
+	if lane != nil && !s.admitMailbox(carrier, groupID, msg, flagged, lane) {
+		return true // held by require_pq (mailboxpq.go): finished
+	}
+	// A sealed frame (a restricted channel, chanlane.go) is opened or held for
+	// its key here; either way the MLS frame is finished.
+	s.deliverInner(carrier, msg.Plaintext, msg.SenderID, msg.SenderKey, flagged)
 	return true
 }
 
 // deliverMessage is the live lane after decryption: m arrived in a frame MLS
-// authenticated as senderID's. Everything here filters, attributes and stores;
-// nothing in it depends on which frame carried the message, which is what lets
-// a post's opener ride its channel_added announcement (CreateThread).
-func (s *Service) deliverMessage(m domain.Message, senderID []byte) {
+// authenticated as senderID's, under the group of carrierGuild. Everything here
+// filters, attributes and stores; nothing in it depends on which kind of frame
+// carried the message, which is what lets a post's opener ride its
+// channel_added announcement (CreateThread). senderKey is the sending leaf's
+// signing key, and flagged says seatcheck.go flags that leaf.
+func (s *Service) deliverMessage(carrierGuild string, m domain.Message, senderID, senderKey []byte, flagged bool) {
+	s.deliverMessageAs(carrierGuild, m, senderID, senderKey, flagged, false)
+}
+
+// deliverMessageAs is deliverMessage with sealed saying whether m came out of a
+// channel-key frame (chanlane.go). A restricted channel takes only sealed
+// messages, and only from an author who may see it now.
+func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, senderID, senderKey []byte, flagged, sealed bool) {
 	if drop := s.dropLive.Load(); drop != nil && (*drop)(m) {
 		return
 	}
-	// Ignore messages for channels we no longer track (e.g. a guild we left but
-	// whose gossipsub subscription is still live this session).
-	s.mu.RLock()
-	_, tracked := s.channelToGuild[m.ChannelID]
-	s.mu.RUnlock()
-	if !tracked {
+	// Every send gives a message an id (domain.NewMessage). One without names
+	// no row, and would match whatever else is keyed on an empty id.
+	if m.ID == "" {
 		return
+	}
+	// Only the kinds a peer sends: the stored kinds history sync carries, and
+	// the actions on a message. Everything else is a kind this device writes
+	// for itself ("keychange", the old "device" lines) or no build sends, and
+	// a peer that could deliver one would write Concord's own notice, in its
+	// own words, into the conversation.
+	if !wireMessageKind(m.Kind) {
+		return
+	}
+	// Ignore messages for channels we no longer track (e.g. a guild we left but
+	// whose gossipsub subscription is still live this session), and messages
+	// naming a channel of a guild other than the one whose group carried them:
+	// every check below is judged in the channel's guild, so the two must be
+	// the same guild.
+	s.mu.RLock()
+	owner, tracked := s.channelToGuild[m.ChannelID]
+	s.mu.RUnlock()
+	if !tracked || carrierGuild == "" || owner != carrierGuild {
+		return
+	}
+	// A panel frame is counted against its sending leaf before anything in it
+	// is read, and one over the limit or the size cap is dropped unread
+	// (panels.go). The fold tolerates the loss; sync makes it good.
+	if m.Kind == panelCellKind {
+		if len(m.Content) > panel.MaxFrameBytes || !s.panelRecv.allow(carrierGuild, senderID, m.ChannelID, time.Now()) {
+			s.panelStats.add(1, 0, 0, 0)
+			return
+		}
 	}
 	// Learn the sender's device→account mapping (if it's a device cert) so their
 	// linked-device PeerID resolves to the account in presence/roster views.
-	s.learnDeviceCert(senderID)
+	s.learnLeafDeviceCert(senderID, senderKey)
 	// Trust MLS's authenticated sender over the self-reported field, and
 	// normalize it to the account key: a message from any of an account's linked
 	// devices (whose leaf credential is a device cert) is attributed to the one
@@ -3398,23 +5184,35 @@ func (s *Service) deliverMessage(m domain.Message, senderID []byte) {
 		refusedMessages.note(1, "live messages", accountFingerprintOf(m.Sender))
 		return
 	}
-	// The mark is ours to make, never the sender's to assert. Nothing on this
-	// lane earns it — MLS proved who sent the frame — so it is cleared rather
-	// than adopted, exactly as the sync lane recomputes it.
+	// Unsigned. Every build since 0.58 signs every live message, so an
+	// unsigned one comes from an older peer, and the MLS sender alone
+	// vouches for it. Nothing unsigned from a leaf seatcheck.go flags is
+	// taken, and nothing unsigned from an account that has signed before.
+	// Unsigned edits, reactions and pins change nothing. An unsigned delete
+	// is what v0.57 and older send; from an account never seen signing it
+	// goes on to applyDelete, which lets it remove only its sender's own
+	// message. A plain message that passes is shown, marked unverified. The
+	// mark is ours to make, never the sender's to assert.
 	m.Unverified = false
-	switch m.Kind {
-	case "delete":
-		s.applyDelete(m.ReplyTo, m.Sender, m.ChannelID)
-		return
-	case "reaction":
-		s.applyReaction(m.ReplyTo, m.Content, m.Sender)
-		return
-	case "edit":
-		s.applyEdit(m.ReplyTo, m.Content, m.Sender, m.RowSig, m.Dir)
-		return
-	case "pin":
-		s.applyPin(m.ReplyTo, m.Sender, m.ChannelID)
-		return
+	if len(m.Sig) == 0 {
+		fpr := accountFingerprintOf(m.Sender)
+		switch {
+		case flagged, m.Kind == "reaction", m.Kind == "edit", m.Kind == "pin", m.Kind == "tally", m.Kind == panelCellKind:
+			refusedUnsigned.noteBecause(1, "live messages", fpr, "that carried no author signature")
+			return
+		case s.seenSigning(fpr):
+			refusedUnsigned.noteBecause(1, "live messages", fpr, "that carried no author signature, from an account seen signing")
+			return
+		case m.Kind == "delete":
+			// Author-only, judged by applyDelete.
+		}
+		m.Unverified = true
+	} else {
+		fpr := accountFingerprintOf(m.Sender)
+		s.noteSigner(fpr)
+		// When this account is first known to have signed: the catch-up lane
+		// takes nothing unsigned under its name from then on (unsignedrule.go).
+		s.noteSignedAt(fpr, m.Sent)
 	}
 	s.mu.RLock()
 	guildID := s.channelToGuild[m.ChannelID]
@@ -3431,19 +5229,98 @@ func (s *Service) deliverMessage(m domain.Message, senderID []byte) {
 	// Only this LIVE lane. History that arrives over sync was legal when it was
 	// written and stays; erasing a former member's past is a different decision
 	// with a different name, and this is not it.
+	//
+	// Actions (delete, pin, reaction, edit) pass the same gate first: what a
+	// sender may do to a message is judged against the roster as it is when
+	// the action is applied.
+	//
+	// One state is held rather than dropped: a member in the MLS group whom
+	// governance here still records as removed. That is either a readmit whose
+	// op has not arrived yet, or a removal whose commit has not; an action from
+	// them waits for the readmit and is dropped if none comes (heldactions.go).
 	if guildID != "" {
-		if !s.guildHasMember(guildID, senderFpr) ||
-			s.isBanned(guildID, senderFpr) || s.isRemoved(guildID, senderFpr) {
+		inGroup := s.guildHasMember(guildID, senderFpr)
+		banned := s.isBanned(guildID, senderFpr)
+		removed := s.isRemoved(guildID, senderFpr)
+		if !inGroup || banned || removed {
+			if isMessageAction(m.Kind) && inGroup && !banned && removed {
+				s.holdForReadmit(carrierGuild, guildID, senderFpr, m, senderID, senderKey, sealed)
+			}
 			return
 		}
+	}
+	// CHANNEL ACCESS (chanaccess.go). A restricted channel takes only sealed
+	// messages: an unsealed one is an older build, or a modified client, writing
+	// into a room whose members agreed to read only under the channel key. The
+	// author must be allowed to see the channel NOW, for actions too (the ACL
+	// governs who may write as well as who may read); and a posted row needs
+	// the send right, which is advisory like a mute.
+	// BOT ACCESS (BOT-ACCESS.md §3.6). In a channel the bot rule alone seals,
+	// an unsealed message from an account that may read the channel is taken
+	// and marked: it comes from an older build, or a device that has not
+	// folded the owner's first mark, and the bots already have it, so
+	// dropping it here would protect nobody and lose it for everyone. The
+	// mark is ours to make, never the sender's to assert.
+	m.Unprotected = false
+	if guildID != "" {
+		if !sealed && s.channelRestricted(guildID, m.ChannelID) {
+			return
+		}
+		if !sealed && !isMessageAction(m.Kind) && s.channelGateOnly(guildID, m.ChannelID) {
+			m.Unprotected = true
+		}
+		if !s.canSeeChannel(guildID, m.ChannelID, senderFpr) {
+			return
+		}
+		if !isMessageAction(m.Kind) && !s.canSendChannel(guildID, m.ChannelID, senderFpr) {
+			return
+		}
+	}
+	// A dashboard channel takes panels only, receive side (dashlock.go): a
+	// plain row, or an edit that would leave one, from any sender, the
+	// owner's own devices included.
+	if guildID != "" && s.dashboardLocked(m.ChannelID, m.Kind, m.Content, m.ReplyTo) {
+		return
+	}
+	if isMessageAction(m.Kind) {
+		target, held, err := s.store.MessageByID(m.ReplyTo)
+		if err != nil || m.ReplyTo == "" {
+			return
+		}
+		if !held {
+			// Not here yet: wait for the row to arrive. A panel frame waits as
+			// its cells, one per register (panels.go).
+			if m.Kind == panelCellKind {
+				s.holdPanelFrame(guildID, senderFpr, m)
+				return
+			}
+			s.holdForTarget(carrierGuild, guildID, senderFpr, m, senderID, senderKey, sealed)
+			return
+		}
+		if target.ChannelID != m.ChannelID {
+			return
+		}
+	}
+	if isMessageAction(m.Kind) {
+		_ = s.applyAction(m)
+		return
 	}
 	// Announcement channels enforce, rather than wearing a megaphone. The gate
 	// is here and not only in the composer because in a network with no server
 	// the composer is the one place enforcement cannot live: it runs on the
 	// machine of the person being restrained.
-	if guildID != "" && m.Kind == "" && s.channelIsAnnouncement(m.ChannelID) &&
+	//
+	// Every kind past this point is a posted row (actions returned above), and
+	// a "system", "guest", "invite" or "call-missed" row is as visible as a
+	// message, so the gate and slow mode below hold for all of them.
+	if guildID != "" && s.channelIsAnnouncement(m.ChannelID) &&
 		!s.memberHasPerm(guildID, senderFpr, PermManageMessages) &&
 		!s.memberHasPerm(guildID, senderFpr, PermManageChannels) {
+		return
+	}
+	// A room mirrored from Discord takes rows from its bridge and the owner
+	// only (mirrorOnlyRefuses).
+	if guildID != "" && s.mirrorOnlyRefuses(guildID, m.ChannelID, senderFpr, m.Sent) {
 		return
 	}
 	// Advisory mute: drop a normal message from a member who is currently muted.
@@ -3455,12 +5332,15 @@ func (s *Service) deliverMessage(m domain.Message, senderID []byte) {
 	// AUTHOR's own Sent stamps, so wall-clock skew between receivers can't
 	// fork what everyone keeps. An out-of-order older stamp is left for the
 	// store's dedup — only a genuinely newer, too-soon message is dropped.
-	if guildID != "" && m.Kind == "" {
+	if guildID != "" {
 		if iv := s.SlowModeSeconds(guildID, m.ChannelID); iv > 0 {
 			fpr := senderFpr
 			if !s.memberHasPerm(guildID, fpr, PermManageMessages) &&
 				!s.memberHasPerm(guildID, fpr, PermManageChannels) {
-				key := m.ChannelID + "|" + fpr
+				// Paced per kind: a member's own join notice must not use up the
+				// slot for the first thing they type. Each kind still waits out
+				// the interval, so the most a member gets is one row of each.
+				key := m.ChannelID + "|" + slowKind(fpr, m.Kind) // the sender's own key (govern.go)
 				sent := m.Sent.Unix()
 				s.mu.Lock()
 				last := s.slowSeen[key]
@@ -3484,12 +5364,57 @@ func (s *Service) deliverMessage(m domain.Message, senderID []byte) {
 	}
 	// Backfill a display name from the message if we don't know this member's
 	// name yet, so the roster and chat stay consistent.
-	s.learnNameHint(senderFpr, m.Name)
-	inserted, err := s.store.SaveMessage(m)
-	if err != nil || !inserted {
-		return // duplicate (gossip re-delivery or already synced): stay silent
+	// Only from a plain message: a system row may carry the guild's name (an
+	// event reminder) and a guest row the guest's.
+	if m.Kind == "" {
+		s.learnNameHint(senderFpr, m.Name)
 	}
+	// A Discord origin is the sender's claim to speak for somebody else, and
+	// is kept only from the bridge the owner named (mirror.go).
+	s.screenOrigin(guildID, &m, true)
+	inserted, err := s.store.SaveMessage(m)
+	if err != nil {
+		return
+	}
+	if !inserted {
+		// The row may have reached us first by a relay that dropped its
+		// origin; this frame is the sender's own, so the origin goes on it.
+		if len(m.Origin) > 0 {
+			if _, err := checkOrigin(m, m.Origin, time.Now()); err == nil {
+				if added, _ := s.store.AddMessageOrigin(m); added {
+					if full, ok, err := s.store.MessageByID(m.ID); err == nil && ok {
+						full.Backfill = true
+						s.emitMessage(full)
+					}
+				}
+			}
+		}
+		// Duplicate: gossip re-delivery, or a catch-up that got here first. In
+		// the second case the row may be held marked — relayed and unsigned —
+		// and this frame is the proof it lacked: MLS just authenticated its
+		// sender. Keeping the mark would let whichever lane won the race decide
+		// whether an honest message is flagged, which is what made a sender on a
+		// build that predates signatures look forged whenever a reconnect's
+		// catch-up beat the mailbox drain.
+		if proved, err := s.store.ProveRelayedMessage(m); err == nil && proved {
+			if full, ok, err := s.store.MessageByID(m.ID); err == nil && ok {
+				s.emitMessage(full)
+			}
+		}
+		return // otherwise stay silent
+	}
+	// A mirrored message written on Discord more than two minutes ago is
+	// catch-up: shown, never chimed or counted as news (3.1).
+	if len(m.Origin) > 0 && mirrorBackfill(s.MirrorOf(m), time.Now()) {
+		m.Backfill = true
+	}
+	// A row arriving here for the first time, and only then, may bring an
+	// archived chat back, before the UIs hear of it (chatprefs.go). A
+	// re-emit (a reaction, a pin, an origin) is not a new message.
+	s.resurfaceChat(m)
 	s.emitMessage(m)
+	s.noteDelivered(m)
+	s.releaseForTarget(m.ID)
 	// A message landing in a closed DM reopens the conversation (closing
 	// behavior: closing hides it, new activity surfaces it again) — unless the
 	// person on the other end is blocked, in which case reopening would hand
@@ -3557,6 +5482,71 @@ func ownerAddrInfo(ic inviteCode) (peer.AddrInfo, error) {
 	return peer.AddrInfo{ID: pid, Addrs: addrs}, nil
 }
 
+// validEntityID admits a guild, channel, category or thread id of the one
+// shape every client has ever minted (domain.NewID: 16 random bytes as 32
+// lowercase hex). Applied where such an id first arrives from a peer.
+func validEntityID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// sanitizeChannelRefs holds a channel record from a peer to the id shape:
+// its own id must be well formed (false refuses the record), a thread's
+// parent too; a malformed category or link is dropped as advisory layout.
+func sanitizeChannelRefs(ch *domain.Channel) bool {
+	if !validEntityID(ch.ID) {
+		return false
+	}
+	if ch.Parent != "" && !validEntityID(ch.Parent) {
+		return false
+	}
+	if ch.Category != "" && !validEntityID(ch.Category) {
+		ch.Category = ""
+	}
+	if len(ch.Links) > 0 {
+		keep := ch.Links[:0:0]
+		for _, l := range ch.Links {
+			if validEntityID(l) {
+				keep = append(keep, l)
+			}
+		}
+		ch.Links = keep
+	}
+	return true
+}
+
+// admitsInviteGuild: an invite may name a well-formed guild id, or any id of
+// a guild this device already holds.
+func (s *Service) admitsInviteGuild(id string) bool {
+	if validEntityID(id) {
+		return true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, known := s.guilds[id]
+	return known
+}
+
+// sanitizeGuildRecord drops the channels of a guild record from a peer whose
+// ids are malformed, and malformed references in the rest.
+func sanitizeGuildRecord(g *domain.Guild) {
+	keep := g.Channels[:0:0]
+	for _, ch := range g.Channels {
+		if sanitizeChannelRefs(&ch) {
+			keep = append(keep, ch)
+		}
+	}
+	g.Channels = keep
+}
+
 // presetPrefix marks a banner that names an entry in the client's preset
 // library rather than carrying an image. See SetGuildProfile.
 const presetPrefix = "preset:"
@@ -3566,7 +5556,7 @@ const presetPrefix = "preset:"
 // peer's guild metadata is learned, because a remote peer's string is no more
 // trustworthy than a local one.
 func validPresetID(id string) bool {
-	if id == "" || len(id) > 32 {
+	if id == "" || len(id) > 32 || reservedID(id) {
 		return false
 	}
 	for _, r := range id {
@@ -3575,4 +5565,32 @@ func validPresetID(id string) bool {
 		}
 	}
 	return true
+}
+
+// threadAnnouncement is the channel_added a new thread is announced with to
+// the whole guild. A thread of a restricted channel carries its opener sealed
+// under the thread's key, with that key's grant (see OpenerSealed); any other
+// carries it in the clear, as before.
+func (s *Service) threadAnnouncement(guildID string, ch domain.Channel, opener *domain.Message, restricted bool) (guildMeta, error) {
+	meta := guildMeta{Type: "channel_added", Channel: ch, Opener: opener}
+	if !restricted || opener == nil {
+		return meta, nil
+	}
+	raw, _ := json.Marshal(*opener)
+	frame, err := s.sealForSend(guildID, ch.ID, raw, false)
+	if err != nil {
+		return guildMeta{}, err
+	}
+	if !chanseal.IsSealed(frame) {
+		return guildMeta{}, errCannotSeeHere // never the opener in the clear
+	}
+	meta.Opener, meta.OpenerSealed = nil, frame
+	if sc, id, _, ok := chanseal.PeekScope(frame); ok {
+		s.chanKeys.mu.Lock()
+		if gr := s.chanKeysLocked().grants[sc][id]; gr != nil {
+			meta.Grant = gr.raw
+		}
+		s.chanKeys.mu.Unlock()
+	}
+	return meta, nil
 }

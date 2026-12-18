@@ -1,9 +1,10 @@
 <script>
-  // A group DM's bubble: the members' avatars tiled inside one circle, divided
-  // across the peers. Falls back to a single Avatar for one face.
+  // A group DM's bubble: the group's own photo when a member has set one,
+  // otherwise the members' avatars tiled inside one circle, divided across
+  // the peers. Falls back to a single Avatar for one face.
   import Avatar from "./Avatar.svelte";
 
-  let { faces = [], size = 42 } = $props();
+  let { faces = [], size = 42, image = "" } = $props();
 
   // Show at most 4 slices; a 4th slot becomes "+N" when there are more.
   const shown = $derived(faces.slice(0, faces.length > 4 ? 3 : 4));
@@ -15,7 +16,17 @@
   const cellFont = $derived(Math.round(size * 0.26) + "px");
 </script>
 
-{#if faces.length <= 1}
+{#if image && !failed[image]}
+  <!-- A photo that will not load falls back to the collage, not to a broken
+       image: the collage is always there to draw. -->
+  <span
+    class="collage photo"
+    style="width:{size}px;height:{size}px"
+    title={faces.map((f) => f.name).join(", ")}
+  >
+    <img src={image} alt="" onerror={() => (failed = { ...failed, [image]: true })} />
+  </span>
+{:else if faces.length <= 1}
   <Avatar
     name={faces[0]?.name || "?"}
     image={faces[0]?.avatar || ""}
@@ -93,21 +104,40 @@
     overflow: hidden;
     min-width: 0;
   }
+  .collage.photo {
+    display: block;
+  }
+  /* A hairline inside the edge, so a photo with a white or black border does
+     not bleed into the surface it sits on, in either theme. */
+  .collage.photo::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
+    pointer-events: none;
+  }
+  .collage.photo img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    animation: img-in var(--dur-move) ease;
+  }
   .cell img {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    animation: img-in 0.18s ease;
+    animation: img-in var(--dur-move) ease;
   }
   @keyframes img-in {
     from {
       opacity: 0;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .cell img {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .cell img,
+  :global(:root[data-motion="reduced"]) .collage.photo img {
+    animation: none;
   }
   /* Invited-but-not-joined members show faded, so the group reads as complete
      while making clear who hasn't landed yet. */

@@ -18,7 +18,7 @@ The core lives under `internal/`. Each layer depends only on the ones below it.
 | `internal/store` | The local SQLite database, with message bodies sealed at rest |
 | `internal/net` | The libp2p host: mDNS and DHT discovery, circuit relay, gossipsub, and the `/concord/*` stream protocols |
 | `internal/mailbox` | The offline store-and-forward mailbox protocol, and its push bridge on the rendezvous side |
-| `internal/link` | Device-linking offers and the HMAC proof both devices exchange |
+| `internal/link` | Device-linking offers, the HMAC proof both devices exchange, and the six-digit code both screens show for the owner's confirmation |
 | `internal/compactcode` | The compact binary layout of invite and link codes |
 | `internal/chronimport` | Reads channel-export JSON archives into a guild's chronicle |
 | `internal/app` | The `Service`: owns every other layer and implements every feature |
@@ -60,14 +60,16 @@ The same UI and core are packaged four ways.
 
 | Front end | Entry point | How the UI reaches the core |
 |---|---|---|
-| Browser-served build | `main_web.go` (`//go:build !wails`, the default) | A loopback HTTP server on `127.0.0.1:8787` (`CONCORD_WEB_ADDR` overrides it), token on the URL, opens the default browser |
-| Desktop window | `main_wails.go` (`//go:build wails`) | The same `httpapi` server mounted as middleware on the Wails asset server; no token, since no other site can reach the webview |
+| Browser-served build | `cmd/concord-app/main_web.go` (`//go:build !wails`, the default) | A loopback HTTP server on `127.0.0.1:8787` (`CONCORD_WEB_ADDR` overrides it), token on the URL, opens the default browser |
+| Desktop window | `cmd/concord-app/main_wails.go` (`//go:build wails`) | The same `httpapi` server mounted as middleware on the Wails asset server; no token, since no other site can reach the webview |
 | Android and iOS | `mobile/mobile.go` plus `apps/mobile` | The core runs in-process and serves `httpapi` on a loopback port with a bearer token |
 | Headless | `cmd/concord` | No UI: `--status`, `--serve`, and `--bot` (JSON lines on stdin and stdout, see [Bots](../BOTS.md)) drive the `Service` directly |
 
+Every shipped binary, `cmd/rendezvous` included, hands its command line to `internal/cli` before anything else: `--version` and `--help` answer and exit before the profile, the network or the desktop build's self-install are touched, and an unknown flag or a stray argument is a usage error (exit status 2) rather than a reason to start.
+
 ### Browser-served build
 
-A plain `go build .` produces this variant. It embeds `frontend/dist` with `//go:embed all:frontend/dist`, so the binary is self-contained, and it has no system dependencies, which is why it is the one cross-compiled for every OS in a release.
+A plain `go build ./cmd/concord-app` produces this variant. It embeds `frontend/dist` (through package `frontend`, `frontend/embed.go`), so the binary is self-contained, and it has no system dependencies, which is why it is the one cross-compiled for every OS in a release.
 
 ### Wails desktop window
 

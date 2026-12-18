@@ -21,11 +21,14 @@ On a phone, only the typed items (Markdown and slash commands) apply, and the sh
 | `Alt+↑` / `Alt+↓` | Previous / next channel |
 | `Alt+Shift+↑` / `Alt+Shift+↓` | Previous / next unread channel |
 | `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | Previous / next guild |
-| `Ctrl+U` | Show or hide the member panel |
+| `Ctrl+U` | Show or hide the side panel (members, pins, files, threads) |
+| `Ctrl+B` (`Ctrl+Shift+B` in a text box) | Show or hide the sidebar |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / zoom out / reset zoom |
 | `?` or `Ctrl+/` | Show the shortcut list |
 
 The command palette jumps to any guild, channel or direct message by typing part of its name; with nothing typed, it lists the channels you visited most recently. It also runs app actions such as **New message**, **Create guild**, **Join with an invite code**, **Can people reach me?**, **Set status** and **Mark all as read**. Start the query with `>` or `/` to see actions only. It does not open while a dialog is up.
+
+`Ctrl+B` puts the sidebar (the channel or conversation list) away so the conversation takes the whole window, and brings it back; in the message box `Ctrl+B` is Bold, so there it is `Ctrl+Shift+B`. The button at the left of the chat header does the same, and with the sidebar away a grip on the window's left edge brings it back. Dragging the sidebar's edge almost to nothing puts it away too. The choice is kept on this device.
 
 `Ctrl+F` goes to the search box when a channel is open; otherwise the browser's own find bar opens as usual. Zoom ranges from 80% to 150% in steps of 10%.
 
@@ -56,21 +59,24 @@ Mute and deafen only do something while you are in a call.
 | `Shift+Enter` | New line |
 | `↑` | Edit your last message |
 | `Ctrl+Shift+L` | Switch text direction |
+| `Ctrl+Shift+F` | Show or hide the formatting bar |
 
 ## Formatting
 
-These wrap the selected text in the matching Markdown. With nothing selected, they insert the markers at the cursor. The same formats are on the composer's formatting toolbar.
+These wrap the selected text in the matching Markdown. With nothing selected, they insert the markers at the cursor. They work whether or not the formatting bar is shown, and the same formats are on the bar (**Aa** in the composer).
 
 | Keys | Format |
 |---|---|
 | `Ctrl+B` | Bold |
 | `Ctrl+I` | Italic |
 | `Ctrl+E` | Inline code |
+| `Ctrl+Shift+E` | Code block |
 | `Ctrl+Shift+U` | Underline |
 | `Ctrl+Shift+S` | Strikethrough |
 | `Ctrl+Shift+K` | Link |
 | `Ctrl+Shift+X` | Spoiler |
 | `Ctrl+Shift+.` | Quote |
+| `Ctrl+Shift+8` | Bulleted list |
 
 ## Markdown
 
@@ -86,6 +92,7 @@ These wrap the selected text in the matching Markdown. With nothing selected, th
 | `> ` | Quote this line |
 | `>>> ` | Quote the rest of the message |
 | `# `, `## `, `### ` | Headers |
+| `- `, `1. ` | Bulleted / numbered list |
 | `[text](url)` | Masked link |
 
 ## Slash commands

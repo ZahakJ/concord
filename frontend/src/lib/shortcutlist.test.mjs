@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { FMT_GROUPS } from "./mdformat.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, p), "utf8");
@@ -72,13 +73,16 @@ function keysUsedIn(file) {
 
 // Tokens the registry spells differently from the DOM, or deliberately omits.
 const SPELLED = {
-  arrowup: "↑",
-  arrowdown: "↓",
+  arrowup: "up",
+  arrowdown: "down",
+  arrowleft: "left",
   escape: "esc",
   "+": "=", // the same physical key; the sheet shows the unshifted legend
   "<": ",", // Ctrl+Shift+, reports "<" on a US layout
   ">": ".", // Ctrl+Shift+. likewise
+  "*": "8", // Ctrl+Shift+8 reports "*" on a US layout
   tab: null, // list navigation inside a popup, not a global binding
+  contextmenu: "menu", // the menu key, as its keycap reads
   " ": null,
 };
 
@@ -89,6 +93,10 @@ const scope = [
   // composer and the edit box now share. They are still bindings the sheet has
   // to describe, so the reader follows them.
   ["mdformat.js", keysUsedIn("mdformat.js")],
+  // The channel and member lists' own keys (one Tab stop, arrows, the menu key).
+  ["listnav.js", keysUsedIn("listnav.js")],
+  // The Inbox's own keys: j/k, Enter, e, r.
+  ["../modals/ModalInbox.svelte", keysUsedIn("../modals/ModalInbox.svelte")],
 ];
 
 for (const [file, keys] of scope) {
@@ -103,12 +111,24 @@ for (const [file, keys] of scope) {
 
 // Sanity: the entries the sheet lost once, by name.
 for (const label of [
-  "Member panel",
+  "Inspector (members, pins, files)",
   "Deafen",
   "This list",
 ]) {
   if (!SHORTCUTS.some((s) => s.label === label)) fail(`SHORTCUTS is missing "${label}"`);
 }
+// Every button on the formatting bar advertises a chord in its tooltip; the
+// sheet must list that same chord under the same name, or the tooltip teaches
+// a key the sheet does not know about.
+for (const b of FMT_GROUPS.flat()) {
+  if (!b.keys) continue;
+  const want = ["Ctrl/⌘", ...b.keys.split("+").map((p) => (p.length === 1 ? p.toUpperCase() : p))].join(" ");
+  const row = SHORTCUTS.find((s) => s.group === "Format" && s.label === b.label);
+  if (!row) fail(`the formatting bar's "${b.label}" has no row under Format`);
+  else if (!row.chords.some((c) => c.join(" ") === want)) fail(`Format › ${b.label} does not list ${want}`);
+}
+if (!SHORTCUTS.some((s) => s.label === "Show or hide the formatting bar")) fail("SHORTCUTS is missing the formatting bar's toggle");
+
 // `?` reopens the sheet — the entry whose absence was the joke.
 if (!known.has("?")) fail("SHORTCUTS never mentions `?`, which is how this sheet is opened");
 

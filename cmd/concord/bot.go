@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +20,9 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/mediatok"
 )
 
 // Bot mode: a peer driven by a script over newline-delimited JSON.
@@ -39,7 +43,7 @@ type botService interface {
 	SetDisplayName(name string) error
 	Guilds() []domain.Guild
 	SendMessage(channelID, content, replyTo, dir string) (domain.Message, error)
-	ToggleReaction(channelID, targetID, emoji string) error
+	ToggleReaction(channelID, targetID, emoji string, sendID ...string) error
 	JoinViaInvite(code string) (domain.Guild, error)
 	GuildMembers(guildID string) ([][]byte, error)
 	AccountFingerprintOf(cred []byte) string
@@ -48,6 +52,33 @@ type botService interface {
 	SenderBlocked(sender []byte) bool
 	OnMessage(fn func(domain.Message))
 	OnGuildUpdate(fn func())
+	FetchAttachment(channelID, blobID, keys, subtype string) (string, error)
+	FetchFile(channelID, blobID, keys, mime string) (string, error)
+	StartDM(fingerprint string) (domain.Guild, error)
+	VerifyFingerprint(fingerprint string) error
+	CreateGroupDM(fingerprints []string) (domain.Guild, error)
+	RenameDM(guildID, name string) error
+	SetDMIcon(guildID, dataURI string) error
+	SetChatTimer(chatID string, secs int64) error
+	SelfProfile() app.Profile
+	SetProfile(p app.Profile) error
+	// Why a message addresses this account: an @mention of it, a role it
+	// holds, @everyone or @here (app/mentions.go).
+	MentionReasons(m domain.Message) []string
+
+	// The composer's file path, for "attach" (botattach.go).
+	SendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (domain.Message, error)
+	SendFile(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) (domain.Message, error)
+	SendFileAsIs(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) (domain.Message, error)
+	SendFileWithoutText(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) (domain.Message, error)
+	BeginFileIngest(size int64, mimeType, name string) (string, error)
+	IngestFile(ticket string, body io.Reader) (app.StagedFile, error)
+	SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, sendID string) (domain.Message, error)
+	DiscardStagedFile(id string)
+	// Several files with one caption go as one message (app/album.go).
+	PrepareAttachment(item app.AttachmentItem) (string, error)
+	DiscardPreparedAttachment(id string)
+	SendAlbum(channelID string, parts []app.AlbumPart, text, replyTo, dir, sendID string) (domain.Message, error)
 }
 
 // maxBotLine bounds one command line. A longer line is discarded with an
@@ -68,6 +99,37 @@ type botCommand struct {
 	Emoji   string          `json:"emoji,omitempty"`
 	Invite  string          `json:"invite,omitempty"`
 	Guild   string          `json:"guild,omitempty"`
+	// Fingerprint names a member, for "dm" and "verify".
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Fingerprints names the members of a new group, for "group".
+	Fingerprints []string `json:"fingerprints,omitempty"`
+	// Secs is a disappearing timer in seconds, for "timer" (0 turns it off).
+	Secs *int64 `json:"secs,omitempty"`
+	// Files are absolute local paths, for "attach"; Mode is "clean" (the
+	// default), "asis" or "droptext", the choices the composer offers for a
+	// file it would hold; Spoiler blurs pictures until tapped.
+	Files   []string `json:"files,omitempty"`
+	Mode    string   `json:"mode,omitempty"`
+	Spoiler bool     `json:"spoiler,omitempty"`
+
+	// For the commands in botparity.go. Options and Multi make a poll; Option
+	// (1-based) votes in one. Limit, Before and Since page "history" (times
+	// in RFC 3339 or Unix seconds). Stop ends "typing". Body is a new
+	// thread's first message. Minutes is how long "mute" lasts.
+	Options []string `json:"options,omitempty"`
+	Multi   bool     `json:"multi,omitempty"`
+	Option  *int     `json:"option,omitempty"`
+	Limit   int      `json:"limit,omitempty"`
+	Before  string   `json:"before,omitempty"`
+	Since   string   `json:"since,omitempty"`
+	Stop    bool     `json:"stop,omitempty"`
+	Body    string   `json:"body,omitempty"`
+	Minutes int      `json:"minutes,omitempty"`
+
+	// For "call" (botrpc.go): the method's name, as "rpcs" lists it, and its
+	// arguments, a JSON array in order or an object naming them.
+	Method string          `json:"method,omitempty"`
+	Args   json.RawMessage `json:"args,omitempty"`
 }
 
 // parseBotCommand decodes and validates one line. The returned command carries
@@ -121,9 +183,48 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		err = need("guild", c.Guild)
 	case "name":
 		err = need("text", c.Text)
-	case "list", "quit":
+	case "dm", "verify":
+		err = need("fingerprint", c.Fingerprint)
+	case "group":
+		if len(c.Fingerprints) == 0 {
+			err = fmt.Errorf("group: missing %q", "fingerprints")
+		}
+	case "timer":
+		if err = need("channel", c.Channel); err == nil && c.Secs == nil {
+			err = fmt.Errorf("timer: missing %q", "secs")
+		}
+	case "icon":
+		// Empty text clears the group photo.
+		err = need("channel", c.Channel)
+	case "presence":
+		switch c.Text = strings.ToLower(strings.TrimSpace(c.Text)); c.Text {
+		case "online", "idle", "dnd", "invisible":
+		default:
+			err = fmt.Errorf("presence: text is \"online\", \"idle\", \"dnd\" or \"invisible\", not %q", c.Text)
+		}
+	case "bio", "status", "avatar":
+		// Empty text clears the field (avatar: a png/jpeg/gif/webp data URI).
+	case "fetch":
+		if err = need("channel", c.Channel); err == nil {
+			err = need("text", c.Text)
+		}
+	case "attach":
+		if err = need("channel", c.Channel); err == nil {
+			switch {
+			case len(c.Files) == 0:
+				err = fmt.Errorf("attach: missing %q", "files")
+			case len(c.Files) > maxAttachFiles:
+				err = fmt.Errorf("attach: at most %d files at a time", maxAttachFiles)
+			}
+		}
+	case "list", "quit", "rpcs":
+	case "call":
+		err = need("method", c.Method)
 	default:
-		err = fmt.Errorf("unknown cmd %q", c.Cmd)
+		var known bool
+		if known, err = parseMore(&c); !known {
+			err = fmt.Errorf("unknown cmd %q", c.Cmd)
+		}
 	}
 	return c, err
 }
@@ -217,6 +318,21 @@ type botMessageEvent struct {
 	Sent       string `json:"sent"`
 	Kind       string `json:"kind,omitempty"`
 	DM         bool   `json:"dm,omitempty"`
+	// MentionsMe says the message addresses this bot; MentionReasons says
+	// how: "user" (an @mention of it), "role:<id>" (a role it holds),
+	// "everyone", "here". Judged against the bot's roles when it is reported.
+	MentionsMe     bool     `json:"mentionsMe"`
+	MentionReasons []string `json:"mentionReasons,omitempty"`
+	// Unverified: the row reached this device through another member with
+	// nothing proving who wrote it (domain.Message.Unverified), so `sender`
+	// is that member's claim and not an authenticated identity. Mirrored: it
+	// is a bridge's row standing for somebody outside (it carries an origin).
+	// A bot that acts on who is speaking must act on neither.
+	Unverified bool `json:"unverified,omitempty"`
+	Mirrored   bool `json:"mirrored,omitempty"`
+	// Set on stored messages ("history", "replies", "search").
+	Edited bool `json:"edited,omitempty"`
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 type botMember struct {
@@ -254,18 +370,54 @@ type bot struct {
 
 	mu   sync.Mutex
 	seen map[string]string // message id -> content last reported
-	ring []string          // insertion order of seen, for eviction
+	// taken: every message id seen, kept far longer than seen's contents
+	// (takenCap), so an id is news at most once. takenAt is the same ids,
+	// oldest first, each with when its message was sent; when one is let go,
+	// since moves past it (take).
+	taken   map[string]bool
+	takenAt []takenID
+	ring    []string // insertion order of seen, for eviction
+	// reacts: message id -> the reactions last seen on it, as "emoji\x00fpr";
+	// evicted with seen.
+	reacts map[string]map[string]bool
 
 	// Membership as last reported, guild id -> member fingerprints.
 	members map[string]map[string]bool
 	names   map[string]string // guild id -> name, for guild leave events
 	update  chan struct{}
+
+	// fetchDir is where "fetch" writes decrypted attachments (0700, files
+	// 0600). Empty means fetch is unavailable.
+	fetchDir string
+	// home is the bot's data directory, whose identity files "attach" never
+	// sends; filesRoot (CONCORD_BOT_FILES) is the one directory "attach" may
+	// read from, and without it "attach" is off. Both are absolute.
+	home, filesRoot string
+
+	// allow is the operator's list of actions (--allow), fixed at start.
+	allow allowlist
+	// rpc answers "call": the bridge over this bot's Service.
+	rpc rpcCaller
 }
 
-// seenCap bounds the message-id memory. It has to outlive the re-emits a
-// message gets while it is fresh (reactions, an edit). Past it, the start-time
-// rule below still keeps anything older than this process from being news.
+// seenCap bounds the memory of what each message said, which is what tells an
+// edit from a re-emit. It has to outlive the re-emits a message gets while it
+// is fresh (reactions, an edit). It no longer decides what is news: take does.
 const seenCap = 8192
+
+// takenCap bounds the memory of ids seen. The feed re-emits a stored message
+// on every reaction, so an id forgotten is an id that can be news again; with
+// only seenCap of them, a member said 8,192 things and then reacted to an old
+// command, and the bot reported it as new. Ids alone are small, so this many
+// are kept, and one that is let go is not forgotten either: since moves past
+// the moment it was sent, and nothing sent before since is news.
+const takenCap = 1 << 17
+
+// takenID is one id in the order it was seen.
+type takenID struct {
+	id   string
+	sent int64 // UnixNano
+}
 
 // newsSlack is how far before the bot started a message may have been sent
 // and still be reported. The feed re-emits a stored message whenever somebody
@@ -286,9 +438,12 @@ func newBot(svc botService) *bot {
 		out:     make(chan any, 256),
 		done:    make(chan struct{}),
 		seen:    map[string]string{},
+		taken:   map[string]bool{},
+		reacts:  map[string]map[string]bool{},
 		members: map[string]map[string]bool{},
 		names:   map[string]string{},
 		update:  make(chan struct{}, 1),
+		allow:   defaultAllow(),
 	}
 }
 
@@ -323,10 +478,47 @@ func (b *bot) remember(id, content string) (fresh bool, prev string) {
 		b.ring = append(b.ring, id)
 		if len(b.ring) > seenCap {
 			delete(b.seen, b.ring[0])
+			delete(b.reacts, b.ring[0])
 			b.ring = b.ring[1:]
 		}
 	}
 	return !known, prev
+}
+
+// take reports whether a message id is seen for the first time, and records
+// it. Only that first sight can be news. When the memory is full the oldest
+// id goes and since moves to just past its message's date, so the id that was
+// let go, and anything older, stays history. A date ahead of now is counted
+// as now there: a message dated into the future is never news (onMessage),
+// so it must not carry since into the future with it.
+func (b *bot) take(m domain.Message) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.taken[m.ID] {
+		return false
+	}
+	b.taken[m.ID] = true
+	b.takenAt = append(b.takenAt, takenID{m.ID, m.Sent.UnixNano()})
+	for len(b.takenAt) > takenCap {
+		old := b.takenAt[0]
+		b.takenAt = b.takenAt[1:]
+		delete(b.taken, old.id)
+		at := time.Unix(0, old.sent)
+		if now := time.Now(); at.After(now) {
+			at = now
+		}
+		if at = at.Add(time.Nanosecond); at.After(b.since) {
+			b.since = at
+		}
+	}
+	return true
+}
+
+// newsSince is the time before which a message is history.
+func (b *bot) newsSince() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.since
 }
 
 // onMessage turns the Service's message feed into events. That feed fires for
@@ -334,22 +526,27 @@ func (b *bot) remember(id, content string) (fresh bool, prev string) {
 // message changes (a reaction, an edit, a deletion) — so the bot keeps a
 // memory of ids and reports a message once, then edits and deletions as such.
 func (b *bot) onMessage(m domain.Message) {
+	since := b.newsSince()
+	first := b.take(m)
 	fresh, prev := b.remember(m.ID, m.Content)
 	sender := b.svc.AccountFingerprintOf(m.Sender)
+	b.diffReactions(m, sender, fresh, since)
 	// Its own words never come back as input: a bot that answers itself
 	// loops. Its other devices count as itself too.
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
 		return
 	}
-	g, c, err := resolveChannel(b.svc.Guilds(), m.ChannelID)
+	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
 	if err != nil {
 		return // a channel we cannot place (e.g. a closed DM): nothing to address a reply to
 	}
 	switch {
-	case fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(b.since):
+	case first && fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(since) && !m.Sent.After(time.Now().Add(newsSlack)):
 		// History is not news, whether it arrives by sync or as a re-emit of
 		// an old row: replaying it would have a bot answer week-old commands
-		// on every restart.
+		// on every restart. A message is news once, the first time its id is
+		// seen (take), and never when it is dated ahead of now by more than
+		// a clock's error.
 		name := b.svc.NickOf(g.ID, sender)
 		if name == "" {
 			name = m.Name
@@ -357,13 +554,17 @@ func (b *bot) onMessage(m domain.Message) {
 		if name == "" {
 			name = b.svc.ProfileName(sender)
 		}
+		why := b.svc.MentionReasons(m)
 		b.emit(botMessageEvent{
 			Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
 			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: m.Kind,
-			DM: g.Kind == "dm",
+			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
+			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
 		})
-	case fresh:
+	case first || fresh:
+		// First sight of history, or a re-emit of a message whose contents
+		// the memory has let go: there is nothing to compare it with.
 	case m.Deleted:
 		if prev != deletedMark {
 			b.remember(m.ID, deletedMark)
@@ -378,7 +579,7 @@ func (b *bot) onMessage(m domain.Message) {
 func (b *bot) snapshotMembers() (map[string]map[string]bool, map[string]string) {
 	members := map[string]map[string]bool{}
 	names := map[string]string{}
-	for _, g := range b.svc.Guilds() {
+	for _, g := range b.guilds() {
 		creds, err := b.svc.GuildMembers(g.ID)
 		if err != nil {
 			continue
@@ -463,11 +664,22 @@ func (b *bot) watchMembers(ctx context.Context) {
 
 // handle runs one parsed command and writes its reply.
 func (b *bot) handle(c botCommand) (quit bool) {
+	if !b.allow.permits(c) {
+		what := c.Cmd
+		if c.Cmd == "call" {
+			what = c.Method
+		}
+		b.fail(c.ID, fmt.Errorf("%s is not on this bot's allowlist (the operator's --allow)", what))
+		return false
+	}
+	if b.handleRPC(c) {
+		return false
+	}
 	switch c.Cmd {
 	case "list":
-		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": guildViews(b.svc.Guilds())})
+		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": guildViews(b.guilds())})
 	case "send":
-		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -478,8 +690,20 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "sent", "channelId": ch.ID, "messageId": m.ID})
+	case "attach":
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		ids, err := b.attach(ch.ID, c)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "sent", "channelId": ch.ID, "messageId": ids[len(ids)-1], "messageIds": ids})
 	case "react":
-		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -489,6 +713,18 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "react"})
+	case "fetch":
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		path, mime, n, err := b.fetch(ch.ID, c.Text)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "fetched", "channelId": ch.ID, "path": path, "mime": mime, "bytes": n})
 	case "join":
 		g, err := b.svc.JoinViaInvite(strings.TrimSpace(c.Invite))
 		if err != nil {
@@ -498,7 +734,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		b.reply(c.ID, map[string]any{"type": "joined", "guild": guildViews([]domain.Guild{g})[0]})
 	case "members":
 		var gid string
-		for _, g := range b.svc.Guilds() {
+		for _, g := range b.guilds() {
 			if g.ID == c.Guild || g.Name == c.Guild {
 				if gid != "" {
 					b.fail(c.ID, fmt.Errorf("guild %q is ambiguous; use its id", c.Guild))
@@ -537,9 +773,91 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "name"})
+	case "dm":
+		g, err := b.svc.StartDM(canonFpr(c.Fingerprint))
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if len(g.Channels) == 0 {
+			b.fail(c.ID, errors.New("dm: the conversation has no channel"))
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "dm", "guildId": g.ID, "channelId": g.Channels[0].ID})
+	case "verify":
+		// Marks a member as verified on this bot's word, which is the
+		// operator's: a bot compares no safety numbers, so whoever drives it
+		// must only pass fingerprints they have checked themselves.
+		if err := b.svc.VerifyFingerprint(canonFpr(c.Fingerprint)); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "verify"})
+	case "group":
+		fprs := make([]string, len(c.Fingerprints))
+		for i, f := range c.Fingerprints {
+			fprs[i] = canonFpr(f)
+		}
+		g, err := b.svc.CreateGroupDM(fprs)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if name := strings.TrimSpace(c.Text); name != "" {
+			if err := b.svc.RenameDM(g.ID, name); err != nil {
+				b.fail(c.ID, err)
+				return
+			}
+		}
+		if len(g.Channels) == 0 {
+			b.fail(c.ID, errors.New("group: the conversation has no channel"))
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "group", "guildId": g.ID, "channelId": g.Channels[0].ID})
+	case "icon":
+		g, _, err := resolveChannel(b.guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if err := b.svc.SetDMIcon(g.ID, c.Text); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "icon", "guildId": g.ID})
+	case "timer":
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if err := b.svc.SetChatTimer(ch.ID, *c.Secs); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "timer", "channelId": ch.ID, "secs": *c.Secs})
+	case "bio", "status", "avatar", "presence":
+		p := b.svc.SelfProfile()
+		switch c.Cmd {
+		case "presence":
+			p.Presence = c.Text
+		case "bio":
+			p.Bio = c.Text
+		case "avatar":
+			p.Avatar = c.Text
+		default:
+			p.Status = c.Text
+		}
+		if err := b.svc.SetProfile(p); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": c.Cmd})
 	case "quit":
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "quit"})
 		return true
+	default:
+		b.handleMore(c)
 	}
 	return false
 }
@@ -630,7 +948,7 @@ func (b *bot) run(ctx context.Context, in io.Reader, out io.Writer) error {
 		"fingerprint": b.self,
 		"peerId":      b.svc.PeerID(),
 		"name":        b.svc.DisplayName(),
-		"guilds":      guildViews(b.svc.Guilds()),
+		"guilds":      guildViews(b.guilds()),
 	})
 
 	lines := make(chan []byte)
@@ -741,7 +1059,11 @@ func encodeLine(v any) ([]byte, error) {
 // runBot boots the identity and networking and hands stdin/stdout to the line
 // protocol. stdout is reserved for protocol lines: anything else in the
 // process that prints is pointed at stderr before the Service starts.
-func runBot() error {
+func runBot(allowFlag, allowFile string) error {
+	allow, err := loadAllow(allowFlag, allowFile)
+	if err != nil {
+		return err
+	}
 	proto := os.Stdout
 	os.Stdout = os.Stderr
 	log.SetOutput(os.Stderr)
@@ -757,11 +1079,228 @@ func runBot() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	svc, err := app.Start(ctx, serviceConfig(dataDir, pass))
+	cfg := serviceConfig(dataDir, pass)
+	cfg.Bot = true // declares itself; moderators' clients mark it (D6)
+	svc, err := app.Start(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer svc.Close()
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
-	return newBot(svc).run(ctx, os.Stdin, proto)
+	// The one stored record that this account is a bot's: what lets
+	// `concord agent pair --adopt` take it on, and refuse a person's.
+	if err := markBotHome(dataDir); err != nil {
+		log.Printf("concord bot: could not record that this is a bot's account: %v", err)
+	}
+	b := newBot(svc)
+	b.allow = allow
+	b.rpc = bridge.Attach(ctx, svc)
+	b.fetchDir = filepath.Join(dataDir, "files", "fetched")
+	// Absolute once, here: the checks in openBotFile compare against them,
+	// and a relative path would relate to nothing.
+	if b.home, err = filepath.Abs(dataDir); err != nil {
+		return err
+	}
+	if root := os.Getenv("CONCORD_BOT_FILES"); root != "" {
+		if b.filesRoot, err = filepath.Abs(root); err != nil {
+			return err
+		}
+	}
+	// Nothing fetched outlives the process that fetched it.
+	_ = os.RemoveAll(b.fetchDir)
+	defer os.RemoveAll(b.fetchDir)
+	return b.run(ctx, os.Stdin, proto)
+}
+
+// fetch decrypts the first attachment named by token (an image or file token,
+// bare "concord://..." or in its markdown form, as it appears in a message
+// body) and writes it under fetchDir, named by its blob id. Images pass the
+// same size and pixel bounds the app applies before showing one; large (v2)
+// files are not supported.
+func (b *bot) fetch(channelID, token string) (path, mime string, n int, err error) {
+	if b.fetchDir == "" {
+		return "", "", 0, errors.New("fetch: no directory to write to")
+	}
+	token = strings.TrimSpace(token)
+	switch {
+	case strings.HasPrefix(token, "concord://attach/"):
+		token = "![image](" + token + ")"
+	case strings.HasPrefix(token, "concord://file/"):
+		token = "[file](" + token + ")"
+	}
+	items := mediatok.Parse(token)
+	if len(items) == 0 {
+		return "", "", 0, errors.New("fetch: no attachment token in text")
+	}
+	it := items[0]
+	var dataURL string
+	switch {
+	case it.Kind == mediatok.Photo:
+		dataURL, err = b.svc.FetchAttachment(channelID, it.BlobID, it.Keys, it.Subtype)
+	case it.V == 1:
+		dataURL, err = b.svc.FetchFile(channelID, it.BlobID, it.Keys, it.Mime)
+	default:
+		return "", "", 0, errors.New("fetch: large files are not supported")
+	}
+	if err != nil {
+		return "", "", 0, err
+	}
+	head, body, ok := strings.Cut(dataURL, ";base64,")
+	if !ok || !strings.HasPrefix(head, "data:") {
+		return "", "", 0, errors.New("fetch: unexpected data")
+	}
+	plain, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		return "", "", 0, err
+	}
+	mime = strings.TrimPrefix(head, "data:")
+	ext := ".bin"
+	if it.Kind == mediatok.Photo {
+		ext = "." + it.Subtype
+	}
+	if err := os.MkdirAll(b.fetchDir, 0o700); err != nil {
+		return "", "", 0, err
+	}
+	pruneFetched(b.fetchDir, time.Now())
+	path = filepath.Join(b.fetchDir, it.BlobID+ext)
+	if err := os.WriteFile(path, plain, 0o600); err != nil {
+		return "", "", 0, err
+	}
+	return path, mime, len(plain), nil
+}
+
+// Fetched files are for reading once: the caller deletes one when done, and
+// whatever it leaves is pruned here, so a busy guild cannot fill the disk. A
+// file older than fetchTTL goes; past fetchMaxFiles or fetchMaxBytes the
+// oldest go first. With the 25 MiB file cap the directory stays under about
+// 90 MiB.
+const (
+	fetchTTL      = 10 * time.Minute
+	fetchMaxFiles = 16
+	fetchMaxBytes = 64 << 20
+)
+
+func pruneFetched(dir string, now time.Time) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type f struct {
+		path string
+		mod  time.Time
+		size int64
+	}
+	var total int64
+	var keep []f
+	for _, e := range ents {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if now.Sub(info.ModTime()) > fetchTTL {
+			_ = os.Remove(p)
+			continue
+		}
+		keep = append(keep, f{p, info.ModTime(), info.Size()})
+		total += info.Size()
+	}
+	sort.Slice(keep, func(i, j int) bool { return keep[i].mod.Before(keep[j].mod) })
+	// Leave room for the file about to be written.
+	for len(keep) > 0 && (len(keep) >= fetchMaxFiles || total > fetchMaxBytes) {
+		_ = os.Remove(keep[0].path)
+		total -= keep[0].size
+		keep = keep[1:]
+	}
+}
+
+// diffReactions reports reactions added to or removed from a message since it
+// was last seen, its own messages included: a thumbs-up on the bot's question
+// is an answer. What a message already carried when the bot first saw it is
+// history and is only recorded. The bot's own reactions are not reported.
+func (b *bot) diffReactions(m domain.Message, sender string, fresh bool, since time.Time) {
+	now := map[string]bool{}
+	for emoji, fprs := range m.Reactions {
+		for _, f := range fprs {
+			now[emoji+"\x00"+f] = true
+		}
+	}
+	b.mu.Lock()
+	before, known := b.reacts[m.ID]
+	if len(now) == 0 {
+		delete(b.reacts, m.ID)
+	} else {
+		b.reacts[m.ID] = now
+	}
+	b.mu.Unlock()
+	if fresh || !known && len(now) == 0 || m.Deleted || m.Sent.Before(since) && !known {
+		return
+	}
+	var keys []string
+	for k := range now {
+		if !before[k] {
+			keys = append(keys, "add\x00"+k)
+		}
+	}
+	for k := range before {
+		if !now[k] {
+			keys = append(keys, "remove\x00"+k)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
+	if err != nil {
+		return
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		parts := strings.SplitN(k, "\x00", 3)
+		action, emoji, who := parts[0], parts[1], parts[2]
+		if who == b.self {
+			continue
+		}
+		b.emit(map[string]any{
+			"type": "reaction", "action": action, "emoji": emoji,
+			"guildId": g.ID, "channelId": c.ID, "channel": c.Name, "messageId": m.ID,
+			"sender": who, "senderName": b.memberName(g.ID, who),
+			"messageSender": sender, "onOwnMessage": sender == b.self, "dm": g.Kind == "dm",
+		})
+	}
+}
+
+// canonFpr puts a fingerprint in the grouped form the core keys on
+// ("XKK7 7JDA ..."), whatever spacing or case it was typed in.
+func canonFpr(f string) string {
+	raw := strings.ToUpper(strings.Join(strings.Fields(f), ""))
+	var groups []string
+	for len(raw) > 4 {
+		groups, raw = append(groups, raw[:4]), raw[4:]
+	}
+	return strings.Join(append(groups, raw), " ")
+}
+
+// guilds is the service's guilds as this bot may see them: a restricted
+// channel it is excluded from is left out of every listing and every
+// lookup, as it is for a person (D2). The node already drops that channel's
+// traffic; this keeps the names out of the bot's world too.
+func (b *bot) guilds() []domain.Guild {
+	gs := b.svc.Guilds()
+	acc, ok := b.svc.(interface {
+		ChannelAccessFlags(guildID, channelID string) (restricted, canView, canSend bool)
+	})
+	if !ok {
+		return gs
+	}
+	for i := range gs {
+		keep := make([]domain.Channel, 0, len(gs[i].Channels))
+		for _, c := range gs[i].Channels {
+			if _, canView, _ := acc.ChannelAccessFlags(gs[i].ID, c.ID); canView {
+				keep = append(keep, c)
+			}
+		}
+		gs[i].Channels = keep
+	}
+	return gs
 }

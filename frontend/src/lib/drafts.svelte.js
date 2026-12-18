@@ -6,10 +6,13 @@
 // lose thoughts, and a per-device draft nobody can see from the list is a
 // thought you will not remember you had.
 //
-// The drafts themselves stay where they were — localStorage, per channel,
-// written by Composer.svelte. This is only the index: a reactive mirror the
-// sidebar can read without touching storage on every render, seeded once from
-// what is already on disk so a reload shows the marks immediately.
+// The drafts themselves live in the account's sealed store (lib/pagestore.js),
+// per channel, written by Composer.svelte. This is only the index: a reactive mirror the
+// sidebar can read without touching storage on every render, seeded when the
+// account's values arrive so a reload shows the marks immediately.
+
+import { own } from "./lookup.js";
+import { acct, onAccountOpen, onAccountChange } from "./pagestore.js";
 
 const PREFIX = "concord.draft.";
 
@@ -17,17 +20,25 @@ const index = $state({ map: {} });
 
 function seed() {
   try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
+    for (const k of acct.keys()) {
       if (!k?.startsWith(PREFIX)) continue;
-      const v = localStorage.getItem(k);
+      const v = acct.getItem(k);
       if (v) index.map[k.slice(PREFIX.length)] = v;
     }
   } catch {
     /* private mode / storage blocked: no marks, everything else still works */
   }
 }
-seed();
+onAccountOpen(seed);
+// Another page of the account wrote or cleared drafts: the marks follow.
+onAccountChange((keys) => {
+  for (const k of keys) {
+    if (!k.startsWith(PREFIX)) continue;
+    const v = acct.getItem(k);
+    if (v) index.map[k.slice(PREFIX.length)] = v;
+    else delete index.map[k.slice(PREFIX.length)];
+  }
+});
 
 // noteDraft mirrors one save. Called by the composer's own saveDraft, so the
 // index cannot drift from the storage it describes.
@@ -40,7 +51,7 @@ export function noteDraft(channelId, text) {
 
 // The unsent text for a conversation, or "".
 export function draftIn(channelId) {
-  return (channelId && index.map[channelId]) || "";
+  return (channelId && own(index.map, channelId)) || "";
 }
 
 // How many conversations are holding one.

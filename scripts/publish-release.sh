@@ -15,33 +15,92 @@
 #
 # Usage:
 #   scripts/publish-release.sh vX.Y.Z [notes-file.md]
+#   scripts/publish-release.sh --dev vX.Y.Z-dev.N [notes-file.md]
+#   --no-rendezvous (before the version) publishes a build that names no node.
+#   --no-call-servers (before the version) publishes although the rendezvous
+#   hands out no STUN server and no relay (see below).
+#
+# --dev publishes a build for the Dev update channel: a GitHub PRERELEASE that
+# never becomes "latest", so Stable devices (which read /releases/latest) never
+# see it. It is built, checksummed and signed exactly like a release, with the
+# same key. Its asset names carry the version without the leading "v"
+# (concord-linux-amd64-1.2.0-dev.3): a build from before the dev channel reads
+# "v1.2.0" out of "-v1.2.0-dev.3" and would accept the asset re-uploaded under
+# the v1.2.0 tag; with no "v" it finds no version and refuses it
+# (internal/bridge/update.go, devAssetVersionRe). The Android APK is already
+# named that way (concord-1.2.0-dev.3-android.apk), and its versionCode is
+# computed so that it sits below the release that follows (version-code.mjs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:?usage: publish-release.sh vX.Y.Z [notes-file.md]}"
+DEV=""
+NO_RDV=""
+NO_ICE=""
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --dev) DEV=1 ;;
+    --no-rendezvous) NO_RDV="--no-rendezvous" ;;
+    --no-call-servers) NO_ICE=1 ;;
+    *) echo "error: unknown option $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+# A build that asks for a staged relay is a development build (Makefile,
+# DEV_STAGED_RELAY): make would take the variable from this environment.
+if [[ -n "${DEV_STAGED_RELAY:-}" ]]; then
+  echo "error: DEV_STAGED_RELAY is set; a release must not ask for a relay its rendezvous has not advertised" >&2
+  exit 1
+fi
+VERSION="${1:?usage: publish-release.sh [--dev] [--no-rendezvous] [--no-call-servers] vX.Y.Z[-dev.N] [notes-file.md]}"
 NOTES_FILE="${2:-}"
 RELEASE_REPO="ZahakJ/concord"
 
-[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: version must look like v0.9.0" >&2; exit 1; }
+if [[ -n "$DEV" ]]; then
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[1-9][0-9]*$ ]] || { echo "error: a dev version must look like v0.9.0-dev.1" >&2; exit 1; }
+else
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: version must look like v0.9.0 (dev builds: --dev v0.9.0-dev.1)" >&2; exit 1; }
+fi
 command -v gh >/dev/null || { echo "error: needs the gh CLI, authenticated" >&2; exit 1; }
 
 # The site's download buttons name the version in their URLs, so a release the
 # site was not stamped for leaves the front page offering the previous one.
-if ! grep -q "releases/download/$VERSION/" docs/index.html; then
+# A dev build is not on the site: the site keeps offering the release.
+if [[ -z "$DEV" ]] && ! grep -q "releases/download/$VERSION/" docs/index.html; then
   echo "error: docs/index.html does not link $VERSION; run scripts/stamp-site.sh $VERSION and commit it first" >&2
   exit 1
 fi
 
+# The rendezvous built in to every binary of this release (see the Makefile's
+# RENDEZVOUS): $RENDEZVOUS, else the repository variable CONCORD_RENDEZVOUS.
+# An empty one is refused unless --no-rendezvous is given: a build that names
+# no node finds nobody on a fresh install (scripts/release-rendezvous.sh).
+RENDEZVOUS=$(scripts/release-rendezvous.sh resolve $NO_RDV)
+RDV_X="-X github.com/ZahakJ/concord/internal/version.Rendezvous=$RENDEZVOUS"
+echo "==> built-in rendezvous: ${RENDEZVOUS:-none}"
+# That rendezvous must hand a client a call server, asked the way the app asks
+# at every call start. One that does not leaves every install of this release
+# with no STUN answer and no relay, and its calls between two networks never
+# connect. Checked before anything is built: it fails in a second.
+if [[ -n "$RENDEZVOUS" ]]; then
+  if [[ -n "$NO_ICE" ]]; then
+    scripts/release-rendezvous.sh ice "$RENDEZVOUS" || echo "==> WARNING: publishing anyway (--no-call-servers): calls from this release connect only on one network or through a member's computer" >&2
+  else
+    scripts/release-rendezvous.sh ice "$RENDEZVOUS"
+  fi
+  # A relay on that list must carry media, proved by carrying some: one that
+  # is listed and dead silences every call that needs it. Never waived.
+  scripts/release-rendezvous.sh relay "$RENDEZVOUS"
+fi
 echo "==> building web release binaries ($VERSION)"
-make release VERSION="$VERSION"
+make release VERSION="$VERSION" RENDEZVOUS="$RENDEZVOUS"
 
 # Native Linux desktop app — buildable right here when the WebView dev package
 # is present; skipped (with a note) otherwise.
 if pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
   echo "==> building native Linux desktop app"
   go build -tags "wails desktop production webkit2_41" -trimpath \
-    -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$VERSION" \
-    -o "dist-release/concord-desktop-linux-$VERSION" .
+    -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$VERSION $RDV_X" \
+    -o "dist-release/concord-desktop-linux-$VERSION" ./cmd/concord-app
 else
   echo "==> webkit2gtk-4.1 not found; skipping the native Linux desktop build"
 fi
@@ -51,13 +110,15 @@ fi
 # console; the goversioninfo .syso stamps icon + version resource. macOS's
 # .app still needs a Mac (or the manual CI workflow).
 echo "==> cross-building native Windows desktop app"
-go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 \
-  -o resource_windows_amd64.syso build/versioninfo.json
+# goversioninfo runs in the package dir: the .syso links only from there, and
+# the icon and manifest paths in versioninfo.json are relative to it.
+(cd cmd/concord-app && go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 \
+  -o resource_windows_amd64.syso build/versioninfo.json)
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
   -tags "wails desktop production" \
-  -ldflags "-s -w -H windowsgui -X github.com/ZahakJ/concord/internal/version.Version=$VERSION" \
-  -o "dist-release/concord-desktop-windows-$VERSION.exe" .
-rm -f resource_windows_amd64.syso
+  -ldflags "-s -w -H windowsgui -X github.com/ZahakJ/concord/internal/version.Version=$VERSION $RDV_X" \
+  -o "dist-release/concord-desktop-windows-$VERSION.exe" ./cmd/concord-app
+rm -f cmd/concord-app/resource_windows_amd64.syso
 
 # Windows one-click INSTALLER (Concord-Setup-*.exe): NSIS compiled under wine
 # (fully user-space; the portable NSIS zip is cached on first use). The name
@@ -77,9 +138,9 @@ if command -v wine >/dev/null; then
     WINEDEBUG=-all wine "$NSIS_DIR/makensis.exe" \
       "/DVERSION=$VERSION" \
       "/DEXE=$(winepath -w "dist-release/concord-desktop-windows-$VERSION.exe")" \
-      "/DICON=$(winepath -w build/windows/icon.ico)" \
+      "/DICON=$(winepath -w cmd/concord-app/build/windows/icon.ico)" \
       "/DOUT=$(winepath -w "dist-release/Concord-Setup-$VERSION.exe")" \
-      "$(winepath -w build/windows/installer.nsi)" >/dev/null
+      "$(winepath -w cmd/concord-app/build/windows/installer.nsi)" >/dev/null
     ls -lh "dist-release/Concord-Setup-$VERSION.exe"
   else
     echo "!!! NSIS unavailable — release will lack the Windows installer" >&2
@@ -89,18 +150,70 @@ else
 fi
 
 # Android: ship the sideload APK when it's been built for THIS version
-# (`make android-app VERSION=vX.Y.Z MOBILE_VERSION_CODE=<monotonic int>`).
+# (`make android-app VERSION=vX.Y.Z`, which computes the versionCode).
 # Missing APK is a loud warning, not a failure — but don't let Android
 # silently fall out of releases again.
 APK="apps/mobile/android/app/build/outputs/apk/release/concord-${VERSION#v}-android.apk"
 if [[ -f "$APK" ]]; then
+  # The APK's versionCode must be the one computed from the version
+  # (scripts/version-code.mjs): a dev APK at or above its release's code would
+  # leave every Dev user on Android unable to install that release.
+  want=$(node scripts/version-code.mjs "$VERSION")
+  AAPT2=$(command -v aapt2 || ls -1d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1 || true)
+  [[ -n "$AAPT2" && -x "$AAPT2" ]] || { echo "error: aapt2 is needed to read $APK's versionCode" >&2; exit 1; }
+  got=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+  if [[ "$got" != "$want" ]]; then
+    echo "error: $APK has versionCode '${got}', but $VERSION is $want; rebuild with: make android-app VERSION=$VERSION" >&2
+    exit 1
+  fi
+  echo "==> APK versionCode $got"
   cp "$APK" dist-release/
   echo "==> including $(basename "$APK")"
 else
-  echo "!!! NO ANDROID APK for $VERSION — run: make android-app VERSION=$VERSION MOBILE_VERSION_CODE=<n>" >&2
+  echo "!!! NO ANDROID APK for $VERSION — run: make android-app VERSION=$VERSION RENDEZVOUS=\"$RENDEZVOUS\"" >&2
 fi
 
-cp WINDOWS.md dist-release/
+# No asset may carry the e2e suite's test methods (build tag e2ehooks), which
+# can send forged Discord origins; `make release` checks its own binaries, and
+# this checks the desktop builds too.
+if grep -l -a -F E2EForgeMirrored dist-release/*; then
+  echo "error: a release asset was built with the e2ehooks test methods" >&2
+  exit 1
+fi
+# The APK's native libraries are compressed inside it, so a raw grep cannot
+# see them: each one is read out of the archive and checked.
+for apk in dist-release/*.apk; do
+  [[ -f "$apk" ]] || continue
+  command -v unzip >/dev/null || { echo "error: unzip is needed to check $apk for the e2ehooks test methods" >&2; exit 1; }
+  libs=$(unzip -Z1 "$apk" | grep -E '^lib/.*\.so$' || true)
+  [[ -n "$libs" ]] || { echo "error: $apk has no native libraries to check" >&2; exit 1; }
+  while IFS= read -r lib; do
+    if unzip -p "$apk" "$lib" | grep -q -a -F E2EForgeMirrored; then
+      echo "error: $apk ($lib) was built with the e2ehooks test methods" >&2
+      exit 1
+    fi
+  done <<<"$libs"
+done
+# Dev assets drop the "v" from their version stamp (see the header), before
+# anything is checksummed, so SHA256SUMS and its signature name the final files.
+if [[ -n "$DEV" ]]; then
+  for f in dist-release/*"$VERSION"*; do
+    [[ -e "$f" ]] || continue
+    mv -- "$f" "${f//$VERSION/${VERSION#v}}"
+  done
+  if ls dist-release | grep -F -q -- "$VERSION"; then
+    echo "error: a dev asset still carries the v-prefixed version" >&2
+    exit 1
+  fi
+fi
+# Every binary and the APK carry each address the release was built with; an
+# APK built apart with another RENDEZVOUS, or none, is caught here. The
+# installer is left out: it holds the desktop exe compressed, and that exe is
+# checked itself.
+if [[ -n "$RENDEZVOUS" ]]; then
+  scripts/release-rendezvous.sh check "$RENDEZVOUS" $(ls -d dist-release/* | grep -vE '\.(md|sig)$|/SHA256SUMS$|/Concord-Setup-')
+fi
+cp docs/WINDOWS.md dist-release/
 (cd dist-release && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)
 
 # Sign the manifest. SHA256SUMS covers every asset, so one signature
@@ -117,16 +230,25 @@ else
 fi
 echo && ls -lh dist-release/ && echo
 
-echo "==> publishing $VERSION to $RELEASE_REPO"
+echo "==> publishing $VERSION to $RELEASE_REPO${DEV:+ (dev prerelease)}"
 # Create the release EMPTY, then upload assets one-by-one with retries.
 # (`gh release create` with assets rolls the whole release back if any single
 # upload hiccups — and large uploads DO hiccup with transient TLS resets.)
+# A dev build is created as a DRAFT prerelease and made visible only once every
+# asset is up, so the Dev channel never sees it half-uploaded; --latest=false
+# keeps "latest" on the release it was on.
+KIND=()
+[[ -n "$DEV" ]] && KIND=(--prerelease --latest=false --draft)
 if ! gh release view "$VERSION" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
   if [[ -n "$NOTES_FILE" ]]; then
-    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes-file "$NOTES_FILE"
+    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes-file "$NOTES_FILE" "${KIND[@]}"
   else
-    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes "Concord $VERSION"
+    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes "Concord $VERSION" "${KIND[@]}"
   fi
+elif [[ -n "$DEV" ]]; then
+  # Re-running onto an existing dev release: it must still be a prerelease.
+  [[ "$(gh release view "$VERSION" --repo "$RELEASE_REPO" --json isPrerelease -q .isPrerelease)" == "true" ]] ||
+    { echo "error: $VERSION exists and is not a prerelease" >&2; exit 1; }
 fi
 for f in dist-release/*; do
   ok=""
@@ -142,4 +264,7 @@ for f in dist-release/*; do
   [[ -n "$ok" ]] || { echo "error: gave up on $(basename "$f")" >&2; exit 1; }
 done
 
-echo "done: https://github.com/$RELEASE_REPO/releases/tag/$VERSION"
+if [[ -n "$DEV" ]]; then
+  gh release edit "$VERSION" --repo "$RELEASE_REPO" --draft=false --prerelease --latest=false
+fi
+echo "done: https://github.com/$RELEASE_REPO/releases/tag/$VERSION (built-in rendezvous: ${RENDEZVOUS:-none})"

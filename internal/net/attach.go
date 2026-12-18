@@ -47,26 +47,43 @@ func (n *Host) HandleAttachments(responder AttachResponder) {
 		if err != nil {
 			return
 		}
-		_ = writeFrameProgress(s, resp, MaxAttachResponse)
+		if writeFrameProgress(s, resp, MaxAttachResponse) == nil {
+			EndAnswer(s)
+		}
 	})
 }
 
 // RequestAttachment asks an already-connected peer for a blob.
 func (n *Host) RequestAttachment(ctx context.Context, to peer.ID, request []byte) ([]byte, error) {
+	return n.RequestAttachmentAbortable(ctx, nil, to, request)
+}
+
+// RequestAttachmentAbortable is RequestAttachment that also stops, at once
+// and mid-transfer, when abort is done: a race between holders cancels the
+// losers this way (ctx only bounds how long the peer may take to start).
+func (n *Host) RequestAttachmentAbortable(ctx, abort context.Context, to peer.ID, request []byte) ([]byte, error) {
+	return n.RequestAttachmentWatched(ctx, abort, to, request, nil)
+}
+
+// RequestAttachmentWatched is RequestAttachmentAbortable that calls progress
+// (when not nil) with the count each time bytes of the reply arrive: the race between
+// holders holds off asking another while one is visibly sending.
+func (n *Host) RequestAttachmentWatched(ctx, abort context.Context, to peer.ID, request []byte, progress func(int)) ([]byte, error) {
 	s, err := n.newStream(ctx, to, attachProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("net: open attach stream: %w", err)
 	}
 	defer s.Close()
-	_ = s.SetWriteDeadline(streamDeadline(ctx, streamIdle))
-	if err := writeFrame(s, request, maxAttachRequest); err != nil {
-		return nil, err
+	if abort != nil {
+		stop := context.AfterFunc(abort, func() { _ = s.Reset() })
+		defer stop()
 	}
-	if err := s.CloseWrite(); err != nil {
+	_ = s.SetWriteDeadline(streamDeadline(ctx, streamIdle))
+	if err := sendRequest(s, request, maxAttachRequest); err != nil {
 		return nil, err
 	}
 	// The peer must START answering within the caller's context; after that a
 	// large blob may take as long as it keeps moving. The context alone would
 	// cut a 25 MiB file off at fifteen seconds on a slow link.
-	return readFrameProgress(s, MaxAttachResponse, streamDeadline(ctx, streamIdle))
+	return readFrameWatched(s, MaxAttachResponse, streamDeadline(ctx, streamIdle), progress)
 }

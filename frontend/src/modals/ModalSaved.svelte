@@ -5,11 +5,10 @@
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
-  import { S, jumpToChannel, scrollToMessage, channelShort, isDMChannel, flash } from "../lib/state.svelte.js";
+  import { S, jumpToMessage, channelShort, isDMChannel, flash, appLocale } from "../lib/state.svelte.js";
   import { saved, refreshSaved } from "../lib/saved.svelte.js";
   import { api } from "../lib/api.js";
   import { plainSnippet } from "../lib/snippet.js";
-  import { tick } from "svelte";
 
   let { onClose } = $props();
 
@@ -23,13 +22,7 @@
 
   async function open(m) {
     onClose();
-    await jumpToChannel(m.channelId);
-    await tick();
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        if (!scrollToMessage(m.id)) flash("That message isn't loaded yet");
-      }),
-    );
+    await jumpToMessage(m.channelId, m.id);
   }
 
   async function unsave(m) {
@@ -48,7 +41,7 @@
     if (!short) return "a channel that is gone";
     return isDMChannel(m.channelId) ? short : `#${short}`;
   };
-  const when = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const when = (t) => new Date(t).toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
 
   // Ensure the menu label set stays honest if this panel was the first load.
   refreshSaved();

@@ -11,7 +11,6 @@ import (
 	"github.com/thomas-vilte/mls-go/internal/tls"
 	"github.com/thomas-vilte/mls-go/keypackages"
 	"github.com/thomas-vilte/mls-go/schedule"
-	"github.com/thomas-vilte/mls-go/secrettree"
 	"github.com/thomas-vilte/mls-go/treesync"
 )
 
@@ -984,6 +983,12 @@ func JoinFromWelcomeWithContext(
 	for id, pskBytes := range externalPsks {
 		group.cachedPsks[id] = append([]byte(nil), pskBytes...)
 	}
+	// Concord-added: what this welcome said, for the caller to judge before
+	// it stores the group (group/concord_pq.go).
+	group.joinFacts = &JoinFacts{
+		Signer: LeafNodeIndex(groupInfo.Signer),
+		PSKs:   append([]PskID(nil), groupSecrets.Psks...),
+	}
 
 	// Derive PathNodePrivKeys from path_secret (RFC 9420 §12.4.3.1).
 	// The path_secret lets the joiner derive private keys for the committer's
@@ -1057,7 +1062,7 @@ func JoinFromWelcomeWithContext(
 		}
 	}
 
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, ratchetTree.NumLeaves, welcome.CipherSuite)
+	group.secretTree, err = newSecretTree(epochSecrets, ratchetTree.NumLeaves, welcome.CipherSuite)
 	if err != nil {
 		return nil, fmt.Errorf("initializing secret tree: %w", err)
 	}

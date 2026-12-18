@@ -154,6 +154,9 @@ func cleanGifTags(tags []string) []string {
 // AddGuildGif seals an image into an attachment blob, records it in the guild's
 // pack and announces the (small) record to the other members.
 func (s *Service) AddGuildGif(guildID, name string, tags []string, dataURL string, w, h int) (GuildGif, error) {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return GuildGif{}, err
+	}
 	if !s.hasPerm(guildID, PermManageGuild) {
 		return GuildGif{}, fmt.Errorf("app: you don't have permission to manage this guild")
 	}
@@ -181,6 +184,9 @@ func (s *Service) AddGuildGif(guildID, name string, tags []string, dataURL strin
 	}
 	if len(plain) == 0 || len(plain) > maxGifPlain {
 		return GuildGif{}, fmt.Errorf("app: a GIF must be 1 byte – %d MB", maxGifPlain>>20)
+	}
+	if plain, err = cleanImage(plain); err != nil {
+		return GuildGif{}, err
 	}
 
 	blobID, keys, err := s.sealBlob(plain)
@@ -213,6 +219,9 @@ func (s *Service) AddGuildGif(guildID, name string, tags []string, dataURL strin
 // The blob itself is left alone: messages already posted from this GIF still
 // reference it, and the attachment store is what keeps them viewable.
 func (s *Service) RemoveGuildGif(guildID, id string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
 	if !s.hasPerm(guildID, PermManageGuild) {
 		return fmt.Errorf("app: you don't have permission to manage this guild")
 	}
@@ -251,7 +260,8 @@ func (s *Service) GuildGifs(guildID string) ([]GuildGif, error) {
 // message. It re-uses the blob the pack already holds rather than re-sealing
 // the bytes, so posting the same GIF a hundred times costs one copy, and the
 // token is the plain v1 form every existing client already renders.
-func (s *Service) SendGuildGif(channelID, gifID, replyTo string) (domain.Message, error) {
+// text, if any, rides in the same message (the disappearing timer).
+func (s *Service) SendGuildGif(channelID, gifID, replyTo, text string) (domain.Message, error) {
 	s.mu.RLock()
 	guildID, tracked := s.channelToGuild[channelID]
 	s.mu.RUnlock()
@@ -271,7 +281,7 @@ func (s *Service) SendGuildGif(channelID, gifID, replyTo string) (domain.Message
 	}
 	token := fmt.Sprintf("![image](concord://attach/v1/%s/%s/%s/%dx%d)",
 		gif.ID, gif.Keys, gif.Subtype, gif.Width, gif.Height)
-	return s.send(channelID, token, "", replyTo)
+	return s.send(channelID, withText(token, text), "", replyTo)
 }
 
 // applyGifMeta applies a gif_added / gif_removed announcement learned from a

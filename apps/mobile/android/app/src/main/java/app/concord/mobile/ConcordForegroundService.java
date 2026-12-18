@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 /**
  * A foreground service whose only job is to keep this process alive while the
@@ -32,14 +33,25 @@ public class ConcordForegroundService extends Service {
         // that holds until the user next opens the app. Booting here is what
         // makes the notification's promise true (and it's a no-op on the
         // normal path, where the plugin already started the node).
-        try {
-            NodeHolder.ensureStarted(getApplicationContext());
-        } catch (Exception e) {
-            // Without a core this service is only decoration — don't stand in
-            // the tray promising a connection that doesn't exist.
-            stopSelf();
-            return START_NOT_STICKY;
-        }
+        //
+        // Off the main thread. ensureStarted is synchronized and, on a cold
+        // START_STICKY restart, boots the whole core; a service whose
+        // onStartCommand waits on that is a ServiceANR, and Samsung's Freecess
+        // freezes a process for one. startForeground above is the only part
+        // that has to happen here, and promptly.
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                NodeHolder.ensureStarted(app);
+            } catch (Exception e) {
+                // Without a core this service is only decoration — don't stand in
+                // the tray promising a connection that doesn't exist.
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    stopForeground(Service.STOP_FOREGROUND_REMOVE);
+                    stopSelf();
+                });
+            }
+        }, "concord-fg-start").start();
         // No multicast lock is taken. It would only be of use to mDNS, and mDNS
         // cannot start on Android: SELinux denies the netlink socket bind
         // zeroconf needs, so Host.startMDNS fails and the node discovers over
@@ -138,12 +150,21 @@ public class ConcordForegroundService extends Service {
     }
 
     // start/stop helpers the plugin calls.
-    static void start(Context ctx) {
+    // false when Android refused (from the background since 12, the call is
+    // ForegroundServiceStartNotAllowedException): the app stays up, the
+    // connection is not kept, and the page asks again when it is in front.
+    static boolean start(Context ctx) {
         Intent i = new Intent(ctx, ConcordForegroundService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(i);
-        } else {
-            ctx.startService(i);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(i);
+            } else {
+                ctx.startService(i);
+            }
+            return true;
+        } catch (IllegalStateException | SecurityException e) {
+            Log.w("ConcordFg", "stay connected not started: " + e.getClass().getSimpleName());
+            return false;
         }
     }
 

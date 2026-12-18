@@ -110,3 +110,29 @@ func TestSearchMessagesBareFilter(t *testing.T) {
 		t.Fatalf("empty query with no filter: want the newest page (3), got %d", len(hits))
 	}
 }
+
+// Arabic is found however it was spelled: alef with or without hamza or madda,
+// alef maqsura or ya, ta marbuta or ha, with or without tashkeel and tatweel.
+// Someone searching أحمد finds احمد, and مدرسه finds المدرسة.
+func TestSearchMessagesFoldsArabicSpelling(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"), bytes.Repeat([]byte{0x42}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i, body := range []string{"ذهبنا إلى المدرسة مع أحمد", "قرأنا القُرْآن يوم الأربعاء", "no arabic here"} {
+		m := domain.Message{ID: string(rune('a' + i)), ChannelID: "ch", Sender: []byte("me"), Content: body, Sent: time.Now().Add(time.Duration(i) * time.Second)}
+		if _, err := st.SaveMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]int{"احمد": 1, "أحمد": 1, "الى المدرسه": 1, "القران": 1, "الاربعاء": 1, "مستشفى": 0, "ARABIC": 1} {
+		hits, err := st.SearchMessages(q, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(hits) != want {
+			t.Errorf("search %q: %d hits, want %d", q, len(hits), want)
+		}
+	}
+}

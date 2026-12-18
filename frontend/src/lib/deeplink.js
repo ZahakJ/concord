@@ -1,14 +1,20 @@
-// deeplink.js — concord:// URL handling. Two shapes:
+// deeplink.js — concord:// URL handling. Three shapes:
 //   concord://link?c=<code>     device linking; the QR encodes this so the OS
 //                               camera can open the app directly, and the
 //                               in-app scanner/paste box accept it or the raw code
 //   concord://channel?id=<id>   open a conversation; this is what a message
 //                               notification's tap carries
+//   concord://open?c=<id>       the older shape of the same link. Both reach
+//                               the page only when Concord itself sent them
+//                               (the Android shell's OpenGate), are parsed
+//                               strictly by lib/openlink.js and only open.
 // Reached via the Capacitor runtime global (like biometric.js) so the
 // web/desktop bundle carries no Capacitor dependency.
 
-import { S, jumpToChannel } from "./state.svelte.js";
+import { S, jumpToChannel, signOut } from "./state.svelte.js";
 import { api } from "./api.js";
+import { conversationFromURL, isConversationLink } from "./openlink.js";
+import { personalCodeFromURL } from "./invitetext.js";
 
 // linkCodeFrom extracts a link code from scanned/pasted text: a concord://link
 // URL or a raw CL1… code. Returns "" when it's neither.
@@ -43,32 +49,39 @@ export function consumePendingChannel() {
   return c;
 }
 
-// queryParam pulls one key out of a custom-scheme URL's query string. URL()
-// mangles non-http schemes in some WebViews, so parse by hand.
-function queryParam(url, key) {
-  const q = (url || "").split("?")[1] || "";
-  const m = new RegExp(`(?:^|&)${key}=([^&]*)`).exec(q);
-  try {
-    return m ? decodeURIComponent(m[1]) : "";
-  } catch {
-    return "";
-  }
-}
-
 function handleURL(url) {
   const u = url || "";
 
   // A tapped message notification. Landing the user in the conversation they
   // were just told about is the whole point of the notification; without this
   // the tap dropped them wherever they last were.
-  if (/^concord:\/\/channel/i.test(u)) {
-    const id = queryParam(u, "id");
+  if (isConversationLink(u)) {
+    // Only opens, and only one of his own conversations: a malformed link, or
+    // an id that names none of them, does nothing at all (no toast, no screen).
+    const id = conversationFromURL(u);
     // Arrives during cold start too, before the node has loaded the guild list —
     // jumpToChannel can only work once we're ready, so hold it for App.svelte.
     if (id) {
-      if (S.ready) jumpToChannel(id);
+      if (S.ready) jumpToChannel(id).catch(() => {});
       else pendingChannel = id;
     }
+    return;
+  }
+
+  // A contact link (docs/CONTACT-LINKS.md). Opening one shows whose it is
+  // and sends nothing; the request takes its own press.
+  const contact = contactCodeFromURL(u);
+  if (contact) {
+    openContactCode(contact);
+    return;
+  }
+
+  // A personal invite (PERSONAL-INVITES 4.3). Opening one does nothing a
+  // person did not choose: it fills in the Join dialog, and joining, then
+  // linking, each take their own press.
+  const join = personalCodeFromURL(u);
+  if (join) {
+    openJoinCode(join);
     return;
   }
 
@@ -86,13 +99,12 @@ function handleURL(url) {
       confirmLabel: "Sign out and link",
       onConfirm: async () => {
         S.modal = null;
-        await api.logout();
-        // The code survives the reload in sessionStorage; Login picks it up.
-        try {
-          sessionStorage.setItem("concord.pendingLink", code);
-        } catch {
-          /* private mode — the user can still paste the code by hand */
-        }
+        await signOut();
+        // The code survives the reload in the core's memory, never in page
+        // storage (docs/PERSONAL-INVITES.md 12.5); Login picks it up.
+        await api.holdLinkCode(code).catch(() => {
+          /* the user can still paste the code by hand */
+        });
         location.reload();
       },
     };
@@ -101,15 +113,52 @@ function handleURL(url) {
   S.pendingLinkCode = code;
 }
 
-// Restore a link code stashed across the sign-out reload above.
-function resumeStashedLink() {
+// openJoinCode puts a personal invite in front of the person: the Join
+// dialog once signed in, or the first-run screen's note before that. It
+// never replaces a dialog that is open (any web page can fire the scheme):
+// the invite waits behind it, and App opens it once nothing is open.
+export function openJoinCode(code) {
+  if (!code) return;
+  if (S.ready && !S.modal) S.modal = { kind: "join", code };
+  else S.pendingJoinCode = code;
+}
+
+// contactCodeFromURL is the CC1 code of a concord://contact link, or "".
+export function contactCodeFromURL(url) {
+  const m = /^concord:\/\/contact\?(?:.*&)?c=(CC1[A-Za-z0-9_-]{60,1197})(?:[&#]|$)/i.exec((url || "").trim());
+  return m ? m[1] : "";
+}
+
+// openContactCode shows a contact link's preview, never over a dialog that is
+// open: it waits behind it, like a personal invite.
+export function openContactCode(code) {
+  if (!code) return;
+  if (S.ready && !S.modal) S.modal = { kind: "contactOpen", code };
+  else S.pendingContactCode = code;
+}
+
+// takeHeldJoin asks the core for a join link the operating system handed
+// it (the desktop's scheme handler, main_web.go), once.
+export async function takeHeldJoin() {
   try {
-    const code = sessionStorage.getItem("concord.pendingLink");
-    if (!code) return;
-    sessionStorage.removeItem("concord.pendingLink");
-    if (!S.ready) S.pendingLinkCode = code;
+    openJoinCode(await api.takeJoinCode());
   } catch {
-    /* no sessionStorage — nothing to resume */
+    /* an older core, or not answering yet */
+  }
+  try {
+    openContactCode(await api.takeContactCode());
+  } catch {
+    /* an older core */
+  }
+}
+
+// Restore a link code held across the sign-out reload above.
+async function resumeStashedLink() {
+  try {
+    const code = await api.takeLinkCode();
+    if (code && !S.ready) S.pendingLinkCode = code;
+  } catch {
+    /* the core is not answering yet, or the gate is shut: nothing to resume */
   }
 }
 
@@ -118,6 +167,7 @@ function resumeStashedLink() {
 // including the desktop shell, since the sign-out reload is the same there.
 export async function initDeepLinks() {
   resumeStashedLink();
+  takeHeldJoin();
   const app = window.Capacitor?.Plugins?.App;
   if (!app) return;
   try {

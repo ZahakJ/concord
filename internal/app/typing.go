@@ -1,25 +1,26 @@
 package app
 
 import (
+	"time"
+
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
 
-// Typing indicators are the one presence signal Concord broadcasts that the
-// user has no say over, and the switch is reciprocal: turn it off and you stop
+// Typing indicators are off by default, and the switch is reciprocal: turn it off and you stop
 // sending "typing…" AND stop seeing it. Reciprocity is the honest arrangement,
 // and it is the only one that survives here —
 // there is no server to enforce a one-way deal, so a client that kept receiving
 // while withholding would just be a client that lies to its friends.
 //
-// Read receipts need no equivalent switch: Concord's read state never leaves
-// the account. It is published to the Notes self-group — a group whose only
-// members are your own devices — so nobody else was ever told what you read.
+// Read receipts follow the same rule with their own switch, off by default
+// and mutual (receipts.go). The read state itself, the marks that clear your
+// badges, travels only the Notes self-group, whose only members are your own
+// devices.
 
-// typingPrefKey persists the switch. Absent means on: indicators are what chat
-// has felt like since 1996, and a privacy default that silently changes how a
-// friend group reads each other is a worse surprise than the setting is a win.
+// typingPrefKey persists the switch. It is OFF unless chosen: a signal that
+// tells people when you are typing should never start without you saying so.
 const typingPrefKey = "typing_indicators"
 
 // receiveTyping attributes an inbound typing signal to a member account and
@@ -51,7 +52,17 @@ const typingPrefKey = "typing_indicators"
 // empty hello frame that reveals nothing of us). A member device answers with
 // its certificate and the NEXT keystroke attributes; an outsider answers
 // nothing and has cost us one stream on this connection, ever.
-func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string, from peer.ID) {
+func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string, from peer.ID, data []byte) {
+	// Mutual: with ours off we neither send nor see, so drop before doing any
+	// attribution work (and before soliciting a hello from a stranger).
+	if !s.TypingEnabled() {
+		return
+	}
+	// A restricted channel's signal is sealed under its key (chanlane.go).
+	data, ok := s.openSide(channelID, data)
+	if !ok {
+		return
+	}
 	fpr := s.presence(from).Fingerprint
 	if !s.guildHasMember(guildID, fpr) {
 		// Unlearned linked device, or an outsider. The roster is the authority
@@ -66,7 +77,10 @@ func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string
 			return
 		}
 	}
-	s.emitTyping(fpr, channelID)
+	if !s.canSeeChannel(guildID, channelID, fpr) {
+		return
+	}
+	s.emitTyping(fpr, channelID, len(data) == 1 && data[0] == typingStop)
 }
 
 // ---- typing topics and the screen ----
@@ -94,11 +108,11 @@ func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string
 // join it when the user comes back. Idempotent: PubSub.Subscribe returns
 // immediately if we are already subscribed.
 func (s *Service) subscribeTyping(guildID string, groupID []byte, channelID string) {
-	if s.backgrounded() {
+	if s.backgrounded() || !s.sideTopicWanted(guildID, channelID) {
 		return
 	}
-	_ = s.ps.Subscribe(s.ctx, domain.TypingTopicID(groupID, channelID), func(from peer.ID, _ []byte) {
-		s.receiveTyping(guildID, groupID, channelID, from)
+	_ = s.ps.Subscribe(s.ctx, domain.TypingTopicID(groupID, channelID), func(from peer.ID, data []byte) {
+		s.receiveTyping(guildID, groupID, channelID, from, data)
 	})
 }
 
@@ -136,9 +150,9 @@ func (s *Service) syncTypingTopics() {
 	s.mu.RUnlock()
 
 	for _, c := range rooms {
-		if want {
-			_ = s.ps.Subscribe(s.ctx, domain.TypingTopicID(c.groupID, c.channelID), func(from peer.ID, _ []byte) {
-				s.receiveTyping(c.guildID, c.groupID, c.channelID, from)
+		if want && s.sideTopicWanted(c.guildID, c.channelID) {
+			_ = s.ps.Subscribe(s.ctx, domain.TypingTopicID(c.groupID, c.channelID), func(from peer.ID, data []byte) {
+				s.receiveTyping(c.guildID, c.groupID, c.channelID, from, data)
 			})
 			continue
 		}
@@ -146,11 +160,13 @@ func (s *Service) syncTypingTopics() {
 	}
 }
 
-// loadTypingPref mirrors the persisted switch into memory at startup.
+// loadTypingPref mirrors the persisted switch into memory at startup, after
+// the one-time opt-in migration (typingsync.go).
 func (s *Service) loadTypingPref() {
+	s.migrateTypingOptIn()
 	v, _ := s.store.GetSetting(typingPrefKey)
 	s.mu.Lock()
-	s.typingOn = v != "0"
+	s.typingOn = v == "1"
 	s.mu.Unlock()
 }
 
@@ -161,18 +177,19 @@ func (s *Service) TypingEnabled() bool {
 	return s.typingOn
 }
 
-// SetTypingEnabled flips the switch and persists it. It takes effect at once,
-// in both directions.
+// SetTypingEnabled flips the switch, persists it and tells the account's other
+// devices. It takes effect at once, in both directions.
 func (s *Service) SetTypingEnabled(on bool) error {
-	val := "0"
-	if on {
-		val = "1"
+	s.typingPrefMu.Lock()
+	at := capReadMark(time.Now().UnixMilli(), time.Now())
+	if prev := s.typingStamp(); at <= prev {
+		at = prev + 1
 	}
-	if err := s.store.SetSetting(typingPrefKey, val); err != nil {
+	err := s.storeTypingPref(on, at)
+	s.typingPrefMu.Unlock()
+	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.typingOn = on
-	s.mu.Unlock()
+	s.broadcastTypingPref(on, at)
 	return nil
 }

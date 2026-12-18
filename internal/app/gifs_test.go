@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -14,10 +13,7 @@ import (
 // an opaque sealed blob, exactly like an attachment.
 func gifDataURL(t *testing.T, subtype string, n int) string {
 	t.Helper()
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
+	b := picOf(t, n)
 	return "data:image/" + subtype + ";base64," + base64.StdEncoding.EncodeToString(b)
 }
 
@@ -62,7 +58,7 @@ func TestGuildGifAddListRemove(t *testing.T) {
 
 	// Sending posts an ordinary v1 image-attachment token pointing at the SAME
 	// blob — no re-seal — so every existing client renders it with no new code.
-	msg, err := a.SendGuildGif(g.Channels[0].ID, gif.ID, "")
+	msg, err := a.SendGuildGif(g.Channels[0].ID, gif.ID, "", "")
 	if err != nil {
 		t.Fatalf("SendGuildGif: %v", err)
 	}
@@ -83,7 +79,7 @@ func TestGuildGifAddListRemove(t *testing.T) {
 		t.Fatalf("blob gone after removing the pack entry: %v", err)
 	}
 	// And the record itself is gone, so it can no longer be posted.
-	if _, err := a.SendGuildGif(g.Channels[0].ID, gif.ID, ""); err == nil {
+	if _, err := a.SendGuildGif(g.Channels[0].ID, gif.ID, "", ""); err == nil {
 		t.Fatal("SendGuildGif succeeded for a removed GIF")
 	}
 }

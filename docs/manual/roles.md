@@ -10,6 +10,16 @@ How a guild decides who may do what: the owner, named roles, the seven permissio
 
 Every role change, ban, kick and mute is a signed record that every member's device checks for itself. An action signed by someone who was not allowed to take it is ignored by every honest client. The **Moderation log** in guild settings lists these records; see [Moderation and safety](moderation.md).
 
+### How your device knows who the owner is
+
+Every check above starts from the guild's founder. A guild made with Concord 0.61 or later carries its founder in the identity of its encrypted group. When you join such a guild, your device checks that the owner named by the member who invited you is the person who founded the group you are joining. If not, the join stops, nothing is saved, and Concord says the invite doesn't match the guild it names: ask the owner, or another member you trust, for a new invite. Transfers and heirs work as before: your device starts from the founder and follows each signed handover. A device that already holds the guild keeps its own group and owner when it joins again, for example after a readmit.
+
+The check is about the group your device joins, not about which group is the guild's real one. A member who invites you with a modified Concord can start a separate group of their own under the same guild name and id and seat you there. Inside that group they are shown as its owner. You would be alone in it with them: the guild's real members never see you there, and the inviter gains nothing in the real guild. If a guild you just joined lacks the members you expected, leave it and ask the owner, or a member you trust, for a new invite.
+
+A guild made before 0.61 cannot be checked this way. For such a guild, your device takes the owner from the member who added it, as earlier versions did. If the owner your device shows for an older guild looks wrong, leave the guild and join again with a code from the owner or from a member you trust. Moving older guilds onto the check, and a guild id that itself names the founder, are planned for a release after 0.61.
+
+If your device ever holds a guild made with 0.61 or later and cannot confirm who founded it, it says so at the top of the guild and gives nobody owner powers there until it can. It fixes itself when it reaches another member.
+
 ## The permissions
 
 | Permission | Hint in the editor | What it lets a member do |
@@ -26,7 +36,7 @@ Only the owner can import a chat archive, transfer ownership, or name an heir.
 
 ## Creating and editing roles
 
-Open **Guild settings → Roles**, or right-click the guild in the rail and choose **Roles & permissions**. These are shown only to the owner and to members with **Manage roles**.
+Open **Guild settings → Roles**, or right-click the guild in the guild shortcuts and choose **Roles & permissions**. These are shown only to the owner and to members with **Manage roles**.
 
 1. Click **New role**.
 2. Enter a **Role name** (up to 32 characters) and pick its color.
@@ -37,7 +47,7 @@ Click a role in the list to edit it. The bin icon deletes it after a confirmatio
 
 A role's position in the hierarchy is its **rank**. The editor has no control for reordering: a new role is always placed above every existing one. Because nobody but the owner may create a role at or above their own rank, in practice only the owner can create roles here. A member with **Manage roles** can edit, delete and assign the roles that rank below them.
 
-![The roles editor with a Moderator role open and three permissions ticked](../media/manual/roles-editor.png)
+![The roles editor with the Mentor role open and two permissions ticked](../media/manual/roles-editor.webp)
 
 ## Assigning roles
 

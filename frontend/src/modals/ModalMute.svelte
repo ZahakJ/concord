@@ -6,6 +6,7 @@
   import Select from "../Select.svelte";
   import { S } from "../lib/state.svelte.js";
   import { MUTE_DURATIONS, muteMember } from "../lib/moderation.svelte.js";
+  import { MUTE_NO_END } from "../lib/muteend.js";
 
   let { onClose } = $props();
 
@@ -23,6 +24,7 @@
   // A week is the ceiling the service clamps to as well, so the dialog cannot
   // promise something the op would quietly shorten.
   const tooLong = $derived(chosen > 10080);
+  const noEnd = $derived(!custom && minutes === MUTE_NO_END);
 
   async function apply() {
     if (!mem || tooLong) return;
@@ -39,29 +41,23 @@
 
   <div class="fld">
     <span class="lbl">For how long</span>
-    <div class="seg" role="radiogroup" aria-label="Mute duration">
-      {#each MUTE_DURATIONS as d (d.minutes)}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={!custom && minutes === d.minutes}
-          class:sel={!custom && minutes === d.minutes}
-          onclick={() => ((custom = false), (minutes = d.minutes))}
-        >
-          {d.label}
-        </button>
-      {/each}
-      <button
-        type="button"
-        role="radio"
-        aria-checked={custom}
-        class:sel={custom}
-        onclick={() => (custom = true)}
-      >
-        Custom
-      </button>
-    </div>
+    <Select
+      label="Mute duration"
+      value={custom ? "custom" : minutes}
+      onPick={(v) => (v === "custom" ? (custom = true) : ((custom = false), (minutes = Number(v))))}
+      options={[
+        ...MUTE_DURATIONS.map((d) => ({ value: d.minutes, label: d.label })),
+        { value: "custom", label: "Custom…" },
+      ]}
+    />
   </div>
+
+  {#if noEnd}
+    <p role="status">
+      No timer: they stay muted until someone with Mute members unmutes them. For a bot that should
+      only listen, or a member you mean to talk to first.
+    </p>
+  {/if}
 
   {#if custom}
     <div class="fld custom">
@@ -84,7 +80,7 @@
       </div>
     </div>
     {#if tooLong}
-      <p class="warn-line" role="status">A mute tops out at one week — past that, kick instead.</p>
+      <p class="warn-line" role="status">A timed mute tops out at one week. Pick “No end” to mute until unmuted, or kick instead.</p>
     {/if}
   {/if}
 
@@ -94,15 +90,16 @@
   </label>
 
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
-    <button onclick={apply} disabled={tooLong}>Mute</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
+    <button class="primary" onclick={apply} disabled={tooLong}>Mute</button>
   </div>
 </Modal>
 
 <style>
   p {
     margin: 0;
-    font-size: var(--fs-small);
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
     line-height: 1.5;
   }
   .warn-line {
@@ -114,38 +111,13 @@
     gap: 6px;
   }
   .lbl {
-    font-size: var(--fs-small);
-    font-weight: 600;
-    color: var(--text-muted);
+    font-size: var(--fs-compact);
+    font-weight: 500;
+    color: var(--text);
   }
   .opt {
     font-weight: 500;
     color: var(--text-faint);
-  }
-  /* The app's segmented control, same skin as ModalChannelTopic's slow-mode
-     row — it wraps here because seven options do not fit one line. */
-  .seg {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .seg button {
-    padding: 6px 11px;
-    font-size: var(--fs-small);
-    background: var(--bg-3);
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    border-radius: var(--radius-sm);
-  }
-  .seg button:hover {
-    color: var(--text);
-    background: var(--bg-2);
-  }
-  .seg button.sel {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font-weight: 600;
   }
   .custom {
     flex-direction: row;

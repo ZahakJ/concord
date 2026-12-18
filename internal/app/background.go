@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -228,7 +229,13 @@ func (s *Service) fireDueScheduledSends(now int64) {
 			_ = s.store.DeleteScheduledSend(ss.ID)
 			continue
 		}
-		if _, err := s.SendMessage(ss.ChannelID, ss.Content, ss.ReplyTo, ""); err != nil {
+		if _, err := s.sendScheduled(ss.ChannelID, ss.Content, ss.ReplyTo); err != nil {
+			if errors.Is(err, ErrDashboardPost) {
+				// The channel became a dashboard: no retry will send it.
+				log.Printf("concord/app: dropping scheduled send %s — its channel takes panels only", ss.ID)
+				_ = s.store.DeleteScheduledSend(ss.ID)
+				continue
+			}
 			log.Printf("concord/app: scheduled send %s failed (will retry): %v", ss.ID, err)
 			continue
 		}

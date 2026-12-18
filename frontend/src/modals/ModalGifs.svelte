@@ -1,4 +1,5 @@
 <script>
+  import { own } from "../lib/lookup.js";
   // The GIF picker. Two tabs, two different privacy stories, both stated on
   // screen because a picker that implies more privacy than it delivers is worse
   // than one that offers less.
@@ -23,12 +24,15 @@
   //   `source`, and every sentence below is built from that. Do not put a vendor
   //   name back into this file.
   import Modal from "./Modal.svelte";
+  import Tabs from "../Tabs.svelte";
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
   import { S, activeGuild, flash, refreshGuilds, setOffDeviceSearch } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { loadAttachment } from "../lib/attachments.js";
+  import { pickedPicture } from "../lib/pickimage.js";
   import { PERM, has } from "../lib/perms.js";
+  import { ratio, balance, matchPack, DEAD_END, SOFT, explain as explainFor } from "../lib/gifgrid.js";
 
   let { onClose } = $props();
 
@@ -53,15 +57,7 @@
 
   // Search is a plain substring match over name and tags, run in memory over a
   // list we already hold. Deliberately dumb: nothing to send anywhere.
-  const filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return gifs;
-    const terms = q.split(/\s+/);
-    return gifs.filter((x) => {
-      const hay = `${x.name} ${(x.tags || []).join(" ")}`.toLowerCase();
-      return terms.every((t) => hay.includes(t));
-    });
-  });
+  const filtered = $derived(matchPack(gifs, query));
 
   async function load() {
     if (!g) return;
@@ -91,25 +87,7 @@
   let gridW = $state(0);
   const nCols = $derived(Math.max(2, Math.min(5, Math.round(gridW / 150) || 2)));
 
-  // One number for both the packer's height estimate and the tile's rendered
-  // aspect-ratio — if they ever disagree, the column balance is a lie. The
-  // clamp stops a 10:1 banner or a 1:10 strip from wrecking a column; 0x0
-  // means the record didn't know, and 4:3 is the least-wrong guess.
-  function ratio(x) {
-    const r = x.w > 0 && x.h > 0 ? x.w / x.h : 4 / 3;
-    return Math.min(2.2, Math.max(0.55, r));
-  }
-  function balance(list, n) {
-    const cols = Array.from({ length: n }, () => []);
-    const hts = Array(n).fill(0);
-    for (const x of list) {
-      let k = 0;
-      for (let i = 1; i < n; i++) if (hts[i] < hts[k]) k = i;
-      cols[k].push(x);
-      hts[k] += 1 / ratio(x);
-    }
-    return cols;
-  }
+  // ratio and balance: lib/gifgrid.js, shared with the phone's GIF tab.
   const packColumns = $derived(balance(filtered, nCols));
 
   // Tiles fetch their image only when scrolled within a screen of view: one
@@ -223,13 +201,9 @@
       // Read the file byte-for-byte. Drawing it through a canvas would flatten
       // an animated GIF to a single frame (the same trap ModalEmoji documents),
       // and re-encoding an animation in the browser would mean shipping a GIF
-      // encoder — a dependency this app doesn't take.
-      const dataUrl = await new Promise((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => res(String(r.result));
-        r.onerror = rej;
-        r.readAsDataURL(file);
-      });
+      // encoder — a dependency this app doesn't take. Only a picture the core
+      // cannot clean (an AVIF, say) is drawn again (see pickedPicture).
+      const dataUrl = await pickedPicture(file, MAX_BYTES);
       let w = 0;
       let h = 0;
       try {
@@ -298,7 +272,6 @@
   // "off" belongs here even though nothing is broken: leaving the input live
   // would invite someone to type a query the backend has been told to refuse.
   // Unlike the other two, this one has a fix the user owns, offered inline.
-  const DEAD_END = new Set(["no_rendezvous", "unavailable", "off"]);
   let thumbs = $state({});
   let thumbFailed = $state({});
   const startedThumbs = new Set();
@@ -327,41 +300,12 @@
   // explain turns a status into the sentence shown in place of results. It also
   // says what to DO about it, because "unavailable" on its own tells the user
   // nothing they can act on.
-  function explain(st) {
-    if (!st) return "";
-    switch (st.status) {
-      case "off":
-        return "GIF search is switched off, so nothing you type here is sent anywhere. The terms would go to your own rendezvous, which asks a GIF service on your behalf — the service never sees you, but whoever runs the node can see what you searched for.";
-      case "no_rendezvous":
-        return "You have no rendezvous configured, so there is nothing to search through. Add one under Settings → Connection — or use this guild's own GIFs, which need no server at all.";
-      case "unreachable":
-        return "Your rendezvous didn't answer, so there is nothing to search through right now. This guild's own GIFs still work — they come from members, not from a server.";
-      case "unavailable":
-        // The node's own detail names the provider it is configured for and the
-        // variable to set — including, if that provider is Tenor, that its
-        // public API no longer exists. Preferred over anything written here,
-        // because only the node knows how it was configured.
-        return st.detail
-          ? `Your rendezvous is reachable but can't search: ${st.detail}.`
-          : "Your rendezvous is reachable but has no GIF search key, so it can't search. Whoever runs it can set CONCORD_GIF_KEY on the rendezvous — with a key from developers.giphy.com — to turn this on.";
-      case "rate_limited":
-        return "Your rendezvous is limiting GIF requests right now. Wait a few seconds and try again.";
-      case "expired":
-        return "Those results went stale — the rendezvous restarted since you searched. Search again.";
-      case "upstream":
-        return `Your rendezvous couldn't reach ${source}${st.detail ? ` (${st.detail})` : ""}. That's between it and ${source}; nothing on your machine is wrong.`;
-      case "bad_request":
-        return st.detail || "That search couldn't be run.";
-      default:
-        return st.detail || "GIF search isn't working right now.";
-    }
-  }
+  const explain = (st) => explainFor(st, source);
 
   // Probed when the tab is first opened, so an unusable tab explains itself
   // BEFORE the user types rather than after they've handed over a query.
   // SOFT: states that are somebody's settled choice rather than something
   // going wrong, so the notice is plain rather than a warning colour.
-  const SOFT = new Set(["unavailable", "off"]);
 
   // Flipping the switch from here must re-probe, because probe() answers once
   // per open and would otherwise leave the tab reporting the old verdict.
@@ -532,21 +476,16 @@
   }
 </script>
 
-<Modal title="GIFs — {g?.name ?? ''}" {onClose} wide>
-  <div class="tabs" role="tablist">
-    <button
-      role="tab"
-      aria-selected={tab === "pack"}
-      class:on={tab === "pack"}
-      onclick={() => (tab = "pack")}>This guild</button
-    >
-    <button
-      role="tab"
-      aria-selected={tab === "search"}
-      class:on={tab === "search"}
-      onclick={() => (tab = "search")}>Search</button
-    >
-  </div>
+<Modal title="GIFs" subtitle={g?.name ?? ""} {onClose} size="l">
+  <Tabs
+    label="GIF source"
+    value={tab}
+    onChange={(id) => (tab = id)}
+    tabs={[
+      { id: "pack", label: "This guild" },
+      { id: "search", label: "Search" },
+    ]}
+  />
 
   {#if tab === "pack"}
     <div class="bar">
@@ -562,7 +501,7 @@
         aria-label="Search this guild's GIFs"
       />
       {#if canManage}
-        <button class="addbtn" onclick={() => (adding = !adding)} title="Add a GIF to this guild">
+        <button class="primary addbtn" onclick={() => (adding = !adding)} title="Add a GIF to this guild">
           <Icon name="plus" size={14} /> Add
         </button>
       {/if}
@@ -591,7 +530,7 @@
           <input dir="auto" bind:value={newName} maxlength="64" placeholder="Name (e.g. cat vibing)" />
           <input bind:value={newTags} placeholder="Tags, space or comma separated" />
         </div>
-        <button class="go" onclick={add} disabled={busy || !pending || !newName.trim()}>Add</button>
+        <button class="primary go" onclick={add} disabled={busy || !pending || !newName.trim()}>Add</button>
       </div>
     {/if}
 
@@ -613,9 +552,9 @@
                     use:lazy={() => loadPackThumb(x)}
                     onclick={() => send(x)}
                   >
-                    {#if srcs[x.id]}
-                      <img src={srcs[x.id]} alt={x.name} />
-                    {:else if failed[x.id]}
+                    {#if own(srcs, x.id)}
+                      <img src={own(srcs, x.id)} alt={x.name} />
+                    {:else if own(failed, x.id)}
                       <span class="ph">offline</span>
                     {:else}
                       <span class="ph shimmer"></span>
@@ -650,9 +589,9 @@
         >
           {#snippet actions()}
             {#if canManage}
-              <button onclick={() => (adding = true)}><Icon name="plus" size={14} /> Add a GIF</button>
+              <button class="primary" onclick={() => (adding = true)}><Icon name="plus" size={14} /> Add a GIF</button>
             {/if}
-            <button class="ghost" onclick={() => (tab = "search")}>Search instead →</button>
+            <button class="ghost" onclick={() => (tab = "search")}>Search instead</button>
           {/snippet}
         </EmptyState>
       {/if}
@@ -690,7 +629,7 @@
           }
         }}
       />
-      <button class="go" onclick={() => runSearch(false)} disabled={!usable || searching || !sq.trim()}>
+      <button class="primary go" onclick={() => runSearch(false)} disabled={!usable || searching || !sq.trim()}>
         {searching ? "Searching…" : "Search"}
       </button>
     </div>
@@ -725,9 +664,9 @@
                       use:lazy={() => loadHitThumb(x)}
                       onclick={() => sendHit(x)}
                     >
-                      {#if thumbs[x.id]}
-                        <img src={thumbs[x.id]} alt={x.title || "GIF"} />
-                      {:else if thumbFailed[x.id]}
+                      {#if own(thumbs, x.id)}
+                        <img src={own(thumbs, x.id)} alt={x.title || "GIF"} />
+                      {:else if own(thumbFailed, x.id)}
                         <span class="ph">no preview</span>
                       {:else}
                         <span class="ph shimmer"></span>
@@ -750,7 +689,7 @@
             {/each}
           </div>
           {#if next}
-            <button class="more" use:autopage onclick={() => runSearch(true)} disabled={searching}>
+            <button class="quiet more" use:autopage onclick={() => runSearch(true)} disabled={searching}>
               {searching ? "Loading…" : "More results"}
             </button>
           {/if}
@@ -794,25 +733,6 @@
 </Modal>
 
 <style>
-  .tabs {
-    display: flex;
-    gap: var(--sp-1);
-    margin-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--border);
-  }
-  .tabs button {
-    padding: 6px 10px;
-    font-size: var(--fs-compact);
-    background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    color: var(--text-muted);
-    border-radius: 0;
-  }
-  .tabs button.on {
-    color: var(--text);
-    border-bottom-color: var(--accent);
-  }
   .bar {
     display: flex;
     align-items: center;
@@ -963,10 +883,8 @@
       opacity: 0.45;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .shimmer {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .shimmer {
+    animation: none;
   }
   .rm {
     position: absolute;

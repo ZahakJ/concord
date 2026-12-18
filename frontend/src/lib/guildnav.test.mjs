@@ -89,7 +89,7 @@ check(
   guildRailFor({ kind: "stats" }, [{ kind: "settings" }]) === "",
 );
 check(
-  "a drilled Import lights Archive, the page it came from",
+  "a drilled Import lights Imported history, the page it came from",
   guildRailFor({ kind: "chronicleImport", from: "chronicle" }, [{ kind: "chronicle", hub: "g1" }]) ===
     "chronicle",
 );
@@ -102,10 +102,37 @@ check("onGuildTrail ignores a plain Events dialog", onGuildTrail({ kind: "events
   const member = { isOwner: false, canManage: false, myPerms: 0, heir: "" };
   const ownerKinds = guildGroupsFor(owner).flatMap((g) => g.items.map((i) => i.kind));
   const memberKinds = guildGroupsFor(member).flatMap((g) => g.items.map((i) => i.kind));
-  check("the owner is offered Import", ownerKinds.includes("chronicleImport"));
-  check("a plain member is not offered Import", !memberKinds.includes("chronicleImport"));
+  // Data (the walkthrough's item 9): one entry per thing, no two alike.
+  // Import is the history page's own action, and the mirror's matches and
+  // the export live on People, so neither has a rail entry of its own.
+  check("Import is not a rail entry of its own", !ownerKinds.includes("chronicleImport"));
+  check("Migration is not a rail entry of its own", !ownerKinds.includes("migration"));
+  const data = GUILD_GROUPS.find((g) => g.label === "Data").items.map((i) => guildField(i.title, owner));
+  check(`Data is a short, distinct set: ${data.join(", ")}`, data.length <= 6 && new Set(data).size === data.length);
+  const words = data.map((t) => t.split(" ").pop().toLowerCase());
+  check(`no two Data entries end in the same word: ${words.join(", ")}`, new Set(words).size === words.length);
+  check("the owner is offered the history page", ownerKinds.includes("chronicle"));
+  check("the owner with no archive is told the page imports", guildField(guildItem("chronicle").sub, owner, {}) === "Bring a community's exported history in");
   check("a plain member is not offered Roles", !memberKinds.includes("roles"));
   check("a plain member still sees the moderation log", memberKinds.includes("modLog"));
+  // Discord (DISCORD-BRIDGE 9.1): the owner's way in to the wizard; a member
+  // sees the mirror's page only once there is a mirror.
+  check("the owner is offered Discord", ownerKinds.includes("bridge"));
+  check("a plain member is not offered the Discord wizard", !memberKinds.includes("bridge"));
+  const mirrored = { bridge: { policy: { spaceName: "Benzene" } } };
+  const memberMirrored = guildGroupsFor(member, mirrored).flatMap((g) => g.items.map((i) => i.kind));
+  check("a member sees the mirror's page once there is one", memberMirrored.includes("bridge"));
+  // Ended (DISCORD-BRIDGE 14.1): no mirror to read about.
+  const ended = { bridge: { policy: { spaceName: "Benzene", state: "off", offAt: 1 } } };
+  const memberEnded = guildGroupsFor(member, ended).flatMap((g) => g.items.map((i) => i.kind));
+  check("a member loses the page once the mirror ended", !memberEnded.includes("bridge"));
+  check("the owner's entry no longer says it mirrors", guildField(guildItem("bridge").sub, { isOwner: true }, ended) === "The move from Benzene");
+  // The move record (14.2): a Manage guild admin keeps the page after the end.
+  const admin = { ...member, myPerms: 1 << 3 };
+  const adminEnded = guildGroupsFor(admin, ended).flatMap((g) => g.items.map((i) => i.kind));
+  check("a Manage guild admin keeps the page after the end", adminEnded.includes("bridge"));
+  check("the admin's entry names the move", guildField(guildItem("bridge").sub, admin, ended) === "The move from Benzene");
+  check("an owner who never mirrored is offered the wizard", guildField(guildItem("bridge").sub, { isOwner: true }, {}) === "Mirror your Discord guild here");
   const memberSub = guildField(guildItem("members").sub, member);
   check(
     "a plain member is not promised the authority to moderate",

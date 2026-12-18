@@ -74,10 +74,13 @@ type govOp struct {
 	// Type discriminates the op. Two families:
 	//   ENFORCING — role_upsert | role_delete | role_assign | ban | unban |
 	//     mute | unmute | remove_member | readmit | transfer_owner | set_heir |
-	//     claim_heir | slow_mode | retention
+	//     claim_heir | slow_mode | retention | door
 	//   AUDIT-ONLY — channel_create | channel_rename | channel_delete |
-	//     channel_move | category_create | category_rename | category_delete |
-	//     guild_rename | emoji_add | emoji_remove
+	//     channel_move | channel_topic | channel_view | channel_type | channel_position |
+	//     channel_links | forum_tags | forum_banner | post_meta |
+	//     category_create | category_rename | category_delete |
+	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove |
+	//     persona_hold | persona_open | persona_offer | persona_mode
 	// An audit-only op records that an authorized member did something whose
 	// EFFECT travels on the guild-meta lane; replay checks the authority and
 	// changes no state. It exists so the moderation log can answer "who deleted
@@ -168,6 +171,62 @@ type GuildState struct {
 	// slow mode: each honest client prunes its own copy, and no client can
 	// reach into anyone else's. The UI has to say so.
 	Retention map[string]int64
+	// Door is who may come in (PERSONAL-INVITES 2.9): "" for anyone holding
+	// an invite code, doorInvited for seated accounts and verified personal
+	// redemptions only. Only the owner sets it. A build that does not know it
+	// does not apply it; what keeps such a build from admitting anyone is the
+	// precondition SetGuildDoor enforces (door.go).
+	Door string
+	// ChanAccess is each restricted channel's access record (chanaccess.go);
+	// a channel with no entry is open. Bots is the moderator-set bot mark.
+	// Both are folded only from ops bound to this guild (guildID).
+	ChanAccess map[string]ChanACL
+	Bots       map[string]bool
+	// BotDecided holds every account a bot_mark op has named, either way: a
+	// moderator's decision, which a bot's own declaration never overrides.
+	BotDecided map[string]bool
+	// BotOwners: a marked bot -> the owner who marked it as their own bot
+	// (the op's Name was the signer's own fingerprint). What draws "Bot ·
+	// <owner>" (agentlink.go). It never outlives the mark or the reign.
+	BotOwners map[string]string
+	// ThreadBinds: thread channel id -> the parents signed thread_bind ops
+	// tie it to (chanaccess.go). A thread may be read only by who may read
+	// every parent it has, by record or by binding.
+	ThreadBinds map[string][]threadBind
+	// Held are access records the fold does not count but will not let go
+	// open (review O1, L2): a record from an earlier owner's reign that the
+	// current owner has not re-signed, or, while the owner is unverified, any
+	// channel an access op names. A held channel is restricted and only the
+	// current owner reads it. HeldBots are an earlier reign's bot decisions
+	// (account -> marked), kept for the new owner to re-sign: a held mark
+	// still counts as a bot, a held unmark is no decision.
+	Held     map[string]ChanACL
+	HeldBots map[string]bool
+	// BotAccess is the guild's bot_access record of this reign (botaccess.go),
+	// nil with none; BotAccessVer the version its op carried. HeldBotAccess
+	// is an earlier reign's record the current owner has not signed again,
+	// or, while the owner is unverified or disputed and the log names a
+	// record, a deny with no grants. While a record is held and none of this
+	// reign is folded, no bot passes the gate (BOT-ACCESS.md §3.3 rule 4).
+	// Records are never mutated after parse, so copies share them.
+	BotAccess        *BotAccessRec
+	BotAccessVer     int64
+	HeldBotAccess    *BotAccessRec
+	heldBotAccessVer int64
+	// handovers are the transfer_owner and claim_heir ops the fold applied,
+	// in order: what the service pins on first sight (review O2).
+	handovers []govOp
+	// accessOff refuses every access op: a guild whose owner is not pinned
+	// by its group id (review L1).
+	accessOff bool
+	// accessDisputed: this device refused a rewrite of the ownership chain
+	// and the user has not resolved it (review G1). Access is held as while
+	// the owner is unverified: every named channel closed, to everyone.
+	accessDisputed bool
+	// guildID is the guild this log belongs to, set by the replay entry point.
+	// The channel-access ops carry it and are refused when it does not match,
+	// or when the fold was not told (replayGuildOps without a guild).
+	guildID string
 	// owner is the CURRENT owner's account fingerprint as computed by replay:
 	// the founding owner unless a valid transfer_owner chain moved it.
 	// Unexported because it is derived — Owner() is the read, and every
@@ -198,6 +257,13 @@ func newGuildState() GuildState {
 		Muted:       map[string]int64{},
 		SlowMode:    map[string]int64{},
 		Retention:   map[string]int64{},
+		ChanAccess:  map[string]ChanACL{},
+		Bots:        map[string]bool{},
+		BotDecided:  map[string]bool{},
+		BotOwners:   map[string]string{},
+		ThreadBinds: map[string][]threadBind{},
+		Held:        map[string]ChanACL{},
+		HeldBots:    map[string]bool{},
 	}
 }
 
@@ -314,8 +380,23 @@ func replayGuildOpsRecording(owner []byte, ops []govOp, record bool) (GuildState
 }
 
 func replayGuildOpsVerifying(owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
+	return replayGuildOpsIn("", owner, ops, record, verify)
+}
+
+// replayGuildOpsIn is the replay with the guild named, which the ops bound to
+// a guild (channel_access, bot_mark) need. Every service-level fold goes
+// through here; the guild-less forms above remain for tests of the older ops.
+func replayGuildOpsIn(guildID string, owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
+	return replayGuildFold(guildID, true, owner, ops, record, verify)
+}
+
+// replayGuildFold is replayGuildOpsIn with channel access switched off for a
+// guild whose owner its group id does not pin (review L1).
+func replayGuildFold(guildID string, access bool, owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
 	cur := identity.FingerprintOf(owner)
 	st := newGuildState()
+	st.guildID = guildID
+	st.accessOff = !access
 	var verdicts map[string]opVerdict
 	if record {
 		verdicts = make(map[string]opVerdict, len(ops))
@@ -333,6 +414,9 @@ func replayGuildOpsVerifying(owner []byte, ops []govOp, record bool, verify func
 		}
 	}
 	st.owner = cur
+	if len(owner) == 0 && access {
+		st.holdNamedChannels(ops, verify)
+	}
 	return st, verdicts
 }
 
@@ -348,6 +432,9 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 	cur := *curp
 	signer := o.signerFpr()
 	isOwner := signer == cur
+	if !st.bindingOK(o) {
+		return false
+	}
 
 	switch o.Type {
 	case "role_upsert":
@@ -507,6 +594,26 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		default:
 			st.Retention[o.ChannelID] = o.Seconds
 		}
+	case "door":
+		// The owner's alone, and bound to this guild: an op the owner signed
+		// for another of his guilds must not shut or open this one.
+		if !isOwner || st.guildID == "" || o.Color != guildBinding(st.guildID) {
+			return false
+		}
+		switch o.Name {
+		case "":
+			if st.Door == "" {
+				return false
+			}
+			st.Door = ""
+		case doorInvited:
+			if st.Door == doorInvited {
+				return false
+			}
+			st.Door = doorInvited
+		default:
+			return false
+		}
 	case "transfer_owner":
 		// Only the reigning owner abdicates — nobody else's signature moves
 		// the crown, no matter how the op reached us. Transfer-to-self is a
@@ -529,6 +636,11 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		// A handover voids any standing heir designation: it was the OLD
 		// owner's trust decision, and the new owner names their own.
 		st.heir = ""
+		// And it opens the door (door.go): the door's precondition was
+		// checked against the old owner's devices, never the new owner's.
+		// The new owner shuts it again from his own client.
+		st.Door = ""
+		st.cutReign(o)
 	case "set_heir":
 		// Only the reigning owner pre-authorizes a successor (or revokes
 		// the designation with an empty Target). This is the involuntary-
@@ -562,6 +674,8 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		}
 		*curp = signer
 		st.heir = ""
+		st.Door = "" // as for transfer_owner
+		st.cutReign(o)
 	case "category_create", "category_rename", "category_delete":
 		// AUDIT ONLY, and the same shape as the channel ops below: the category
 		// travels on the guild-meta lane, this records who decided it. It names
@@ -571,10 +685,16 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if !isOwner && !st.Can(cur, signer, PermManageChannels) {
 			return false
 		}
+		// Nor from a signer the log has kicked or banned, as the channel arm
+		// below: settle reads category_delete's verdict (channelname.go).
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
+			return false
+		}
 		if o.ChannelID == "" {
 			return false
 		}
-	case "channel_create", "channel_rename", "channel_delete", "channel_move":
+	case "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic", "channel_view", "channel_type",
+		"channel_position", "channel_links", "forum_tags", "forum_banner":
 		// AUDIT ONLY. The channel itself is created, renamed, moved and deleted
 		// over the guild-meta lane, and that stays true — this op does not
 		// duplicate the effect, it records the decision. What replay contributes
@@ -582,6 +702,13 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		// AT THAT POINT IN THE LOG, which is the only thing that makes the row
 		// worth reading later.
 		if !isOwner && !st.Can(cur, signer, PermManageChannels) {
+			return false
+		}
+		// Nor from someone the log has put out of the guild: a kick leaves
+		// roles in place, and the meta lane already refuses a removed actor
+		// (memberHasPerm). Settle reads these verdicts (channelname.go), so
+		// without this a kicked moderator's op still renamed or converted.
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
 			return false
 		}
 		if o.ChannelID == "" {
@@ -593,9 +720,77 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if !isOwner && !st.Can(cur, signer, PermManageGuild) {
 			return false
 		}
+		// Nor from a signer the log has kicked or banned: the guild's name
+		// settles from guild_rename's verdict (loggedGuildName).
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
+			return false
+		}
 		if o.Name == "" {
 			return false
 		}
+	case "post_meta":
+		// Audit only: a forum post's tags, or its pinned, solved or locked
+		// mark (forum.go). Name says which, Add the mark's value. Pinning and
+		// locking are Manage Messages; tags and the answered mark are also
+		// the post's author's, and an author's op says so by naming the
+		// signer in Target. Replay cannot read who wrote a post (that is a
+		// message, not the log), so it checks only that the claim is the
+		// signer's own; settle checks it against the post (loggedPosts).
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
+			return false
+		}
+		if o.ChannelID == "" {
+			return false
+		}
+		field, _ := postMetaField(o.Name)
+		switch field {
+		case "pinned", "locked":
+			if o.Target != "" {
+				return false
+			}
+		case "tags", "solved":
+		default:
+			return false
+		}
+		if o.Target != "" {
+			if o.Target != signer {
+				return false
+			}
+		} else if !isOwner && !st.Can(cur, signer, PermManageMessages) {
+			return false
+		}
+	case "link_add", "link_remove":
+		// Audit only (MIGRATION-DISCORD 2.10): the owner linked or unlinked a
+		// member to an archived author. The link itself travels in the
+		// owner's signed table; this records the decision for the log.
+		// Target is the member's fingerprint, Name the persona's name.
+		if !isOwner {
+			return false
+		}
+		if !fprRe.MatchString(o.Target) || o.Name == "" {
+			return false
+		}
+	case "persona_hold", "persona_open", "persona_offer":
+		// Audit only (MIGRATION-DISCORD 2.18): the owner held back, released
+		// or reserved a name of the history. The register itself travels in
+		// the owner's signed link table; RoleID is the name's pid and Name
+		// its name. persona_offer names no addressee.
+		if !isOwner {
+			return false
+		}
+		if !pidRe.MatchString(o.RoleID) || o.Name == "" || o.Target != "" {
+			return false
+		}
+	case "persona_mode":
+		// Audit only: what a name nobody held back or released is.
+		if !isOwner {
+			return false
+		}
+		if o.Name != "ask" && o.Name != "handed" {
+			return false
+		}
+	case "channel_access", "bot_mark", "thread_bind", "thread_unbind", "bot_access":
+		return st.applyChanAccessOp(cur, signer, o)
 	default:
 		// An op type this build does not know folds to nothing, and says so.
 		return false
@@ -623,4 +818,40 @@ func removeStr(s []string, v string) []string {
 		return nil
 	}
 	return out
+}
+
+// ---- guild binding of the membership ops (channel access review P6, N6) ----
+//
+// govOp names no guild and its signature covers none, so a ban, kick, readmit,
+// unban or role grant signed by someone who moderates two guilds could be
+// lifted from one into the other. Builds from this one on put the guild in
+// Color, which these ops did not use and older builds ignore on them: an old
+// build folds a bound op as it always did. The fold here refuses an op bound
+// to another guild. An unbound op is accepted, whoever signed it: an account
+// can have older devices still signing unbound, and refusing those would
+// split the fold by version (review N6). What stays open is an unbound op
+// lifted from another guild where its signer also moderates: the exposure
+// there was before, no wider.
+
+var boundMembershipOps = map[string]bool{
+	"ban": true, "unban": true, "readmit": true, "remove_member": true, "role_assign": true,
+	"door": true,
+}
+
+// membershipBinding is what a membership op issued in guildID carries in
+// Color; "" for any other op, which keeps its own meaning of the field.
+func membershipBinding(guildID, typ string) string {
+	if guildID == "" || !boundMembershipOps[typ] {
+		return ""
+	}
+	return guildBinding(guildID)
+}
+
+// bindingOK reports whether a membership op may apply in this guild's fold:
+// unbound, or bound to this guild. Other ops are not this check's business.
+func (st *GuildState) bindingOK(o govOp) bool {
+	if !boundMembershipOps[o.Type] || o.Color == "" {
+		return true
+	}
+	return st.guildID != "" && o.Color == guildBinding(st.guildID)
 }

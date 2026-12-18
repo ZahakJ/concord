@@ -6,15 +6,16 @@
   // event in your Notes calendar. Nothing about your calendar is stored on the
   // server, which is also why the page honestly reads "unreachable" when this
   // app is closed.
+  import EmptyState from "../EmptyState.svelte";
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
   import Select from "../Select.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
-  import { flash } from "../lib/state.svelte.js";
+  import { flash, appLocale } from "../lib/state.svelte.js";
 
   let { onClose } = $props();
 
@@ -123,7 +124,7 @@
     }
   }
 
-  const whenFmt = new Intl.DateTimeFormat(undefined, {
+  const whenFmt = new Intl.DateTimeFormat(appLocale(), {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -133,7 +134,7 @@
 </script>
 
 <RailShell title="Bookings" here="bookings" {onClose}>
-  <SettingGroup
+  <SettingsSection
     label="Public booking page"
     info="The link points at your rendezvous server, but the server stores nothing: every visit asks your running Concord app for free slots, so the page only works while this app is open — and says so honestly when it isn't. Each booking creates a knock-to-enter meeting room and an event in your Notes calendar. The visitor keeps their meeting link and an .ics file; no email is involved, on purpose."
   >
@@ -162,11 +163,11 @@
         bind:value={blurb}
       />
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Office hours"
-    note="Hours are this computer's local time; visitors see them converted to theirs."
+    info="Hours are this computer's local time; visitors see them converted to theirs."
   >
     {#each windows as w, i (i)}
       <div class="winrow">
@@ -198,47 +199,45 @@
         </button>
       </div>
     {/each}
-    <div class="winrow">
-      <button class="ghostbtn" onclick={addWindow}><Icon name="plus" size={14} /> Add hours</button>
-    </div>
-    <div class="winrow opts">
-      <span class="flab">Slot length</span>
-      <span class="fsel">
-        <Select
-          label="Slot length"
-          value={slotMinutes}
-          onPick={(v) => (slotMinutes = v)}
-          options={[15, 20, 30, 45, 60, 90].map((m) => ({ value: m, label: `${m} min` }))}
-        />
-      </span>
-      <span class="flab">Bookable</span>
-      <span class="fsel">
-        <Select
-          label="Bookable"
-          value={horizonDays}
-          onPick={(v) => (horizonDays = v)}
-          options={[
-            { value: 7, label: "1 week ahead" },
-            { value: 14, label: "2 weeks ahead" },
-            { value: 21, label: "3 weeks ahead" },
-            { value: 30, label: "30 days ahead" },
-          ]}
-        />
-      </span>
-    </div>
+    <SettingRow icon="plus" title="Add hours" onclick={addWindow} />
+    <!-- A row each: the label at the leading edge, the value as words at the
+         trailing one. They were two labels and two boxes on one wrapping line. -->
+    <SettingRow title="Slot length" inline>
+      <Select
+        plain
+        label="Slot length"
+        value={slotMinutes}
+        onPick={(v) => (slotMinutes = v)}
+        options={[15, 20, 30, 45, 60, 90].map((m) => ({ value: m, label: `${m} min` }))}
+      />
+    </SettingRow>
+    <SettingRow title="Bookable" inline>
+      <Select
+        plain
+        label="Bookable"
+        value={horizonDays}
+        onPick={(v) => (horizonDays = v)}
+        options={[
+          { value: 7, label: "1 week ahead" },
+          { value: 14, label: "2 weeks ahead" },
+          { value: 21, label: "3 weeks ahead" },
+          { value: 30, label: "30 days ahead" },
+        ]}
+      />
+    </SettingRow>
     {#if dirty}
       <div class="winrow">
         <button class="savebtn" onclick={saveAvailability}>Save availability</button>
       </div>
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Upcoming bookings"
-    info="Each booking is also an event in your Notes calendar and a ⚡ meeting room in your sidebar. Cancelling frees the slot and expires the visitor's link — they'll see the meeting is no longer valid."
+    info="Each booking is also an event in your Notes calendar and a meeting room in your sidebar. Cancelling frees the slot and expires the visitor's link — they'll see the meeting is no longer valid."
   >
     {#if bookings.length === 0}
-      <p class="empty">Nothing booked yet.</p>
+      <p class="empty">Nothing booked yet. A booking shows up here and in your calendar.</p>
     {:else}
       {#each bookings as b (b.eventId)}
         <div class="bkrow">
@@ -252,7 +251,7 @@
         </div>
       {/each}
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 </RailShell>
 
 {#if confirmCancel}
@@ -273,7 +272,8 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 10px 14px;
+    /* On the section card, which owns the side padding. */
+    padding: 10px 0;
   }
   .linkrow,
   .winrow,
@@ -290,18 +290,10 @@
     font-size: var(--fs-small);
     color: var(--text-muted);
   }
+  /* The app's one field (app.css input): its fill, its padding, its ring. */
   .fin {
-    background: var(--bg-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 8px 10px;
     color: var(--text);
     font-size: var(--fs-compact);
-    min-height: var(--tap-min, 34px);
-  }
-  .fin:focus {
-    outline: none;
-    border-color: color-mix(in srgb, var(--accent) 60%, transparent);
   }
   .addr {
     flex: 1;
@@ -311,8 +303,7 @@
     white-space: nowrap;
     font-size: var(--fs-small);
     color: var(--text-muted);
-    background: var(--bg-3);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-md);
     padding: 8px 10px;
   }
@@ -323,7 +314,7 @@
     width: 34px;
     height: 34px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    border: 0;
     background: transparent;
     color: var(--text-muted);
   }
@@ -363,21 +354,6 @@
   .winrow .addr-act {
     margin-left: auto;
   }
-  .ghostbtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: transparent;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-md);
-    padding: 8px 14px;
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-  }
-  .ghostbtn:hover {
-    color: var(--text);
-    background: var(--bg-3);
-  }
   .savebtn {
     width: 100%;
     background: var(--accent);
@@ -391,15 +367,9 @@
   .savebtn:hover {
     background: var(--accent-hover);
   }
-  .opts {
-    flex-wrap: wrap;
-  }
-  .opts .flab {
-    margin-left: 2px;
-  }
   .empty {
     margin: 0;
-    padding: 14px;
+    padding: var(--sp-2) 0;
     font-size: var(--fs-compact);
     color: var(--text-muted);
   }
@@ -422,7 +392,7 @@
     white-space: nowrap;
   }
   /* Phone: time controls get room; rows may wrap rather than shrink taps. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .winrow {
       flex-wrap: wrap;
     }

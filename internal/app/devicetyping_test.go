@@ -33,10 +33,11 @@ import (
 // typingCapture wires an OnTyping listener and returns getters for the last
 // fingerprint seen on the wanted channel and the number of events.
 func typingCapture(svc *Service, channelID string) (last func() (string, bool), count func() int) {
+	_ = svc.SetTypingEnabled(true) // opt-in; these tests are about attribution
 	var mu sync.Mutex
 	var got string
 	n := 0
-	svc.OnTyping(func(from, ch string) {
+	svc.OnTyping(func(from, ch string, _ bool) {
 		if ch != channelID {
 			return
 		}
@@ -62,6 +63,7 @@ func typingCapture(svc *Service, channelID string) (last func() (string, bool), 
 // passes; typing is fire-and-forget gossip and the mesh may still be forming.
 func pumpTyping(t *testing.T, from *Service, channelID string, stop func() bool) {
 	t.Helper()
+	_ = from.SetTypingEnabled(true)
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if err := from.SendTyping(channelID); err != nil {
@@ -198,7 +200,7 @@ func TestTypingFromFriendsPhoneNamesTheFriend(t *testing.T) {
 	me.deviceAccounts = map[string]string{}
 	me.deviceMu.Unlock()
 	last2, _ := typingCapture(me, textCh)
-	me.receiveTyping(g.ID, g.GroupID, textCh, fPhone.host.AddrInfo().ID)
+	me.receiveTyping(g.ID, g.GroupID, textCh, fPhone.host.AddrInfo().ID, []byte{1})
 	got2, ok2 := last2()
 	if !ok2 {
 		t.Fatal("typing from a member device was dropped even though its cert is in the roster")
@@ -220,9 +222,10 @@ func TestTypingFromFriendsPhoneNamesTheFriend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stranger peer id: %v", err)
 	}
+	_ = me.SetTypingEnabled(true)
 	var strangerMu sync.Mutex
 	strangerSeen := ""
-	me.OnTyping(func(from, ch string) {
+	me.OnTyping(func(from, ch string, _ bool) {
 		if ch != textCh || from == fDesk.Fingerprint() {
 			return
 		}
@@ -230,7 +233,7 @@ func TestTypingFromFriendsPhoneNamesTheFriend(t *testing.T) {
 		strangerSeen = from
 		strangerMu.Unlock()
 	})
-	me.receiveTyping(g.ID, g.GroupID, textCh, strangerID) // synchronous: emits during the call or not at all
+	me.receiveTyping(g.ID, g.GroupID, textCh, strangerID, []byte{1}) // synchronous: emits during the call or not at all
 	strangerMu.Lock()
 	seen := strangerSeen
 	strangerMu.Unlock()
@@ -258,7 +261,7 @@ func TestTypingFromFriendsPhoneNamesTheFriend(t *testing.T) {
 	me.solicited.release(fPhone.host.AddrInfo().ID)
 
 	_, count4 := typingCapture(me, g2.Channels[0].ID)
-	me.receiveTyping(g2.ID, g2.GroupID, g2.Channels[0].ID, fPhone.host.AddrInfo().ID)
+	me.receiveTyping(g2.ID, g2.GroupID, g2.Channels[0].ID, fPhone.host.AddrInfo().ID, []byte{1})
 	if n := count4(); n != 0 {
 		t.Fatalf("typing surfaced %d time(s) in a guild the sender is no member of", n)
 	}

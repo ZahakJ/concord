@@ -8,6 +8,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Person;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.net.Uri;
 import android.content.ContentValues;
@@ -20,13 +21,18 @@ import android.view.WindowManager;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResult;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.NotificationManagerCompat;
 
 import java.io.OutputStream;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -71,6 +77,13 @@ public class ConcordCorePlugin extends Plugin {
         // processes the intent after super.onCreate has loaded the plugins),
         // so it can only ever clear leftovers.
         ShareIntake.clearAll(getContext());
+        // A copied chat export a previous run did not get to delete (the app
+        // was killed mid-import). Only on this process's first load: a reload
+        // after the renderer died may find an import of ours reading the copy.
+        if (ImportPick.firstStart()) {
+            final Context ctx0 = getContext();
+            new Thread(() -> ImportPick.release(ctx0), "concord-import-clear").start();
+        }
         // A share that arrived before the bridge existed (cold start straight
         // from another app's share sheet) waits here for the first listener.
         java.util.List<JSObject> stashed;
@@ -79,6 +92,32 @@ public class ConcordCorePlugin extends Plugin {
             PENDING_SHARES.clear();
         }
         for (JSObject s : stashed) emitShare(s);
+        java.util.List<Object[]> rings;
+        synchronized (PENDING_RINGS) {
+            rings = new java.util.ArrayList<>(PENDING_RINGS);
+            PENDING_RINGS.clear();
+        }
+        for (Object[] r : rings) emitRingEvent((String) r[0], (String) r[1], (Long) r[2]);
+    }
+
+    // ---- the native ring's Answer and Decline (NativeRing) ----
+    // "answercall" / "declinedcall" {channelId}. Retained: Answer from a locked
+    // phone may start the app cold, long before App.svelte listens.
+    private static final java.util.List<Object[]> PENDING_RINGS = new java.util.ArrayList<>();
+
+    /** at: when the user tapped, epoch ms; the page drops an answer that arrives late. */
+    static void emitRingEvent(String name, String channelId, long at) {
+        ConcordCorePlugin p = instance;
+        if (p == null) {
+            synchronized (PENDING_RINGS) {
+                PENDING_RINGS.add(new Object[] {name, channelId, at});
+            }
+            return;
+        }
+        JSObject d = new JSObject();
+        d.put("channelId", channelId);
+        d.put("at", at);
+        p.notifyListeners(name, d, true);
     }
 
     // ---- back, and who owns it ----
@@ -157,6 +196,107 @@ public class ConcordCorePlugin extends Plugin {
         p.notifyListeners("shareIn", data, true);
     }
 
+    // ---- the "+" sheet's photo picker ----
+    //
+    // androidx's PickMultipleVisualMedia: the system photo picker where the
+    // device has one (Android 13+, and 11-12 through Google system updates),
+    // the Files picker filtered to pictures and videos where it does not. No
+    // permission is involved either way: the system draws the library and the
+    // app receives read access to the items picked, and nothing else. The
+    // picks are copied like a share (ShareIntake) and the call resolves with
+    // the same {files, skipped} shape the page already stages from.
+
+    @PluginMethod
+    public void pickMedia(PluginCall call) {
+        try {
+            Intent i = new ActivityResultContracts.PickMultipleVisualMedia(ShareIntake.MAX_ITEMS)
+                .createIntent(getContext(), new PickVisualMediaRequest.Builder()
+                    .setMediaType(ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE)
+                    .build());
+            startActivityForResult(call, i, "pickMediaResult");
+        } catch (Exception e) {
+            call.reject("this device has no photo picker", e);
+        }
+    }
+
+    @ActivityCallback
+    private void pickMediaResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        java.util.List<Uri> uris = new java.util.ArrayList<>();
+        if (result != null && result.getResultCode() == Activity.RESULT_OK) {
+            uris.addAll(new ActivityResultContracts.PickMultipleVisualMedia(ShareIntake.MAX_ITEMS)
+                .parseResult(result.getResultCode(), result.getData()));
+        }
+        if (uris.isEmpty()) {
+            JSObject none = new JSObject();
+            none.put("files", new JSArray());
+            call.resolve(none);
+            return;
+        }
+        ShareIntake.takePicked(getContext(), uris, call::resolve);
+    }
+
+    // ---- the import wizard's document picker ----
+    //
+    // The Storage Access Framework: a folder (a whole chat export) or one
+    // file, chosen in the system's own picker, read access to exactly that
+    // and nothing else, no storage permission. ImportPick copies it where the
+    // core can read it by path and the call resolves with {path}; "" when
+    // the picker was dismissed.
+
+    @PluginMethod
+    public void pickImport(PluginCall call) {
+        boolean folder = call.getBoolean("folder", true);
+        Intent i;
+        if (folder) {
+            i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        } else {
+            i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/json", "text/plain", "application/octet-stream"});
+        }
+        try {
+            startActivityForResult(call, i, "pickImportResult");
+        } catch (Exception e) {
+            call.reject("this device has no document picker", e);
+        }
+    }
+
+    @ActivityCallback
+    private void pickImportResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri uri = result != null && result.getResultCode() == Activity.RESULT_OK && result.getData() != null
+            ? result.getData().getData() : null;
+        if (uri == null) {
+            JSObject none = new JSObject();
+            none.put("path", "");
+            call.resolve(none);
+            return;
+        }
+        final boolean folder = call.getBoolean("folder", true);
+        final Context ctx = getContext();
+        new Thread(() -> {
+            try {
+                JSObject r = new JSObject();
+                r.put("path", ImportPick.copy(ctx, uri, folder));
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "could not copy the export", e);
+            }
+        }, "concord-import-copy").start();
+    }
+
+    /** The copied export has been read, or is no longer wanted: delete it. */
+    @PluginMethod
+    public void releaseImport(PluginCall call) {
+        final Context ctx = getContext();
+        new Thread(() -> {
+            ImportPick.release(ctx);
+            call.resolve();
+        }, "concord-import-release").start();
+    }
+
     /** The page has staged (or given up on) these shared copies: delete them. */
     @PluginMethod
     public void releaseShared(PluginCall call) {
@@ -165,6 +305,7 @@ public class ConcordCorePlugin extends Plugin {
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) paths.add(arr.optString(i, null));
         }
+        PickerPlugin.forget(paths);
         ShareIntake.release(getContext(), paths);
         call.resolve();
     }
@@ -201,6 +342,16 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
+    /**
+     * Restart Concord in a new process: the page's "Restart Concord", offered when the core has stopped answering.
+     * Resolves just before the process goes (AppRestart).
+     */
+    @PluginMethod
+    public void restartApp(PluginCall call) {
+        if (AppRestart.restart(getActivity())) call.resolve();
+        else call.reject("Concord could not restart itself");
+    }
+
     // App visibility → core cadence. Called from MainActivity.onStart/onStop
     // (NOT from JS: the WebView's own timers are throttled precisely when this
     // matters, so the native lifecycle is the only reliable messenger). Off
@@ -208,16 +359,19 @@ public class ConcordCorePlugin extends Plugin {
     // discovery/sync loops so the radio can sleep; connections and message
     // delivery stay up. See Node.SetForeground.
     static void setForeground(boolean fg) {
-        Node n = NodeHolder.get();
-        if (n != null) n.setForeground(fg);
+        // Off the main thread: it takes the bridge's lock (CoreCalls).
+        CoreCalls.run("setForeground", () -> {
+            Node n = NodeHolder.get();
+            if (n != null) n.setForeground(fg);
+        });
     }
 
     // "Stay connected": run a foreground service so Android keeps this process
     // (and the in-process libp2p node) alive while backgrounded.
     @PluginMethod
     public void startBackground(PluginCall call) {
-        ConcordForegroundService.start(getContext());
-        call.resolve();
+        if (ConcordForegroundService.start(getContext())) call.resolve();
+        else call.reject("Android did not let Concord stay connected from the background");
     }
 
     @PluginMethod
@@ -287,6 +441,75 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    // ---- in-app update (UpdateInstaller) ----
+    //
+    // The core downloads and verifies the APK; these hand it to the system. The page can ask for an install but
+    // cannot name the file: UpdateInstaller reads the staged path and hash from the core.
+
+    private static final java.util.concurrent.ExecutorService UPDATE_EXEC =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "concord-update-install");
+            t.setDaemon(true);
+            return t;
+        });
+
+    /** Resolves {canInstall}: whether "Install unknown apps" is on for Concord. */
+    @PluginMethod
+    public void updateInstallState(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("canInstall", UpdateInstaller.canInstall(getContext()));
+        call.resolve(ret);
+    }
+
+    /** Opens Concord's own "Install unknown apps" switch in system settings. */
+    @PluginMethod
+    public void openInstallPermission(PluginCall call) {
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + getContext().getPackageName()));
+            getActivity().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not open the setting");
+        }
+    }
+
+    /**
+     * Checks and commits the staged update. Resolves {status, message}: "started" (the system takes it from here;
+     * the outcome arrives as an "updateInstall" event), "needs-permission", or "failed" with the reason. Refused on
+     * a Play install, which must not update itself (installerSource).
+     */
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        if ("com.android.vending".equals(installerPackage())) {
+            call.reject("This copy of Concord updates through the store it came from.");
+            return;
+        }
+        Context ctx = getContext().getApplicationContext();
+        UPDATE_EXEC.execute(() -> {
+            UpdateInstaller.Outcome o;
+            try {
+                o = UpdateInstaller.install(ctx);
+            } catch (Throwable e) {
+                o = new UpdateInstaller.Outcome("failed", "The install did not start.");
+            }
+            JSObject ret = new JSObject();
+            ret.put("status", o.status);
+            ret.put("message", o.message);
+            call.resolve(ret);
+        });
+    }
+
+    /** The system's answer to an update session, for the page (UpdateResultReceiver). */
+    static void emitUpdateInstall(String status, String message) {
+        ConcordCorePlugin p = instance;
+        if (p == null) return;
+        JSObject d = new JSObject();
+        d.put("status", status);
+        d.put("message", message == null ? "" : message);
+        p.notifyListeners("updateInstall", d, true);
+    }
+
     private String installerPackage() {
         try {
             Context ctx = getContext();
@@ -319,7 +542,35 @@ public class ConcordCorePlugin extends Plugin {
 
     @PluginMethod
     public void startCallService(PluginCall call) {
-        ConcordCallService.start(getContext());
+        // background: the page's "Keep calls going in the background" (default
+        // on). Resolves {running}: false where Android would refuse the mic
+        // service (off screen, or no mic permission for a listen-only call).
+        boolean running = ConcordCallService.start(getContext(), call.getBoolean("background", true));
+        JSObject r = new JSObject();
+        r.put("running", running);
+        call.resolve(r);
+    }
+
+    /** Mid-call: the mute state (for the notification) or the background setting changed. */
+    @PluginMethod
+    public void updateCallService(PluginCall call) {
+        ConcordCallService.update(getContext(), call.getBoolean("muted"), call.getBoolean("background"));
+        call.resolve();
+    }
+
+    /** A fresh page holds no call: the core leaves any room the page before it was in. */
+    @PluginMethod
+    public void leaveAllVoice(PluginCall call) {
+        ConcordCallService.leaveAllVoice();
+        call.resolve();
+    }
+
+    /** The page's ring for channelId ended (answered, declined, over): the native one does not ring it again. */
+    @PluginMethod
+    public void settleRing(PluginCall call) {
+        String ch = call.getString("channelId", "");
+        NativeRing r = NativeRing.get();
+        if (r != null && ch != null && !ch.isEmpty()) r.settledByPage(ch);
         call.resolve();
     }
 
@@ -329,10 +580,28 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
-    /** The call notification's Hang up button → a "hangup" event JS acts on. */
-    static void emitHangup() {
+    /**
+     * The call notification and the shell, to the page: "hangup" (Hang up,
+     * Recents, or leaving Concord with background calls off), "callmute" (the
+     * notification's Mute) and "opencall" (the notification's tap).
+     */
+    /** Tells the page to cover itself with the App Lock gate now (AppLockTimer.engage). */
+    static void emitGateCover() {
         ConcordCorePlugin p = instance;
-        if (p != null) p.notifyListeners("hangup", new JSObject());
+        if (p != null) p.notifyListeners("gateCover", new JSObject());
+    }
+
+    static void emitCallEvent(String name) {
+        emitCallEvent(name, null);
+    }
+
+    /** reason "left": the call ended because Concord left the screen with background calls off. */
+    static void emitCallEvent(String name, String reason) {
+        ConcordCorePlugin p = instance;
+        if (p == null) return;
+        JSObject d = new JSObject();
+        if (reason != null) d.put("reason", reason);
+        p.notifyListeners(name, d);
     }
 
     // ---- local message notifications ----
@@ -344,51 +613,37 @@ public class ConcordCorePlugin extends Plugin {
     private static final String MSG_CHANNEL_ID = "concord_messages";
     static final int MSG_NOTIF_ID = 2; // package-private: MarkReadReceiver cancels by it
 
-    // In-memory conversation history behind MessagingStyle: the last few
-    // (sender, text, time) lines per tag, so a second message stacks under the
-    // first instead of overwriting it — the tag-replace behavior above used to
-    // mean a busy channel's notification only ever showed its newest line.
-    // Process-local on purpose: the tray itself survives a process restart and
-    // simply restacks from one line again.
-    private static final int HISTORY_MAX = 6;
-    private static final long HISTORY_TTL_MS = 60L * 60 * 1000; // stale lines age out
-    private static final Map<String, ArrayDeque<MsgLine>> HISTORY = new HashMap<>();
-
-    private static final class MsgLine {
-        final String sender;
-        final String text;
-        final long at;
-
-        final boolean failed;
-        // The message this line shows, when known. The page and NativeNotifier
-        // can both post the same message (the WebView keeps running for a while
-        // after the activity leaves the screen), and the second post must not
-        // stack the line a second time.
-        final String id;
-
-        // sender == null is the device owner's own line (an inline reply).
-        MsgLine(String sender, String text, long at, boolean failed) {
-            this(sender, text, at, failed, "");
-        }
-
-        MsgLine(String sender, String text, long at, boolean failed, String id) {
-            this.sender = sender;
-            this.text = text;
-            this.at = at;
-            this.failed = failed;
-            this.id = id == null ? "" : id;
-        }
-
-        String label() {
-            return failed ? "Not sent: " + text : text;
-        }
-    }
+    // The stacked lines behind each conversation's entry live in TrayHistory.
 
     /** Swiped away, tapped, or marked read: the stack is done with. */
     static void clearNotificationHistory(String tag) {
-        synchronized (HISTORY) {
-            HISTORY.remove(tag);
+        TrayHistory.clear(tag);
+        synchronized (LAST_ALERT) {
+            LAST_ALERT.remove(tag); // dismissed: the next message may sound
         }
+    }
+
+    // When each conversation's tray entry last sounded (AlertRules.shouldAlert).
+    private static final Map<String, Long> LAST_ALERT = new HashMap<>();
+
+    /**
+     * The page's notification decision for the native side: the user's Do Not
+     * Disturb status in Concord, and the direct messages whose level means the
+     * native side must not post them ({dnd, quiet: [channelId]}). Sent each
+     * time the page goes to the background; see NativeNotifier.
+     */
+    @PluginMethod
+    public void setNotifyPolicy(PluginCall call) {
+        Set<String> quiet = new HashSet<>();
+        JSArray arr = call.getArray("quiet");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                String id = arr.optString(i, "");
+                if (!id.isEmpty()) quiet.add(id);
+            }
+        }
+        NotifyPolicy.save(getContext(), Boolean.TRUE.equals(call.getBoolean("dnd", false)), quiet);
+        call.resolve();
     }
 
     @PluginMethod
@@ -410,8 +665,28 @@ public class ConcordCorePlugin extends Plugin {
     // other instead of stacking. Both paths therefore carry the same actions,
     // Reply included, without either knowing about them.
     static void postMessageNotification(Context ctx, String title, String body, String tag, String id) {
-        ArrayDeque<MsgLine> lines = appendLine(tag, new MsgLine(title, body, System.currentTimeMillis(), false, id));
-        if (lines != null) render(ctx, tag, lines, false);
+        // The "Notification shows" setting, applied here as well as in JS: the
+        // native DM path (NativeNotifier) posts with no JavaScript running, so
+        // this is the one place both routes pass. Idempotent on text JS has
+        // already redacted. Mirrors lib/notifprivacy.js.
+        String mode = notifyMode(ctx);
+        if (!MODE_FULL.equals(mode)) {
+            if (MODE_NOTHING.equals(mode)) title = GENERIC_TITLE;
+            body = GENERIC_BODY;
+        }
+        long now = System.currentTimeMillis();
+        synchronized (TRAY_LOCK) {
+            ArrayDeque<TrayHistory.Line> lines = TrayHistory.append(tag, new TrayHistory.Line(title, body, now, false, id));
+            if (lines == null) return;
+            // A burst in one conversation sounds once: inside the gap the entry is
+            // updated with setOnlyAlertOnce, no sound and no second heads-up.
+            boolean quiet;
+            synchronized (LAST_ALERT) {
+                quiet = !AlertRules.shouldAlert(LAST_ALERT.get(tag), now);
+                if (!quiet) LAST_ALERT.put(tag, now);
+            }
+            render(ctx, tag, lines, quiet);
+        }
     }
 
     /**
@@ -424,45 +699,86 @@ public class ConcordCorePlugin extends Plugin {
      * words the user typed are never dropped without telling them.
      */
     static void postReplyResult(Context ctx, String tag, String text, boolean sent) {
-        render(ctx, tag, appendLine(tag, new MsgLine(null, text, System.currentTimeMillis(), !sent)), true);
+        synchronized (TRAY_LOCK) {
+            render(ctx, tag, TrayHistory.append(tag, new TrayHistory.Line(null, text, System.currentTimeMillis(), !sent)), true);
+        }
     }
 
     /** An empty reply: nothing to add, but the spinner still needs an update. */
     static void repostQuietly(Context ctx, String tag) {
-        ArrayDeque<MsgLine> lines;
-        synchronized (HISTORY) {
-            ArrayDeque<MsgLine> q = HISTORY.get(tag);
-            lines = q == null ? new ArrayDeque<>() : new ArrayDeque<>(q);
+        synchronized (TRAY_LOCK) {
+            render(ctx, tag, TrayHistory.snapshot(tag), true);
         }
-        render(ctx, tag, lines, true);
     }
 
-    private static ArrayDeque<MsgLine> appendLine(String tag, MsgLine line) {
-        // Append to the tag's history and render the WHOLE stack, MessagingStyle:
-        // sender names against their lines, newest at the bottom, like every
-        // other messenger's tray entry. A copy is rendered outside the lock.
-        synchronized (HISTORY) {
-            ArrayDeque<MsgLine> q = HISTORY.get(tag);
-            if (q == null) HISTORY.put(tag, q = new ArrayDeque<>());
-            while (!q.isEmpty()
-                && (q.size() >= HISTORY_MAX || line.at - q.peekFirst().at > HISTORY_TTL_MS)) {
-                q.pollFirst();
-            }
-            if (!line.id.isEmpty()) {
-                for (MsgLine l : q) {
-                    if (line.id.equals(l.id)) return null; // already on screen
+    /**
+     * A message deleted or expired: its line leaves the conversation's tray
+     * entry. The rest of the stack is re-posted quietly in place, or the entry
+     * is removed when that was its only line. Nothing happens when no line
+     * shows the message, or when the entry is no longer in the tray (swiped
+     * away or tapped): a retraction never brings an entry back.
+     */
+    static void retractMessageNotification(Context ctx, String tag, String id) {
+        if (tag == null || tag.isEmpty() || id == null || id.isEmpty()) return;
+        NotificationManager nm =
+            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        synchronized (TRAY_LOCK) {
+            ArrayDeque<TrayHistory.Line> rest = TrayHistory.remove(tag, id);
+            boolean showing = false;
+            String[] trayIds = null;
+            for (android.service.notification.StatusBarNotification sb : nm.getActiveNotifications()) {
+                if (sb.getId() == MSG_NOTIF_ID && tag.equals(sb.getTag())) {
+                    showing = true;
+                    trayIds = sb.getNotification().extras.getStringArray(EXTRA_IDS);
                 }
             }
-            q.addLast(line);
-            return new ArrayDeque<>(q);
+            switch (TrayHistory.decide(rest, showing, trayIds, id)) {
+                case CANCEL:
+                    clearNotificationHistory(tag);
+                    nm.cancel(tag, MSG_NOTIF_ID);
+                    break;
+                case FORGET:
+                    clearNotificationHistory(tag);
+                    break;
+                case REPOST:
+                    render(ctx, tag, rest, true);
+                    break;
+                default:
+                    break;
+            }
         }
     }
 
-    // quiet: an update to a notification the user is already looking at (the
-    // result of their own reply) — re-render without sound, vibration or a
-    // second heads-up. Only that one post carries the flag, so the next real
-    // message in the conversation still alerts.
-    private static void render(Context ctx, String tag, ArrayDeque<MsgLine> lines, boolean quiet) {
+    // The message ids an entry shows, kept in its extras: the tray outlives
+    // this process and TrayHistory with it, and a retraction after a restart
+    // still has to find the entry that shows the message.
+    static final String EXTRA_IDS = "concord.ids";
+
+    private static android.os.Bundle idsExtra(ArrayDeque<TrayHistory.Line> lines) {
+        android.os.Bundle b = new android.os.Bundle();
+        b.putStringArray(EXTRA_IDS, TrayHistory.ids(lines));
+        return b;
+    }
+
+    // Changes to a stack and the post that shows it happen together, so a
+    // retraction and a new line racing on two threads cannot post a stack the
+    // other has already changed.
+    private static final Object TRAY_LOCK = new Object();
+
+    @PluginMethod
+    public void retractNotification(PluginCall call) {
+        String tag = call.getString("tag", "");
+        String id = call.getString("id", "");
+        if (!tag.isEmpty() && !id.isEmpty()) retractMessageNotification(getContext(), tag, id);
+        call.resolve();
+    }
+
+    // quiet: re-render without sound, vibration or a second heads-up. Set for
+    // an update the user is already looking at (the result of their own
+    // reply), and for a message inside its conversation's alert gap
+    // (AlertRules.ALERT_GAP_MS), so a burst sounds once.
+    private static void render(Context ctx, String tag, ArrayDeque<TrayHistory.Line> lines, boolean quiet) {
         NotificationManager nm =
             (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
 
@@ -483,6 +799,8 @@ public class ConcordCorePlugin extends Plugin {
         launch.setAction(Intent.ACTION_VIEW);
         launch.setData(Uri.parse("concord://channel?id=" + Uri.encode(tag)));
         launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        // Concord's own tap: gated, so MainActivity keeps the link (OpenGate).
+        OpenGate.stamp(ctx, launch);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
@@ -492,12 +810,14 @@ public class ConcordCorePlugin extends Plugin {
         // The newest line someone ELSE wrote titles the notification; an own
         // reply is never the headline. Absent one (the stack aged out, or the
         // process restarted under a stale tray), the app's name.
+        final String mode = notifyMode(ctx);
+        final boolean full = MODE_FULL.equals(mode);
         String title = "Concord";
         String text = "";
         boolean lastFailed = false;
-        for (MsgLine l : lines) {
+        for (TrayHistory.Line l : lines) {
             if (l.sender != null) title = l.sender;
-            text = l.label();
+            text = l.shown(full);
             lastFailed = l.failed;
         }
         if (lastFailed) text = "Reply not sent. Open Concord to send it.";
@@ -507,14 +827,14 @@ public class ConcordCorePlugin extends Plugin {
             // "You" is the device owner slot: a line with no sender Person is
             // the user's own, which is exactly what an inline reply appends.
             style = new Notification.MessagingStyle(new Person.Builder().setName("You").build());
-            for (MsgLine l : lines) {
+            for (TrayHistory.Line l : lines) {
                 style.addMessage(new Notification.MessagingStyle.Message(
-                    l.label(), l.at,
+                    l.shown(full), l.at,
                     l.sender == null ? null : new Person.Builder().setName(l.sender).build()));
             }
         } else {
             style = new Notification.MessagingStyle("You");
-            for (MsgLine l : lines) style.addMessage(l.label(), l.at, l.sender);
+            for (TrayHistory.Line l : lines) style.addMessage(l.shown(full), l.at, l.sender);
         }
 
         // Swipe-away (and tap, via autoCancel) must clear the stacked history,
@@ -536,6 +856,7 @@ public class ConcordCorePlugin extends Plugin {
         b.setContentTitle(title)
             .setContentText(text)
             .setStyle(style)
+            .addExtras(idsExtra(lines))
             .setSmallIcon(R.drawable.ic_stat_concord)
             .setColor(BRAND_TEAL)
             .setContentIntent(pi)
@@ -543,6 +864,26 @@ public class ConcordCorePlugin extends Plugin {
             .setOnlyAlertOnce(quiet)
             .setAutoCancel(true)
             .setPriority(Notification.PRIORITY_HIGH);
+        // Lock screen. "Full" is VISIBILITY_PRIVATE: on a secured lock screen
+        // the system swaps in the public version, which says what "Nothing"
+        // says, so message text and names appear only once unlocked. "Name
+        // only" and "Nothing" already carry no text, so they are PUBLIC — the
+        // user chose to show what they show. The public version is a separate
+        // Notification the system holds and shows only when it applies.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            if (full) {
+                Notification.Builder pub = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(ctx, MSG_CHANNEL_ID)
+                    : new Notification.Builder(ctx);
+                pub.setContentTitle(GENERIC_TITLE)
+                    .setContentText(GENERIC_BODY)
+                    .setSmallIcon(R.drawable.ic_stat_concord)
+                    .setColor(BRAND_TEAL);
+                b.setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(pub.build());
+            } else {
+                b.setVisibility(Notification.VISIBILITY_PUBLIC);
+            }
+        }
         Notification.Action reply = replyAction(ctx, tag);
         if (reply != null) b.addAction(reply);
         b.addAction(new Notification.Action.Builder(
@@ -606,8 +947,69 @@ public class ConcordCorePlugin extends Plugin {
     private static final String PREFS = "concord_native";
     private static final String PREF_APP_LOCK = "appLock";
 
-    private static boolean appLockOn(Context ctx) {
+    /** The stored copy of App Lock (kept by appLockOn and setSecure): no core call, safe on the main thread. */
+    static boolean appLockStored(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_APP_LOCK, false);
+    }
+
+    // "Notification shows": "nothing" (default) | "name" | "full". Persisted for
+    // the same reason as App Lock; anything unrecognised reads as "nothing".
+    private static final String PREF_NOTIFY = "notifyShows";
+    static final String MODE_NOTHING = "nothing";
+    static final String MODE_NAME = "name";
+    static final String MODE_FULL = "full";
+    static final String GENERIC_TITLE = "Concord";
+    static final String GENERIC_BODY = "New message";
+
+    static String notifyMode(Context ctx) {
+        String v = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_NOTIFY, MODE_NOTHING);
+        return MODE_NAME.equals(v) || MODE_FULL.equals(v) ? v : MODE_NOTHING;
+    }
+
+    @PluginMethod
+    public void setNotifyPrivacy(PluginCall call) {
+        String v = call.getString("mode", MODE_NOTHING);
+        if (!MODE_NAME.equals(v) && !MODE_FULL.equals(v)) v = MODE_NOTHING;
+        Context ctx = getContext();
+        boolean changed = !v.equals(notifyMode(ctx));
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(PREF_NOTIFY, v).apply();
+        // What is already in the tray was built under the old setting. Take it
+        // down, history and all, so nothing it showed outlives the change.
+        if (changed) clearMessageNotifications(ctx);
+        call.resolve();
+    }
+
+    static void clearMessageNotifications(Context ctx) {
+        TrayHistory.clearAll();
+        NotificationManager nm =
+            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        for (android.service.notification.StatusBarNotification sb : nm.getActiveNotifications()) {
+            if (sb.getId() == MSG_NOTIF_ID) nm.cancel(sb.getTag(), MSG_NOTIF_ID);
+        }
+    }
+
+    /**
+     * App Lock as the core holds it, while there is a session to ask; the
+     * persisted copy only when there is none (a process restart with the app
+     * locked). The page's word is not what decides it.
+     */
+    private static boolean appLockOn(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Node n = NodeHolder.get();
+        if (n != null) {
+            try {
+                long st = n.appLockState();
+                if (st >= 0) {
+                    boolean on = st == 1;
+                    if (p.getBoolean(PREF_APP_LOCK, false) != on) p.edit().putBoolean(PREF_APP_LOCK, on).apply();
+                    return on;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return p.getBoolean(PREF_APP_LOCK, false);
     }
 
     /** Concord teal, for setColor on notifications. Mirrors --accent in app.css. */
@@ -665,10 +1067,98 @@ public class ConcordCorePlugin extends Plugin {
 
     // ---- window-level bits the web layer owns the policy for ----
 
-    /** App Lock on → FLAG_SECURE, so the recents thumbnail and screenshots blank. */
+    // ---- fingerprint unlock (BioUnlock) -------------------------------------
+    // The page asks and hears an outcome code. U, the key and the prompt's
+    // words stay on this side.
+
+    private static void bioResult(PluginCall call, String code, String detail) {
+        JSObject r = new JSObject();
+        r.put("code", code);
+        if (detail != null && !detail.isEmpty() && !BioUnlock.OK.equals(code)) r.put("detail", detail);
+        call.resolve(r);
+    }
+
+    /** {available, enrolled}: a strong biometric here, and both halves of an enrolment. */
+    @PluginMethod
+    public void bioState(PluginCall call) {
+        Node n = NodeHolder.get();
+        JSObject r = new JSObject();
+        r.put("available", BioUnlock.available(getContext()));
+        r.put("enrolled", n != null && BioUnlock.reconcile(getContext(), n));
+        call.resolve(r);
+    }
+
+    /** Unlock, or open the App Lock gate. Resolves {code}. */
+    @PluginMethod
+    public void bioUnlock(PluginCall call) {
+        Node n = NodeHolder.get();
+        if (n == null || !(getActivity() instanceof androidx.fragment.app.FragmentActivity)) {
+            bioResult(call, BioUnlock.UNAVAILABLE, "");
+            return;
+        }
+        getActivity().runOnUiThread(() -> BioUnlock.unlock(getActivity(), n, (code, detail) -> bioResult(call, code, detail)));
+    }
+
+    /** Turn fingerprint unlock on. {passphrase}: typed in Settings, or absent right after a passphrase unlock. */
+    @PluginMethod
+    public void bioEnrol(PluginCall call) {
+        Node n = NodeHolder.get();
+        if (n == null || !(getActivity() instanceof androidx.fragment.app.FragmentActivity)) {
+            bioResult(call, BioUnlock.UNAVAILABLE, "");
+            return;
+        }
+        String pass = call.getString("passphrase", "");
+        getActivity().runOnUiThread(() -> BioUnlock.enrol(getActivity(), n, pass == null ? "" : pass, (code, detail) -> bioResult(call, code, detail)));
+    }
+
+    @PluginMethod
+    public void bioDisable(PluginCall call) {
+        Node n = NodeHolder.get();
+        if (n == null) {
+            call.reject("Concord is not running");
+            return;
+        }
+        try {
+            BioUnlock.disable(getContext(), n);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? "Could not turn fingerprint unlock off" : e.getMessage());
+        }
+    }
+
+    /** {window}: seconds Concord stays open after the phone's unlock; 0 is every open (LockWindow). */
+    @PluginMethod
+    public void bioWindow(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("window", LockWindow.get(getContext()));
+        call.resolve(r);
+    }
+
+    /** {window}: one of LockWindow.CHOICES. Resolves {code}; enrolled, it goes through a prompt. */
+    @PluginMethod
+    public void setBioWindow(PluginCall call) {
+        Node n = NodeHolder.get();
+        Integer w = call.getInt("window");
+        if (w == null || !LockWindow.valid(w) || !(getActivity() instanceof androidx.fragment.app.FragmentActivity)) {
+            bioResult(call, BioUnlock.FAILED, "window");
+            return;
+        }
+        getActivity().runOnUiThread(() -> BioUnlock.setWindow(getActivity(), n, w, (code, detail) -> bioResult(call, code, detail)));
+    }
+
+    /** App Lock on → the recents thumbnail is withheld (MainActivity.applySecureFlag); screenshots stay allowed. */
     @PluginMethod
     public void setSecure(PluginCall call) {
-        boolean on = Boolean.TRUE.equals(call.getBoolean("secure", false));
+        // The page's call is the cue; the core's answer is the value
+        // (appLockOn), and the page's only when the core has no session.
+        boolean asked = Boolean.TRUE.equals(call.getBoolean("secure", false));
+        Node n = NodeHolder.get();
+        long st = -1;
+        try {
+            if (n != null) st = n.appLockState();
+        } catch (Exception ignored) {
+        }
+        boolean on = st >= 0 ? st == 1 : asked;
         // The tray's Reply action follows App Lock too (see replyAction).
         getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(PREF_APP_LOCK, on).apply();
@@ -782,6 +1272,135 @@ public class ConcordCorePlugin extends Plugin {
         r.put("saved", true);
         r.put("where", "file");
         call.resolve(r);
+    }
+
+    /**
+     * Saves a large file by streaming it from the core's read endpoint
+     * (internal/app/largefile.go) to its destination: Movies, Music or
+     * Pictures under a Concord folder for the media types the core renders
+     * (Android 10 and later), the system "save as" sheet for anything else.
+     * The bytes never pass through the WebView, which could not hold a file
+     * this size. Only the core's own loopback read endpoint, on the core's
+     * own port, is fetched (SaveTarget). Resolves { saved, where } as saveFile.
+     */
+    @PluginMethod
+    public void saveStream(PluginCall call) {
+        String url = call.getString("url", "");
+        String name = call.getString("filename", "file");
+        String mime = call.getString("mime", "application/octet-stream");
+        Node core = NodeHolder.get();
+        if (!SaveTarget.isCoreRead(url, core == null ? 0 : core.port())) {
+            call.reject("not the core's read endpoint");
+            return;
+        }
+        Uri collection = null;
+        String dir = null;
+        String kind = SaveTarget.collection(mime);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && kind != null) {
+            if (kind.equals("video")) {
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                dir = Environment.DIRECTORY_MOVIES;
+            } else if (kind.equals("audio")) {
+                collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+                dir = Environment.DIRECTORY_MUSIC;
+            } else {
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                dir = Environment.DIRECTORY_PICTURES;
+            }
+        }
+        if (collection == null) {
+            try {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType(mime);
+                i.putExtra(Intent.EXTRA_TITLE, name);
+                startActivityForResult(call, i, "saveStreamResult");
+            } catch (Exception e) {
+                call.reject("no app on this device can save a file", e);
+            }
+            return;
+        }
+        final Uri coll = collection;
+        final String rel = dir + "/Concord";
+        new Thread(() -> {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri target = null;
+            try {
+                target = getContext().getContentResolver().insert(coll, v);
+                if (target == null) throw new java.io.IOException("MediaStore refused the insert");
+                copyFromCore(url, target);
+                v.clear();
+                v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContext().getContentResolver().update(target, v, null, null);
+            } catch (Exception e) {
+                if (target != null) {
+                    try {
+                        getContext().getContentResolver().delete(target, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                call.reject("couldn't save the file", e);
+                return;
+            }
+            JSObject r = new JSObject();
+            r.put("saved", true);
+            r.put("where", "gallery");
+            call.resolve(r);
+        }, "concord-save").start();
+    }
+
+    @ActivityCallback
+    private void saveStreamResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri target = result != null && result.getData() != null ? result.getData().getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || target == null) {
+            JSObject r = new JSObject();
+            r.put("saved", false);
+            call.resolve(r);
+            return;
+        }
+        String url = call.getString("url", "");
+        new Thread(() -> {
+            try {
+                copyFromCore(url, target);
+            } catch (Exception e) {
+                try {
+                    android.provider.DocumentsContract.deleteDocument(getContext().getContentResolver(), target);
+                } catch (Exception ignored) {
+                }
+                call.reject("couldn't write the file", e);
+                return;
+            }
+            JSObject r = new JSObject();
+            r.put("saved", true);
+            r.put("where", "file");
+            call.resolve(r);
+        }, "concord-save").start();
+    }
+
+    /** Streams the core's answer for url into target, 256 KiB at a time. */
+    private void copyFromCore(String url, Uri target) throws java.io.IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(10_000);
+        // A chunk not on this device yet is fetched first: allow for it.
+        c.setReadTimeout(120_000);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new java.io.IOException("the core answered " + code);
+            try (java.io.InputStream in = c.getInputStream();
+                 OutputStream os = getContext().getContentResolver().openOutputStream(target)) {
+                if (os == null) throw new java.io.IOException("no stream for " + target);
+                byte[] buf = new byte[256 * 1024];
+                for (int n; (n = in.read(buf)) > 0; ) os.write(buf, 0, n);
+                os.flush();
+            }
+        } finally {
+            c.disconnect();
+        }
     }
 
     /**

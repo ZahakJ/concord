@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ZahakJ/concord/internal/version"
 )
 
 // NetConfig holds non-secret connection settings, stored in plaintext (unlike
@@ -31,6 +33,15 @@ type NetConfig struct {
 	// relay and no rendezvous in the path. 0 (the default) takes a fresh
 	// ephemeral port every launch, which no forwarding rule can follow.
 	ListenPort int `json:"listenPort,omitempty"`
+
+	// MediaRelayOff turns off "Carry my own calls through this computer": the
+	// desktop's embedded call media relay (internal/mediarelay), which carries
+	// a call's media between this machine and a caller who cannot reach it
+	// directly. On by default, hence the negative: an absent field is on.
+	MediaRelayOff bool `json:"mediaRelayOff,omitempty"`
+	// CallLogOff turns off the local call log (internal/calllog): on unless
+	// the user turned it off.
+	CallLogOff bool `json:"callLogOff,omitempty"`
 }
 
 // validListenPort reports whether p is a port a user can pin. 0 means "off".
@@ -52,7 +63,13 @@ func netConfigPath(dataDir string) string {
 // word of complaint. The .bak written on every successful save is the recovery.
 func LoadNetConfig(dataDir string) NetConfig {
 	var c NetConfig
-	if b, err := os.ReadFile(netConfigPath(dataDir)); err == nil {
+	b, err := os.ReadFile(netConfigPath(dataDir))
+	if os.IsNotExist(err) {
+		// Never configured — a fresh install, or one restored from its phrase,
+		// which carries no settings. Both start from the build's default.
+		c.Bootstrap = BuiltInRendezvous()
+	}
+	if err == nil {
 		if len(b) == 0 || json.Unmarshal(b, &c) != nil {
 			if bb, berr := os.ReadFile(netConfigPath(dataDir) + ".bak"); berr == nil {
 				_ = json.Unmarshal(bb, &c)
@@ -122,6 +139,22 @@ func SavePublicDHT(dataDir string, on bool) error {
 	return SaveNetConfig(dataDir, c)
 }
 
+// SaveMediaRelay turns the own-call media relay on or off, preserving the rest
+// of the file. The running service is told separately (Service.SetMediaRelay).
+func SaveMediaRelay(dataDir string, on bool) error {
+	c := LoadNetConfig(dataDir)
+	c.MediaRelayOff = !on
+	return SaveNetConfig(dataDir, c)
+}
+
+// SaveCallLog turns the local call log on or off, preserving the rest of the
+// file. The running service is told separately (Service.SetCallLog).
+func SaveCallLog(dataDir string, on bool) error {
+	c := LoadNetConfig(dataDir)
+	c.CallLogOff = !on
+	return SaveNetConfig(dataDir, c)
+}
+
 // SaveListenPort pins (or, with 0, unpins) the listen port, preserving the rest
 // of the file. It takes effect on the next launch: the sockets are bound when
 // the host starts.
@@ -132,4 +165,52 @@ func SaveListenPort(dataDir string, port int) error {
 	c := LoadNetConfig(dataDir)
 	c.ListenPort = port
 	return SaveNetConfig(dataDir, c)
+}
+
+// BuiltInRendezvous is the rendezvous list built in to this copy of Concord
+// (version.Rendezvous, set at link time; empty in a plain clone). An install
+// that has never saved a connection setting starts from it — a fresh install
+// and one restored from its phrase alike. Anything the user saves replaces it,
+// and saving an empty list is how it is cleared.
+func BuiltInRendezvous() []string { return version.RendezvousList() }
+
+// HasNetConfig reports whether this install has ever saved its connection
+// settings — after which the built-in list no longer applies by itself.
+func HasNetConfig(dataDir string) bool {
+	_, err := os.Stat(netConfigPath(dataDir))
+	return err == nil
+}
+
+// RendezvousFromInput reads what someone pasted where a rendezvous is asked
+// for: one or more rendezvous addresses (one per line or comma separated), or
+// an invite code, whose rendezvous list is taken and nothing else — pasting
+// an invite there configures the connection, it does not join the guild. An
+// address that does not parse is refused here rather than saved, because a
+// saved address that cannot be dialled is a node that comes up alone.
+func RendezvousFromInput(text string) ([]string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, nil
+	}
+	if !strings.HasPrefix(text, "/") {
+		ic, err := decodeInviteCode(text)
+		if err != nil {
+			return nil, fmt.Errorf("app: that is neither a rendezvous address nor an invite code")
+		}
+		if len(ic.Bootstrap) == 0 {
+			return nil, fmt.Errorf("app: that invite names no rendezvous")
+		}
+		return ic.Bootstrap, nil
+	}
+	var out []string
+	for _, a := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == ',' || r == ' ' }) {
+		if a = strings.TrimSpace(a); a == "" {
+			continue
+		}
+		if _, err := parseBootstrapPeers([]string{a}); err != nil {
+			return nil, fmt.Errorf("app: %q is not a rendezvous address (it should end in /p2p/<id>)", a)
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }

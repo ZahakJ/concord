@@ -36,8 +36,40 @@ export function stagedImage({ id, dataUrl, w, h, fileName = "" }) {
     name: "",
     origName: fileName,
     desc: "",
+    original: false,
   };
 }
+
+// The core scales a JPEG or PNG down to SEND_EDGE on its long edge before it
+// is sealed (internal/imgscale), unless "Send original" is on. An original is
+// held to the inline cap as it is; a picture to be scaled may come in at up
+// to SCALE_IN_MAX_BYTES. GIF and WebP go as they are.
+export const SEND_EDGE = 2048;
+export const ORIGINAL_MAX_BYTES = 5 * 1024 * 1024;
+export const SCALE_IN_MAX_BYTES = 25 * 1024 * 1024;
+
+const scalable = (a) => /^data:image\/(jpeg|png)[;,]/.test(String(a?.dataUrl || ""));
+
+// sentSize: the size a staged picture will have once sent, {w, h, scaled}.
+export function sentSize(a) {
+  const w = +a?.w || 0;
+  const h = +a?.h || 0;
+  const long = Math.max(w, h);
+  if (a?.original || !scalable(a) || long <= SEND_EDGE) return { w, h, scaled: false };
+  const k = SEND_EDGE / long;
+  return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)), scaled: true };
+}
+
+// canSendOriginal: whether "Send original" is open to this staged picture.
+// It only means something for one the core would scale, and an original over
+// the inline cap would be refused.
+export function canSendOriginal(a) {
+  return scalable(a) && Math.max(+a?.w || 0, +a?.h || 0) > SEND_EDGE && (a?.bytes || 0) <= ORIGINAL_MAX_BYTES;
+}
+
+// sendsOriginal: what the send path is told. A toggle left on for a picture
+// that cannot go as an original is not honoured.
+export const sendsOriginal = (a) => !!a?.original && canSendOriginal(a);
 
 // How many bytes this attachment will actually cost, from the data URL that
 // will be sent — NOT the size of the file that was picked. An image is often
@@ -58,4 +90,53 @@ export function dataUrlBytes(dataUrl) {
 // in sealAttachment.
 export function emitsLegacyToken(a) {
   return !a.spoiler && !a.name && !a.desc;
+}
+
+// What the core sends as it is, with whatever is stored in it: a document,
+// audio other than M4A and WebM, anything it does not recognise. Pictures, MP4 and
+// MOV videos, HEIC/HEIF/AVIF photos and M4A audio are cleaned; the formats
+// it cannot clean are held with their own row and "Send as it is"
+// (lib/mediastrip.js). The core decides from the file's first bytes
+// (app.FileGoesAsIs), not from its name or type, so the page asks it, and
+// the composer shows AS_IS_NOTE under the staged file before the send.
+export const AS_IS_NOTE =
+  "Files other than pictures, videos and M4A audio are sent as they are, including any details stored in them, such as a location or an author's name.";
+
+// FILE_HEAD_CHARS: base64 characters for the first 64 KiB of a file
+// (app.FileHeadBytes), the most the core reads to decide.
+export const FILE_HEAD_CHARS = 87384;
+
+// fileHead: the start of a base64 data URL's payload, or null when it is not
+// base64.
+export function fileHead(dataUrl) {
+  const s = String(dataUrl || "");
+  const comma = s.indexOf(",");
+  if (comma < 0 || !s.slice(0, comma).endsWith(";base64")) return null;
+  return s.slice(comma + 1, comma + 1 + FILE_HEAD_CHARS);
+}
+
+// AS_IS_WAIT_MS: how long staging waits for the core's answer.
+export const AS_IS_WAIT_MS = 3000;
+
+// sentAsIs(dataUrl, goesAsIs): does this staged file go out as it is?
+// goesAsIs is api.fileGoesAsIs. When the core cannot be asked, or does not
+// answer within waitMs, the line shows: saying it once too often is the safe
+// side, and the file is staged either way.
+export async function sentAsIs(dataUrl, goesAsIs, { waitMs = AS_IS_WAIT_MS } = {}) {
+  const head = fileHead(dataUrl);
+  if (head === null) return true;
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(true), waitMs);
+  });
+  try {
+    const answer = Promise.resolve()
+      .then(() => goesAsIs(head))
+      .then((v) => v !== false);
+    return await Promise.race([answer, late]);
+  } catch {
+    return true;
+  } finally {
+    clearTimeout(timer);
+  }
 }

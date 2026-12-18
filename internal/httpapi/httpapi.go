@@ -8,13 +8,16 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/bridge"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // sseEvent is one Server-Sent Event fanned out to connected clients.
@@ -36,15 +39,38 @@ type Server struct {
 	// leave it empty; the mobile shells set it because loopback on Android is
 	// reachable by every other app on the device — the Origin check below is a
 	// browser CSRF guard, not authentication.
+	// tokenMu guards authToken, which rotateToken may replace while requests
+	// are in flight (launch.go). revoked is closed on each rotation, ending
+	// every event stream opened under the old token; onRotate, when set, is
+	// told the new token.
+	tokenMu   sync.RWMutex
+	rotateMu  sync.Mutex
 	authToken string
+	revoked   chan struct{}
+	onRotate  func(token string)
+	revokers  []func()
+	launchCmd string // guarded by tokenMu
+
+	// dispatch runs one RPC: the bridge's Dispatch, replaced only by tests.
+	dispatch func(method string, args []json.RawMessage) (any, error)
+
+	// files serves the large-file endpoints when set (tests); otherwise the
+	// bridge's service does (files.go).
+	files func() (fileEndpoints, error)
+
+	// launch holds the single-use codes that buy authToken (launch.go).
+	launch *launchCodes
 
 	// corsOrigins are Origin values (beyond loopback ones) that receive CORS
 	// response headers, letting a webview served from its own scheme — Capacitor's
 	// capacitor://localhost (iOS) and http://localhost (Android) — read responses.
 	corsOrigins map[string]bool
 
-	mu      sync.Mutex
-	clients map[chan sseEvent]struct{}
+	mu sync.Mutex
+	// clients maps each open /events stream to the client id its page named
+	// itself by ("" when it named none), so a call's signalling can go to the
+	// one page carrying the call.
+	clients map[chan sseEvent]string
 }
 
 // Option configures optional Server behavior.
@@ -73,7 +99,8 @@ func New(ctx context.Context, trusted bool, opts ...Option) *Server {
 }
 
 func NewWith(b *bridge.Bridge, trusted bool, opts ...Option) *Server {
-	s := &Server{b: b, trusted: trusted, clients: map[chan sseEvent]struct{}{}}
+	s := &Server{b: b, trusted: trusted, clients: map[chan sseEvent]string{}, launch: newLaunchCodes(), revoked: make(chan struct{})}
+	s.dispatch = b.Dispatch
 	for _, o := range opts {
 		o(s)
 	}
@@ -90,14 +117,33 @@ func (s *Server) WireSSE() {
 	s.b.OnMessage = func(m bridge.MessageView) { s.broadcast(sseEvent{"message", m}) }
 	s.b.OnPresence = func() { s.broadcast(sseEvent{"presence", nil}) }
 	s.b.OnVoicePresence = func(v bridge.VoicePresence) { s.broadcast(sseEvent{"voice-presence", v}) }
-	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.broadcast(sseEvent{"voice-signal", v}) }
+	// A call's signalling goes only to the page holding the call: the page
+	// that answers it is the page the audio goes to (bridge/voicelife.go).
+	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.send(sseEvent{"voice-signal", v}, s.b.VoiceSignalClientsFor(v)) }
+	s.b.OnVoiceSeat = func(v bridge.VoiceSeats) { s.broadcast(sseEvent{"voice-seat", v}) }
 	s.b.OnTyping = func(t bridge.TypingInfo) { s.broadcast(sseEvent{"typing", t}) }
+	s.b.OnPanel = func(p bridge.PanelChange) { s.broadcast(sseEvent{"panel", p}) }
 	s.b.OnGuildUpdate = func() { s.broadcast(sseEvent{"guild-updated", nil}) }
 	s.b.OnGuildInvite = func(inv appsvc.GuildInvite) { s.broadcast(sseEvent{"guild-invite", inv}) }
 	s.b.OnReadState = func(r bridge.ReadStateView) { s.broadcast(sseEvent{"read-state", r}) }
+	s.b.OnReceipts = func(r bridge.ReceiptsView) { s.broadcast(sseEvent{"receipts", r}) }
+	s.b.OnHidden = func(h bridge.HiddenView) { s.broadcast(sseEvent{"message-hidden", h}) }
+	s.b.OnChatPrefs = func(m map[string]store.ChatPref) { s.broadcast(sseEvent{"chat-prefs", m}) }
 	s.b.OnStory = func(u bridge.StoryUpdate) { s.broadcast(sseEvent{"story", u}) }
 	s.b.OnChronicleImport = func(p appsvc.ChatImportProgress) { s.broadcast(sseEvent{"chronicle-import", p}) }
+	s.b.OnAppLock = func(gated bool) { s.broadcast(sseEvent{"applock", map[string]bool{"gated": gated}}) }
+	// Page values another page of this account wrote (lib/pagestore.js): each
+	// open page takes the change into its own copy.
+	s.b.OnPageValues = func(c bridge.PageValuesChange) { s.broadcast(sseEvent{"page-values", c}) }
+	// The event says only that a join link waits; the code goes to the page
+	// that asks for it, once (TakeJoinCode).
+	s.b.OnJoinLink = func() { s.broadcast(sseEvent{"join-link", nil}) }
 }
+
+// maxRPCBody caps one /rpc request. The largest legal call is a file at the
+// core's 25 MiB bound as a base64 data URL (about 34 MiB) with a poster
+// beside it; a batch of page values is split by the page well below this.
+const maxRPCBody = 48 << 20
 
 // rpcRequest/rpcResponse are the POST /rpc envelope. args are decoded per method.
 type rpcRequest struct {
@@ -108,6 +154,11 @@ type rpcRequest struct {
 type rpcResponse struct {
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Code and Detail are set for an error the UI branches on (one that has an
+	// ErrorCode method, see bridge.CodedError), so the outcome is read from a
+	// field and never from the wording of Error.
+	Code   string `json:"code,omitempty"`
+	Detail any    `json:"detail,omitempty"`
 }
 
 // applyCORS emits CORS headers when the request Origin is an allowed webview
@@ -132,20 +183,38 @@ func (s *Server) applyCORS(w http.ResponseWriter, r *http.Request) (preflight bo
 // authorized checks the bearer token (or ?token= for SSE). True when no token
 // is configured (desktop builds).
 func (s *Server) authorized(r *http.Request) bool {
-	if s.authToken == "" {
+	token := s.token()
+	if token == "" {
 		return true
 	}
 	supplied := r.URL.Query().Get("token")
 	if h := r.Header.Get("Authorization"); len(h) > 7 && h[:7] == "Bearer " {
 		supplied = h[7:]
 	}
-	return subtle.ConstantTimeCompare([]byte(supplied), []byte(s.authToken)) == 1
+	return subtle.ConstantTimeCompare([]byte(supplied), []byte(token)) == 1
+}
+
+// Token is the bearer token in force now, for a self-update restart to hand
+// to the new image (bridge.CarryToken).
+func (s *Server) Token() string { return s.token() }
+
+// token is the bearer token in force now ("" when none is required).
+func (s *Server) token() string {
+	s.tokenMu.RLock()
+	defer s.tokenMu.RUnlock()
+	return s.authToken
 }
 
 func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	if s.applyCORS(w, r) {
 		return
 	}
+	// Taken before the token is checked, as in HandleEvents: a call that was
+	// authorized under a token that a rotation then replaced is told apart
+	// after it ran (below).
+	s.tokenMu.RLock()
+	revoked := s.revoked
+	s.tokenMu.RUnlock()
 	if !s.authorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -167,14 +236,42 @@ func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req rpcRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRPCBody)).Decode(&req); err != nil {
 		writeJSON(w, rpcResponse{Error: "bad request"})
 		return
 	}
-	result, err := s.b.Dispatch(req.Method, req.Args)
+	var result any
+	var err error
+	if req.Method == "ChooseImportPath" && !s.trusted && !sameMachine(r) {
+		err = errNotThisMachine
+	} else {
+		result, err = s.dispatch(req.Method, req.Args)
+	}
+	if info, ok := result.(bridge.PickerInfo); ok && !s.trusted && !sameMachine(r) {
+		info.Native, info.Via = false, ""
+		result = info
+	}
+	// The token this call was authorized with was rotated away while it ran.
+	// Whatever it set up after the rotation's revoke hooks (a device-link
+	// offer, say) is withdrawn by running them again, and its answer, which
+	// could carry exactly that, goes nowhere.
+	select {
+	case <-revoked:
+		s.revoke()
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	default:
+	}
 	resp := rpcResponse{Result: result}
 	if err != nil {
 		resp.Error = err.Error()
+		var coded interface {
+			ErrorCode() string
+			ErrorDetail() any
+		}
+		if errors.As(err, &coded) {
+			resp.Code, resp.Detail = coded.ErrorCode(), coded.ErrorDetail()
+		}
 	}
 	writeJSON(w, resp)
 }
@@ -184,6 +281,11 @@ func (s *Server) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	if s.applyCORS(w, r) {
 		return
 	}
+	// Taken before the token is checked, so a rotation between the two still
+	// ends this stream rather than leaving it open on a token that is gone.
+	s.tokenMu.RLock()
+	revoked := s.revoked
+	s.tokenMu.RUnlock()
 	if !s.authorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -205,18 +307,30 @@ func (s *Server) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	// simply stops, and the deferred DropClient takes it out of the vote so it
 	// cannot pin the node to the foreground cadence forever. See
 	// bridge/visibility.go.
-	if id := r.URL.Query().Get("client"); id != "" {
+	id := r.URL.Query().Get("client")
+	if id != "" {
 		s.b.AttachClient(id)
 		defer s.b.DropClient(id)
 	}
 
 	ch := make(chan sseEvent, 16)
-	s.addClient(ch)
+	s.addClient(ch, id)
 	defer s.removeClient(ch)
+
+	// Answer now, not with the first event. The browser holds an EventSource
+	// at CONNECTING until the response headers arrive, and Go sends them with
+	// the first flush, so a stream dialled into a quiet node never opened —
+	// and its `open` is what tells the page to fetch what it missed while the
+	// last stream was dead (a phone back from the background redials into
+	// exactly that quiet). The comment line is ignored by EventSource.
+	fmt.Fprint(w, ": ok\n\n")
+	flusher.Flush()
 
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-revoked: // the token this stream was opened with is gone
 			return
 		case ev := <-ch:
 			payload, _ := json.Marshal(ev.data)
@@ -226,9 +340,9 @@ func (s *Server) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) addClient(ch chan sseEvent) {
+func (s *Server) addClient(ch chan sseEvent, id string) {
 	s.mu.Lock()
-	s.clients[ch] = struct{}{}
+	s.clients[ch] = id
 	s.mu.Unlock()
 }
 
@@ -238,10 +352,23 @@ func (s *Server) removeClient(ch chan sseEvent) {
 	s.mu.Unlock()
 }
 
-func (s *Server) broadcast(ev sseEvent) {
+func (s *Server) broadcast(ev sseEvent) { s.send(ev, nil) }
+
+// send fans an event out to the streams of the named clients, or to every
+// stream when to is nil.
+func (s *Server) send(ev sseEvent, to []string) {
+	// Behind the App Lock gate the page hears only that the gate moved and a
+	// call's signalling; what it missed it fetches again once the fingerprint
+	// opens it.
+	if s.b.Gated() && !s.b.GateEventAllowed(ev.name) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for ch := range s.clients {
+	for ch, id := range s.clients {
+		if to != nil && !slices.Contains(to, id) {
+			continue
+		}
 		select {
 		case ch <- ev:
 		default: // drop for a slow client rather than block the Service

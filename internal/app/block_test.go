@@ -258,3 +258,51 @@ func TestForgedDeviceCertDoesNotInheritBlockState(t *testing.T) {
 		t.Fatal("the block was forgotten across a restart")
 	}
 }
+
+// A blocked member of a group DM must not speak through the DM list's
+// preview: LastSaid skips them, and with nobody else there says nothing.
+func TestLastSaidSkipsBlockedSenders(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceInDir(t, ctx, t.TempDir())
+
+	them, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	friend, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ch = "group-dm-under-test"
+	at := time.Now().Add(-time.Hour)
+	write := func(id, text string, who *identity.Identity) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		if _, err := s.store.SaveMessage(domain.Message{
+			ID: id, ChannelID: ch, Sender: who.PublicKey(), Content: text, Sent: at,
+		}); err != nil {
+			t.Fatalf("save %s: %v", id, err)
+		}
+	}
+	write("m1", "from the friend", friend)
+	friendAt := at.UnixMilli()
+	write("m2", "secret words", them)
+
+	if text, _, _ := s.LastSaid(ch); text != "secret words" {
+		t.Fatalf("before blocking: %q", text)
+	}
+	if err := s.BlockUser(them.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	text, _, when := s.LastSaid(ch)
+	if text != "from the friend" || when != friendAt {
+		t.Fatalf("after blocking: %q at %d, want the friend's line at %d", text, when, friendAt)
+	}
+	if err := s.BlockUser(friend.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if text, _, when := s.LastSaid(ch); text != "" || when != 0 {
+		t.Fatalf("everyone blocked, yet the preview says %q at %d", text, when)
+	}
+}

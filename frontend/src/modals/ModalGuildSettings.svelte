@@ -10,13 +10,17 @@
   // legibility scrim, which is why the preview below prints the real guild name
   // and icon over the art rather than showing it bare.
   import RailShell from "./RailShell.svelte";
+  import { TextRow } from "../lib/kit/index.js";
+  import SettingsSection from "./SettingsSection.svelte";
   import Icon from "../Icon.svelte";
   import Banner from "../Banner.svelte";
+  import { GUILD_NAME_MAX } from "../lib/limits.js";
   import { S, activeGuild, refreshGuilds, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { PERM, has } from "../lib/perms.js";
   import { GUILD_BANNERS, GUILD_BANNER_GROUPS, guildBannerArt } from "../lib/guildbanners.js";
   import { guildInitials } from "../lib/rail.js";
+  import { pickedPicture } from "../lib/pickimage.js";
 
   let { onClose } = $props();
 
@@ -46,19 +50,22 @@
   // own name below the fold.
   let picking = $state(false);
 
-  // Read an image file to a data URI. Kept raw (no canvas re-encode) so animated
-  // GIF banners keep animating; rejected if too big for a gossip frame.
-  function applyImageFile(file, setter) {
+  // Read an image file to a data URI (see pickedPicture: kept raw so animated
+  // GIF banners keep animating); rejected if too big for a gossip frame.
+  async function applyImageFile(file, setter) {
     if (!file || !file.type.startsWith("image/")) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (String(reader.result).length > MAX) {
-        flash("Image too large — keep it under ~350 KB", "error");
-        return;
-      }
-      setter(reader.result);
-    };
-    reader.readAsDataURL(file);
+    let uri;
+    try {
+      uri = await pickedPicture(file, MAX);
+    } catch {
+      flash("Couldn't read that image", "error");
+      return;
+    }
+    if (uri.length > MAX) {
+      flash("Image too large — keep it under ~350 KB", "error");
+      return;
+    }
+    setter(uri);
   }
   function pickImage(setter) {
     const input = document.createElement("input");
@@ -96,11 +103,15 @@
 
 <svelte:window onpaste={onPaste} />
 
-<RailShell title="Guild settings" {onClose} wide>
+<!-- On the rail this is the Overview page, and the rail entry and the page
+     it lands on say the same word. -->
+<RailShell title={S.modal?.hub ? "Overview" : "Guild settings"} {onClose} wide>
   <!-- IDENTITY FIRST. The panel is called "Name, icon, banner & description"
        and used to put them in the reverse of that order: a 24-tile animated
        template gallery ate three hundred pixels and the guild's own NAME
        started below the fold. -->
+  <SettingsSection label="Identity">
+  <div class="stack">
   <div class="id-row">
     <!-- The control had no label and no title, and revealed the word "CHANGE"
          only on hover — so to a screen reader it was a button called nothing,
@@ -117,17 +128,25 @@
       {#if icon}<img src={icon} alt="" />{:else}<span>{guildInitials(name) || "?"}</span>{/if}
       {#if canEdit}<span class="cam-badge" aria-hidden="true"><Icon name="camera" size={13} /></span>{/if}
     </button>
-    <label class="field grow">
-      <span class="muted">Guild name</span>
-      <input bind:value={name} maxlength="40" disabled={!canEdit} />
-    </label>
+    <div class="grow">
+      <TextRow label="Guild name" bind:value={name} maxlength={GUILD_NAME_MAX} readonly={!canEdit} />
+    </div>
   </div>
 
-  <label class="field">
-    <span class="muted">Description</span>
-    <textarea bind:value={description} rows="3" maxlength="1000" disabled={!canEdit}
-      placeholder="What's this guild about?"></textarea>
-  </label>
+  <TextRow
+    label="Description"
+    bind:value={description}
+    multiline
+    maxlength={1000}
+    placeholder="What's this guild about?"
+    readonly={!canEdit}
+    empty="No description"
+    hint={canEdit ? "" : "Only members with Manage guild can change these."}
+  />
+  </div>
+  </SettingsSection>
+
+  <SettingsSection label="Banner">
 
   <details class="art-fold" bind:open={picking}>
     <summary>
@@ -194,26 +213,28 @@
   {/if}
 
   </details>
+  </SettingsSection>
 
   {#if canEdit}
     <div class="actions">
       <button class="ghost" onclick={onClose}>Cancel</button>
-      <button onclick={save} disabled={busy || !name.trim()}>Save</button>
+      <button class="primary" onclick={save} disabled={busy || !name.trim()}>Save</button>
     </div>
-  {:else}
-    <p class="muted tiny">Only members with Manage Guild can edit this.</p>
   {/if}
 
 </RailShell>
 
 <style>
+  /* The identity card's fields, one under another with air between them. */
+  .stack {
+    display: flex;
+    flex-direction: column;
+  }
   /* The disclosure that keeps the 24-tile gallery from pushing the guild's own
      NAME below the fold, which is what the panel is for. */
+  /* It sits on the Banner card now, which is the box: no second one inside. */
   .art-fold {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-1);
-    padding: 0 var(--sp-3);
+    padding: 0;
   }
   .art-fold > summary {
     display: flex;
@@ -238,15 +259,6 @@
   }
   .art-fold[open] .afchev {
     transform: rotate(90deg);
-  }
-  .privacy-note {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin-top: 14px;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--border);
-    line-height: 1.5;
   }
   .banner-box {
     position: relative;
@@ -300,31 +312,6 @@
     flex-shrink: 0;
   }
   /* ---- template picker ---- */
-  .tpl-head {
-    display: flex;
-    margin-top: -4px;
-  }
-  .tpl-toggle {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 4px 0;
-    background: transparent;
-    color: var(--text);
-    font-size: var(--fs-compact);
-    font-weight: 600;
-  }
-  .tpl-toggle :global(svg) {
-    transition: transform var(--dur-standard) ease;
-  }
-  .tpl-toggle[aria-expanded="true"] :global(svg) {
-    transform: rotate(90deg);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .tpl-toggle :global(svg) {
-      transition: none;
-    }
-  }
   .shelves {
     /* The fade at the bottom says "keep scrolling". It used to land THROUGH a
        row of tile labels, which reads as a rendering fault rather than as an
@@ -351,9 +338,7 @@
     }
   }
   .gtitle {
-    font-size: var(--fs-tiny);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+    font-size: var(--fs-small);
     color: var(--text-faint);
     margin: 9px 0 4px;
   }
@@ -429,10 +414,8 @@
   .banner-box:hover {
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .banner-box {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .banner-box {
+    transition: none;
   }
   /* Pinned to the top corner rather than sharing the bottom row with the name:
      on a 390px sheet the two chips and the name fought for the same line and
@@ -502,21 +485,8 @@
     color: var(--text);
     border-color: var(--accent);
   }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    text-align: left;
-    font-size: var(--fs-compact);
-  }
   .grow {
     flex: 1;
-  }
-  textarea {
-    resize: vertical;
-    font-family: inherit;
-    font-size: var(--fs-ui);
-    padding: 8px 10px;
   }
   .tiny {
     font-size: var(--fs-small);

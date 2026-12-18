@@ -7,6 +7,8 @@
 // on a 300px preview lands in the same spot when the same meme is rendered at
 // full size for sending.
 
+import { own } from "./lookup.js";
+
 // The faces the app already ships in public/fonts (OFL, served from our own
 // bundle — never a font host). A meme font has to be *there*: naming Impact and
 // hoping is how the classic look silently degrades to Helvetica on the Linux
@@ -112,8 +114,8 @@ export function newCaption(text = "", over = {}) {
 // `??` and not `||` for stroke and uppercase: 0 and false are meaningful
 // choices, and `||` would quietly discard both.
 export function resolve(cap) {
-  const base = STYLES[cap.style] || STYLES.impact;
-  const font = FONTS[cap.font] || FONTS[base.font] || FONTS.classic;
+  const base = own(STYLES, cap.style) || STYLES.impact;
+  const font = own(FONTS, cap.font) || own(FONTS, base.font) || FONTS.classic;
   return {
     family: font.family,
     weight: font.weight,
@@ -696,4 +698,30 @@ export function searchTemplates(list, q) {
     const hay = `${t.label || ""} ${(t.tags || []).join(" ")}`.toLowerCase();
     return terms.every((term) => hay.includes(term));
   });
+}
+
+// The gallery's list: the bundled pack (if this build has one) and the user's
+// own templates from the data directory (internal/memepack), which the core
+// serves. A user template carries `user: true`, which is what tells the
+// gallery to ask the core for its image instead of loading /memes/<file>. A
+// user template with the same file name as a bundled one replaces it in place
+// — it is the copy the person chose to keep — and the rest of the user's
+// come after the bundled pack. Anything without a string `file` is dropped,
+// so a broken manifest on either side cannot break the other.
+export function mergeTemplates(bundled, user) {
+  const ok = (t) => t && typeof t === "object" && typeof t.file === "string" && t.file;
+  const mine = new Map();
+  for (const t of Array.isArray(user) ? user : []) {
+    if (ok(t) && !mine.has(t.file)) mine.set(t.file, { ...t, user: true });
+  }
+  const out = [];
+  const seen = new Set();
+  for (const t of Array.isArray(bundled) ? bundled : []) {
+    if (!ok(t) || seen.has(t.file)) continue;
+    seen.add(t.file);
+    const { user: _drop, ...plain } = t;
+    out.push(mine.get(t.file) || plain);
+  }
+  for (const [file, t] of mine) if (!seen.has(file)) out.push(t);
+  return out;
 }

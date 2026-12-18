@@ -1,5 +1,6 @@
 <script>
   // Pick the microphone, speaker and camera calls use — and hear/see the
+  import Segmented from "../Segmented.svelte";
   // choice before trusting it to a real call. Device-local, like the theme.
   //
   // Layering: the three pickers and the call volume are what anyone might touch,
@@ -17,6 +18,7 @@
   // is remembered for the next one.
   import { slide } from "svelte/transition";
   import RailShell from "./RailShell.svelte";
+  import SpeakRingSetting from "./SpeakRingSetting.svelte";
   import Icon from "../Icon.svelte";
   import InfoDot from "./InfoDot.svelte";
   import Menu from "../Menu.svelte";
@@ -26,24 +28,40 @@
     PREF,
     PROCESSING,
     canPickOutput,
-    listDevices,
+    canRouteAudio,
     unlockLabels,
     micStream,
     cameraStream,
-    onDeviceChange,
     testTone,
     recordSelfTest,
   } from "../lib/devices.js";
+  import {
+    subscribeDevices,
+    micPermission,
+    namesState,
+    NAMES_COPY,
+    isVirtual,
+    defaultOf,
+  } from "../lib/audiodevices.js";
+  import { media, mediaReady, MEDIA_OUTSIDE_NOTE, MEDIA_CAMERA_NOTE } from "../lib/mediasupport.svelte.js";
   import { NR_LEVELS, canDenoise } from "../lib/denoise.js";
   import { rangefill } from "../lib/rangefill.js";
   import Switch from "../Switch.svelte";
   import { bindLabel, makeRecorder, typesCharacter } from "../lib/keybind.js";
+  import { keepsCallsInBackground } from "../lib/callbg.js";
 
   let { onClose } = $props();
 
-  let devices = $state({ mic: [], speaker: [], camera: [], labelled: true });
+  let devices = $state({ mic: [], speaker: [], camera: [], audioNamed: true, cameraNamed: true });
   let loading = $state(true);
   let advanced = $state(false);
+  // "Keep calls going in the background" (lib/callbg.js). The shell reads it
+  // at the start of each call, and App.svelte pushes a change to a live one.
+  const nativeCalls = !!window.Capacitor?.Plugins?.ConcordCore?.startCallService;
+  const callsBg = $derived(keepsCallsInBackground(S.prefs));
+  function toggleCallsBg() {
+    setPref("callsInBackground", !callsBg);
+  }
 
   const chosen = (which) => S.prefs[PREF[which]] || "";
   const pct = (v) => `${Math.round(v * 100)}%`;
@@ -80,20 +98,53 @@
   // raw 0–0.25 RMS units the mesh wants, which mean nothing to anyone.
   const GATE_DEFAULT = 0.04;
 
-  async function refresh() {
-    devices = await listDevices();
+  // The lists come from lib/audiodevices.js's one store, which re-reads the
+  // hardware on every plug and unplug and whenever a microphone opens anywhere
+  // in the app (this panel's own meter included) — so names appear the moment
+  // the microphone is allowed, with nothing to press.
+  //
+  // This used to need several clicks of "Show device names". Three things
+  // stacked: the panel listed devices at the same instant its meter asked for
+  // the microphone, so the list was read nameless and never read again after
+  // the grant; "named" was one flag over microphones, speakers AND cameras, so
+  // a camera never allowed kept the button up after the microphone was; and
+  // the button asked for the camera too, in one request that failed whole when
+  // the camera was refused or busy. Each click could also lose a race between
+  // two unordered enumerations. See audiodevices.test.mjs.
+  let names = $state("ok"); // namesState(): "ok" | "quiet" | "ask"
+  let quietTried = false;
+  let lastMicIds = "";
+  async function onDevices(snap) {
+    devices = snap;
     loading = false;
+    const st = namesState({ audioNamed: snap.audioNamed, permission: await micPermission() });
+    if (destroyed) return;
+    names = st;
+    // Allowed already, names still hidden (an engine that shows them only
+    // while a stream is open): open the mic once, silently, and they appear.
+    if (st === "quiet" && !quietTried) {
+      quietTried = true;
+      unlockLabels();
+    }
+    // The meter follows the hardware too: a new default, or the chosen mic
+    // pulled out, reopens it on whatever the call would use now.
+    // Names appearing after a grant is not a change of hardware.
+    const ids = snap.audioNamed ? snap.mic.map((d) => `${d.id}:${d.groupId}:${d.label}`).join("|") : "";
+    const changed = !!lastMicIds && !!ids && ids !== lastMicIds;
+    if (ids) lastMicIds = ids;
+    if (changed && micTesting && !selfTest && (!chosen("mic") || !snap.mic.some((d) => d.id === chosen("mic")))) {
+      startMicTest(autoTest);
+    }
   }
 
-  // Names stay hidden until some media permission has been granted, so an
-  // un-permissioned user would see a list of opaque ids. Ask once, explicitly.
+  // Before the first grant: one button, which asks for the microphone once.
   let asking = $state(false);
   async function reveal() {
     asking = true;
-    const ok = await unlockLabels({ video: devices.camera.length > 0 });
+    const ok = await unlockLabels();
     asking = false;
-    if (!ok) flash("Permission denied — device names stay hidden", "error");
-    refresh();
+    if (!ok) flash(NAMES_COPY.denied, "error");
+    else startMicTest(); // the meter could not open either until now
   }
 
   let stopWatching = () => {};
@@ -104,9 +155,8 @@
   // of left running behind a dialog nobody can see.
   let destroyed = false;
   onMount(() => {
-    refresh();
-    // Plugging in a headset mid-dialog should show it without a reopen.
-    stopWatching = onDeviceChange(refresh);
+    // Plugging in a headset mid-dialog shows it without a reopen.
+    stopWatching = subscribeDevices(onDevices);
     // "Is my microphone working" is the question that brings people to this
     // dialog, and the meter that answers it used to be hidden behind a Test
     // button you had to know to press — so the panel opened as a dropdown and
@@ -402,9 +452,29 @@
 
   let camGen = 0;
 
+  // The speaker test says why it is silent where it must not make a sound.
+  async function testSpeaker() {
+    if (!(await mediaReady()) && media.inline === false) {
+      flash(MEDIA_OUTSIDE_NOTE, "error");
+      return;
+    }
+    testTone(chosen("speaker"));
+  }
+
+  // Set when the engine must not be handed a <video> (lib/mediasupport.svelte.js):
+  // the preview is replaced by the line saying why.
+  let camBlocked = $state(false);
+
   async function startCamTest() {
     stopCamTest();
     const gen = camGen;
+    if (!(await mediaReady())) {
+      if (gen === camGen && !destroyed) {
+        if (media.inline === false) camBlocked = true;
+        else flash("Couldn't open that camera", "error");
+      }
+      return;
+    }
     let stream;
     try {
       stream = await cameraStream(chosen("camera"));
@@ -437,7 +507,8 @@
   // read as some other device that we're not actually using.
   const LABELS = { mic: "Microphone", speaker: "Speaker", camera: "Camera" };
   function options(which) {
-    const list = devices[which];
+    // "Default"/"Communications" aliases are the System default row's job.
+    const list = devices[which].filter((d) => !isVirtual(d.id));
     const id = chosen(which);
     const opts = list.map((d, i) => ({ id: d.id, label: d.label || `${LABELS[which]} ${i + 1}` }));
     if (id && !list.some((d) => d.id === id)) {
@@ -458,6 +529,12 @@
   // call to be carrying — and only about the row that is actually chosen, which
   // is the only device this app can honestly say is carrying anything.
   const inCall = $derived(!!S.voice);
+
+  // The device the OS default points at right now, when the platform says.
+  function defaultName(which) {
+    if (which === "camera") return "";
+    return defaultOf(devices[which])?.label || "";
+  }
 </script>
 
 <!-- One picker, three times. Native `<select>`s sat in the middle of a
@@ -477,7 +554,7 @@
     {#each opts as o (o.id)}
       <button class="menu-item" class:active={value === o.id} onclick={() => onPick(o.id)}>
         {o.label}
-        {#if value === o.id}<span class="dev-tick" aria-hidden="true">✓</span>{/if}
+        {#if value === o.id}<span class="dev-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
       </button>
     {/each}
   </Menu>
@@ -489,7 +566,9 @@
       <span class="dev-pick" class:disabled={loading}>
         <span class="dev-pick-txt">
           <span class="dev-pick-name">{currentLabel(which)}</span>
-          {#if !chosen(which)}<span class="dev-pick-sub">whatever your system is set to</span>{/if}
+          {#if !chosen(which) && defaultName(which)}
+            <span class="dev-pick-sub">now {defaultName(which)}</span>
+          {/if}
         </span>
         <span class="dev-pick-chev"><Icon name="chevron" size={13} /></span>
       </span>
@@ -497,7 +576,7 @@
     <button class="menu-item" class:active={!chosen(which)} onclick={() => pick(which, "")}>
       {#if inCall && !chosen(which)}<span class="dev-live" title="Carrying the call you're in"></span>{/if}
       System default
-      {#if !chosen(which)}<span class="dev-tick" aria-hidden="true">✓</span>{/if}
+      {#if !chosen(which)}<span class="dev-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
     </button>
     {#each options(which) as o (o.id)}
       <button class="menu-item" class:active={chosen(which) === o.id} onclick={() => pick(which, o.id)}>
@@ -505,18 +584,18 @@
           <span class="dev-live" title="Carrying the call you're in"></span>
         {/if}
         {o.label}
-        {#if chosen(which) === o.id}<span class="dev-tick" aria-hidden="true">✓</span>{/if}
+        {#if chosen(which) === o.id}<span class="dev-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
       </button>
     {/each}
   </Menu>
 {/snippet}
 
 <RailShell title="Voice &amp; video" here="devices" {onClose}>
-  {#if !loading && !devices.labelled}
+  {#if !loading && names === "ask"}
     <button class="reveal" onclick={reveal} disabled={asking}>
       <Icon name="lock" size={15} />
-      {asking ? "Waiting for permission…" : "Show device names"}
-      <span class="reveal-sub">Your browser hides them until you've allowed the mic once</span>
+      {asking ? "Waiting for permission…" : NAMES_COPY.button}
+      <span class="reveal-sub">{NAMES_COPY.sub}</span>
     </button>
   {/if}
 
@@ -542,18 +621,20 @@
           <div class="gate-mark" style="left:{Math.min(100, S.prefs.micGate * 400)}%"></div>
         {/if}
       </div>
-      <span class="hint">
-        {#if selfTest === "recording"}
-          Say something — you'll hear it back in a moment, exactly as the call
-          would send it. Click again to play it now.
-        {:else if selfTest === "playing"}
-          That's how you sound to everyone else.
-        {:else if micTesting}
-          Say something — the bar should move.
-        {:else}
-          Couldn't open that microphone to listen to it.
-        {/if}
-      </span>
+      <!-- The meter moving is the hint; words only for the self-test and
+           for a microphone that would not open. -->
+      {#if selfTest || !micTesting}
+        <span class="hint">
+          {#if selfTest === "recording"}
+            Say something — you'll hear it back in a moment, exactly as the call
+            would send it. Click again to play it now.
+          {:else if selfTest === "playing"}
+            That's how you sound to everyone else.
+          {:else}
+            Couldn't open that microphone to listen to it.
+          {/if}
+        </span>
+      {/if}
     </div>
 
     <!-- Touch only: the alternative is a keyboard chord, so offering the choice
@@ -561,14 +642,15 @@
     {#if !S.isMobile}
     <div class="act">
       <span class="gate-title">Mic activation</span>
-      <div class="seg two" role="radiogroup" aria-label="Mic activation">
-        <button class:sel={!ptt} role="radio" aria-checked={!ptt} onclick={() => setActivation(false)}>
-          Voice activity
-        </button>
-        <button class:sel={ptt} role="radio" aria-checked={ptt} onclick={() => setActivation(true)}>
-          Push to talk
-        </button>
-      </div>
+      <Segmented
+        label="Mic activation"
+        value={ptt ? "ptt" : "vad"}
+        onChange={(v) => setActivation(v === "ptt")}
+        options={[
+          { value: "vad", label: "Voice activity" },
+          { value: "ptt", label: "Push to talk" },
+        ]}
+      />
       {#if ptt}
         <div class="ptt" transition:slide={{ duration: 180 }}>
           <div class="knob">
@@ -604,9 +686,7 @@
     <div class="dev-head">
       <span class="chip"><Icon name="speaker" size={16} /></span>
       <span class="dev-title">Speaker</span>
-      {#if canPickOutput}
-        <button class="test" onclick={() => testTone(chosen("speaker"))}>Test</button>
-      {/if}
+      <button class="test" onclick={testSpeaker} title="Play a short sound through this speaker">Test</button>
     </div>
     {#if canPickOutput}
       {@render picker("speaker", "Speaker")}
@@ -617,7 +697,10 @@
            is nonsense — the phone routes calls itself, and the earpiece/speaker
            choice belongs to the OS until the native route plugin lands. -->
       <span class="hint">
-        {#if S.isMobile}
+        {#if S.isMobile && canRouteAudio()}
+          A headset takes over as soon as you connect it. In a call, the
+          audio button switches between phone, speaker, headset and Bluetooth.
+        {:else if S.isMobile}
           Your phone decides where call audio goes — use its own speaker or
           Bluetooth control while you're in a call.
         {:else}
@@ -652,12 +735,38 @@
       </button>
     </div>
     {@render picker("camera", "Camera")}
-    {#if camTesting && camStream}
+    {#if camBlocked}
+      <p class="muted cam-note">{MEDIA_CAMERA_NOTE}</p>
+    {:else if camTesting && camStream}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video class="preview" bind:this={camEl} autoplay playsinline muted transition:slide={{ duration: 180 }}
       ></video>
     {/if}
   </section>
+
+  <!-- SPEAKING RING: how a speaker is marked, on your own screens. -->
+  <SpeakRingSetting title="Speaking ring" />
+
+  <!-- CALLS (Android): whether a call outlives the screen. -->
+  {#if S.isMobile && nativeCalls}
+    <section class="dev">
+      <div class="dev-head">
+        <span class="chip"><Icon name="phone" size={16} /></span>
+        <span class="dev-title">Calls</span>
+      </div>
+      <button class="toggle" role="switch" aria-checked={callsBg} onclick={toggleCallsBg}>
+        <span class="toggle-text">
+          <span class="toggle-title">
+            Keep calls going in the background
+          </span>
+          <!-- A caption, not an ⓘ: on a phone the title fills its line and
+               the dot fell alone onto the next. -->
+          <span class="hint">Keep talking in other apps or with the screen off. A notification stays up with Mute and Hang up; turned off, leaving Concord ends the call.</span>
+        </span>
+        <Switch on={callsBg} />
+      </button>
+    </section>
+  {/if}
 
   <!-- ADVANCED: everything you only reach for when something's wrong. -->
   <button class="disclose" onclick={() => (advanced = !advanced)} aria-expanded={advanced}>
@@ -703,19 +812,12 @@
                 label="Why? Noise reduction"
               />
             </span>
-            <div class="seg" role="radiogroup" aria-label="Noise reduction">
-              {#each NR_LEVELS as l (l.id)}
-                <button
-                  class:sel={(S.prefs.micNr || "") === l.id}
-                  role="radio"
-                  aria-checked={(S.prefs.micNr || "") === l.id}
-                  title={l.hint}
-                  onclick={() => knob("micNr", l.id, (v) => S.voice?.mesh.setNoiseReduction(v))}
-                >
-                  {l.label}
-                </button>
-              {/each}
-            </div>
+            <Segmented
+              label="Noise reduction"
+              value={S.prefs.micNr || ""}
+              onChange={(v) => knob("micNr", v, (x) => S.voice?.mesh.setNoiseReduction(x))}
+              options={NR_LEVELS.map((l) => ({ value: l.id, label: l.label, title: l.hint }))}
+            />
           </div>
         {/if}
 
@@ -816,7 +918,7 @@
           <span class="dev-title">
             Quality
             <InfoDot
-              text="Browsers negotiate about 32 kbit/s on their own. Higher is clearer and costs upload — on a call you send one copy per person, so a five-person room sends it five times. A screen share's own sound always goes stereo at a higher rate."
+              text="Left alone, a call settles at about 32 kbit/s. Higher is clearer and costs upload — on a call you send one copy per person, so a five-person room sends it five times. A screen share's own sound always goes stereo at a higher rate."
               label="About audio quality"
             />
           </span>
@@ -833,14 +935,16 @@
 </RailShell>
 
 <style>
+  /* A group, not a card: the device's name over its controls, flat on the
+     page like every settings section (SettingsSection), groups told apart by
+     the name and the air above it. */
   .dev {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-3);
-    background: var(--bg-1);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+  }
+  .dev + :global(.dev) {
+    margin-top: var(--sp-3);
   }
   .dev-head {
     display: flex;
@@ -851,34 +955,35 @@
     display: none;
   }
   .dev-title {
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    color: var(--text-faint);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
     margin-right: auto;
   }
+  /* The section's one action, as words at the trailing end of its heading. */
   .test {
-    background: var(--bg-3);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    color: var(--text-muted);
+    min-height: 28px;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    color: var(--accent-hover);
     font-size: var(--fs-compact);
-    padding: 4px 14px;
-    transition:
-      color var(--dur-quick) ease,
-      border-color var(--dur-quick) ease;
+    font-weight: 500;
+    padding: 0;
+    transition: color var(--dur-quick) ease;
   }
-  .test:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--accent);
+  @media (pointer: fine) {
+    .test:hover:not(:disabled) {
+      text-decoration: underline;
+    }
   }
   .test:disabled {
     opacity: 0.45;
   }
   .test.on {
-    color: var(--accent-hover);
-    border-color: var(--accent);
+    color: var(--text);
+    font-weight: 600;
   }
   /* The picker's face: what is chosen, why (when it's the system's choice), and
      a chevron. Same well, border and radius as every other field in the sheet,
@@ -888,12 +993,11 @@
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-md);
     color: var(--text);
     font-size: var(--fs-ui);
-    padding: 8px 10px;
+    padding: var(--sp-2) var(--sp-3);
     min-height: var(--tap-min);
     box-sizing: border-box;
   }
@@ -901,7 +1005,11 @@
     opacity: 0.6;
   }
   :global(.trigger.own:hover) .dev-pick {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+    background: var(--field-hover);
+  }
+  :global(.trigger.own[aria-expanded="true"]) .dev-pick {
+    background: var(--field-hover);
+    box-shadow: var(--field-ring);
   }
   .dev-pick-txt {
     display: flex;
@@ -976,6 +1084,11 @@
     background: var(--text);
     opacity: 0.7;
   }
+  .cam-note {
+    margin: 6px 0 0;
+    font-size: var(--fs-small);
+    line-height: 1.35;
+  }
   .preview {
     width: 100%;
     max-height: 200px;
@@ -1036,40 +1149,13 @@
     padding-top: var(--sp-2);
     border-top: 1px solid var(--border);
   }
-  .seg {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    margin-top: 2px;
-  }
-  .seg > button {
-    padding: 6px 4px;
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-  }
-  .seg > button:hover {
-    background: var(--bg-3);
-    color: var(--text);
-  }
-  .seg > button.sel {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--text);
-  }
   /* Two choices, not four — the NR strip's grid would leave half of it empty. */
-  .seg.two {
-    grid-template-columns: repeat(2, 1fr);
-  }
   /* Mic activation: the mode picker plus, in push-to-talk, its key. */
   .act {
     display: flex;
     flex-direction: column;
     gap: 6px;
     padding-top: var(--sp-2);
-    border-top: 1px solid var(--border);
   }
   .ptt {
     display: flex;
@@ -1106,6 +1192,8 @@
     border-top: 1px solid var(--border);
   }
   .gate-text {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -1120,26 +1208,32 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
+  /* Every switch in one column at the row's trailing edge: the text takes the
+     slack, whatever its length. */
   .toggle {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
-    padding: 8px 0;
+    gap: var(--sp-5);
+    width: 100%;
+    min-height: 58px;
+    padding: 10px 0;
     background: transparent;
     color: var(--text);
     text-align: left;
   }
   .toggle + .toggle {
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--hairline);
   }
   .toggle-text {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
   .toggle-title {
     font-size: var(--fs-ui);
-    font-weight: 600;
+    font-weight: 500;
   }
   /* The button is the hit area and the accessible control; the switch inside
      it is the picture. app.css fills a bare button with the accent, so the
@@ -1150,19 +1244,22 @@
     padding: 0;
     background: transparent;
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     line-height: 0;
   }
   /* Advanced disclosure: quiet until you want it. */
+  /* A row like every other settings row — a hairline above it, no box (the
+     settings panes draw no cards). */
   .disclose {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
-    padding: 10px 12px;
+    padding: var(--sp-3) 0;
     background: transparent;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    border: none;
+    border-top: 1px solid var(--hairline);
+    border-radius: 0;
     color: var(--text);
     font-size: var(--fs-ui);
     font-weight: 600;
@@ -1171,9 +1268,10 @@
       border-color var(--dur-quick) ease,
       background var(--dur-quick) ease;
   }
-  .disclose:hover {
-    background: var(--bg-1);
-    border-color: var(--accent);
+  @media (pointer: fine) {
+    .disclose:hover {
+      background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+    }
   }
   .disclose-chev {
     color: var(--text-faint);
@@ -1193,7 +1291,7 @@
   .adv {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--sp-3);
   }
   .reveal {
     display: flex;
@@ -1216,10 +1314,8 @@
     font-size: var(--fs-compact);
     color: var(--text-muted);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .fill,
-    .disclose-chev {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .fill,
+  :global(:root[data-motion="reduced"]) .disclose-chev {
+    transition: none;
   }
 </style>

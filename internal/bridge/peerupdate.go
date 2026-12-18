@@ -89,7 +89,10 @@ func vetPeerOffer(goos, goarch, current string, o appsvc.ReleaseOffer) error {
 	if !releaseSigned() {
 		return errPeerNoKey
 	}
-	if !isSemver(current) || !isSemver(o.Version) {
+	// Peers carry releases only. A dev build is signed with the same key, so
+	// the signature cannot tell a Stable device it was not asked for; the
+	// version can, and no peer gets to choose the channel.
+	if !isSemver(current) || !isStableVersion(o.Version) {
 		return errPeerNotSemver
 	}
 	if !semverLess(current, o.Version) {
@@ -226,8 +229,7 @@ func (b *Bridge) runPeerUpdate(run *updateRun) {
 			lastErr = err
 			continue // a peer that lies or dies costs us one attempt, not the update
 		}
-		run.set(UpdateProgress{Phase: "ready", Percent: 100, Version: o.Version})
-		return
+		return // installFromPeer published "ready" with the swap
 	}
 	run.fail("peer update: %v", lastErr)
 }
@@ -252,7 +254,11 @@ func (b *Bridge) installFromPeer(run *updateRun, svc *appsvc.Service, o appsvc.R
 		return err
 	}
 	run.set(UpdateProgress{Phase: "verifying", Percent: 100, Version: o.Version})
-	if err := verifyAndInstall(tmp, exe, want); err != nil {
+	// Swapped, and announced, only while this run still owns the updater
+	// (updateRun.install): a peer run preempted by the GitHub path, or
+	// cancelled, installs nothing.
+	ready := UpdateProgress{Phase: "ready", Percent: 100, Version: o.Version}
+	if err := run.install(tmp, exe, want, ready, nil); err != nil {
 		return err
 	}
 	// We now hold bytes we verified ourselves, so we can pass them on. exe is
@@ -319,6 +325,9 @@ var seedMu sync.Mutex
 // bytes (every peer downloads the lot and fails the checksum), and after the
 // restart the size never matches again, so it never seeds at all.
 func recordServableRelease(exe, ver, asset string, rs releaseSums) {
+	if !isStableVersion(ver) {
+		return // dev builds are not passed on to peers (see vetPeerOffer)
+	}
 	dir, err := appsvc.DataDir()
 	if err != nil {
 		return
@@ -370,7 +379,7 @@ func saveServable(dir string, m appsvc.ReleaseManifest) {
 // instead (see installFromPeer).
 func adoptOwnRelease() {
 	cur := version.Version
-	if !isSemver(cur) {
+	if !isStableVersion(cur) {
 		return
 	}
 	dir, err := appsvc.DataDir()

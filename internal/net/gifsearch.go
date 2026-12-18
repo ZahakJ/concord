@@ -73,7 +73,9 @@ func ServeGifSearch(ctx context.Context, h host.Host, responder GifSearchRespond
 		if err != nil {
 			return
 		}
-		_ = writeFrame(s, resp, MaxGifSearchResponse)
+		if writeFrame(s, resp, MaxGifSearchResponse) == nil {
+			EndAnswer(s)
+		}
 	})
 }
 
@@ -93,10 +95,7 @@ func (n *Host) RequestGifSearch(ctx context.Context, to peer.ID, request []byte)
 		deadline = d
 	}
 	_ = s.SetDeadline(deadline)
-	if err := writeFrame(s, request, maxGifSearchRequest); err != nil {
-		return nil, err
-	}
-	if err := s.CloseWrite(); err != nil {
+	if err := sendRequest(s, request, maxGifSearchRequest); err != nil {
 		return nil, err
 	}
 	return readFrame(s, MaxGifSearchResponse)

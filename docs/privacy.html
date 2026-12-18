@@ -139,17 +139,19 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     <p class="sub">This is the privacy policy for the Concord application on every platform it
       ships for, including the Android app. It says what data exists, where it lives, who can read
       it, and what Concord does not protect.</p>
-    <p class="stamp">Last updated 26 August 2026 · the authoritative copy is
-      <a href="https://github.com/ZahakJ/concord/blob/main/PRIVACY.md">PRIVACY.md</a> in the
+    <p class="stamp">Last updated 19 November 2026 · the authoritative copy is
+      <a href="https://github.com/ZahakJ/concord/blob/main/docs/PRIVACY.md">PRIVACY.md</a> in the
       repository, whose commit history is this document's change log.</p>
     <div class="toc">
       <ul>
         <li><a href="#collected">What the developer collects</a></li>
         <li><a href="#model">The model in one paragraph</a></li>
         <li><a href="#encrypted">What is end-to-end encrypted</a></li>
+        <li><a href="#learn">What the people you talk to learn</a></li>
         <li><a href="#local">Where your data lives</a></li>
         <li><a href="#rendezvous">The untrusted rendezvous node</a></li>
         <li><a href="#outbound">Every outbound call, named</a></li>
+        <li><a href="#media">What a picture or file you send carries</a></li>
         <li><a href="#retention">How long anything is kept</a></li>
         <li><a href="#deletion">Deleting your data</a></li>
         <li><a href="#children">Children</a></li>
@@ -214,6 +216,19 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
       Wi-Fi, an ISP — sees only ciphertext either way.</li>
   </ul>
 
+  <h2 id="learn">What the people you talk to learn</h2>
+  <ul>
+    <li><b>Delivery.</b> In a direct message or a group DM, each of your devices tells the sender's
+      devices when it has received a message. This cannot be switched off, and it says nothing about
+      whether you read the message. While you appear invisible these notices wait, and any still
+      waiting when the app closes are dropped.</li>
+    <li><b>Read receipts and typing indicators</b> are off by default and work both ways: with one
+      off, your device neither sends it nor shows other people's. Read receipts exist only in direct
+      messages and group DMs.</li>
+    <li>These notices travel inside the encrypted conversation, so no rendezvous or relay learns
+      anything new from them.</li>
+  </ul>
+
   <h2 id="local">Where your data lives</h2>
   <p>On your own devices, and nowhere else. Locally it is an encrypted SQLite database:</p>
   <ul>
@@ -223,6 +238,11 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
       clear so the app can query and order them.</li>
     <li>Your identity seed is itself encrypted at rest with Argon2id + secretbox, unlocked by your
       passphrase.</li>
+    <li>Concord sends the seed off your device in one case: when you link another device. It goes
+      over an encrypted connection to the device that used your link code, and only after you have
+      said yes on this device to that device by name and six-digit code. A code works once and for
+      two minutes. (Your recovery phrase is the same seed in words; it leaves only if you copy it
+      out yourself.)</li>
     <li>Full-text search runs entirely on your machine; queries never leave it.</li>
     <li>Export is one click to Markdown — your data is yours.</li>
   </ul>
@@ -253,7 +273,7 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     configure — but <em>nearly</em> is not <em>only</em>. Naming the exceptions is the point of this
     section, and this list is exhaustive.</p>
 
-  <h3>Two that can happen without you asking</h3>
+  <h3>One that can happen without you asking</h3>
   <ul>
     <li><b>api.github.com, once at launch, on desktop and web only.</b> The app asks the project's
       own repository for its latest release tag so it can tell you an update exists. It is
@@ -265,13 +285,16 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
       GitHub release has no other route to a fix; nothing happens until they press it. A build
       installed from Google Play does not offer it at all — the store owns updates there, and the app
       asks the running install where it came from to decide.</li>
-    <li><b>stun.l.google.com, at call time only.</b> Starting a call needs to learn your own external
-      address, and this public STUN server is how the app finds it. It is the fallback when your
-      rendezvous serves no ICE configuration, and the rendezvous this project ships lists it too,
-      beside its own TURN relay, in the configuration it does serve — so a call reaches it either
-      way. It learns your IP and that you are starting a call — no media, no identity, no
-      group, and nothing at all if you never place a call.</li>
   </ul>
+  <p><b>A call contacts no third party unless you ask for it.</b> To connect two people who are both
+    behind home routers, each side has to learn its own external address when a call starts. The app
+    used to ask a public STUN server (<code>stun.l.google.com</code>) for it, which told that server
+    your IP every time you started a call. It no longer does. If your rendezvous runs its own STUN
+    responder, it answers the question and nobody else is asked. If it does not, nobody is asked:
+    the call connects directly when one of you can be reached as you are, goes through your
+    rendezvous's relay when it has one, and otherwise does not connect. <em>Settings → Privacy &amp;
+    safety → No third-party call servers</em> is on by default; switching it off brings the public
+    server back for that device, and only when your rendezvous has no responder of its own.</p>
 
   <h3>Two searches that are yours to switch on or off</h3>
   <p>These are the only two features where something you type is sent to a search service. Both are
@@ -295,20 +318,72 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
       either way — it never leaves your machine.</li>
   </ul>
 
-  <h3>Three more that load a picture, all off by default</h3>
-  <p>Game box art, link previews and YouTube embeds have the same shape: rendering someone else's
-    message would otherwise make your browser fetch something from a third party, telling them your
-    IP and the moment you were online with no click at all. So all three are off by default, with a
-    switch each.</p>
+  <h3>Pictures from other sites, and link cards</h3>
+  <p>Game box art, YouTube videos and Instagram posts have the same shape: rendering someone else's
+    message would otherwise make your device fetch something from a third party, telling them your IP
+    and the moment you were online with no click at all. Box art is <b>off by default</b>
+    (<em>Privacy &amp; safety → Game box art</em>). A YouTube video loads, from
+    <code>youtube-nocookie.com</code>, only when you tap play. An Instagram post or reel is shown as a
+    placeholder drawn by the app, and <b>nothing is contacted until you tap it</b>; the tap loads
+    Instagram's player from <code>www.instagram.com</code>, so Meta sees your IP and, through its own
+    cookies, an Instagram login if the app's browser has one. An Instagram link never gets a link
+    card, so the sender's device does not contact Meta either.</p>
+  <p>Link cards are made by the <b>sender</b>, never by the people who read them. <em>Privacy &amp;
+    safety → Preview cards for links you send</em> is <b>off until you choose</b>: the first link you
+    send goes out without a card, and the app asks once, unless you have already set the switch. The
+    choice is kept on each device. With it on, your device looks up the first link in a message
+    once, when you send it: YouTube's or Vimeo's oEmbed service and the server of the
+    video's picture for their videos, otherwise the page and the host of its picture. That site learns your IP address and the moment you sent the link,
+    as if you had opened it. The title, the site's name and a small copy of the picture, redrawn as a
+    new JPEG of at most 480 by 270 pixels, go inside your encrypted, signed message; a disappearing
+    message gets a card without a picture. Readers contact nobody: the picture reaches them from
+    other members like any attachment, and a reader on Concord 0.60 sees the card as a titled link,
+    its domain and a captioned picture. Nothing is fetched while you type. An Instagram link never
+    gets a card, with the switch on or off. The old receive-side
+    <em>Link previews</em> setting, which fetched every link that scrolled into view, is gone.</p>
+
+  <h2 id="media">What a picture or file you send carries</h2>
+  <p>Before a picture leaves your device, Concord removes what is stored beside the picture data:
+    location, camera make and model, dates, embedded thumbnails, XMP and IPTC data, comments and
+    maker notes. It keeps the colour profile and, when the picture is not upright, a tag saying which
+    way up it goes. This applies to PNG, JPEG, GIF and WebP pictures sent by any route, and to
+    avatars, banners, guild icons, forum banners, stories, custom emoji and guild GIFs. A picture in
+    another format, HEIC and AVIF among them, is redrawn as a JPEG when the app can display it, which
+    leaves its details behind; when it cannot, it is sent as a file and cleaned as below.</p>
+  <p>MP4 and MOV videos, HEIC, HEIF and AVIF pictures sent as files, and M4A audio lose their
+    location, camera make and model, dates and other stored details before they are sent. A video
+    also loses its tracks that are neither picture nor sound, such as the per-frame location some
+    phones and action cameras record, and its timecode. Music keeps its title, artist and album; a
+    voice recording loses its title too, since phones often name recordings after the place. Only
+    the file's index is rewritten: the picture and sound themselves are not read or changed, so a
+    location a camera writes into the video stream itself stays. A video with subtitles or other
+    text tracks, which can hold location, is held until you choose <em>Remove and send</em> or
+    <em>Send as it is</em>. A file Concord cannot clean safely is held until you choose <em>Send as
+    it is</em>, which sends it unchanged: one of the formats above that it cannot rewrite with
+    certainty, a video in another container (MKV, WebM, AVI, MPEG transport or program stream, WMV,
+    FLV), or a TIFF, camera raw, JPEG XL or JPEG 2000 picture.</p>
+  <p>Documents, audio files other than M4A and WebM (MP3, Ogg, WAV, FLAC and the like) and any file
+    Concord does not recognise are sent as they are, with whatever they hold; the composer says so
+    under such a file before you send it. An attached WebM or other Matroska file is held like a
+    video in a container Concord does not read, even when it holds only sound. A voice message
+    recorded in Concord is sent as it is when the recording is Ogg or WebM audio, with no line under
+    it; any other recording is cleaned or held as an attached file would be. A chat export imported into a guild has its PNG,
+    JPEG, GIF and WebP pictures cleaned in the same way as a sent picture, and its other files, HEIC
+    and AVIF pictures and videos among them, go to the guild as they are. Pictures and videos sent
+    before Concord 0.61 keep their details on every device that holds them.</p>
+  <p>On Android, the <strong>+</strong> panel shows Android&rsquo;s own photo picker, and its Photos
+    button opens the full one. Both are drawn by the system, not by Concord. Concord asks for no
+    access to your photo library and receives only the photos and videos you pick.</p>
 
   <h2 id="retention">How long anything is kept</h2>
   <p>There is no retention schedule to publish, because there is nobody holding a copy to schedule.
     Your history is kept on your device until you delete it, and on the devices of the people you
     sent it to until <em>they</em> delete it. Three things shorten that on purpose:</p>
   <ul>
-    <li><b>Disappearing messages.</b> An author can put a timer on a message. The timer travels
-      inside the encrypted content, so every device erases the body at the same wall-clock instant
-      without coordinating.</li>
+    <li><b>Disappearing messages.</b> You can set a timer on a conversation, and your own devices
+      share it. Every message you send there, pictures and files included, carries the timer inside
+      its encrypted content, so every device erases the body at the same wall-clock instant without
+      coordinating.</li>
     <li><b>A guild retention policy.</b> A guild can set how long messages are kept, per guild or per
       channel, and each member's app prunes its own copy. This is local enforcement and nothing
       else: two members with different uptimes forget at slightly different moments, and a member
@@ -325,17 +400,47 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     things outside those survive it: the rendezvous address you configured, the record of a verified
     release download, and what the interface keeps in its own browser storage — display
     preferences, plus the text of any unsent draft or failed send. Nothing about you is retained
-    anywhere else, because there is nowhere else for it to be retained.</p>
-  <p>Smaller erasures, for when the whole device is not what you meant: delete one message and the
-    deletion travels to the group like any other message (in a direct message every honest client
-    then overwrites the text; in a guild each member's app keeps it, still sealed, so a moderator can
-    reveal it, until that device empties its trash); <em>Privacy &amp; safety → Empty trash</em>
-    scrubs the retained text behind every deleted message on this device; <em>Settings → Connection →
-    Stats &amp; diagnostics → Unlink</em> removes one linked device from your guilds at once, and it
-    erases its own copy when it next comes online.</p>
-  <p>What deletion cannot do, and no feature of any peer-to-peer messenger can, is <b>reach the
-    copies other people already have</b>. A message you sent is on the recipient's device, sealed to
-    them. There is no server holding the authoritative copy that could be told to forget — which is
+    anywhere else, because there is nowhere else for it to be retained. An erase that is interrupted
+    finishes the next time Concord starts.</p>
+  <p>Smaller erasures, for when the whole device is not what you meant:</p>
+  <ul>
+    <li><b>One message, for everyone:</b> delete it, and the deletion travels to the group like any
+      other message. In a direct message or a group DM every device then erases the text. In a guild
+      only the devices of members with <em>Manage messages</em> keep it, still sealed, so that a
+      moderator can reveal it; every other device erases it. The message's earlier versions,
+      reactions, receipts, bookmark and pin go with it, and the database overwrites the space it
+      freed. Its notification is withdrawn wherever it is still shown. A device running Concord
+      0.60.x keeps the sealed text of a deleted guild message. A device that ran 0.60.5 also keeps,
+      after updating, the text of guild messages deleted while it ran 0.60.5, until its trash is
+      emptied.</li>
+    <li><b>A deleted message's picture or file:</b> a device that erases the message's text (a
+      delete for everyone, a message that disappears, <em>Empty trash</em>) also removes its
+      encrypted copy and stops passing it to others. A moderator's device that keeps a deleted guild
+      message for reveal keeps its pictures until its trash is emptied, and does not pass them on. A
+      device passes a picture or file only to members of a guild or direct message where a message
+      that is not deleted names it, or whose GIF pack or archive holds it. Two kinds of copy are
+      left: a device on Concord 0.60.x keeps, and passes to anyone who asks for it by its id, the
+      copy of a deleted message's attachment until it updates; and a copy whose message text 0.60.5
+      already erased stays in that device's cache until the cache needs the room, without being
+      passed on. Neither can be opened without the key, which was in the erased text.</li>
+    <li><b>One message, for you only:</b> <em>Delete for me</em> hides it on your own devices, and
+      nobody else is told. The text and any attachment stay on your devices, sealed, so that
+      <em>Undo</em> can bring them back.</li>
+    <li><b>Every deleted message's retained text</b> on this device: <em>Privacy &amp; safety →
+      Empty trash</em>.</li>
+    <li><b>One linked device:</b> <em>Settings → Your devices</em>, then <em>Unlink</em> beside it.
+      It is removed at once from the guilds and direct messages where you can remove members;
+      elsewhere it stays listed, and can still receive new messages there, until someone who
+      can remove it there does. It erases its own copy
+      once it is unlocked and reaches the device that unlinked it. A device that stays switched off
+      keeps what it had.</li>
+  </ul>
+  <p>What deletion cannot do, and no feature of any peer-to-peer messenger can, is <b>make sure the
+    copies other people already have are gone</b>. A message you sent is on the recipient's device,
+    sealed to them. A deletion asks that device to erase the text, and an up-to-date Concord does; a
+    modified app, a screenshot, a file already saved or a backup made earlier keeps it. An edit does
+    not take back the earlier text either: each device that received a message keeps its earlier
+    versions, sealed, until the message is deleted. There is no server holding the authoritative copy that could be told to forget — which is
     the same fact that makes the rest of this page true.</p>
   <p>Because there is no account, there is also no "delete my account" request to send anyone, and no
     data-subject request the developer could answer if you made one: we hold nothing about you to
@@ -367,9 +472,11 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     <li><b>Your passphrase is the at-rest anchor.</b> Configure convenience auto-unlock and at-rest
       encryption no longer protects your history from someone who compromises that machine. The
       default is to ask for the passphrase.</li>
-    <li><b>Not everything on your disk is encrypted.</b> Inside the database only message bodies,
-      attachments and story captions are sealed; senders, timestamps, reactions, profiles, guild and
-      channel names, the governance log and settings are in the clear. Unsent drafts and failed sends
+    <li><b>Not everything on your disk is encrypted.</b> Inside the database only message bodies and
+      their earlier versions, attachments and story captions are sealed; senders, timestamps,
+      reactions, delivery and read receipts, the messages you deleted for yourself, your pinned and
+      archived chats and their timers, which messages carry a photo, a video or a file, profiles,
+      guild and channel names, the governance log and settings are in the clear. Unsent drafts and failed sends
       wait unencrypted in the interface's own browser storage. The remembered-peer list and each
       group's MLS state, including its leaf private keys, sit beside the database in the clear. Your
       message bodies stay sealed; those do not.</li>
@@ -394,18 +501,18 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     <li><b>A security or privacy vulnerability:</b> use GitHub's private vulnerability reporting —
       the <em>Security</em> tab on the repository, then <em>Report a vulnerability</em> — which opens
       a private thread.
-      <a href="https://github.com/ZahakJ/concord/blob/main/SECURITY.md">SECURITY.md</a> has the
+      <a href="https://github.com/ZahakJ/concord/blob/main/.github/SECURITY.md">SECURITY.md</a> has the
       scope, the response times, and what is already a documented known gap. Please do not post a
       vulnerability as a public issue.</li>
   </ul>
   <p>The implementation is the authoritative source and is meant to be read as one. The full policy,
     with a link to the file behind each claim, is
-    <a href="https://github.com/ZahakJ/concord/blob/main/PRIVACY.md">PRIVACY.md</a>.</p>
+    <a href="https://github.com/ZahakJ/concord/blob/main/docs/PRIVACY.md">PRIVACY.md</a>.</p>
 
   <div class="crumb">
     <a href="index.html">← Back to the front page</a>
     <a href="https://github.com/ZahakJ/concord/blob/main/docs/DESIGN.md">Design</a>
-    <a href="https://github.com/ZahakJ/concord/blob/main/SECURITY.md">Security</a>
+    <a href="https://github.com/ZahakJ/concord/blob/main/.github/SECURITY.md">Security</a>
   </div>
 </div>
 

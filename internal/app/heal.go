@@ -1,11 +1,19 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/ZahakJ/concord/internal/crypto/mls"
+	"github.com/ZahakJ/concord/internal/identity"
 )
 
 // heal.go recovers a member stranded at an old MLS epoch (the "out of sync"
@@ -45,7 +53,7 @@ func (s *Service) authorizedCommittersOnline(guildID string) []peer.ID {
 		fpr := s.presence(p).Fingerprint
 		if fpr == ownerFpr {
 			owners = append(owners, p)
-		} else if st.Can(ownerFpr, fpr, PermManageMembers) {
+		} else if st.Can(ownerFpr, fpr, PermManageMembers) && !st.Removed[fpr] && !st.Banned[fpr] {
 			mods = append(mods, p)
 		}
 	}
@@ -104,16 +112,6 @@ func (s *Service) recoverOutOfSync(guildID string) {
 	if s.EvictedFrom(guildID) != "" {
 		return
 	}
-	// Nobody left to wait for. A guild whose only other members have been
-	// removed has no holder for the updates we are missing and never will have
-	// one, so "waiting for someone with the missing updates to come online" is
-	// not a status, it is a promise the guild cannot keep — the owner of a guild
-	// they had just emptied watched that bar for forty-five minutes. Whatever is
-	// still in the stash was written on a branch this guild has left behind.
-	if s.aloneInGuild(guildID) {
-		s.ResolveStranding(guildID)
-		return
-	}
 	// Evidence first: a fork verdict against a peer that has since gone offline
 	// is not something this pass can act on, and left standing it would keep the
 	// guild flagged for as long as the peer stayed away.
@@ -136,6 +134,26 @@ func (s *Service) recoverOutOfSync(guildID string) {
 			return
 		}
 	}
+	// Nobody left to wait for. A guild whose only other members have been
+	// removed has no holder for the updates we are missing and never will have
+	// one, so "waiting for someone with the missing updates to come online" is
+	// not a status, it is a promise the guild cannot keep — the owner of a guild
+	// they had just emptied watched that bar for forty-five minutes. Whatever is
+	// still in the stash was written on a branch this guild has left behind.
+	//
+	// Decided only AFTER the sync above, and never while the latch stands.
+	// "Alone" is read from this device's own tree, and a tree restored from a
+	// backup can predate the leaf of the very device that holds what it is
+	// missing: a desktop restored to before its phone was linked holds a Notes
+	// tree of one leaf. The sync is what meets that phone and latches; resolving
+	// first threw the evidence away before it could be gathered, and resolving
+	// after a latch would throw it away once gathered. The manual
+	// ResolveStranding stays open in that state (CannotRepairHere is false for
+	// a device alone in its tree), for when the phone is gone for good.
+	if s.aloneInGuild(guildID) && !s.behindLatched(guildID) {
+		s.resolveStranding(guildID)
+		return
+	}
 	// Escalate to the re-add only on EVIDENCE that our group state is beyond
 	// bridging — syncGuildFromPeer flags the guild when a peer reports an epoch
 	// gap, or when a current member's payload is unreadable at an epoch we
@@ -156,26 +174,49 @@ func (s *Service) recoverOutOfSync(guildID string) {
 	}
 }
 
-// aloneInGuild reports whether this account is the only one left in a guild's
+// aloneInGuild reports whether this device's leaf is the only one in a guild's
 // MLS group. It reads the ROSTER, not who happens to be online: members who are
 // merely away can still turn up with what we are missing, and the banner is
 // right to wait for them.
+//
+// It counts LEAVES, not accounts. Every leaf of Notes belongs to the owner's
+// account, so by accounts a Notes group was always "alone", and a restored
+// desktop resolved its stranding instead of asking the phone that holds what
+// it lost. The same holds in any guild: a second device of this account can be
+// the one ahead. One exception: a leaf of this account's own device that this
+// device holds a revocation for. Such a leaf can stay in a tree indefinitely
+// where nobody could commit its removal, it will never serve anything, and
+// counting it would keep the guild from ever resolving on its own.
 func (s *Service) aloneInGuild(guildID string) bool {
-	fprs := s.guildMemberFingerprints(guildID)
-	if len(fprs) == 0 {
+	c := s.guildMemberSet(guildID)
+	if c == nil || len(c.creds) == 0 {
 		return false // an unknown roster is not evidence of an empty one
 	}
-	mine := s.id.Fingerprint()
-	for _, f := range fprs {
-		if f != mine {
-			return false
+	for _, cred := range c.creds {
+		if bytes.Equal(cred, s.myCredential) || s.leafRevokedHere(cred) {
+			continue
 		}
+		return false
 	}
 	return true
 }
 
-// AloneInGuild is the exported read, for the view layer.
-func (s *Service) AloneInGuild(guildID string) bool { return s.aloneInGuild(guildID) }
+// leafRevokedHere reports whether a leaf credential is a device certificate of
+// this account whose device this device has unlinked.
+func (s *Service) leafRevokedHere(cred []byte) bool {
+	cert, ok := identity.ParseDeviceCert(cred)
+	if !ok || !cert.Verify() || !ed25519Equal(cert.AccountPub, s.id.PublicKey()) {
+		return false
+	}
+	return s.deviceIsRevoked(cert.DevicePub)
+}
+
+// AloneInGuild is the exported read, for the view layer. A copy that is alone
+// by its own tree but has seen a member ahead of it is not alone: its tree is
+// what is stale, and the banner must not say that nobody else is here.
+func (s *Service) AloneInGuild(guildID string) bool {
+	return s.aloneInGuild(guildID) && !s.behindLatched(guildID)
+}
 
 // ResolveStranding ends a stranding that nothing can repair: it drops the
 // undecryptable stash, withdraws the fork evidence that routed us here, and
@@ -188,7 +229,285 @@ func (s *Service) AloneInGuild(guildID string) bool { return s.aloneInGuild(guil
 // that has been spinning since breakfast. What it does NOT do is weaken any of
 // the evidence rules above: the fork verdict is still latched only against a
 // peer strictly ahead of us, and is still the only thing that routes a re-add.
-func (s *Service) ResolveStranding(guildID string) {
+//
+// It refuses with ErrBehindOnlyCommitter when CannotRepairHere holds: there the
+// stranding is not unobtainable updates but a copy that fell off the guild, and
+// continuing from it makes a private guild that looks healthy.
+func (s *Service) ResolveStranding(guildID string) error {
+	if s.CannotRepairHere(guildID) {
+		return ErrBehindOnlyCommitter
+	}
+	s.resolveStranding(guildID)
+	return nil
+}
+
+// ErrBehindOnlyCommitter refuses "Continue from here" on a device that is its
+// guild's only possible committer while members stand ahead of it.
+var ErrBehindOnlyCommitter = errors.New("app: this copy fell behind and cannot be repaired from here; start a new guild with the same people")
+
+// CannotRepairHere reports that this device's copy of a guild is behind its
+// members and that nobody can bring it back: a member was seen strictly ahead
+// of it where it could not follow (the "seen behind" latch, which outlives that
+// member going offline and a restart) and no other account or device may
+// commit, so no re-add will ever come. Continuing from here would fork the
+// guild for good: every member this device then admitted or kicked would be
+// admitted to, or kicked from, a copy only it and its newcomers can see. The
+// guild's view carries this so the banner can say it instead of offering to
+// continue.
+func (s *Service) CannotRepairHere(guildID string) bool {
+	// The proven latch first: it is a map read, and it is down on almost every
+	// guild almost always. Every send and governance op asks this
+	// (mintBarred). An unproven claim (noteBehindClaim) never bars anything:
+	// any member can make one up.
+	if !s.behindProven(guildID) || s.aloneInGuild(guildID) {
+		return false
+	}
+	return s.onlyPossibleCommitter(guildID)
+}
+
+// onlyPossibleCommitter reports whether this device is the only one that may
+// commit membership changes in the guild: its account is the effective owner,
+// no other device of that account is in the group (authorizedCommitter accepts
+// any of them), and no other account still in the group holds manage-members or
+// stands as heir ready to claim ownership. Anyone in those seats could re-admit
+// us. A seat held by someone who has left the group counts for nothing.
+func (s *Service) onlyPossibleCommitter(guildID string) bool {
+	mine := s.id.Fingerprint()
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var groupID []byte
+	if ok {
+		groupID = g.GroupID
+	}
+	s.mu.RUnlock()
+	if !ok || len(groupID) == 0 {
+		return false
+	}
+	creds, err := s.mls.Members(s.ctx, groupID)
+	if err != nil || len(creds) == 0 {
+		return false // an unreadable roster proves nothing
+	}
+	// Another device of this account could repair this copy. "Another
+	// device" is ownAccountLeaf's verdict, not a matching fingerprint: a leaf
+	// that only carries this account's credential is not one.
+	others, err := s.otherOwnDevices(groupID)
+	if err != nil {
+		return false
+	}
+	if others > 0 {
+		return false
+	}
+	inGroup := map[string]bool{}
+	for _, c := range creds {
+		inGroup[accountFingerprintOf(c)] = true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	owner := s.effectiveOwnerLocked(guildID)
+	if owner != mine {
+		return false
+	}
+	st := s.govState[guildID]
+	seated := func(f string) bool {
+		return f != "" && f != mine && inGroup[f] && !st.Removed[f] && !st.Banned[f]
+	}
+	if seated(st.Heir()) {
+		return false
+	}
+	for f := range inGroup {
+		if seated(f) && st.Can(owner, f, PermManageMembers) {
+			return false
+		}
+	}
+	return true
+}
+
+// behindSeenPrefix keys the persisted "seen behind" latch: the epoch a member
+// stood at when this device, behind it, could not follow.
+const behindSeenPrefix = "behind_seen:"
+
+// noteBehind latches, on PROOF, that the guild stands at epoch, strictly ahead
+// of this device, and this device could not be bridged there. The proof is a
+// commit for this device's own current epoch, made by this device's own leaf,
+// that verifies against this device's tree (signature and membership tag, mls
+// VerifyCommit) and that it still could not apply (ownLostCommit): the guild
+// moved on from where this copy stands, by a commit this copy cannot follow.
+// Another committer's commit is not proof: that one it could apply. A peer's
+// word for its epoch is not proof either; see noteBehindClaim.
+//
+// The proven latch is kept until the device is level again with a readable
+// answer, a heal Join replaces its group state, ResolveStranding is accepted,
+// or the device is evicted. Losing the ahead member, or restarting, does not
+// clear it; that is what lets the guard in ResolveStranding hold once the
+// members who are ahead close their apps. It is the only latch CannotRepairHere
+// reads.
+func (s *Service) noteBehind(guildID string, epoch uint64) {
+	s.mu.Lock()
+	if epoch <= s.behindSeen[guildID] {
+		s.mu.Unlock()
+		return
+	}
+	s.behindSeen[guildID] = epoch
+	s.mu.Unlock()
+	s.persistBehind(guildID)
+	s.emitGuildUpdate()
+}
+
+// noteBehindClaim records a member's unproven word that it stands at epoch,
+// ahead of this device: an EpochGap, or a payload this device could not read
+// from a peer reporting a higher epoch, with no verifiable commit behind it.
+// Both are a number any seated member can send. The claim keeps the recovery
+// from resolving the stranding by itself, keeps the banner from calling the
+// copy alone, and lets the heal ask the peer that made it; it bars nothing.
+// It lives in memory only and is dropped at the next readable answer from any
+// member (dropBehindClaim), so an unproven claim lasts until the next readable answer.
+//
+// An honest claim is how a Notes copy restored to before its phone was linked
+// learns it is behind: the phone's log starts at its own join, so it can only
+// answer with an EpochGap.
+func (s *Service) noteBehindClaim(guildID string, epoch uint64) {
+	s.mu.Lock()
+	if epoch <= s.behindClaimed[guildID] {
+		s.mu.Unlock()
+		return
+	}
+	s.behindClaimed[guildID] = epoch
+	s.mu.Unlock()
+	s.emitGuildUpdate()
+}
+
+// dropBehindClaim forgets an unproven claim, after a readable answer.
+func (s *Service) dropBehindClaim(guildID string) {
+	s.mu.Lock()
+	_, had := s.behindClaimed[guildID]
+	delete(s.behindClaimed, guildID)
+	s.mu.Unlock()
+	if had {
+		s.emitGuildUpdate()
+	}
+}
+
+// noteAhead records that this device itself saw p standing strictly ahead of
+// it in a guild, where it could not follow. It is set beside noteBehind, and
+// unlike a fork verdict it is kept through the re-add cooldown: it routes
+// nothing, it only says who may be asked (healCandidates).
+func (s *Service) noteAhead(guildID string, p peer.ID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seenAhead[guildID] == nil {
+		s.seenAhead[guildID] = map[peer.ID]bool{}
+	}
+	s.seenAhead[guildID][p] = true
+}
+
+// sawAhead reports whether noteAhead holds p for a guild.
+func (s *Service) sawAhead(guildID string, p peer.ID) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.seenAhead[guildID][p]
+}
+
+// behindLatched reports whether this device holds any evidence that a guild is
+// ahead of it, proven or claimed.
+func (s *Service) behindLatched(guildID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.behindSeen[guildID] > 0 || s.behindClaimed[guildID] > 0
+}
+
+// behindProven reports whether the proven latch stands (noteBehind).
+func (s *Service) behindProven(guildID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.behindSeen[guildID] > 0
+}
+
+// clearBehindIfLevel drops the latch after a readable answer once this device
+// itself stands at or past the latched epoch, whatever epoch the peer reports
+// (an older build reports none). mintBarred is what makes that safe: a device
+// the latch could trap mints no commits, so it can only have got there by
+// applying the guild's own.
+func (s *Service) clearBehindIfLevel(guildID string, groupID []byte) {
+	s.mu.RLock()
+	seen := s.behindSeen[guildID]
+	s.mu.RUnlock()
+	if seen == 0 {
+		return
+	}
+	if cur, err := s.mls.Epoch(s.ctx, groupID); err != nil || cur < seen {
+		return
+	}
+	s.clearBehind(guildID)
+}
+
+// clearBehind drops the latch and its persisted copy, any claim, and what this
+// device saw of which peers stood ahead of it.
+func (s *Service) clearBehind(guildID string) {
+	s.mu.Lock()
+	delete(s.seenAhead, guildID)
+	delete(s.behindClaimed, guildID)
+	if s.behindSeen[guildID] == 0 {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.behindSeen, guildID)
+	s.mu.Unlock()
+	s.persistBehind(guildID)
+	s.emitGuildUpdate()
+}
+
+// loadBehindSeen restores the latch at startup. Where the latch traps the
+// device (CannotRepairHere) it raises the out-of-sync flag too: the group state
+// on disk reads as a healthy guild, and the banner would otherwise stay down
+// until a member who is ahead happened to answer. Elsewhere a re-add can still
+// come, and the ordinary sync finds out soon enough whether one is needed.
+func (s *Service) loadBehindSeen() {
+	s.mu.RLock()
+	ids := make([]string, 0, len(s.guilds))
+	for id := range s.guilds {
+		ids = append(ids, id)
+	}
+	s.mu.RUnlock()
+	for _, id := range ids {
+		v, err := s.store.GetSetting(behindSeenPrefix + id)
+		if err != nil || v == "" {
+			continue
+		}
+		epoch, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || epoch == 0 {
+			continue
+		}
+		s.mu.Lock()
+		s.behindSeen[id] = epoch
+		s.mu.Unlock()
+		if s.CannotRepairHere(id) {
+			s.mu.Lock()
+			if s.evicted[id] == "" {
+				s.outOfSync[id] = true
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+// mintBarred refuses any membership commit, any governance op (issueGovOp) and
+// any message (sendAsWith) from a copy that CannotRepairHere. A message from
+// such a copy is encrypted to the tree it was restored to, which can still
+// seat a member removed since. The latch, not the out-of-sync flag,
+// is the guard, because the flag has more than one way down. Without new
+// commits of its own, this device's epoch can reach the latched one only by
+// applying the real guild's commits, which is what lets a readable answer at
+// that epoch clear the latch safely.
+func (s *Service) mintBarred(guildID string) error {
+	if s.CannotRepairHere(guildID) {
+		return ErrBehindOnlyCommitter
+	}
+	return nil
+}
+
+// resolveStranding is ResolveStranding without the guard, for the case the
+// recovery loop proves itself: nobody else is left in the guild.
+func (s *Service) resolveStranding(guildID string) {
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
 	var groupID []byte
@@ -234,11 +553,27 @@ func (s *Service) healOutOfSync(guildID string) {
 	if !s.OutOfSync(guildID) {
 		return
 	}
-	for _, pid := range s.healCandidates(guildID) {
-		if s.healViaCommitter(guildID, pid) {
+	candidates := s.healCandidates(guildID)
+	unseated := 0
+	for _, pid := range candidates {
+		ok, refusal := s.healAsk(guildID, pid)
+		if ok {
 			s.noteHealed(guildID)
 			return
 		}
+		if refusal == unseatedRefusal {
+			unseated++
+		}
+	}
+	// Every committer we could reach says its guild never seated us. One of them
+	// might merely be behind, but all of them cannot be: the welcome we hold came
+	// from someone who could not admit us (typically a member already thrown
+	// out), and the "guild" we have been reading is their private copy. Say so
+	// and stop asking, rather than sit on a catching-up bar that cannot end.
+	// Not for the guild's owner: no honest committer refuses the owner a seat,
+	// and the owner waits for one that does not.
+	if unseated > 0 && unseated == len(candidates) && !s.ownsGuild(guildID) {
+		s.noteEvicted(guildID, evictedUnseated)
 	}
 }
 
@@ -289,8 +624,24 @@ func (s *Service) healedRecently(guildID string) bool {
 // half — and repeated on the heal beat that is the re-add storm this module
 // exists to avoid, not a cure. The peer whose payload we could not read is, by
 // construction, standing on the branch we need to be moved to.
+//
+// A device of this device's OWN account is a candidate only if this device saw
+// it strictly ahead in this guild. What this device knows of its account's
+// devices can be older than the account: restored from a backup, it no longer
+// holds the revocation of a device unlinked since, so presence places that
+// device under the account again, and its stale tree may still seat it. Asked
+// for a heal, such a device would draw this one onto its own copy. A sibling
+// that really holds what this device is missing stands ahead of it, and the
+// sync that precedes every heal is what sees that.
 func (s *Service) healCandidates(guildID string) []peer.ID {
-	all := s.authorizedCommittersOnline(guildID)
+	mine := s.id.Fingerprint()
+	var all []peer.ID
+	for _, p := range s.authorizedCommittersOnline(guildID) {
+		if s.presence(p).Fingerprint == mine && !s.sawAhead(guildID, p) {
+			continue
+		}
+		all = append(all, p)
+	}
 	forked := s.forkedWith(guildID)
 	if len(forked) == 0 || len(all) < 2 {
 		return all
@@ -313,9 +664,17 @@ func (s *Service) healCandidates(guildID string) []peer.ID {
 // healViaCommitter asks one authorized committer to re-add us, reporting
 // whether the ratchet was repaired.
 func (s *Service) healViaCommitter(guildID string, pid peer.ID) bool {
+	ok, _ := s.healAsk(guildID, pid)
+	return ok
+}
+
+// healAsk is healViaCommitter that also hands back the committer's refusal,
+// so a pass over every candidate can tell "nobody could serve us right now"
+// from "nobody here ever seated us".
+func (s *Service) healAsk(guildID string, pid peer.ID) (bool, string) {
 	kp, err := s.mls.KeyPackage(s.ctx)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	// Use this install's MLS leaf credential, not the bare account key: on a
 	// linked device the two differ (the leaf is a device cert), and the
@@ -323,16 +682,21 @@ func (s *Service) healViaCommitter(guildID string, pid peer.ID) bool {
 	// attempt fails and the guild stays stranded. Mirrors JoinViaInvite.
 	req, _ := json.Marshal(inviteRequest{
 		GuildID: guildID, KeyPackage: kp, Credential: s.myCredential, Profile: s.selfWireProfile(),
+		Heal: true,
 	})
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	respBytes, err := s.host.RequestInvite(ctx, peer.AddrInfo{ID: pid}, req)
+	ask := s.host.RequestInvite
+	if f := s.requestInvite.Load(); f != nil {
+		ask = *f
+	}
+	respBytes, err := ask(ctx, peer.AddrInfo{ID: pid}, req)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	var resp inviteResponse
 	if json.Unmarshal(respBytes, &resp) != nil {
-		return false
+		return false, ""
 	}
 	if resp.Error != "" {
 		// Two of the refusals are answers, not failures. A committer telling us
@@ -341,15 +705,32 @@ func (s *Service) healViaCommitter(guildID string, pid peer.ID) bool {
 		// somebody else. It is also, for a member kicked while offline, the
 		// first they hear of it.
 		s.noteEvictionRefusal(guildID, resp.Error)
-		return false
+		return false, strings.TrimSpace(resp.Error)
 	}
 	if len(resp.Welcome) == 0 {
-		return false
+		return false, ""
 	}
-	// JoinGroup overwrites our local group entry with the fresh membership at the
-	// current epoch — the ratchet is repaired.
-	if _, err := s.mls.Join(s.ctx, resp.Welcome); err != nil {
-		return false
+	s.mu.RLock()
+	var want []byte
+	if g, ok := s.guilds[guildID]; ok {
+		want = g.GroupID
+	}
+	s.mu.RUnlock()
+	if len(want) == 0 {
+		return false, ""
+	}
+	// Only a Welcome for THIS guild's group. A Welcome carries its own group
+	// id, and one for another group has repaired nothing here: the guild is
+	// still stranded, and nothing below may clear its flag or its latch. The
+	// check is made inside the join, before anything is stored, so a Welcome
+	// for another group creates or replaces no group state on this device.
+	// For this group, the join overwrites our local entry with the fresh
+	// membership at the current epoch — the ratchet is repaired.
+	if _, err := s.mls.JoinAs(s.ctx, resp.Welcome, want); err != nil {
+		if errors.Is(err, mls.ErrWrongGroup) {
+			log.Printf("concord/app: guild %s: committer %s answered a heal with a welcome for another group; refused", guildID, pid)
+		}
+		return false, ""
 	}
 	// A welcome we could join disproves the terminal state: somebody with
 	// manage-members just seated us.
@@ -361,29 +742,25 @@ func (s *Service) healViaCommitter(guildID string, pid peer.ID) bool {
 	// flag, or the verdict that routed us here would keep the flag up forever.
 	s.clearForkEvidence(guildID)
 	s.setOutOfSync(guildID, false)
+	s.markCaughtUp(guildID)
 	for fpr, p := range resp.Profiles {
 		s.learnProfile(fpr, p)
 	}
-	s.mu.RLock()
-	var groupID []byte
-	if g, ok := s.guilds[guildID]; ok {
-		groupID = g.GroupID
-	}
-	s.mu.RUnlock()
-	if groupID != nil {
-		// The join reset the group to the committer's current epoch; whatever
-		// stranded us can never decrypt now, but its content comes back with the
-		// history pull below. Drop the stash so it can't re-flag the guild.
-		s.pendingCTMu.Lock()
-		delete(s.pendingCT, string(groupID))
-		s.pendingCTMu.Unlock()
-	}
+	// The join reset the group to the committer's current epoch; whatever
+	// stranded us can never decrypt now, but its content comes back with the
+	// history pull below. Drop the stash so it can't re-flag the guild.
+	s.pendingCTMu.Lock()
+	delete(s.pendingCT, string(want))
+	s.pendingCTMu.Unlock()
+	// The Welcome carried a whole tree we have not read: audit it, flag
+	// only (seatcheck.go).
+	s.auditSeats(guildID, want)
 	go s.syncGuildFromPeer(guildID, pid) // pull any channel history we missed
 	// Forced: the re-add re-keyed the group and replaced our leaf, so what the
 	// other members last heard from us is not something we can reason about.
 	s.announceProfileForce(guildID)
 	s.emitGuildUpdate()
-	return true
+	return true, ""
 }
 
 // healStrandedGuilds runs recovery for every currently-stranded guild —
@@ -447,6 +824,7 @@ func (s *Service) runHealLoop() {
 		tick++
 		s.healStrandedGuilds()
 		s.retryPendingDMInvites()
+		s.retryOfferedInvites()
 		s.noteDeviceLeaves()
 		// Backgrounded the tick itself is one slow beat, so reconcile rides
 		// every tick; foreground it runs on the polite cadence. The pending

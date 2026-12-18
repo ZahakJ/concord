@@ -22,14 +22,14 @@ The dialog states which situation this device is in and offers the one next step
 
 Below the verdict, **The three ways in** shows the state of each route: **Same network**, **A port you forward** and **Somebody's rendezvous**.
 
-![The Can people reach me? dialog](../media/manual/troubleshooting-reach.png)
+![The Can people reach me? dialog](../media/manual/troubleshooting-reach.webp)
 
 ### Peers cannot see each other
 
 Two peers can talk only if at least one of them can accept an incoming connection. Work through these in order:
 
 1. **Same Wi-Fi.** Desktops on one home network find each other with no setup. This never works on Android, and many work and campus networks drop the packets, so do not rely on it there.
-2. **A rendezvous.** If anyone in the group runs one, paste its address into **Settings → Connection → Rendezvous server** and click **Save**; it applies to new connections at once. Joining with an invite code from someone who uses a rendezvous sets it for you. Running your own is covered in [Running a rendezvous](../RENDEZVOUS.md).
+2. **A rendezvous.** If anyone in the group runs one, paste its address into **Settings → Connection → Rendezvous server** and click **Save**; it applies to new connections at once. Joining with an invite code from someone who uses a rendezvous sets it for you. If your copy of Concord came with one built in, **Settings → Connection** says "Built in to this copy of Concord". Running your own is covered in [Running a rendezvous](../RENDEZVOUS.md).
 3. **A forwarded port.** In **Settings → Connection → Direct connection → Fixed port**, enter a number from 1024 to 65535 and click **Save**. Forward that port, TCP **and** UDP, from your router to this computer, then restart Concord. Your public IP address is then inside every invite code you hand out.
 
 If the check says you are reachable but has no fixed port, invite codes you already gave out go stale when Concord restarts, because the port changes each launch. Click **Pin a port** to fix that.
@@ -47,6 +47,8 @@ If **Settings → Connection** warns that **the fixed port wasn't free when Conc
 **A guild shows Catching up with N peers…** This device missed an update to the guild's encryption and is fetching it from members who are online. It clears on its own.
 
 **A guild shows Waiting for someone with the missing updates to come online.** Nobody online right now has what this device is missing. It clears when one of them connects. If you are the only member left, the banner says so and offers **Continue from here**.
+
+**A guild says This copy fell behind and cannot be repaired from here.** This device is behind the other members, and nobody else can add people to the guild: no other member has that power and you have no other device in it. So nobody can bring this copy back. It can happen to an owner's device restored from a backup taken before it last added someone. The other members are not affected. Start a new guild and invite the same people. In a direct message the banner says conversation instead: start a new conversation with the same people.
 
 **Messages sent while you were offline never show up.** With a rendezvous set, each message is also left, encrypted, in the rendezvous mailbox of every member device that was offline when it was sent, and collected when that device reconnects. The mailbox is a safety net, not storage:
 
@@ -76,6 +78,7 @@ The Linux desktop window runs on WebKitGTK, which handles audio and video throug
 
 - **This machine can't make calls: … the WebRTC plugins are missing.** Install your distribution's `gst-plugins-good` and `gst-plugins-bad` packages (package names vary by distribution) and restart Concord. Everything except calls works without them.
 - **No microphone found** while the microphone works in other programs usually means `gst-plugins-good` is missing.
+- **The desktop app can't make calls on this system: its web engine (WebKitGTK) is built here without call support.** Some distributions build WebKitGTK without WebRTC (Arch Linux's `webkit2gtk-4.1` is one). Installing GStreamer plugins does not change that. Use the web build for calls; it opens the same account.
 
 The web build (`concord-linux-amd64-<version>`, which opens in your browser) uses the browser's own media stack and does not need these plugins.
 
@@ -90,7 +93,7 @@ Concord's Windows binaries are not code-signed, so SmartScreen warns about each 
 - On **Windows protected your PC**, click **More info**, then **Run anyway**.
 - If Defender quarantines the file, open **Windows Security → Virus & threat protection → Protection history**, find the Concord item, and choose **Allow** (and **Restore** if it was removed).
 
-[WINDOWS.md](../../WINDOWS.md) has the full steps, including a folder exclusion for repeated blocks. Every release asset is listed in `SHA256SUMS` with an Ed25519 signature, and the app checks that signature before installing an update.
+[WINDOWS.md](../WINDOWS.md) has the full steps, including a folder exclusion for repeated blocks. Every release asset is listed in `SHA256SUMS` with an Ed25519 signature, and the app checks that signature before installing an update.
 
 ### The web build exits at start
 
@@ -109,8 +112,8 @@ On Android, Concord receives only while its process runs. **Settings → Notific
 The passphrase is never stored anywhere and cannot be looked up or reset. On the unlock screen, click **Forgot passphrase?** and choose:
 
 - **Re-link from my other device** — if this account is signed in on another device, link from it. Profile, guilds and history all come back. See [Multiple devices and sync](devices.md).
-- **Use my recovery phrase** — enter the 24 words and a new passphrase. This restores your account key: you are the same person to anyone who has verified you. It does **not** restore data. The device starts with no guilds and no history; ask someone in each guild for a fresh invite, then restore a backup if you have one. See [Backups and recovery](backups.md).
-- **I have neither — start over (deletes everything)** — wipes the identity on this device. Nothing can bring it back.
+- **Use my recovery phrase** — enter the 24 words and a new passphrase, and type ERASE when Concord says what it will erase here, naming the account when it can tell. This restores your account key: you are the same person to anyone who has verified you. Your profile comes back from another of your devices or from someone you share a guild with, if one is online. Guilds and history do **not** come back, unless this device was never linked, in which case this account's own phrase keeps everything on it. Otherwise ask someone in each guild for a fresh invite, then restore a backup if you have one. See [Backups and recovery](backups.md).
+- **I have neither — start over (deletes everything)** — after you type ERASE, wipes the identity and all data on this device. Nothing can bring it back.
 
 ## Diagnostics and logs
 

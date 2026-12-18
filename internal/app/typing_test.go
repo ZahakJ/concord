@@ -12,6 +12,7 @@ import (
 // surfaced (ours does too). Reciprocity is the setting's whole claim, so the
 // test asserts both directions rather than just the send side.
 func TestTypingIndicatorsReciprocal(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}
@@ -34,7 +35,7 @@ func TestTypingIndicatorsReciprocal(t *testing.T) {
 
 	var mu sync.Mutex
 	seenByB := 0
-	b.OnTyping(func(_, _ string) {
+	b.OnTyping(func(_, _ string, _ bool) {
 		mu.Lock()
 		seenByB++
 		mu.Unlock()
@@ -45,9 +46,11 @@ func TestTypingIndicatorsReciprocal(t *testing.T) {
 		return seenByB
 	}
 
-	// Baseline: on by default, so a hint gets through.
-	if !a.TypingEnabled() {
-		t.Fatal("typing indicators are off by default")
+	// Baseline: both sides opted in, so a hint gets through.
+	for _, x := range []*Service{a, b} {
+		if err := x.SetTypingEnabled(true); err != nil {
+			t.Fatalf("SetTypingEnabled: %v", err)
+		}
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for count() == 0 && time.Now().Before(deadline) {
@@ -105,10 +108,10 @@ func TestTypingPrefPersists(t *testing.T) {
 
 	dir := t.TempDir()
 	s := startServiceInDir(t, ctx, dir)
-	if !s.TypingEnabled() {
-		t.Fatal("default should be on")
+	if s.TypingEnabled() {
+		t.Fatal("default should be off")
 	}
-	if err := s.SetTypingEnabled(false); err != nil {
+	if err := s.SetTypingEnabled(true); err != nil {
 		t.Fatalf("SetTypingEnabled: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -116,7 +119,7 @@ func TestTypingPrefPersists(t *testing.T) {
 	}
 
 	again := startServiceInDir(t, ctx, dir)
-	if again.TypingEnabled() {
-		t.Fatal("typing indicators came back on after a restart")
+	if !again.TypingEnabled() {
+		t.Fatal("typing indicators were off after a restart")
 	}
 }

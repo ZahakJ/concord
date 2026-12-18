@@ -1,5 +1,6 @@
 // Run with: node lib/chronicle.test.mjs
 import {
+  archiveEndsEarly,
   fmtBytes,
   fmtCount,
   rangeLabel,
@@ -17,11 +18,20 @@ import {
   phaseLabel,
   progressPct,
   resultLines,
+  billNotes,
+  replaceNotice,
+  sameExport,
   splitPlaceholders,
   foldName,
   channelTypeOf,
   landingFor,
+  archiveRunStarts,
+  clonePlan,
+  archiveToken,
+  diskLine,
+  diskShort,
 } from "./chronicle.js";
+import { parseAttachTokens } from "./attachments.js";
 
 let fails = 0;
 const ok = (cond, msg) => {
@@ -92,9 +102,10 @@ const est = {
 };
 ok(historyBytes(est) === 312000, "history is index plus pages");
 const line = estimateLine(est);
-ok(line.startsWith("Will import ~1,880 messages"), `estimate line counts messages: ${line}`);
+ok(line.startsWith("Will import 1,880 messages: about "), `estimate line counts messages exactly: ${line}`);
+ok(!line.includes("~"), "no tilde on an exact count");
 ok(line.includes("history") && line.includes("attachments"), "estimate line names both halves");
-ok(estimateLine({ messages: 1, chunkBytes: 10, manifestBytes: 0 }).includes("1 message,"), "one message is singular");
+ok(estimateLine({ messages: 1, chunkBytes: 10, manifestBytes: 0 }).includes("1 message:"), "one message is singular");
 ok(!estimateLine({ messages: 5, chunkBytes: 10 }).includes("attachments"), "no attachments, no attachment clause");
 ok(estimateLine({ messages: 0 }) === "Nothing to import under this policy", "an empty policy says so plainly");
 ok(estimateLine(null) === "", "no estimate yet renders nothing");
@@ -217,10 +228,45 @@ const lines = resultLines({
   manifestBytes: 12000,
 });
 ok(lines[0].startsWith("1,880 messages imported"), "the count leads");
-ok(lines.some((l) => l.includes("2 channels matched") && l.includes("2 created")), `structural matches add up: ${lines[1]}`);
+ok(lines.some((l) => l === "Into 2 new channels"), `structural matches add up: ${lines[1]}`);
 ok(!lines.some((l) => l.includes("custom emoji")), "a zero is not printed as a line");
 ok(lines.some((l) => l.includes("left out by the policy")), "what the policy dropped is reported");
 ok(resultLines(null).length === 0, "no result, no lines");
+ok(resultLines({ imported: 3, chunks: 1, chunkBytes: 10, manifestBytes: 0 }).some((l) => /of history on each member's device$/.test(l)), "the size, in plain words");
+ok(resultLines({ imported: 3, chunks: 1, chunkBytes: 4000, manifestBytes: 0 }, 5000).some((l) => /the estimate was about 5/.test(l)), "a size unlike the estimate says so");
+ok(!resultLines({ imported: 3, chunks: 1, chunkBytes: 4000, manifestBytes: 0 }, 4000).some((l) => /estimate/.test(l)), "and one like it does not");
+ok(resultLines({ imported: 3, channelsReused: 1, channels: 1 })[1] === "Into 1 existing channel", "one existing channel, said once");
+ok(
+  resultLines({ imported: 300, skippedDuplicates: 100, chunks: 1 }).some((l) => l.startsWith("100 repeated in more than one file")),
+  "duplicates folded together are reported",
+);
+
+// --- importing over an archive ---
+ok(policyFor({ ...DEFAULT_UI, replace: true }).replaceArchive === true, "the say-so rides the policy");
+ok(!("replaceArchive" in policyFor(DEFAULT_UI)), "and is absent unless given");
+ok(replaceNotice(null) === "", "no archive, nothing to warn about");
+ok(
+  replaceNotice({ source: "Test Guild", messages: 1981 }).includes("“Test Guild” (1,981 messages). Importing replaces it"),
+  "the warning names the archive it replaces",
+);
+
+// --- the bill's small print ---
+{
+  const notes = billNotes({
+    malformed: 4,
+    duplicates: 1,
+    fileErrors: [
+      { file: "garbage.json", reason: "x" },
+      { file: "cut.json", reason: "y", partial: true },
+    ],
+  }).join(" ");
+  ok(notes.includes("4 entries could not be read"), `malformed counted: ${notes}`);
+  ok(notes.includes("1 message appears in more than one file"), `duplicates counted: ${notes}`);
+  ok(notes.includes("1 file could not be opened at all (garbage.json)"), `unopened named: ${notes}`);
+  ok(notes.includes("1 file ends partway") && notes.includes("(cut.json)"), `a cut-off file is not "unopened": ${notes}`);
+  ok(!/opened at all \([^)]*cut\.json/.test(notes), "the cut-off file is not listed as unopened");
+  ok(billNotes({}).length === 0 && billNotes(null).length === 0, "nothing to say, nothing said");
+}
 {
   const split = resultLines({
     imported: 10,
@@ -232,13 +278,100 @@ ok(resultLines(null).length === 0, "no result, no lines");
     manifestBytes: 0,
   });
   ok(
-    split[1].includes("4 channels matched") &&
-      split[1].includes("2 created") &&
-      split[1].includes("2 already existed") &&
+    split[1].includes("Into 4 channels") &&
+      split[1].includes("2 new") &&
+      split[1].includes("2 existing") &&
       split[1].includes("1 received no messages"),
     `created+reused is the match count, not a parenthetical that disagrees: ${split[1]}`,
   );
 }
 
+// A reply in the archive starts its own run, so its quote sits above the name.
+{
+  const W = 5 * 60 * 1000;
+  const t = 1_600_000_000_000 * 1e6;
+  const a = { author: "Ada", nano: t };
+  ok(archiveRunStarts(null, a, W), "the first row starts a run");
+  ok(!archiveRunStarts(a, { author: "Ada", nano: t + 1e9 }, W), "the same author a second later continues the run");
+  ok(archiveRunStarts(a, { author: "Ada", nano: t + 1e9, replyTo: "x" }, W), "a reply starts a run even from the same author");
+  ok(archiveRunStarts(a, { author: "Grace", nano: t + 1e9 }, W), "another author starts a run");
+  ok(archiveRunStarts(a, { author: "Ada", nano: t + 10 * 60e9 }, W), "a long pause starts a run");
+  ok(archiveRunStarts(a, { author: "Ada", nano: t + 1e9, bot: true }, W), "a bot of the same name is not the same speaker");
+}
+
+// clonePlan: the dry run of the server a guild.json describes.
+{
+  const plan = clonePlan({
+    guildName: "Benzene", icon: true, banner: true, splash: true, description: true,
+    categories: ["Info", "Chat", "Empty"],
+    channels: [
+      { type: "text", name: "general", slowmode: 10 },
+      { type: "text", name: "memes", nsfw: true },
+      { type: "voice", name: "Lounge" },
+      { type: "forum", name: "help" },
+      { type: "thread", name: "Crash", parent: "help" },
+      { type: "announcement", name: "news" },
+    ],
+    roles: [{ name: "Admin", color: "#e91e63", icon: true }, { name: "Mod" }],
+    emojis: 2, emojisMissing: 1, stickers: 1, stickersUnsupported: 1, members: 2,
+  });
+  ok(plan.made.join("|") === "3 categories|2 text channels|1 announcement channel|1 forum|1 voice room|1 thread or forum post|2 roles|2 emoji|1 sticker",
+    "clonePlan lists what will be made: " + plan.made.join("|"));
+  ok(plan.art.join(",") === "icon,banner,description", "clonePlan names the guild art");
+  ok(plan.slow === 1, "clonePlan counts slow mode");
+  ok(plan.behind.length === 5 && /splash/.test(plan.behind[0]) && /age-restricted mark on 1 channel/.test(plan.behind[1]),
+    "clonePlan says what cannot come: " + plan.behind.join(";"));
+  ok(clonePlan(null) === null, "no sidecar, no plan");
+  const lines = resultLines({ imported: 5, channels: 1, channelsCreated: 1, chunks: 1, chunkBytes: 10, manifestBytes: 10,
+    clone: { roles: 3, emojis: 1, stickers: 1, forumTags: 2, slowMode: 1, art: 1, notes: ["The invite splash was not carried: Concord has no invite splash."] } });
+  ok(lines.some((l) => /^3 roles/.test(l)) && lines.some((l) => /splash/.test(l)), "resultLines reports the clone");
+}
+
+// archiveToken: a chunk's bare token must parse as the picture it is.
+{
+  const bare = `concord://attach/v1/${"ab".repeat(32)}/${"k".repeat(75)}/png/160x160`;
+  ok(parseAttachTokens(bare).length === 0, "a bare token is not markdown");
+  ok(parseAttachTokens(archiveToken(bare)).length === 1, "archiveToken makes a bare picture token parse");
+  ok(archiveToken(`![image](${bare})`) === `![image](${bare})`, "a wrapped token is left alone");
+  ok(archiveToken("concord://file/v1/x").startsWith("[file]("), "a file token is wrapped as a file");
+}
+
+// diskLine / diskShort: an import that will not fit is refused before it starts.
+{
+  const GB = 2 ** 30;
+  ok(diskShort({ diskNeeded: 20 * GB, diskFree: 5 * GB }), "20 GB into 5 GB free does not fit");
+  ok(!diskShort({ diskNeeded: 2 * GB, diskFree: 5 * GB }), "2 GB into 5 GB fits");
+  ok(!diskShort({ diskNeeded: 2 * GB, diskFree: -1 }), "unknown free space does not refuse");
+  ok(/only/.test(diskLine({ diskNeeded: 20 * GB, diskFree: 5 * GB })), "the line says how short it is");
+  ok(diskLine({}) === "", "no estimate, no line");
+}
+
+// The same server imported again is an update in place, and says so.
+{
+  const arc = { source: "Benzene, imported 13 December 2026", messages: 694381 };
+  ok(sameExport(arc, "Benzene"), "the same server is recognised");
+  ok(!sameExport(arc, "Other"), "another server is not");
+  const same = replaceNotice(arc, "Benzene");
+  ok(/updates it in place/.test(same) && /reused/.test(same) && !/empty of it/.test(same), "the update says what it does");
+  ok(/empty of it/.test(replaceNotice(arc, "Other")), "a different export still warns");
+  const known = { ...arc, discordServer: "1000" };
+  ok(sameExport(known, "Benzene", "1000"), "the same server id is the same export");
+  ok(!sameExport(known, "Benzene", "2000"), "another server id is not, whatever the name");
+  ok(/links/.test(replaceNotice(known, "Benzene", "1000")), "links are promised when the ids agree");
+  ok(!/links/.test(replaceNotice(arc, "Benzene")), "and not when the server is not known");
+  ok(/empty of it/.test(replaceNotice(known, "Benzene", "2000")), "another server keeps the warning");
+}
+
+// An archive read that ends short of the channel's last message is a gap,
+// never a seamless join to today (walkthrough 071).
+{
+  const chan = { lastNano: 1647000000000000000 };
+  ok(archiveEndsEarly([{ nano: 1621300000000000000 }], chan), "May 2021 against March 2022 is a gap");
+  ok(!archiveEndsEarly([{ nano: 1647000000000000000 - 300 }], chan), "JSON rounding is not a gap");
+  ok(!archiveEndsEarly([], chan), "nothing read is not a gap");
+  ok(!archiveEndsEarly([{ nano: 1 }], {}), "an index without a last time is not a gap");
+}
+
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");
 process.exit(fails ? 1 : 0);
+

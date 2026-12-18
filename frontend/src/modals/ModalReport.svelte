@@ -19,11 +19,28 @@
   import { saveText } from "../lib/savefile.js";
   import { buildReport, reportFilename } from "../lib/report.js";
   import { haptic } from "../lib/touch.js";
+  import { parseAttachTokens, loadAttachment } from "../lib/attachments.js";
 
   let { message, onClose } = $props();
 
   const who = $derived(message?.senderName || nameFor(message?.sender) || "this member");
   let busy = $state(false);
+
+  // The pictures being reported, always the full files. A picture's preview
+  // (internal/app/imagescale.go) is chosen by the sender alone and can show
+  // something else, so what someone reports, and what the evidence names, is
+  // the picture itself, fetched here even where the feed drew only the preview.
+  const pics = $derived(parseAttachTokens(String(message?.content ?? "")).filter((t) => !t.card).slice(0, 4));
+  let full = $state({});
+  $effect(() => {
+    const ch = message?.channelId;
+    if (!ch) return;
+    for (const t of pics)
+      loadAttachment(ch, { blobId: t.blobId, keys: t.keys, subtype: t.subtype }).then(
+        (src) => (full = { ...full, [t.blobId]: src }),
+        () => {},
+      );
+  });
 
   function hide() {
     haptic("light");
@@ -71,11 +88,22 @@
     file and nobody to receive it — this message reached you directly from
     {who}, encrypted, and no copy exists anywhere else.
   </p>
+  {#if pics.length}
+    <div class="pics" data-testid="report-pictures">
+      {#each pics as t (t.blobId)}
+        {#if full[t.blobId]}
+          <img src={full[t.blobId]} alt="The reported picture, at full size" />
+        {:else}
+          <span class="pic-wait" aria-label="Loading the full picture"></span>
+        {/if}
+      {/each}
+    </div>
+  {/if}
   <p>Here is what you can actually do about it.</p>
 
   <div class="opts">
     <button class="opt" onclick={hide} disabled={busy}>
-      <span class="oi"><Icon name="eyeOff" size={17} /></span>
+      <span class="oi"><Icon name="eyeOff" size={16} /></span>
       <span class="ot">
         <strong>Hide this message</strong>
         <small>Stops it rendering for you. Reversible, and it stays in the record.</small>
@@ -83,7 +111,7 @@
     </button>
 
     <button class="opt" onclick={block} disabled={busy}>
-      <span class="oi"><Icon name="close" size={17} /></span>
+      <span class="oi"><Icon name="close" size={16} /></span>
       <span class="ot">
         <strong>Block {who}</strong>
         <small>
@@ -94,7 +122,7 @@
     </button>
 
     <button class="opt" onclick={exportEvidence} disabled={busy}>
-      <span class="oi"><Icon name="download" size={17} /></span>
+      <span class="oi"><Icon name="download" size={16} /></span>
       <span class="ot">
         <strong>Export evidence</strong>
         <small>
@@ -108,8 +136,8 @@
   <p class="foot">
     If this guild has admins, they can delete the message and remove the member
     for everyone — ask them. And if the problem is Concord itself rather than a
-    person, that <em>is</em> something the maintainers can fix: see SECURITY.md
-    in the repository for how to reach them privately.
+    person, that <em>is</em> something the people who make Concord can fix — the
+    project's security page says how to reach them privately.
   </p>
 
   <div class="actions">
@@ -127,6 +155,19 @@
   .lede {
     color: var(--text);
   }
+  .pics {
+    display: flex;
+    gap: var(--sp-2);
+    margin: 0 0 10px;
+  }
+  .pics img,
+  .pic-wait {
+    width: 96px;
+    height: 72px;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+    background: var(--bg-2);
+  }
   .foot {
     font-size: var(--fs-compact);
     margin: 14px 0 0;
@@ -134,7 +175,6 @@
   .opts {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
     margin: 14px 0 0;
   }
   .opt {
@@ -143,16 +183,20 @@
     gap: var(--sp-3);
     width: 100%;
     text-align: start;
-    padding: var(--sp-3);
+    padding: var(--sp-3) var(--sp-2);
     min-height: var(--tap-min);
-    background: var(--bg-2);
+    background: transparent;
     color: var(--text);
-    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
-  .opt:hover:not(:disabled) {
-    background: var(--bg-3);
-    border-color: var(--accent);
+  /* Rows split by hairlines, like every list of actions — not three cards. */
+  .opt + .opt {
+    box-shadow: 0 -1px 0 var(--hairline);
+  }
+  @media (pointer: fine) {
+    .opt:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+    }
   }
   .opt:disabled {
     opacity: 0.55;
@@ -161,10 +205,8 @@
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    background: var(--bg-3);
+    width: 16px;
+    height: 20px;
     color: var(--text-muted);
   }
   .ot {

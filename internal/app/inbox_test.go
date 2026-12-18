@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -80,9 +82,9 @@ func TestAlertWordBoundariesAreUnicodeAware(t *testing.T) {
 	}
 }
 
-// A mention has a trailing boundary and no leading one, matching the renderer's
-// own containsMention. "hi@ada" IS a mention there, and the two must agree or a
-// row would highlight without an inbox entry to go with it.
+// A mention has both edges, matching the renderer's own containsMention: the
+// two must agree or a row would highlight without an inbox entry to go with
+// it. The leading edge is what keeps an email address from pinging anyone.
 func TestMentionMatchesTheRenderersRule(t *testing.T) {
 	cases := []struct {
 		body, name string
@@ -90,7 +92,9 @@ func TestMentionMatchesTheRenderersRule(t *testing.T) {
 	}{
 		{"hey @ada can you look", "ada", true},
 		{"hey @Ada", "ada", true},
-		{"hi@ada", "ada", true},    // no leading boundary, deliberately
+		{"hi@ada", "ada", false}, // glued to a word: an address, not a mention
+		{"mail x@ada.com", "ada", false},
+		{"(@ada)", "ada", true},
 		{"@adamant", "ada", false}, // trailing boundary is required
 		{"@ada!", "ada", true},     // punctuation ends the name
 		{"ada", "ada", false},      // no @, no mention
@@ -152,7 +156,7 @@ func TestInboxReasonPrefersTheMostSpecificClaim(t *testing.T) {
 
 	// A role you hold reaches you, and says which role did it.
 	role := hitWith("@moderators please look", false)
-	r, term = s.inboxReason(role, "ada", []string{"moderators"}, nil)
+	r, term = s.inboxReason(role, "ada", []heldRole{{ID: "r1", Name: "moderators"}}, nil)
 	if r != InboxMention || term != "moderators" {
 		t.Fatalf("expected a role mention naming the role, got %q/%q", r, term)
 	}
@@ -385,4 +389,61 @@ func hitWith(body string, reply bool) store.InboxHit {
 	h := store.InboxHit{RepliesToYou: reply}
 	h.Content = body
 	return h
+}
+
+// A row a bridge mirrored mentions nobody here, by name, role or broadcast
+// (review 21, E5): its @words were written on Discord.
+func TestMirroredRowMentionsNobody(t *testing.T) {
+	s := &Service{}
+	for _, body := range []string{"hey @ada", "@everyone look", "@here", "calling @Moderator"} {
+		h := hitWith(body, false)
+		if r, _ := s.inboxReason(h, "ada", []heldRole{{ID: "r1", Name: "Moderator"}}, nil); r != InboxMention {
+			t.Fatalf("setup: %q from a member is not a mention", body)
+		}
+		h.Mirrored = true
+		if r, _ := s.inboxReason(h, "ada", []heldRole{{ID: "r1", Name: "Moderator"}}, nil); r == InboxMention {
+			t.Fatalf("mirrored %q is a mention", body)
+		}
+	}
+	// A reply to you is still a reply, and your alert words still count.
+	h := hitWith("about the release", true)
+	h.Mirrored = true
+	if r, _ := s.inboxReason(h, "ada", nil, nil); r != InboxReply {
+		t.Fatalf("a mirrored reply is %q", r)
+	}
+}
+
+// The inbox scan and the client's rule (frontend/src/lib/mention.js) answer
+// the same table of rows (review 22): a row that lights the unread badge has
+// an inbox entry, and a mirrored one has neither.
+func TestMentionCasesAgreeWithClient(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "mention_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct {
+		Name  string   `json:"name"`
+		Roles []string `json:"roles"`
+		Rows  []struct {
+			Content  string `json:"content"`
+			Mirrored bool   `json:"mirrored"`
+			Mention  bool   `json:"mention"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{}
+	for _, c := range cases.Rows {
+		h := hitWith(c.Content, false)
+		h.Mirrored = c.Mirrored
+		var held []heldRole
+		for i, n := range cases.Roles {
+			held = append(held, heldRole{ID: fmt.Sprint("r", i), Name: n})
+		}
+		r, _ := s.inboxReason(h, cases.Name, held, nil)
+		if (r == InboxMention) != c.Mention {
+			t.Fatalf("%+v: the inbox says %q", c, r)
+		}
+	}
 }

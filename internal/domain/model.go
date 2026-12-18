@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -104,7 +105,22 @@ type Channel struct {
 	// business, but a banner is part of what the forum IS, so every member has
 	// to see the same one or it is decoration rather than identity.
 	Banner string `json:"banner,omitempty"`
+
+	// View is how a TEXT channel's body is drawn: "" for the timeline, or
+	// ViewDashboard for a grid of its panels (docs/CHANNEL-PANELS.md §12.3).
+	// Advisory and ignorable in the same sense as the forum fields: a build
+	// that predates it drops the key on decode and shows the channel as the
+	// text channel it still is, with one readable line per panel. That is
+	// why it is a field and not a channel type: an older build refuses a type
+	// it does not know (validChannelType), and the channel would not draw.
+	// Set under Manage Channels on its own meta lane (channel_view) and
+	// logged as a signed op, so a member who was offline settles it from the
+	// log (app/channelname.go).
+	View string `json:"view,omitempty"`
 }
+
+// ViewDashboard is the one Channel.View other than the default timeline.
+const ViewDashboard = "dashboard"
 
 // A ForumTag is one entry in a forum's tag palette: a short label with a colour
 // the client renders a chip in. Colour is a strict "#rrggbb" — it is
@@ -230,6 +246,16 @@ type Message struct {
 	// the only person who can produce it, which is the whole point.
 	RowSig []byte `json:"rowSig,omitempty"`
 
+	// Origin is set on a message a bridge mirrored from another network
+	// (docs/DISCORD-BRIDGE.md 3.1): which remote message and which remote
+	// author it stands for, signed by the sender over this message's identity
+	// (app/mirror.go). Raw, because it is a claim to be checked rather than a
+	// value to be trusted: a malformed one must not make the whole message
+	// unreadable, and a build that predates the field drops it and shows the
+	// message under the bridge's own name. Whether a client honours it is
+	// decided when the row is drawn, against the guild's bridge policy.
+	Origin json.RawMessage `json:"origin,omitempty"`
+
 	// Unverified marks a row that reached us THROUGH A THIRD PARTY with nothing
 	// proving who wrote it — a history-sync backfill of a message carrying no
 	// signature. It is local knowledge about how the row arrived, never adopted
@@ -238,6 +264,14 @@ type Message struct {
 	//
 	// A live message needs no mark: MLS authenticated its sender end to end.
 	Unverified bool `json:"unverified,omitempty"`
+
+	// Unprotected marks a row that arrived in the clear, live, in a channel
+	// the guild's bot rule seals (docs/BOT-ACCESS.md §3.6): an older build, or
+	// a device that had not yet folded the owner's first bot mark, sent it,
+	// and every bot in the guild could read it. Local knowledge like
+	// Unverified: set only by the live lane on this device, cleared on every
+	// other ingest, never adopted from the wire.
+	Unprotected bool `json:"unprotected,omitempty"`
 }
 
 // A Contact is a peer this node has encountered, tracked for trust-on-first-use
@@ -341,6 +375,45 @@ func NewID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// NewThreadID returns a thread id tied to its parent channel: eight random
+// bytes, then the first eight of a hash over the parent and those bytes. It
+// looks like any other id; ThreadOf finds the parent from the id alone, so no
+// unsigned record can move a thread out from under a restricted channel.
+func NewThreadID(parent string) string {
+	var n [8]byte
+	_, _ = rand.Read(n[:])
+	nonce := hex.EncodeToString(n[:])
+	return nonce + threadTag(parent, nonce)
+}
+
+// ThreadIDWith is NewThreadID with the eight bytes given, as 16 hex digits:
+// a bridge derives them from the remote thread, so a replay opens the same
+// thread. "" when nonce is not 16 lowercase hex digits.
+func ThreadIDWith(parent, nonce string) string {
+	if len(nonce) != 16 {
+		return ""
+	}
+	for _, c := range nonce {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return nonce + threadTag(parent, nonce)
+}
+
+// ThreadOf reports whether id was made by NewThreadID under parent.
+func ThreadOf(id, parent string) bool {
+	if len(id) != 32 || parent == "" {
+		return false
+	}
+	return id[16:] == threadTag(parent, id[:16])
+}
+
+func threadTag(parent, nonce string) string {
+	h := sha256.Sum256([]byte("concord/thread\x00" + parent + "\x00" + nonce))
+	return hex.EncodeToString(h[:8])
 }
 
 // NewGuild constructs a guild owned by ownerKey with a default #general channel.
@@ -489,6 +562,17 @@ func VoiceTopicID(groupID []byte, channelID string) string {
 	h.Write(groupID)
 	h.Write([]byte("/voice/"))
 	h.Write([]byte(channelID))
+	return topicPrefix + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// VoicePeekTopicID is a guild's one "peek" presence topic: who, not in a voice
+// room, is watching what is shared in it (app/voicepeek.go). It is a topic of
+// its own, not an action on VoiceTopicID, because a client that predates peeks
+// reads an unknown action there as a join and would grow a phantom member.
+func VoicePeekTopicID(groupID []byte) string {
+	h := sha256.New()
+	h.Write(groupID)
+	h.Write([]byte("/voice-peek"))
 	return topicPrefix + hex.EncodeToString(h.Sum(nil)[:16])
 }
 

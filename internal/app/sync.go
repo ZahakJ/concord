@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ZahakJ/concord/internal/chanseal"
 	"log"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/panel"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
@@ -98,12 +100,29 @@ type syncRequest struct {
 	// Absent from older peers, which reads as nil: serve the full snapshot, as
 	// this protocol always did.
 	Have *syncDigest `json:"have,omitempty"`
+	// OwnerChain says the requester owns the guild and reads a commit chain
+	// it is not seated in for what it is (ownerchain.go): a responder whose
+	// tree does not seat it may answer with the commits alone. Absent from
+	// older peers, which a responder whose tree does not seat them declines,
+	// as it always did.
+	OwnerChain bool `json:"ownerChain,omitempty"`
 	// Marks is where the requester stands in the responder's own change
 	// numbering (store/syncmarks.go). Its presence is what says the requester
 	// keeps marks at all; an older peer sends none and is answered by Since in
 	// send order, exactly as before. An older responder ignores it and answers
 	// Since, which is why Since is still always sent.
 	Marks *syncMarks `json:"marks,omitempty"`
+	// Panels: this build takes panel cells, and holds these (panelsync.go).
+	PanelsOK bool                 `json:"pno,omitempty"`
+	Panels   map[string]panelHave `json:"pn,omitempty"`
+	// PanelSkip: panels whose cells this requester dropped from this
+	// responder's last answers for want of the anchor; not to be sent again.
+	PanelSkip []string `json:"pskip,omitempty"`
+	// NeedKeys: channel and audience keys this requester holds sealed frames
+	// for and no grant of (chanlane.go, keysWaited). A responder that holds
+	// such a grant, wrapped to the requester, sends it. Older responders
+	// ignore it.
+	NeedKeys []keyAsk `json:"needKeys,omitempty"`
 }
 
 // syncMarks is the marked half of a request.
@@ -168,11 +187,45 @@ type syncPayload struct {
 	// re-encoding on the way past would silently strip whatever a newer peer
 	// added and leave a manifest nobody could verify again.
 	Chronicles []json.RawMessage `json:"chronicles,omitempty"`
+	// LinkTable, LinkClaims and LinkUnlinks are the archive-link records
+	// (chronlink.go), raw, each self-proving. Older builds ignore them.
+	LinkTable   json.RawMessage   `json:"linkTable,omitempty"`
+	LinkClaims  []json.RawMessage `json:"linkClaims,omitempty"`
+	LinkUnlinks []json.RawMessage `json:"linkUnlinks,omitempty"`
+	// LinkFork is the held fork record of the link table (chronlink_fork.go),
+	// raw and self-proving. Older builds ignore it.
+	LinkFork json.RawMessage `json:"linkFork,omitempty"`
+	// BridgePolicies (owner-signed) and BridgePersonas (bridge-signed) are the
+	// Discord bridge's records (bridgepolicy.go, mirror.go), raw for the
+	// reason Chronicles is. Older builds ignore both.
+	BridgePolicies []json.RawMessage `json:"bpol,omitempty"`
+	BridgePersonas []json.RawMessage `json:"bper,omitempty"`
+	// LinkLooks are members' look records (chronlink_look.go), raw.
+	LinkLooks []json.RawMessage `json:"linkLooks,omitempty"`
+	// Panel cells the requester lacked, and the panels whose resume point it
+	// should keep, at most panelCutMax (panelsync.go).
+	Cells    []panel.Cell `json:"cells,omitempty"`
+	PanelCut []string     `json:"pcut,omitempty"`
+	// SealedCells: a restricted channel's cells, sealed under its key; the
+	// grant that opens it rides in Grants.
+	SealedCells map[string][]byte `json:"scells,omitempty"`
+	// servedBy: the account whose MLS leaf encrypted this payload, as
+	// openSyncSealed judges restricted rows by. Not on the wire.
+	servedBy string
+	// eph: the keys the responder wrapped to this account alone for this
+	// answer (audience.go, sealServer), for its gated channels' rows and
+	// cells. Not on the wire, never stored.
+	eph map[chanseal.ID]ephKey
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
 	Space   string                 `json:"space,omitempty"`
 	Through map[string]syncThrough `json:"through,omitempty"`
+	// Sealed carries a restricted channel's rows (channelID -> a chanseal
+	// frame of the JSON rows), served only to a requester allowed in it, and
+	// Grants the grants that open them (chanlane.go). Older builds ignore both.
+	Sealed map[string][]byte            `json:"sealed,omitempty"`
+	Grants map[string][]json.RawMessage `json:"grants,omitempty"`
 }
 
 // syncThrough is one channel's position after a payload: every change up to Seq
@@ -204,8 +257,11 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	// embed joiners' key packages (account pubkeys) — serving them to a non-member
 	// who merely knows the guild ID (e.g. a removed/banned member) would leak the
 	// membership roster. Membership is checked against the authenticated PeerID.
-	if !s.guildHasMember(req.GuildID, s.presence(from).Fingerprint) {
-		return []byte{}, nil
+	// The one exception is the guild's owner, which is served the commits alone
+	// (serveOwnerChain), so a device removed while it was away can read its
+	// own removal and ask back in.
+	if fpr := s.presence(from).Fingerprint; !s.guildHasMember(req.GuildID, fpr) {
+		return s.serveOwnerChain(ctx, req, guild, from, fpr)
 	}
 
 	var resp syncResponse
@@ -226,6 +282,14 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	// so this cannot ping-pong.
 	if req.Epoch > myEpoch && s.claimReciprocalSync(req.GuildID, from) {
 		go s.syncGuildFromPeer(req.GuildID, from)
+	}
+	// A copy that CannotRepairHere answers no one. Its payload is encrypted to
+	// the tree it was restored to, which can still seat a member removed since,
+	// and whatever it holds is served to whoever that tree seats. The empty
+	// body is the ordinary "declined" (errSyncDeclined): the requester asks the
+	// next member. The pull above still runs; it is how this copy learns more.
+	if s.CannotRepairHere(req.GuildID) {
+		return []byte{}, nil
 	}
 	if req.Epoch < myEpoch {
 		rows, err := s.store.CommitsAfter(guild.GroupID, req.Epoch)
@@ -254,11 +318,21 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	// profile refresh withheld (it still reaches them from the owner, a
 	// SyncHost, or its author), never a wrong write.
 	src.selfTrusted = s.trustedSyncSource(guild.ID, src.selfFpr)
+	src.bridgePersonas = s.personasForSync(guild.ID, req.Have)
 	var space string
 	if req.Marks != nil {
 		space, _ = s.store.SyncSpace()
 	}
+	// A grant minted against governance this node has not folded means its
+	// view of who may read restricted channels may be stale: serve none of
+	// them until it catches up (chankeys.go, review P1).
 	for _, ch := range guild.Channels {
+		// A restricted channel is served only to a requester this node's strict
+		// fold allows, and only by a node allowed itself (chanlane.go).
+		if s.channelSealed(guild.ID, ch.ID) &&
+			(!s.headsClear(guild.ID, ch.ID) || !s.canSeeChannel(guild.ID, ch.ID, src.reqFpr) || !s.canSeeChannel(guild.ID, ch.ID, src.selfFpr)) {
+			continue
+		}
 		if req.Marks == nil || space == "" {
 			// A requester from before marks: rows changed since its time cursor,
 			// in send order, as this protocol always served them.
@@ -266,6 +340,8 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			if err != nil || len(msgs) == 0 {
 				continue
 			}
+			msgs, _ = botFromFilter(msgs, nil, s.botHistoryFrom(guild.ID, ch.ID, src.reqFpr))
+			s.attachOrigins(msgs)
 			src.channels = append(src.channels, syncChannelRows{id: ch.ID, rows: msgs})
 			continue
 		}
@@ -288,6 +364,11 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		if err != nil {
 			continue
 		}
+		// A bot granted the channel from a time gets nothing older (BOT-ACCESS.md
+		// §3.4). The rows are left out, and the requester's mark still moves
+		// past them: they are never for it.
+		page.Msgs, page.Seqs = botFromFilter(page.Msgs, page.Seqs, s.botHistoryFrom(guild.ID, ch.ID, src.reqFpr))
+		s.attachOrigins(page.Msgs)
 		var held map[string]bool
 		if hs := req.Marks.Held[ch.ID]; len(hs) > 0 {
 			held = make(map[string]bool, len(hs))
@@ -302,6 +383,20 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	}
 	payload, truncated := buildSyncPayload(src, req.Have)
 	payload.Space = space
+	z := s.newSealServer(guild.ID, src.reqFpr)
+	if s.sealSyncPayload(guild.ID, &payload, z) {
+		truncated = true
+	}
+	if req.PanelsOK {
+		used, _ := json.Marshal(payload)
+		var more bool
+		var sealed map[string][]panel.Cell
+		payload.Cells, sealed, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, req.PanelSkip, syncSealedCap-len(used)-4096)
+		if s.sealPanelCells(guild.ID, &payload, sealed, z) || more {
+			truncated = true
+		}
+	}
+	s.serveAskedGrants(guild.ID, src.reqFpr, req.NeedKeys, &payload)
 	resp.More = truncated
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -375,7 +470,7 @@ func (s *Service) syncGuildFromAnyPeerOnce(guildID string) {
 		err := s.syncGuildFromPeer(guildID, p)
 		if err == nil {
 			if reached++; reached >= syncPeersPerPass {
-				return
+				break
 			}
 			continue
 		}
@@ -387,6 +482,11 @@ func (s *Service) syncGuildFromAnyPeerOnce(guildID string) {
 	// we were removed — or their rosters are stale in a way we cannot fix by
 	// asking again, and either way it is worth one line rather than a silent
 	// retry loop that outlives the problem.
+	if reached > 0 {
+		// Level with the members that answered: once enough distinct ones
+		// have, handovers may be pinned (ownerpin.go, reviews F1, G1).
+		s.maybeGovCaughtUp(guildID)
+	}
 	if reached == 0 && declined > 0 && declined == len(peers) {
 		log.Printf("concord/app: guild %s: every peer declined to sync with us (%d asked)", guildID, declined)
 	}
@@ -489,6 +589,16 @@ func (s *Service) coalesceSync(key string, fn func() error) error {
 	}
 }
 
+// ownLostCommit reports whether a commit that this device could not apply is
+// one its own leaf made at its current epoch: sent from this device's own leaf
+// index in its tree, under this device's own signature key, and verifying
+// against that tree (mls VerifyOwnCommit). That is the only commit a device
+// can be stuck on for good, since it holds no path secret for its own lost
+// commit; another member's it can apply. It is the proof noteBehind requires.
+func (s *Service) ownLostCommit(groupID, commit []byte) bool {
+	return s.mls.VerifyOwnCommit(s.ctx, groupID, commit) == nil
+}
+
 // noteForkedPeer records that p served a payload we could not read while
 // standing strictly ahead of our epoch, and flags the guild. See the call site
 // for why "strictly ahead" is the whole of the evidence.
@@ -530,10 +640,16 @@ func (s *Service) clearForkedPeer(guildID string, p peer.ID) bool {
 // clearForkEvidence drops every fork verdict for a guild. Used after a re-add
 // heal, whose Join replaces our group state outright: nothing we believed about
 // our old tree survives it.
+//
+// It also drops the "seen behind" latch and the owner's taken-out latch
+// (noteTakenOut). Its callers are the three events that end both: a heal
+// Join, an accepted ResolveStranding, and eviction.
 func (s *Service) clearForkEvidence(guildID string) {
 	s.mu.Lock()
 	delete(s.forkedPeers, guildID)
 	s.mu.Unlock()
+	s.clearBehind(guildID)
+	s.clearTakenOut(guildID)
 }
 
 // forkedWith lists the peers a guild's fork verdict currently rests on.
@@ -567,6 +683,17 @@ func (s *Service) pruneForkEvidence(guildID string) {
 	}
 	if len(m) == 0 {
 		delete(s.forkedPeers, guildID)
+	}
+	// The same for what we saw of a peer's epoch: a peer that went away is
+	// looked at afresh when it comes back, by the sync that precedes a heal.
+	a := s.seenAhead[guildID]
+	for p := range a {
+		if !live[p] {
+			delete(a, p)
+		}
+	}
+	if len(a) == 0 {
+		delete(s.seenAhead, guildID)
 	}
 	s.mu.Unlock()
 }
@@ -631,7 +758,16 @@ const memberSetTTL = 2 * time.Second
 type memberSet struct {
 	fprs map[string]bool
 	list []string
-	at   time.Time
+	// creds is every leaf's credential, one per leaf: two devices of one
+	// account are one member above and two leaves here (aloneInGuild).
+	creds [][]byte
+	// keys maps each account fingerprint to its Ed25519 account key, read
+	// from the MLS credentials: the keys channel grants wrap to (chankeys.go).
+	keys map[string][]byte
+	// unusable: accounts whose key cannot receive a channel key (wrong size,
+	// small order). They are left out of every allowed set (review C4).
+	unusable map[string]bool
+	at       time.Time
 }
 
 // guildMemberSet resolves a guild's account fingerprints, from cache when it
@@ -665,9 +801,11 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 		return nil
 	}
 	c := &memberSet{
-		fprs: make(map[string]bool, len(creds)),
-		list: make([]string, 0, len(creds)),
-		at:   time.Now(),
+		fprs:  make(map[string]bool, len(creds)),
+		list:  make([]string, 0, len(creds)),
+		creds: creds,
+		keys:  make(map[string][]byte, len(creds)),
+		at:    time.Now(),
 	}
 	for _, cred := range creds {
 		fpr := accountFingerprintOf(cred)
@@ -676,6 +814,13 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 		}
 		c.fprs[fpr] = true
 		c.list = append(c.list, fpr)
+		c.keys[fpr] = accountKeyOf(cred)
+		if !usableAccountKey(c.keys[fpr]) {
+			if c.unusable == nil {
+				c.unusable = map[string]bool{}
+			}
+			c.unusable[fpr] = true
+		}
 	}
 	s.memberSetMu.Lock()
 	if s.memberSets == nil {
@@ -683,6 +828,7 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 	}
 	s.memberSets[guildID] = c
 	s.memberSetMu.Unlock()
+	s.noteRosterForGovRound(guildID, c)
 	return c
 }
 
@@ -690,6 +836,23 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 // membership can have moved — every commit we mint or apply, and every welcome
 // we accept.
 func (s *Service) forgetMemberSet(guildID string) {
+	s.forgetMemberSetOnly(guildID)
+	// A direct conversation's gossip goes only to its devices (dmgate.go):
+	// read them again, now and once more shortly, since some callers drop
+	// the entry just before the group itself moves.
+	if s.dmGated(guildID) {
+		go func() {
+			s.refreshDMGate(guildID)
+			select {
+			case <-s.ctx.Done():
+			case <-time.After(dmGateStale):
+				s.refreshDMGate(guildID)
+			}
+		}()
+	}
+}
+
+func (s *Service) forgetMemberSetOnly(guildID string) {
 	s.memberSetMu.Lock()
 	delete(s.memberSets, guildID)
 	s.memberSetMu.Unlock()
@@ -807,15 +970,21 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 		// difference instead of rebuilding the whole guild (syncdigest.go).
 		// Recomputed each round: the last round's answer is exactly what must
 		// not come back again.
+		have, skip := s.panelSyncHave(guild, p)
 		reqBytes, _ := json.Marshal(syncRequest{
 			GuildID: guildID, Epoch: epoch, Since: cur.since,
-			Have:  s.syncDigestFor(guildID, guild, time.Now().Unix()),
-			Marks: cur.marks,
+			Have:       s.syncDigestFor(guildID, guild, time.Now().Unix()),
+			Marks:      cur.marks,
+			OwnerChain: s.ownsGuild(guildID),
+			PanelsOK:   true,
+			Panels:     have,
+			PanelSkip:  skip,
+			NeedKeys:   s.sealedWaiting.keysWaited(guildID),
 		})
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 		ask := s.host.RequestSync
-		if s.requestSync != nil {
-			ask = s.requestSync
+		if f := s.requestSync.Load(); f != nil {
+			ask = *f
 		}
 		respBytes, err := ask(ctx, p, reqBytes)
 		cancel()
@@ -838,6 +1007,13 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 		}
 
 		applied := 0
+		// proven is set when a commit our own leaf made at our current epoch
+		// verifies against our tree and still cannot be applied
+		// (ownLostCommit): evidence of being behind that only this device's
+		// own key can have produced (see noteBehind). The epoch numbers in this
+		// response are only the peer's word.
+		proven := false
+		refusedSeat := false
 		for _, c := range resp.Commits {
 			// Same governance gate as the live control topic: a peer serving us
 			// backfill cannot slip in an unauthorized membership change. The
@@ -851,13 +1027,27 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			// be read for what it is before ApplyCommit fails on it — otherwise
 			// coming back from a weekend away is indistinguishable from a gap
 			// nobody can bridge.
-			if s.commitEvictsUs(guild.GroupID, c) {
+			verdict, seats := s.screenCommit(guildID, guild.GroupID, c)
+			switch verdict {
+			case commitRemovesThisDevice:
 				s.noteEvicted(guildID, evictedKicked)
 				return nil
+			case commitRefused:
+				refusedSeat = true
 			}
-			if err := s.mls.ApplyCommit(s.ctx, guild.GroupID, c); err != nil {
+			if refusedSeat {
 				break
 			}
+			// A commit that does not verify at our epoch cannot apply either,
+			// and is no evidence of being behind (ownLostCommit verifies first).
+			if verdict == commitUnverified {
+				break
+			}
+			if err := s.mls.ApplyCommit(s.ctx, guild.GroupID, c); err != nil {
+				proven = s.ownLostCommit(guild.GroupID, c)
+				break
+			}
+			s.recordCommitSeats(guildID, seats)
 			s.logCommit(guild.GroupID, c)
 			applied++
 		}
@@ -867,6 +1057,9 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			// joined while we were away stays a stranger until the next restart.
 			// See the same call on the control topic.
 			s.relearnDevices(guild.GroupID)
+			// A new device of a contact is news now, not on the next heal tick.
+			go s.noteDeviceLeaves()
+			s.clearDisprovedEviction(guildID, guild.GroupID)
 			s.emitGuildUpdate()
 			// The epoch moved: messages that arrived too early for it may be
 			// readable now. This is the delivery path for a message that raced
@@ -876,8 +1069,32 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 		if resp.EpochGap {
 			// Nobody reachable can bridge us; surface it rather than dropping
 			// messages silently. A later successful sync clears the flag.
-			s.setOutOfSync(guildID, true)
+			// An EpochGap carries no commit, so it is a claim and never the
+			// proven latch: any seated member can send one with any epoch.
+			if cur, err := s.mls.Epoch(s.ctx, guild.GroupID); err == nil && resp.Epoch > cur {
+				s.noteBehindClaim(guildID, resp.Epoch)
+				s.noteAhead(guildID, p)
+			}
+			s.setOutOfSyncClaim(guildID)
 			return nil
+		}
+		if len(resp.Payload) == 0 {
+			// No payload proves nothing about the ratchet: an owner's chain
+			// (serveOwnerChain) never carries one, and any responder can send
+			// {"epoch":N}. Such an answer never lowers the flag or marks the
+			// guild caught up. If we are still behind what it claims, it is
+			// what EpochGap is, a claim: the flag goes up, and the heal asks
+			// the door, which decides on its own state. That is what moves an
+			// owner whose stale governance refuses the chain's first commit.
+			if cur, err := s.mls.Epoch(s.ctx, guild.GroupID); err == nil && resp.Epoch > cur {
+				s.noteBehindClaim(guildID, resp.Epoch)
+				s.noteAhead(guildID, p)
+				s.setOutOfSyncClaim(guildID)
+			}
+			if applied == 0 && !resp.More {
+				return nil
+			}
+			continue
 		}
 		payloadOK := true
 		if len(resp.Payload) > 0 {
@@ -886,6 +1103,7 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			payloadOK, payload, failed = s.applySyncPayloadFrom(guildID, guild.GroupID, resp.Payload, s.presence(p).Fingerprint)
 			if payload != nil {
 				s.advanceSyncCursor(p, cur, payload, failed)
+				s.applySyncedCells(guildID, p, payload.Cells, s.openPanelCells(guildID, payload, payload.servedBy), payload.PanelCut)
 			}
 		}
 		// Only a payload we could actually READ proves the ratchet is whole
@@ -900,7 +1118,19 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			// wiped seconds later by somebody on ours, the flag never latched,
 			// and no heal was ever attempted. Withdraw the evidence against this
 			// peer, and clear the guild only when none stands.
-			if !s.clearForkedPeer(guildID, p) {
+			// A member still at an old epoch answers readably too. While the
+			// latch traps this copy, that proves nothing: the flag stays up.
+			s.clearBehindIfLevel(guildID, guild.GroupID)
+			// A member that a claim said was ahead of us, or any other, has
+			// just answered readably: the claim, which nobody proved, goes.
+			if len(resp.Payload) > 0 {
+				s.dropBehindClaim(guildID)
+			}
+			s.markCaughtUp(guildID)
+			// Nor does it lower the flag for an owner's device whose leaf was
+			// taken out (noteTakenOut): a member that has not applied that
+			// removal yet still answers readably, at the old epoch.
+			if !s.clearForkedPeer(guildID, p) && !s.CannotRepairHere(guildID) && !s.takenOutLatched(guildID) {
 				s.setOutOfSync(guildID, false)
 			}
 		} else if cur, err := s.mls.Epoch(s.ctx, guild.GroupID); err == nil && resp.Epoch >= cur {
@@ -923,6 +1153,16 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 				// BEHIND can strand us, so only that verdict is kept; the equal
 				// case stays the transient flag it has always been, and the next
 				// commit on either branch breaks the tie.
+				// The unreadable payload and the epoch are this peer's word
+				// too (bytes that decrypt to nothing, and a number). Only a
+				// commit that verifies makes it the proven latch, at the one
+				// epoch past ours that the commit proves.
+				if proven {
+					s.noteBehind(guildID, cur+1)
+				} else {
+					s.noteBehindClaim(guildID, resp.Epoch)
+				}
+				s.noteAhead(guildID, p)
 				s.noteForkedPeer(guildID, p)
 			} else {
 				s.setOutOfSync(guildID, true)
@@ -971,29 +1211,30 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	// Channels created while we were away (addChannel is idempotent and
 	// subscribes topics); adopt a rename the same way receiveGuildMeta would.
 	for _, ch := range payload.Guild.Channels {
-		if ch.ID == "" {
+		if !sanitizeChannelRefs(&ch) {
 			continue
 		}
 		ch.GuildID = guildID
+		// A view is not taken from a served record: any member may answer a
+		// sync, and every view was set by a signed op, so the log in this
+		// same payload gives it (settleChannelLayout below) or nobody set it.
+		ch.View = ""
 		s.addChannel(guildID, ch)
 	}
-	// Adopt the guild profile (name/icon/banner/description) the peer served —
-	// the catch-up path for a member that was offline when the owner changed the
-	// logo, so the gossip'd guild_profile update never reached it. Only non-empty
-	// values are taken (like the rename above), so a peer that simply hasn't
-	// learned the new image yet can't clobber ours back to blank. Images are
-	// validated defensively, same as receiveGuildMeta.
+	// Adopt the guild profile (icon/banner/description) the peer served — the
+	// catch-up path for a member that was offline when the owner changed the
+	// logo, so the gossip'd guild_profile update never reached it. Only
+	// non-empty values are taken, so a peer that simply hasn't learned the new
+	// image yet can't clobber ours back to blank. Images are validated
+	// defensively, same as receiveGuildMeta. The name is settled further down,
+	// once the governance log in this payload is in (adoptSyncedGuildName).
 	validImg := func(v string) bool {
 		return strings.HasPrefix(v, "data:image/") && len(v) <= maxGuildImageBytes
 	}
 	s.mu.Lock()
 	if g, ok := s.guilds[guildID]; ok {
 		changed := false
-		if payload.Guild.Name != "" && g.Name != payload.Guild.Name {
-			g.Name = payload.Guild.Name
-			changed = true
-		}
-		if payload.Guild.Icon != "" && g.Icon != payload.Guild.Icon && validImg(payload.Guild.Icon) {
+		if payload.Guild.Icon != "" && g.Icon != payload.Guild.Icon && validImageDataURI(payload.Guild.Icon, maxGuildImageBytes) {
 			g.Icon = payload.Guild.Icon
 			changed = true
 		}
@@ -1026,7 +1267,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// would let a neighbor rewrite our identity on our own screen. This
 			// is the offline catch-up lane for linked devices — the device hello
 			// covers the same ground, sync covers it again for good measure.
-			if srcFpr == selfFpr {
+			if srcFpr == selfFpr && !s.testNoSyncProfile.Load() {
 				s.AdoptLinkedProfile(p)
 			}
 			continue
@@ -1036,6 +1277,13 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		// would let one member seed our cache for strangers.
 		if !s.guildHasMember(guildID, fpr) {
 			continue
+		}
+		// A bot declaration only narrows who gets a key, but a false one
+		// about a person would keep them out until the owner decides: taken
+		// from the account itself or a trusted source only (review L3).
+		if p.Bot && (trusted || fpr == srcFpr) {
+			s.noteDeclaredBot(fpr)
+			s.autoMarkBot(guildID, fpr, false)
 		}
 		// An untrusted backfill may fill in profiles we don't know yet, but must not
 		// overwrite a member's cached identity. Trusted sources (owner/SyncHost) may
@@ -1055,11 +1303,17 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// copy replaces it the moment it arrives.
 			p.MailboxPub = nil
 			p.UpdatedAt = 0
+			// Nor its word that the member is a bot (review L3, A3): the
+			// sender rule leaves an undecided declared bot out of every key
+			// where bots are kept out, and under the bot rule that is every
+			// sealed channel, so a third party's "bot" about a person would
+			// cut them off from this device's messages.
+			p.Bot = false
 		}
 		s.learnProfile(fpr, p)
 	}
 	for _, c := range payload.Categories {
-		if c.ID != "" {
+		if validEntityID(c.ID) {
 			c.GuildID = guildID
 			_ = s.store.SaveCategory(c)
 		}
@@ -1071,6 +1325,21 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		s.applySyncedEvent(guildID, ev)
 	}
 	s.ingestGovOpsRaw(guildID, payload.GovOps)
+	s.noteGovResponder(guildID, srcFpr)
+	s.noteGovSynced(guildID)
+	// A device that could not confirm this guild's founder takes it from any
+	// record that verifies against the group id, whoever served it, and from
+	// the log that just arrived (founderpin.go).
+	if s.OwnerUnverified(guildID) {
+		s.auditFounder(guildID, payload.Guild.OwnerID)
+	}
+	// The name, after the log it is checked against. See adoptSyncedGuildName.
+	s.adoptSyncedGuildName(guildID, payload.Guild.Name)
+	s.settleMu.Lock()
+	logged := s.loggedChannels(guildID)
+	s.settleChannelLayoutFrom(guildID, logged)
+	s.adoptServedForumBanners(guildID, logged, payload.Guild.Channels)
+	s.settleMu.Unlock()
 
 	// Pack records, AFTER the governance ops, for the reason the archives below
 	// give: the op that granted somebody Manage Guild may be arriving in this very
@@ -1125,6 +1394,17 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	//
 	// Nothing here is taken on the responder's word — see applySyncedChronicles.
 	s.applySyncedChronicles(guildID, payload.Chronicles)
+	// Archive links after the archive they point into, for the same reason.
+	s.applySyncedLinks(guildID, payload.LinkTable, payload.LinkClaims, payload.LinkUnlinks, payload.LinkLooks)
+	if len(payload.LinkFork) > 0 && s.ingestLinkFork(guildID, payload.LinkFork) {
+		s.emitGuildUpdate()
+	}
+
+	// The bridge policy after the governance ops for the chronicle's reason
+	// (it is the effective owner's), and its personas after it, since they are
+	// taken only from the bridge it names.
+	s.applySyncedBridgePolicies(guildID, payload.BridgePolicies)
+	s.applySyncedPersonas(guildID, payload.BridgePersonas)
 
 	// Stories: the responder attests NOTHING for these — this payload is just
 	// whatever the serving member's disk says, and "trusted" above only covers
@@ -1149,20 +1429,44 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		s.emitStory(guildID)
 	}
 
+	// Who served this, as an account: MLS authenticated the payload's sender
+	// leaf, and accountKeyOf folds a linked device onto its account exactly as
+	// the live lane does for a frame.
+	servedBy := accountKeyOf(dec.SenderID)
+	if s.frameFlagged(guildID, dec) {
+		// A flagged leaf vouches for nobody's unsigned rows (seatcheck.go).
+		servedBy = nil
+	}
 	self := s.id.Fingerprint()
+	// Restricted channels: open what came sealed, refuse what came from a
+	// responder not allowed in the channel (chanlane.go).
+	s.openSyncSealed(guildID, &payload, accountFingerprintOf(dec.SenderID))
+	payload.servedBy = accountFingerprintOf(dec.SenderID)
 	anyNew := false
 	refused := 0
 	failed := map[string]bool{}
 	arrived := s.guildArrivedNano(guildID)
+	attested := make(map[string][]domain.Message, len(payload.Messages))
+	signs := &syncedSigners{}
 	for chID, msgs := range payload.Messages {
+		// Only this guild's own channels: the payload was read under its group,
+		// and trust in it (trustedSyncSource) was judged in this guild.
 		s.mu.RLock()
-		_, tracked := s.channelToGuild[chID]
+		owner, tracked := s.channelToGuild[chID]
 		s.mu.RUnlock()
 		if !tracked {
 			failed[chID] = true
 			continue
 		}
-		accepted := make([]domain.Message, 0, len(msgs))
+		if owner != guildID {
+			// Nothing was stored for it, so the cursor does not move over it.
+			failed[chID] = true
+			continue
+		}
+		// Signatures first, over the whole payload, so that what its signed
+		// rows prove about an account is known before any unsigned row naming
+		// that account is judged, whichever channel or order they came in.
+		kept := make([]domain.Message, 0, len(msgs))
 		for _, m := range msgs {
 			// Never accept action kinds through sync (state already snapshotted)
 			// or rows claiming a different channel than the one they came under.
@@ -1175,10 +1479,51 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// is refused outright; one that is absent is kept and marked, because
 			// refusing it would delete every guild's pre-signature history rather
 			// than protect anyone (recordsig.go states the reasoning in full).
-			if !messageAttestation(&m) {
+			// What "absent" may still claim is unsignedrule.go's, below.
+			if !messageAttestationFrom(&m, servedBy) {
 				refused++
 				continue
 			}
+			signs.saw(m)
+			kept = append(kept, m)
+		}
+		attested[chID] = kept
+	}
+	s.noteSyncedSigners(guildID, signs)
+	forged := 0
+	for chID, kept := range attested {
+		accepted := make([]domain.Message, 0, len(kept))
+		for _, m := range kept {
+			// An unsigned row another member serves under the name of an
+			// account that signs, dated since it began to, is not history: it
+			// is what the live lane refuses from that account, by the back
+			// door (unsignedrule.go). A row already held keeps its updates.
+			if m.Unverified && s.unsignedSinceSigning(guildID, m, signs) {
+				if _, held, err := s.store.MessageByID(m.ID); err != nil || !held {
+					forged++
+					continue
+				}
+			}
+			// A room mirrored from Discord takes rows from its bridge and the
+			// owner only, by this lane as by the live one (mirrorOnlyRefuses):
+			// a member's own disk is otherwise a way into the room for any
+			// device that catches up from it. A row already held keeps its
+			// place and its updates.
+			if s.mirrorOnlyRefuses(guildID, chID, accountFingerprintOf(m.Sender), m.Sent) {
+				if _, held, err := s.store.MessageByID(m.ID); err != nil || !held {
+					continue
+				}
+			}
+			// A dashboard channel takes panels only, by this lane as by the
+			// live one (dashlock.go). A row already held keeps its place, but
+			// is not overwritten by a body the live lane would refuse (an
+			// anchor turned to text); a tombstone still goes through.
+			if !m.Deleted && s.dashboardLocked(chID, m.Kind, m.Content, m.ReplyTo) {
+				continue
+			}
+			// An origin is kept from a relay only when it proves itself.
+			s.screenOrigin(guildID, &m, false)
+			m.Unprotected = false // live-lane knowledge only (domain.Message)
 			accepted = append(accepted, m)
 		}
 		// Which rows could be news (syncedIsNews), and are new HERE: a row we
@@ -1188,15 +1533,32 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		news := map[string]bool{}
 		now := time.Now()
 		for _, m := range accepted {
-			if syncedIsNews(m, arrived, now) {
+			// A row nobody proved is never news, whatever date it carries:
+			// it chimes for nobody, notifies nobody and reaches no bot as a
+			// new message. Its date is the serving member's to choose.
+			if !m.Unverified && syncedIsNews(m, arrived, now) {
 				if _, held, err := s.store.MessageByID(m.ID); err == nil && !held {
 					news[m.ID] = true
 				}
 			}
 		}
+		// Rows new here, which alone may bring an archived chat back
+		// (resurfaceChat): a row already held that sync updates is no new
+		// message. Looked up only for an archived direct chat.
+		fresh := s.freshInArchivedChat(chID, accepted)
 		// One transaction per batch of rows rather than a commit per statement
 		// (store.UpsertSyncedMessages), with the same rules row for row.
-		changed, err := s.store.UpsertSyncedMessages(accepted, self, trusted)
+		changed, err := s.store.UpsertSyncedMessagesWith(accepted, self, store.SyncRules{
+			Trusted:   trusted,
+			NotBefore: s.retentionCutoff(guildID, chID, now),
+		})
+		// A row held without its origin (it reached us first from a build
+		// that drops the field) takes it from a copy that carries one, signed.
+		for _, m := range accepted {
+			if len(m.Origin) > 0 {
+				_, _ = s.store.AddMessageOrigin(m)
+			}
+		}
 		if err != nil {
 			// A batch was lost to its commit: not stored, so not ours to count
 			// as reached. The cursor for this channel stays put and the rows
@@ -1208,20 +1570,40 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		}
 		for _, full := range changed {
 			anyNew = true
+			if full.Deleted {
+				// A deleted row taken from history sync keeps no body
+				// (store.UpsertSyncedMessage), so its blobs go with it.
+				s.releaseBlobs(full.ID)
+			}
 			// History, not news: a listener that notifies must not treat a
 			// week-old row that arrived on the catch-up like a message somebody
 			// just wrote (domain.Message.Backfill). But see syncedIsNews: the
 			// lane a row arrived by is not the answer.
 			full.Backfill = !news[full.ID]
+			if fresh[full.ID] {
+				s.resurfaceChat(full)
+			}
 			s.emitMessage(full)
+			if !full.Backfill {
+				s.noteDelivered(full)
+			}
+			// After the row is shown, so a held delete it releases is shown last.
+			s.releaseSyncedTarget(full.ID)
 		}
 	}
 	refusedMessages.note(refused, "backfilled messages", srcFpr)
+	refusedUnsigned.noteBecause(forged, "backfilled messages", srcFpr,
+		"that carried no author signature, under an account that signs")
 	// Activity that arrived while we were offline must reopen a closed DM, same
 	// as a live message would — and is refused for a blocked account for the
 	// same reason the live path refuses it.
 	if anyNew && !s.dmReopenBlocked(guildID) {
 		s.unhideDM(guildID)
+	}
+	// Again, now the rows are in: an author's own op on a forum post settles
+	// only once the post's opening message says who its author is.
+	if anyNew {
+		s.settleChannelLayout(guildID)
 	}
 	return true, &payload, failed
 }
@@ -1350,4 +1732,107 @@ func (s *Service) advanceSyncCursor(p peer.ID, cur syncCursor, payload *syncPayl
 			}
 		}
 	}
+}
+
+// adoptSyncedGuildName settles the guild's name after a catch-up.
+//
+// A snapshot's name is only what the serving member last heard, and it used to
+// be taken as it came. A member the rename had not reached yet answered a sync
+// with the old name and put it back — on every device that asked them,
+// including the one that made the rename, so an owner could rename a guild and
+// watch it quietly revert the next time a lagging member was asked for history.
+// Any member could also rename the guild on everybody else this way, since a
+// snapshot carries no authority at all.
+//
+// A rename is a signed guild_rename op in the governance log, and the log is
+// ordered the same way on every device, so when it holds one, the newest
+// authorized rename is the name and the snapshot's is ignored. Only a guild
+// whose log has never recorded a rename (a DM's label, or a guild from before
+// the log existed) still takes the served name, as before.
+func (s *Service) adoptSyncedGuildName(guildID, served string) {
+	name, logged := s.loggedGuildName(guildID)
+	if !logged {
+		name = served
+	}
+	if strings.TrimSpace(name) == "" {
+		return
+	}
+	s.mu.Lock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Name == name {
+		s.mu.Unlock()
+		return
+	}
+	g.Name = name
+	gc := g.Clone()
+	s.mu.Unlock()
+	_ = s.store.SaveGuild(gc)
+	s.emitGuildUpdate()
+}
+
+// loggedGuildName is the name the guild's governance log last gave it: the
+// newest guild_rename, in the log's canonical order, whose signer held manage-
+// guild at that point. logged is false when the log holds no rename, or the
+// guild is a DM, whose label travels only on the meta lane (RenameDM).
+//
+// A log whose every rename was refused still has an answer, and it is not
+// "": that sent adoptSyncedGuildName to the served name, so a member could
+// sign a rename nobody honours and then serve the name in a snapshot. The
+// guild keeps the name it has here, which is the one it was created or
+// joined under, or the last one an authorized member gave it; with none
+// here, it stays unnamed rather than take the served one.
+func (s *Service) loggedGuildName(guildID string) (name string, logged bool) {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Kind == "dm" {
+		s.mu.RUnlock()
+		return "", false
+	}
+	ops := append([]govOp(nil), s.govOps[guildID]...)
+	owner := s.foldAnchorLocked(g)
+	kept := g.Name
+	s.mu.RUnlock()
+
+	renamed := false
+	for _, o := range ops {
+		if o.Type == "guild_rename" {
+			renamed = true
+			break
+		}
+	}
+	if !renamed {
+		return "", false
+	}
+	_, verdicts := replayGuildOpsIn(guildID, owner, ops, true, s.govSigs.verify)
+	name = kept
+	for _, o := range canonicalOps(ops) {
+		if o.Type == "guild_rename" && o.Name != "" && verdicts[o.hash()].Applied {
+			name = o.Name
+		}
+	}
+	return name, true
+}
+
+// botFromFilter drops the rows sent before from (unix seconds; 0 keeps all),
+// and their change numbers with them when seqs is parallel to rows.
+func botFromFilter(rows []domain.Message, seqs []int64, from int64) ([]domain.Message, []int64) {
+	if from <= 0 {
+		return rows, seqs
+	}
+	parallel := len(seqs) == len(rows)
+	kr := rows[:0:0]
+	var ks []int64
+	for i, m := range rows {
+		if m.Sent.Unix() < from {
+			continue
+		}
+		kr = append(kr, m)
+		if parallel {
+			ks = append(ks, seqs[i])
+		}
+	}
+	if !parallel {
+		ks = seqs
+	}
+	return kr, ks
 }

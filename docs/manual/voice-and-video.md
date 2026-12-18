@@ -46,9 +46,9 @@ The keyboard shortcuts work only while you are in a call, and they work even whi
 
 On a phone, the less common controls are under **More call controls**. Each person's tile has a menu with **Mute** *name* **for me**, which silences them on your device only, and a volume slider that also affects only you.
 
-While you move around the app, a small floating window keeps the call's main controls in reach; **Return to the call** opens the full view again.
+While you look at anything other than the call's own room (another channel, another guild, a direct message, Settings), a small floating window keeps the call in reach: the room, how long the call has run, who is in it, and Mute, Deafen, Camera, Share screen and Leave. When someone shares their screen, the window shows a thumbnail of it: click the thumbnail for a larger view and click the larger view to shrink it again, or choose **Hide** to fold it to a small chip that brings it back. On a phone the larger view takes at most a quarter of the screen's height. Drag the window by its title to move it; it remembers where you put it. Click the title or the arrow to return to the call. The sidebar's call bar shrinks to one line, **In call · Room — Return**, while the window is up. With the sidebar hidden, the conversation header shows **Return to call** too.
 
-![The call view with two participants, one with the camera on, and the call controls along the bottom](../media/manual/voice-call-stage.png)
+![The call view with two participants, one sharing a screen, and the call controls along the bottom](../media/manual/voice-call-stage.webp)
 
 ## Video and screen sharing
 
@@ -89,10 +89,13 @@ A direct connection means everyone in the call learns your IP address, as they d
 
 When a call starts, Concord asks your rendezvous for its call configuration.
 
-- If the rendezvous runs a TURN relay, it hands out short-lived credentials (valid for an hour), and your call can be relayed.
+- If the rendezvous runs a TURN relay, it hands out short-lived credentials (a call must start using one within five minutes; it then lasts the call, up to twelve hours), and your call can be relayed.
+- The relay sees your IP address, the other party's, and when and how much you talk. It cannot hear or see the call, which stays encrypted between the two of you. **Hide my IP on calls** hides your address from the people in the call, not from whoever runs the relay.
 - **Meetings** always relay when a relay exists. For any other call, turn on **Settings → Privacy & safety → Hide my IP on calls**.
 - If the rendezvous has no relay, calls connect directly. With **Hide my IP on calls** on, Concord tells you once: **Can't hide your IP — this rendezvous isn't running a media relay. The call still connects.** The setting stays on and starts working if a relay appears.
-- If your rendezvous provides no call configuration at all, Concord falls back to a public STUN server (`stun.l.google.com`) to learn your external address. The shipped rendezvous lists the same server alongside its relay.
+- To connect two people who are both behind home routers, each side has to learn its own external address. If your rendezvous runs its own STUN responder, it answers that, and nobody else is asked.
+- If it does not, nobody is asked. The call connects directly when one of you can be reached as you are (the same network, a public address, a forwarded port), goes through the relay if your rendezvous has one, and otherwise does not connect.
+- **Settings → Privacy & safety → No third-party call servers** is on by default. Switch it off and Concord asks a public STUN server (`stun.l.google.com`) instead when your rendezvous has no responder; that server learns your IP and that you are starting a call. Both people on the call need an answer, so both would switch it off.
 
 The relay runs over TCP. Its operator can see that you are in a call and with which addresses, but not the media. Setting one up is covered in [Running a rendezvous](../RENDEZVOUS.md#options). What each party can see is summed up in [Privacy and encryption](privacy.md).
 
@@ -100,21 +103,25 @@ The relay runs over TCP. Its operator can see that you are in a call and with wh
 
 A meeting is a short-lived guild with one channel that is also its call room. People with only a link can join from a web browser, with nothing to install.
 
-1. In the guild rail, choose **+** (**Add a guild**), then **Instant meeting**.
+1. Choose **Instant meeting** from any of these: **+** (**Add a guild**) at the end of the guild shortcuts at the top of the sidebar (at the bottom of the guild column in the Rail layout); the calendar button beside the jump field; or the command palette (`Ctrl+K`).
 2. If you have no rendezvous set, Concord asks first. Choose **Start without guest links** to run the meeting for app users only, or **Point it at a rendezvous first**.
 3. The **Your meeting is live** dialog shows the **Guest link — no install**. Choose how long it **Works for**: 1 hour, 24 hours, 7 days or 30 days. Then **Copy link**, or **Copy link + a friendly note**. **Invite to the full app** gives an invite code for people who have Concord.
+
+To get the guest link back after closing that dialog, open the call's **Meeting** menu (the link button in the call's controls, or ⋯ on the floating call window) and choose **Copy guest link** or **Meeting details**; the command palette's **Copy guest link** does the same. It is the same link, with the same expiry: nothing new is minted.
 
 Guest links work only when your rendezvous has a DNS name and its operator has enabled the guest gateway. Otherwise Concord tells you that guest links need a rendezvous.
 
 What a guest gets:
 
-- The meeting's chat. Their messages are labelled **(guest)**.
-- A call with the meeting's host: microphone, camera and screen sharing, with media going directly between the guest's browser and the host's app (through the relay when there is one). Other members in the call do not connect to the guest.
-- Nothing else in Concord: no other guild, no direct messages, no history beyond the meeting.
+- The meeting's chat from the moment they are let in. Their messages are labelled **(guest)**. Earlier messages are not shown unless the host turns on **Guests can read the last 30 messages** in the meeting dialog.
+- A call with the meeting's host: microphone, camera and screen sharing, with media going between the guest's browser and the host's app, through the relay when there is one. Without a relay the call is direct and the guest's page says so. Other members in the call do not connect to the guest.
+- Nothing else in Concord: no other guild and no direct messages.
 
-Up to five guests can be in a meeting at once. Guest names are limited to 24 bytes and messages to 2,000 bytes, and chat is rate-limited. A guest who is idle for 30 minutes (3 hours while in the call) is disconnected. Everything ends when the link or the meeting expires. To make guests wait for approval, lock the call; they knock, and the host sees them **knocking with an invite link**. To remove one, choose **Remove from call** in their tile's menu.
+A link lets in at most five different guests over its life (two for a link made by a booking); a browser that comes back counts once. At most five guests can be in a meeting at the same time. Guest names are limited to 24 bytes and messages to 2,000 bytes, and chat is rate-limited. A guest who is idle for 30 minutes (3 hours while in the call) is disconnected. Everything ends when the link or the meeting expires. To make guests wait for approval, lock the call; they knock, and the host sees them **knocking with an invite link**. **Remove from call** in a guest's tile menu removes them and stops that browser coming back with the same link.
 
-A guest has no keys, so their connection ends at the rendezvous and the host's app instead of being encrypted end to end. The rendezvous could read a guest's own chat messages. See [Privacy and encryption](privacy.md#what-a-rendezvous-node-sees).
+**Revoke link** in the meeting dialog ends every guest's session and call at once and the link stops working. **New link** then makes a fresh one. For an event's meeting room, the member whose app hosts the room has **Revoke guest link** in the event's ⋯ menu; the new link appears on the event card.
+
+The link carries a secret after the `#`, which browsers do not send to any server. The guest's page uses it, with a fresh key exchange for each visit, to encrypt the chat, the guest's name and the call setup between the guest's browser and the host's app. The call is encrypted between the same two ends. The rendezvous relays only ciphertext, and a link that leaks later cannot decrypt a visit someone recorded. What this does not cover: the rendezvous serves the guest page, so an operator who served a modified page could read the meeting. See [Privacy and encryption](privacy.md#what-a-rendezvous-node-sees).
 
 ## Calls on Android
 

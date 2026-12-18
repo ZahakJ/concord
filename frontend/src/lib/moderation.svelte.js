@@ -24,12 +24,15 @@ import {
   unblockUser,
 } from "./state.svelte.js";
 import { api } from "./api.js";
-import { PERM, PERM_ALL, has } from "./perms.js";
+import { PERM, PERM_ALL, has, adminRoleOf, permLabels } from "./perms.js";
+import { MUTE_NO_END, mutedTitle } from "./muteend.js";
 
 // The durations the picker offers. A mute is a cool-off, and the shape of a
 // cool-off is minutes-to-days: sixty seconds for "stop typing", a week for
-// "come back when the thread is over". Anything longer is a kick, and saying
-// so is better than a timeout nobody remembers setting.
+// "come back when the thread is over". A longer TIMEOUT is really a kick, and
+// saying so is better than one nobody remembers setting. The exception is the
+// mute that is not a timeout at all — a bot made listen-only, say — which is
+// "No end", last, and lasts until someone unmutes.
 export const MUTE_DURATIONS = [
   { minutes: 1, label: "60 seconds" },
   { minutes: 5, label: "5 minutes" },
@@ -37,9 +40,11 @@ export const MUTE_DURATIONS = [
   { minutes: 60, label: "1 hour" },
   { minutes: 1440, label: "1 day" },
   { minutes: 10080, label: "1 week" },
+  { minutes: MUTE_NO_END, label: "No end" },
 ];
 
 export function muteDurationLabel(minutes) {
+  if (minutes < 0) return "no end";
   const hit = MUTE_DURATIONS.find((d) => d.minutes === minutes);
   if (hit) return hit.label;
   if (minutes >= 1440) return `${Math.round(minutes / 1440)} days`;
@@ -57,7 +62,7 @@ export async function muteMember(mem, minutes, reason) {
   try {
     await api.muteMember(S.activeGuildId, mem.fingerprint, minutes, reason || "");
     await refreshRightPanel();
-    flash(`Muted for ${muteDurationLabel(minutes)}`, "success");
+    flash(minutes < 0 ? "Muted until unmuted" : `Muted for ${muteDurationLabel(minutes)}`, "success");
   } catch (err) {
     flash(err);
   }
@@ -68,6 +73,17 @@ export async function unmuteMember(mem) {
     await api.unmuteMember(S.activeGuildId, mem.fingerprint);
     await refreshRightPanel();
     flash("Unmuted", "success");
+  } catch (err) {
+    flash(err);
+  }
+}
+
+export async function setBotMark(mem, bot) {
+  const name = mem.name || "this member";
+  try {
+    await api.markBot(S.activeGuildId, mem.fingerprint, bot);
+    await refreshRightPanel();
+    flash(bot ? `${name} is marked as a bot` : `${name} is no longer marked as a bot`, "success");
   } catch (err) {
     flash(err);
   }
@@ -100,10 +116,16 @@ export function confirmKick(mem, after) {
 export function confirmBan(mem, after) {
   const fpr = mem.fingerprint;
   const name = mem.name || "this member";
+  // A ban also ends their links to the history and holds those names
+  // (MIGRATION-DISCORD 2.18): said as a consequence, before it happens.
+  const held = Object.values(S.chronLinks || {}).filter((l) => l.member === fpr).map((l) => l.name);
+  const names = held.length > 2 ? `${held.slice(0, 2).join(", ")} and ${held.length - 2} more` : held.join(" and ");
   S.modal = {
     kind: "confirm",
     title: `Ban ${name}?`,
-    body: "They're removed now and can't rejoin, even with a new invite.",
+    body:
+      "They're removed now and can't rejoin, even with a new invite." +
+      (held.length ? ` Their name comes off the messages written as ${names}, and ${held.length === 1 ? "that name is" : "those names are"} held back.` : ""),
     confirmLabel: "Ban",
     reasonLabel: "Reason",
     reasonPlaceholder: "For the moderation log and the ban list",
@@ -125,24 +147,53 @@ export function openMuteDialog(mem) {
   S.modal = { kind: "mute", member: mem };
 }
 
-// One-click admin: find (or mint) a role holding every permission and assign
-// it. Only offered to someone whose op would actually stick — governance
-// refuses a role granting more than the actor holds, so a plain moderator
-// clicking this would watch it vanish.
-export async function toggleAdmin(mem) {
-  const adminRole = S.roles.find((r) => r.perms === PERM_ALL);
+// "Make admin": assign the guild's admin role (adminRoleOf — reusing a role
+// already called Admin rather than minting a twin), or create one when there is
+// none. Granting asks first and names what it hands over: it is kick, ban,
+// roles and the guild in one click, and the other moderation actions already
+// confirm. Removing does not ask. Only offered to someone whose op would
+// actually stick (owner, or a holder of every permission).
+export function toggleAdmin(mem) {
+  const adminRole = adminRoleOf(S.roles);
   const grant = !(adminRole && mem?.roleIds?.includes(adminRole.id));
+  if (!grant) return applyAdmin(mem, adminRole, false);
+  const name = mem?.name || "this member";
+  const perms = permLabels(adminRole ? adminRole.perms : PERM_ALL).join(", ");
+  S.modal = {
+    kind: "confirm",
+    title: `Make ${name} an admin?`,
+    body: `They get the ${adminRole ? `“${adminRole.name}”` : "Admin"} role: ${perms}.`,
+    confirmLabel: "Make admin",
+    onConfirm: async () => {
+      S.modal = null;
+      await applyAdmin(mem, adminRole, true);
+    },
+  };
+}
+
+async function applyAdmin(mem, adminRole, grant) {
   try {
     let role = adminRole;
     if (!role) {
       await api.upsertRole(S.activeGuildId, "", "Admin", "#e0a63c", PERM_ALL, 100);
       S.roles = (await api.roles(S.activeGuildId)) || [];
-      role = S.roles.find((r) => r.perms === PERM_ALL);
+      role = adminRoleOf(S.roles);
     }
-    if (!role) throw new Error("couldn't create the Admin role");
-    await api.assignRole(S.activeGuildId, mem.fingerprint, role.id, grant);
+    if (!role) throw new Error("Couldn't create the Admin role.");
+    const gid = S.activeGuildId;
+    await api.assignRole(gid, mem.fingerprint, role.id, grant);
     await refreshRightPanel();
-    flash(grant ? `${mem.name || "Member"} is now an admin 👑` : "Admin removed", "success");
+    if (grant) flash(`${mem.name || "Member"} is now an admin`, "success");
+    // Removing does not ask, so it can be taken back (see the card's role ×).
+    else
+      flash(`Removed ${role.name} from ${mem.name || "this member"}`, "info", {
+        label: "Undo",
+        run: () =>
+          api
+            .assignRole(gid, mem.fingerprint, role.id, true)
+            .then(() => gid === S.activeGuildId && refreshRightPanel())
+            .catch((err) => flash(err)),
+      });
   } catch (err) {
     flash(err);
   }
@@ -156,19 +207,30 @@ export async function toggleAdmin(mem) {
 // two surfaces provably identical rather than identical by inspection.
 export function moderationItems(mem, { close } = {}) {
   const g = activeGuild();
-  if (!mem || !g || g.kind === "dm") return [];
-  const myPerms = g.myPerms || 0;
-  const canModerate = !mem.isSelf && !mem.isOwner && (g.isOwner || g.canManage);
-  const canMute = canModerate && has(myPerms, PERM.MUTE_MEMBERS);
-  const canMakeAdmin = !mem.isSelf && (g.isOwner || has(myPerms, PERM_ALL));
-  const adminRole = S.roles.find((r) => r.perms === PERM_ALL);
-  const isAdmin = !!adminRole && !!mem.roleIds?.includes(adminRole.id);
-  const muted = isMemberMuted(mem);
-  const blocked = isBlocked(mem.fingerprint);
+  if (!mem) return [];
   const go = (fn) => () => {
     close?.();
     fn();
   };
+  // Block is yours, not the guild's: it needs no rights and belongs wherever
+  // the person is, a DM included. Leaving it out there emptied the card's ⋯.
+  const blocked = isBlocked(mem.fingerprint);
+  const block = !mem.isSelf && {
+    label: blocked ? "Unblock" : "Block",
+    icon: blocked ? "eye" : "eyeOff",
+    onClick: go(() => (blocked ? unblockUser(mem.fingerprint, mem.name) : blockUser(mem.fingerprint, mem.name))),
+  };
+  if (!g || g.kind === "dm") return [block].filter(Boolean);
+  const myPerms = g.myPerms || 0;
+  // Equal or senior roles are out of reach (the core refuses too). A member
+  // view from a build without the flag reads as reachable, as before.
+  const canModerate = !mem.isSelf && !mem.isOwner && (g.isOwner || g.canManage) && mem.outranked !== false;
+  const canMute = canModerate && has(myPerms, PERM.MUTE_MEMBERS);
+  const canMakeAdmin = !mem.isSelf && (g.isOwner || has(myPerms, PERM_ALL));
+  const adminRole = adminRoleOf(S.roles);
+  const isAdmin = !!adminRole && !!mem.roleIds?.includes(adminRole.id);
+  const muted = isMemberMuted(mem);
+  const canMarkBot = !mem.isSelf && !mem.isOwner && !!g.channelAccess && !!g.isOwner;
 
   return [
     canMakeAdmin && {
@@ -178,10 +240,21 @@ export function moderationItems(mem, { close } = {}) {
     },
     canMute && {
       label: muted ? "Unmute" : "Mute…",
+      // When it would lift by itself, if ever: "Muted until unmuted" is the
+      // one a moderator most needs to see before deciding.
+      sub: muted ? mutedTitle(mem.mutedUntil) : undefined,
       icon: muted ? "micOff" : "mic",
       onClick: go(() => (muted ? unmuteMember(mem) : openMuteDialog(mem))),
     },
-    (canMakeAdmin || canMute) && { sep: true },
+    // The bot mark is what "keep bots out" acts on (app/chanaccess.go). The
+    // member's own claim is shown as the hint, never acted on by itself.
+    canMarkBot && {
+      label: mem.bot ? "Unmark as bot" : "Mark as bot",
+      sub: !mem.bot && mem.declaresBot ? "Says it is a bot" : undefined,
+      icon: "apps",
+      onClick: go(() => setBotMark(mem, !mem.bot)),
+    },
+    (canMakeAdmin || canMute || canMarkBot) && { sep: true },
     canModerate && { label: "Kick", icon: "door", onClick: go(() => confirmKick(mem)) },
     canModerate && {
       label: "Ban",
@@ -189,11 +262,7 @@ export function moderationItems(mem, { close } = {}) {
       danger: true,
       onClick: go(() => confirmBan(mem)),
     },
-    !mem.isSelf && {
-      label: blocked ? "Unblock" : "Block",
-      icon: blocked ? "eye" : "eyeOff",
-      onClick: go(() => (blocked ? unblockUser(mem.fingerprint, mem.name) : blockUser(mem.fingerprint, mem.name))),
-    },
+    block,
   ].filter(Boolean);
 }
 

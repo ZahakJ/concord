@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -26,12 +25,25 @@ import (
 // (Linux/Windows web + desktop); the macOS .app zip and mobile stores are
 // out of scope and fall back to the download page.
 
+// TokenFDEnv names the descriptor a restarted browser build reads its access
+// token from (main_web.go). Set only by the Unix restart, which re-executes in
+// place; see carryToken in restart_unix.go.
+const TokenFDEnv = "CONCORD_API_TOKEN_FD"
+
 // UpdateProgress is the UI-pollable state of an in-flight self-update.
 type UpdateProgress struct {
 	Phase   string `json:"phase"` // idle | downloading | verifying | ready | error
 	Percent int    `json:"percent"`
+	// Done and Total are the download's bytes so far and its announced size
+	// (0 when the server did not say), for a progress bar that can name both.
+	Done    int64  `json:"done,omitempty"`
+	Total   int64  `json:"total,omitempty"`
 	Version string `json:"version,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Install says what "ready" waits for: "restart" where the binary was
+	// swapped in place, "android" where a verified APK is staged for the
+	// system installer (apkupdate.go).
+	Install string `json:"install,omitempty"`
 }
 
 var (
@@ -102,6 +114,68 @@ func (r *updateRun) fail(format string, args ...any) {
 	r.set(UpdateProgress{Phase: "error", Error: fmt.Sprintf(format, args...)})
 }
 
+// current runs f if this run still owns the updater, holding the lock that
+// CancelUpdate and beginUpdate take, and reports whether it did. Whatever a
+// run does that outlives it (the swap, staging an APK, clearing the shared
+// download directory) goes through here: checking first and acting after
+// leaves a gap in which a cancel is answered "idle" and the install happens
+// anyway.
+func (r *updateRun) current(f func()) bool {
+	updMu.Lock()
+	defer updMu.Unlock()
+	if r.gen != updGen {
+		return false
+	}
+	f()
+	return true
+}
+
+// errUpdateSuperseded is a run that was cancelled or replaced before its
+// install: nothing was swapped.
+var errUpdateSuperseded = errors.New("the update was cancelled before it was installed")
+
+// install is verifyAndInstall for a run: the hash, the swap and the "ready"
+// that announces it happen only while the run still owns the updater, as one
+// step. A run cancelled during verification used to carry on to the swap,
+// because the manifest fetch does not hear the cancel and nothing looked
+// again afterwards: the dialog said idle, and the next start ran the build
+// the user had just declined (on Back to stable, an older one). installed
+// runs after the swap and before ready is published.
+func (r *updateRun) install(tmp, exe, want string, ready UpdateProgress, installed func()) error {
+	var err error
+	if !r.current(func() {
+		if err = verifyAndInstall(tmp, exe, want); err != nil {
+			return
+		}
+		if installed != nil {
+			installed()
+		}
+		updNow = ready
+	}) {
+		os.Remove(tmp)
+		return errUpdateSuperseded
+	}
+	return err
+}
+
+// CancelUpdate stops a download or verification in flight and puts the
+// updater back to idle. The cancelled run's progress is dropped from here on
+// (its generation is retired), and it removes its own partial file as it
+// unwinds. Nothing that has already been installed is undone: once a run is
+// past verification there is nothing left to cancel.
+func (b *Bridge) CancelUpdate() error {
+	updMu.Lock()
+	defer updMu.Unlock()
+	if updNow.Phase != "downloading" && updNow.Phase != "verifying" {
+		return nil
+	}
+	updAbort()
+	updAbort = func() {}
+	updGen++
+	updNow = UpdateProgress{Phase: "idle"}
+	return nil
+}
+
 // UpdateState reports self-update progress (poll while ApplyUpdate runs).
 func (b *Bridge) UpdateState() UpdateProgress {
 	updMu.Lock()
@@ -115,12 +189,17 @@ func (b *Bridge) CanSelfUpdate() bool {
 	if !isSemver(version.Version) {
 		return false // dev builds have nothing to update to
 	}
+	if updateGOOS == "android" {
+		// The APK is staged in the app's private storage and handed to the
+		// system installer (apkupdate.go); no binary of ours is written.
+		return true
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return false
 	}
 	// Inside a macOS .app bundle the release asset is a zip — not swappable.
-	if runtime.GOOS == "darwin" && strings.Contains(exe, ".app/") {
+	if updateGOOS == "darwin" && strings.Contains(exe, ".app/") {
 		return false
 	}
 	// Probe writability of the binary's directory.
@@ -143,19 +222,54 @@ func (b *Bridge) ApplyUpdate() error {
 	if !ok {
 		return nil // already running
 	}
-	go b.runUpdate(run)
+	go b.runUpdate(run, b.CheckForUpdate)
 	return nil
 }
 
-func (b *Bridge) runUpdate(run *updateRun) {
-	// Re-resolve the latest release fresh (don't trust a stale banner).
-	cv, err := b.CheckForUpdate()
+// BackToStable puts this device on the Stable channel and, on a dev build,
+// installs the newest release in place even when it is older. The channel
+// changes first, so a failed install still leaves the device on Stable.
+func (b *Bridge) BackToStable() error {
+	if err := setUpdateChannel(channelStable, version.Version); err != nil {
+		return err
+	}
+	if !isDevVersion(version.Version) {
+		return nil
+	}
+	run, ok := b.beginUpdate(true)
+	if !ok {
+		return nil // already running
+	}
+	go b.runUpdate(run, b.CheckBackToStable)
+	return nil
+}
+
+// runUpdate installs the build resolve names. resolve is CheckForUpdate, or
+// CheckBackToStable for the one explicit downgrade; from there on the two are
+// the same path, with the same checks.
+func (b *Bridge) runUpdate(run *updateRun, resolve func() (UpdateView, error)) {
+	// Re-resolve fresh (don't trust a stale banner).
+	cv, err := resolve()
+	if cv.Refused != "" {
+		run.fail("%s", cv.Refused)
+		return
+	}
 	if err != nil || !cv.Available {
 		run.fail("no update available")
 		return
 	}
+	// Whatever resolved it, nothing goes below the MLS state floor once this
+	// device runs above it (review 37, S1).
+	if crossesStateFloor(version.Version, cv.Latest) {
+		run.fail("%v", errBelowStateFloor)
+		return
+	}
 	if cv.Download == "" {
 		run.fail("no downloadable build for this platform — grab it from the release page")
+		return
+	}
+	if updateGOOS == "android" {
+		b.stageAPK(run, cv, version.Version)
 		return
 	}
 	if strings.HasSuffix(strings.ToLower(cv.Asset), ".zip") {
@@ -187,28 +301,44 @@ func (b *Bridge) runUpdate(run *updateRun) {
 		run.fail("download: %v", err)
 		return
 	}
-
-	// Verify the release's SIGNED SHA256SUMS, then the file against it — fail
-	// closed at both steps.
-	run.set(UpdateProgress{Phase: "verifying", Percent: 100, Version: cv.Latest})
-	rs, err := fetchReleaseSums()
+	rs, want, err := run.signedSum(cv)
 	if err != nil {
 		os.Remove(tmp)
 		run.fail("verify: %v", err)
 		return
 	}
-	want, err := sumForAsset(rs.sums, cv.Asset)
-	if err != nil {
-		os.Remove(tmp)
-		run.fail("verify: %v", err)
-		return
-	}
-	if err := verifyAndInstall(tmp, exe, want); err != nil {
+	ready := UpdateProgress{Phase: "ready", Percent: 100, Version: cv.Latest, Install: "restart"}
+	if err := run.install(tmp, exe, want, ready, func() {
+		if semverLess(cv.Latest, version.Version) {
+			// Back to stable installed an older build, which may predate the
+			// unlock handoff and would keep the carried secret in a descriptor
+			// it never reads (unlockcarry.go): that restart lands on the unlock
+			// page instead.
+			installedOlder.Store(true)
+		}
+	}); err != nil {
 		run.fail("%v", err)
 		return
 	}
 	recordServableRelease(exe, cv.Latest, cv.Asset, rs)
-	run.set(UpdateProgress{Phase: "ready", Percent: 100, Version: cv.Latest})
+}
+
+// signedSum fetches the SIGNED SHA256SUMS of the release cv names and returns
+// it with the hash it records for cv.Asset. Fail closed at both steps: a
+// manifest that does not verify, or one that does not cover the asset, is an
+// error. The manifest is the release's own, named by its tag: "latest" could
+// have moved since, and on Dev it is not even the release being installed.
+func (r *updateRun) signedSum(cv UpdateView) (releaseSums, string, error) {
+	r.set(UpdateProgress{Phase: "verifying", Percent: 100, Version: cv.Latest})
+	rs, err := fetchReleaseSumsFor("tags/" + cv.Latest)
+	if err != nil {
+		return releaseSums{}, "", err
+	}
+	want, err := sumForAsset(rs.sums, cv.Asset)
+	if err != nil {
+		return releaseSums{}, "", err
+	}
+	return rs, want, nil
 }
 
 // errAssetVersionSkew is a release whose asset is stamped with a different
@@ -285,15 +415,16 @@ func hashFile(path string) (string, error) {
 
 // installMu serializes the swap. A preempted attempt is cancelled, not killed,
 // so it may still be between its two renames when the attempt that replaced it
-// arrives — and two interleaved park-then-slides can leave exe.old holding the
-// NEW binary, which is what CleanupOldBinary deletes at next boot.
+// arrives — and two interleaved park-then-slides can leave exe.bak holding the
+// NEW binary and the old one nowhere.
 var installMu sync.Mutex
 
 // installBinary swaps a verified download over the running executable. The
 // park-then-slide dance is what makes it safe on every OS: renaming a running
-// binary is allowed everywhere, deleting it is not, and the .old copy is both
-// the rollback if the second rename fails and the thing CleanupOldBinary
-// removes at next boot.
+// binary is allowed everywhere, deleting it is not, and the parked copy is the
+// rollback if the second rename fails. It is kept afterwards as exe+".bak", the
+// previous version, for whoever needs to go back by hand; the next update
+// replaces it.
 func installBinary(tmp, exe string) error {
 	installMu.Lock()
 	defer installMu.Unlock()
@@ -301,7 +432,7 @@ func installBinary(tmp, exe string) error {
 		os.Remove(tmp)
 		return fmt.Errorf("chmod: %w", err)
 	}
-	old := exe + ".old"
+	old := exe + ".bak"
 	os.Remove(old)
 	if err := os.Rename(exe, old); err != nil {
 		os.Remove(tmp)
@@ -312,6 +443,9 @@ func installBinary(tmp, exe string) error {
 		os.Remove(tmp)
 		return fmt.Errorf("swap (install new): %w", err)
 	}
+	// The one image, besides the running one, a restart may hand its unlock
+	// to (unlockcarry.go).
+	noteInstalledImage(exe)
 	return nil
 }
 
@@ -332,18 +466,28 @@ func downloadWithProgress(run *updateRun, url, path, version string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	total := resp.ContentLength
+	if total > maxUpdateBytes {
+		return errUpdateTooLarge
+	}
+	// A fresh file every time: a leftover from a run that died is removed, and
+	// O_EXCL then refuses to follow anything planted at the path (a link to a
+	// file elsewhere) rather than writing through it.
+	os.Remove(path)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	total := resp.ContentLength
 	var done int64
 	buf := make([]byte, 256<<10)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if done+int64(n) > maxUpdateBytes {
+				return errUpdateTooLarge
+			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return werr
 			}
@@ -352,7 +496,7 @@ func downloadWithProgress(run *updateRun, url, path, version string) error {
 			if total > 0 {
 				pct = int(done * 100 / total)
 			}
-			run.set(UpdateProgress{Phase: "downloading", Percent: pct, Version: version})
+			run.set(UpdateProgress{Phase: "downloading", Percent: pct, Done: done, Total: max(total, 0), Version: version})
 		}
 		if rerr == io.EOF {
 			break
@@ -361,8 +505,22 @@ func downloadWithProgress(run *updateRun, url, path, version string) error {
 			return rerr
 		}
 	}
-	return nil
+	// A body that ends short of the size it announced is a cut transfer. The
+	// hash would refuse it too; saying so here gives the user the true reason.
+	if total >= 0 && done != total {
+		return errTruncatedDownload
+	}
+	return f.Sync()
 }
+
+// maxUpdateBytes caps one download. The largest asset today is the APK at
+// under 100 MiB; a source that streams past this is not sending a build.
+const maxUpdateBytes = 512 << 20
+
+var (
+	errUpdateTooLarge    = errors.New("download is larger than any build — refusing it")
+	errTruncatedDownload = errors.New("download ended before the size it announced — the transfer was cut")
+)
 
 // fetchSmall downloads a small release asset (the checksum manifest or its
 // signature), capped so a hostile or broken server can't stream forever.
@@ -382,18 +540,14 @@ func fetchSmall(url string) ([]byte, error) {
 // the pair that has to travel together for either half to mean anything.
 type releaseSums struct{ sums, sig []byte }
 
-// fetchReleaseSums pulls the SIGNED SHA256SUMS from the latest release and
-// verifies it. Returning the raw pair (not just one hash) is what lets the
-// same manifest be re-served to peers afterwards.
-func fetchReleaseSums() (releaseSums, error) {
-	return fetchReleaseSumsFor("latest")
-}
-
-// fetchReleaseSumsFor fetches the manifest of a specific release: "latest", or
-// "tags/vX.Y.Z" to name one.
+// fetchReleaseSumsFor pulls the SIGNED SHA256SUMS of one release, named
+// "tags/vX.Y.Z" (or "tags/vX.Y.Z-dev.N"), and verifies it. Returning the raw
+// pair (not just one hash) is what lets the same manifest be re-served to
+// peers afterwards. A dev build's manifest is held to exactly the same key
+// and the same checks as a release's.
 func fetchReleaseSumsFor(ref string) (releaseSums, error) {
 	req, err := http.NewRequest(http.MethodGet,
-		"https://api.github.com/repos/"+updateRepo+"/releases/"+ref, nil)
+		releaseAPI+"/"+ref, nil)
 	if err != nil {
 		return releaseSums{}, err
 	}
@@ -468,8 +622,8 @@ func sumForAsset(sums []byte, asset string) (string, error) {
 	return "", fmt.Errorf("asset %s not in SHA256SUMS", asset)
 }
 
-// CleanupOldBinary removes the parked .old binary from a previous update.
-// Called once at startup (best-effort).
+// CleanupOldBinary removes the parked .old binary left by updates from before
+// the previous version was kept as .bak. Called once at startup (best-effort).
 func CleanupOldBinary() {
 	if exe, err := os.Executable(); err == nil {
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {

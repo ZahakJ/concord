@@ -5,6 +5,7 @@
   import { S, activeGuild, refreshGuilds, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { isAnimated } from "../lib/animated.js";
+  import { pickedPicture } from "../lib/pickimage.js";
   import { PERM, has } from "../lib/perms.js";
 
   let { onClose } = $props();
@@ -39,7 +40,8 @@
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (isAnimated(bytes)) {
-        const uri = await asDataURI(file);
+        // Read under the type its bytes give (see pickedPicture).
+        const uri = await pickedPicture(file, MAX_BYTES);
         if (uri.length > MAX_BYTES) {
           // We can't shrink it for them, so say what would fix it.
           flash(
@@ -73,15 +75,6 @@
       name = (file.name || "").replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 32);
   }
 
-  const asDataURI = (file) =>
-    new Promise((res, rej) => {
-      const r = new FileReader();
-      r.onload = () => res(String(r.result));
-      r.onerror = rej;
-      r.readAsDataURL(file);
-    });
-
-
   async function add() {
     if (busy || !pending) return;
     busy = true;
@@ -113,13 +106,9 @@
   }
 </script>
 
-<RailShell title="Guild emoji — {g?.name ?? ''}" {onClose}>
+<RailShell title="Guild emoji" {onClose}>
   {#if canManage}
-    <p class="muted lead">
-      Upload emoji anyone in this guild can use by typing <code>:name:</code>. Keep them small and
-      square. Animated GIF and WebP keep moving — they're passed through as-is, so they have to
-      arrive under 256&nbsp;KB rather than being shrunk for you.
-    </p>
+    <p class="muted lead">Type <code>:name:</code> to use one. Under 256&nbsp;KB.</p>
   {:else}
     <p class="muted lead">
       Every emoji this guild has. Type <code>:name:</code> in any message to use one.
@@ -177,9 +166,6 @@
     <p class="muted tiny">Only someone who can manage this guild may add or remove emoji.</p>
   {/if}
 
-  <div class="actions">
-    <button class="ghost" onclick={onClose}>Done</button>
-  </div>
 </RailShell>
 
 {#if confirmRm}

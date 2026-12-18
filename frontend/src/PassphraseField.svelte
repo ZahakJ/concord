@@ -15,6 +15,10 @@
   let {
     value = $bindable(""),
     placeholder = "Passphrase",
+    // The field's name for assistive tech. Defaults to the placeholder; a form
+    // with a visible label above the field passes the label and no placeholder,
+    // so the box does not say the same word twice.
+    label = undefined,
     autofocus = false,
     autocomplete = "current-password",
     onkeydown = undefined,
@@ -60,8 +64,8 @@
   <input
     bind:this={input}
     type={shown ? "text" : "password"}
-    {placeholder}
-    aria-label={placeholder}
+    placeholder={label === undefined ? placeholder : placeholder || undefined}
+    aria-label={label ?? placeholder}
     {autofocus}
     use:focusOnMount={{ skip: !autofocus }}
     {autocomplete}
@@ -83,7 +87,7 @@
 </div>
 {#if score?.label}
   <div class="strength" data-level={score.level}>
-    <div class="bar" aria-hidden="true"><span style:width="{score.percent}%"></span></div>
+    <div class="bar" aria-hidden="true"><span style:transform="scaleX({score.percent / 100})"></span></div>
     <!-- Spoken as well as drawn, and politely: it changes on every keystroke,
          so an assertive region would interrupt the typing it is describing. -->
     <span class="slabel" role="status" aria-live="polite">{score.label}</span>
@@ -101,11 +105,30 @@
     padding-right: 40px;
   }
   .wrap input[aria-invalid] {
-    border-color: var(--danger);
+    box-shadow: inset 0 0 0 1.5px var(--danger);
+  }
+  /* A refused passphrase gives the field a short shake (transform only) as
+     well as the red edge and the sentence under it. Reduced motion lands on
+     the still frame. */
+  .wrap:has(> input[aria-invalid]) {
+    animation: pf-shake var(--dur-stage) var(--ease-out);
+  }
+  @keyframes pf-shake {
+    20% {
+      transform: translateX(-6px);
+    }
+    45% {
+      transform: translateX(5px);
+    }
+    70% {
+      transform: translateX(-3px);
+    }
+    90% {
+      transform: translateX(1px);
+    }
   }
   .wrap input[aria-invalid]:focus {
-    border-color: var(--danger);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
+    box-shadow: inset 0 0 0 2px var(--danger);
   }
   .peek {
     position: absolute;
@@ -133,7 +156,7 @@
      typo in, so this toggle carries real weight on the one screen a phone user
      may never get past. It stretches to the field's height already; the width
      was 38px, just under the target. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .peek {
       width: 46px;
     }
@@ -150,45 +173,52 @@
     outline: none;
     color: var(--accent-hover);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .peek {
-      transition: none;
-    }
-    .strength .bar span {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .peek {
+    transition: none;
+  }
+  :global(:root[data-motion="reduced"]) .strength .bar span {
+    transition: none;
   }
   /* ---- strength readout ----
      A bar and a sentence. The sentence is the part that does the work: "Fair"
      on its own is a grade, and a grade invites arguing with it, whereas
      "fine unless someone is really trying" says what it actually means. */
+  /* Bar over sentence, both the field's full width. Side by side, the label
+     took most of a 270px field and wrapped, right-aligned, far from a bar
+     squeezed to a 30px dash. */
   .strength {
     display: flex;
-    align-items: center;
-    gap: var(--sp-2);
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
     margin-top: 6px;
   }
   .bar {
-    flex: 1;
     height: 4px;
-    min-width: 60px;
     border-radius: 999px;
-    background: var(--bg-3);
+    /* A visible track, so the bar reads as "this far out of full". bg-3 was
+       the card's own ground on the login screen: no track at all. */
+    background: color-mix(in srgb, var(--text-muted) 22%, transparent);
     overflow: hidden;
   }
+  /* Filled by scaleX, not width: a meter that moves on every keystroke
+     should not lay the card out again each time. */
   .bar span {
     display: block;
     height: 100%;
-    border-radius: 999px;
     background: var(--danger);
+    transform-origin: left center;
     transition:
-      width var(--dur-calm) ease,
+      transform var(--dur-calm) var(--ease-out),
       background var(--dur-calm) ease;
+  }
+  .bar span:dir(rtl) {
+    transform-origin: right center;
   }
   .slabel {
     font-size: var(--fs-tiny);
     color: var(--text-muted);
-    text-align: right;
+    text-align: start;
   }
   /* Tokens, so the six light packs get a readable bar without their own rules;
      --warn is the same amber the mention accent uses, and --ok the same green

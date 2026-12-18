@@ -4,7 +4,7 @@
 # the commit exists rather than after.
 #
 # Enable (once per clone):  git config core.hooksPath .githooks
-# See CONTRIBUTING.md.
+# See .github/CONTRIBUTING.md.
 
 fail=0
 for who in AUTHOR COMMITTER; do

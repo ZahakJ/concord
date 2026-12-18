@@ -64,7 +64,7 @@ The standalone `concord-desktop-windows-<version>.exe` does the same thing on it
 
 `concord-windows-<version>.exe` is the single-file build. It installs nothing and opens Concord in your browser.
 
-The Windows files are not code-signed, so SmartScreen or Defender may warn about them. [WINDOWS.md](../../WINDOWS.md) walks through each warning.
+The Windows files are not code-signed, so SmartScreen or Defender may warn about them. [WINDOWS.md](../WINDOWS.md) walks through each warning.
 
 ## Android
 
@@ -78,12 +78,17 @@ A few things work differently on a phone. Discovery of other devices on the same
 
 The single-file build is a local web server with the app built in. When it starts, it listens on `127.0.0.1:8787`, prints the address, and opens your default browser on it. The address includes an access token, new on each launch, that the page stores and then removes from the address bar; other programs on the machine cannot use the app's interface without it.
 
-Two environment variables change this:
+Three environment variables change this:
 
 | Variable | Effect |
 |---|---|
 | `CONCORD_WEB_ADDR` | Listen on another address and port instead of `127.0.0.1:8787` |
 | `CONCORD_NO_OPEN` | Do not open a browser. The printed address (with its token) is the way in. |
+| `CONCORD_WEB_HOSTS` | Further host names to accept, separated by commas, for reaching Concord by a LAN or mesh name or through a reverse proxy: `mybox.local` accepts that name on any port, `concord.example.com:443` only on that port. |
+
+Concord answers only requests addressed to an IP address or `localhost`. A web page cannot then point a name of its own at your machine and talk to Concord as if it were Concord's page (DNS rebinding). A name you list in `CONCORD_WEB_HOSTS` is let in the same way, so list only names you control.
+
+`concord --version` prints the version and which build it is, and `concord --help` lists every variable the build reads. Both exit straight away without opening your profile, and so do the same flags on the desktop app, which does not install itself to answer them.
 
 Settings that belong to the interface, such as the theme, are stored by the browser. Opening the same build in a different browser starts those settings from their defaults.
 
@@ -102,9 +107,9 @@ There is no sign-up. The first time Concord opens on a device, it asks for two t
 
 Select **Create identity**. Concord generates your identity, a cryptographic key pair, and shows your **recovery phrase**: 24 words that can rebuild that key on any device. Select **Show phrase**, write the words down somewhere safe (on paper or in a password manager, not in a screenshot), then select **I've saved my recovery phrase**. Concord asks for two of the words to make sure you have them; **Show me the words again** goes back to the list.
 
-![The unlock screen with the name and passphrase fields filled in](../media/manual/first-run.png)
+![The first-run screen, Create your account, with the name and passphrase fields filled in](../media/manual/first-run.webp)
 
-The same screen also offers **Restore from a recovery phrase** and **Link to an existing account**, for when this is not your first device. See [Accounts and identity](identity.md) and [Multiple devices](devices.md).
+The same screen also offers **Add this device to my account** (link it from a device that already has the account) and, below it, **I lost my devices — restore from my recovery phrase** (only when no other device has the account any more). See [Accounts and identity](identity.md) and [Multiple devices](devices.md).
 
 ### Unlocking
 

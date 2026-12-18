@@ -61,6 +61,13 @@ export function voiceFileName(ext, secs, levels) {
   return `${base} [${s}s ${encodeEnvelope(levels)}].${ext}`;
 }
 
+// isVoiceClip: an audio file the composer's recorder made (voiceFileName),
+// which gets the voice-message player; any other audio file gets the file
+// player (AudioAttachment.svelte).
+export function isVoiceClip(tok) {
+  return /^audio\//.test(tok?.mime || "") && /^Voice message(?: \[[^\]]*\])?\.[A-Za-z0-9]+$/.test(tok?.name || "");
+}
+
 // parseVoiceMeta reads it back. Returns { secs, env } — both null-ish for a
 // message recorded before this existed, which is the case the player's
 // decode-on-first-play path is for.

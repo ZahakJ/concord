@@ -1,9 +1,10 @@
 <script>
   import {
     emojiCategories, emojiChar, emojiTonable, searchEmoji, recentEmoji,
-    pushRecentEmoji, SKIN_TONES, applyTone, emojiTone, setEmojiTone, emojiName,
+    pushRecentEmoji, SKIN_TONES, applyTone, emojiTone, setEmojiTone, emojiName, emojiLabel,
   } from "./lib/emoji.js";
   import { emojiTable } from "./lib/emojifull.svelte.js";
+  import { labelAddsToCode, sentenceCase } from "./lib/reactors.js";
   import { S, activeGuild, keySurface } from "./lib/state.svelte.js";
   import { focusOnMount } from "./lib/focus.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
@@ -14,17 +15,27 @@
   // onHeight reports the panel's height while it is a mobile bottom panel, so
   // the composer can lift itself clear of it — otherwise the picker covers the
   // very draft it types into, which is why picking used to close it every time.
-  let { onPick, onClose, onHeight } = $props();
-  let query = $state("");
+  //
+  // docked: drawn inside the phone composer's Express panel (ExpressPanel)
+  // rather than as a popover or a sheet. The panel owns the search field and
+  // hands the query in as `query`; back, outside taps and the height are the
+  // panel's business, so none of that happens here. `strip` is the search
+  // strip above the keyboard: one sideways row of results and nothing else.
+  let { onPick, onClose, onHeight, docked = false, strip = false, query: dockQuery = "" } = $props();
+  let ownQuery = $state("");
+  const query = $derived(docked ? dockQuery : ownQuery);
   let panelH = $state(0);
   $effect(() => {
+    if (docked) return;
     onHeight?.(S.isMobile ? panelH : 0);
     return () => onHeight?.(0);
   });
   // Hardware back closes the picker. Without this it skipped straight past to
   // the drawers or App.exitApp() — and since the picker opens with the keyboard
   // up, the reflexive "back to close" dismissed the IME and then quit the app.
-  $effect(() => pushLayer("picker", onClose));
+  $effect(() => {
+    if (!docked) return pushLayer("picker", onClose);
+  });
   let recents = $state(recentEmoji());
   const openedAt = Date.now();
 
@@ -68,10 +79,14 @@
   const searchCustom = $derived(q ? customList.filter((e) => e.name.includes(q)) : []);
   const catNames = $derived(categories.find((c) => c.key === activeCat)?.names || []);
 
+  // A cell's accessible name: Unicode's "face with tears of joy" rather than
+  // the shortcode "joy" once the table is in.
+  const spoken = (name) => emojiLabel(emojiChar(name)) || name;
+
   // Hovered-emoji preview: { char, name } or { img, name } for guild emoji.
   let preview = $state(null);
   const hint = $derived(
-    q ? `${searchHits.length + searchCustom.length} results`
+    q ? `${searchHits.length + searchCustom.length} ${searchHits.length + searchCustom.length === 1 ? "result" : "results"}`
       : tabs.find((t) => t.key === activeCat)?.label || "",
   );
 
@@ -84,6 +99,10 @@
   }
 
   function onOutside(e) {
+    if (docked) {
+      if (toneOpen && !e.target.closest(".tones")) toneOpen = false;
+      return;
+    }
     if (toneOpen && !e.target.closest(".tones")) toneOpen = false;
     if (Date.now() - openedAt > 250 && !e.target.closest(".picker")) onClose();
   }
@@ -103,8 +122,8 @@
       if (e.key !== "Escape") return;
       if (toneOpen) {
         toneOpen = false;
-      } else if (query) {
-        query = "";
+      } else if (query && !docked) {
+        ownQuery = "";
         inputEl?.focus();
       } else {
         return; // nothing left inside — navstack closes the picker
@@ -177,17 +196,28 @@
 <!-- keySurface: the picker owns the printable keys while it is open, so a
      keystroke that lands before the field has focus (or after a click on the
      grid moved it to a button) cannot be pulled into the message draft. -->
-<div class="picker" role="dialog" bind:clientHeight={panelH} use:keySurface>
-  {#if S.isMobile}
+<div
+  class="picker"
+  class:docked
+  class:strip
+  role={docked ? "group" : "dialog"}
+  aria-label={docked ? "Emoji" : undefined}
+  bind:clientHeight={panelH}
+  use:keySurface={!docked}
+>
+  {#if S.isMobile && !docked}
     <!-- Scrim lives INSIDE .picker (z-index:-1 within its stacking context):
          taps on it close the picker without also landing on the chat below,
          it matches the .picker exclusion in the shell's swipe handler, and
          the window-pointerdown outside-close skips it (closest(".picker")). -->
     <button class="ep-scrim" aria-label="Close emoji picker" onclick={onClose}></button>
   {/if}
+  {#if !docked}
   <div class="row">
     <!-- Not on touch: focusing would pop the keyboard over the grid the moment
-         the picker opens. Everywhere else the caret belongs here — the search
+         the picker opens; `release` drops the composer's caret too, or the
+         keyboard stays up and keeps typing into the draft behind the
+         picker. Everywhere else the caret belongs here — the search
          field is what the picker is FOR, and while `autofocus` sat here doing
          nothing (it is a parse-time attribute on an element inserted long
          after parse) typing "cat" to filter typed "cat" into the message
@@ -198,9 +228,9 @@
       placeholder="Search emoji…"
       aria-label="Search emoji"
       bind:this={inputEl}
-      bind:value={query}
+      bind:value={ownQuery}
       onkeydown={onInputKey}
-      use:focusOnMount={{ skip: S.isMobile }}
+      use:focusOnMount={{ skip: S.isMobile, release: true }}
     />
     <div class="tones">
       <button
@@ -225,8 +255,9 @@
     </div>
     <button class="mini" aria-label="Close emoji picker" onclick={onClose}>✕</button>
   </div>
+  {/if}
 
-  {#if !q}
+  {#if !q && !docked}
     <div class="tabs">
       {#each tabs as t (t.key)}
         <button
@@ -266,7 +297,7 @@
       {#each searchHits as [name] (name)}
         <button
           class="cell"
-          aria-label={name}
+          aria-label={spoken(name)}
           onmouseenter={() => (preview = { char: display(name), name })}
           onfocus={() => (preview = { char: display(name), name })}
           onclick={() => pick(display(name))}>{display(name)}</button>
@@ -281,7 +312,7 @@
       {#each recents as e, i (e + i)}
         <button
           class="cell"
-          aria-label={emojiName(e) || e}
+          aria-label={emojiLabel(e) || e}
           onmouseenter={() => (preview = { char: e, name: emojiName(e) })}
           onfocus={() => (preview = { char: e, name: emojiName(e) })}
           onclick={() => pick(e)}>{e}</button>
@@ -301,13 +332,53 @@
       {#each catNames as name (name)}
         <button
           class="cell"
-          aria-label={name}
+          aria-label={spoken(name)}
           onmouseenter={() => (preview = { char: display(name), name })}
           onfocus={() => (preview = { char: display(name), name })}
           onclick={() => pick(display(name))}>{display(name)}</button>
       {/each}
     {/if}
   </div>
+
+  {#if docked && !strip && !q}
+    <!-- Docked: the categories are a strip pinned under the grid, where the
+         thumb is, with the skin tone at its end. -->
+    <div class="tabs dock-tabs" role="tablist" aria-label="Emoji categories">
+      {#each tabs as t (t.key)}
+        <button
+          class="tab"
+          class:sel={activeCat === t.key}
+          role="tab"
+          aria-selected={activeCat === t.key}
+          title={t.label}
+          aria-label={t.label}
+          onclick={() => {
+            activeCat = t.key;
+            gridEl?.scrollTo({ top: 0 });
+          }}>{t.icon}</button>
+      {/each}
+      <div class="tones">
+        <button
+          class="tab tone-btn"
+          title="Skin tone"
+          aria-label="Choose skin tone"
+          aria-expanded={toneOpen}
+          onclick={() => (toneOpen = !toneOpen)}>{applyTone("✋", tone)}</button>
+        {#if toneOpen}
+          <div class="tone-pop up">
+            {#each SKIN_TONES as t (t.key)}
+              <button
+                class="cell tone-cell"
+                class:sel={tone === t.key}
+                title={t.label}
+                aria-label={t.label}
+                onclick={() => chooseTone(t.key)}>{applyTone("✋", t.key)}</button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   <div class="preview">
     {#if preview}
@@ -319,7 +390,13 @@
           <span class="pchar">{preview.char}</span>
         {/if}
       {/key}
-      {#if preview.name}<span class="pname">:{preview.name}:</span>{/if}
+      {@const label = preview.char ? emojiLabel(preview.char) : ""}
+      <span class="pnames">
+        {#if preview.name}<span class="pname">:{preview.name}:</span>{/if}
+        <!-- Unicode's own name, when it says more than the code: :joy: is a
+             face with tears of joy. -->
+        {#if label && labelAddsToCode({ code: preview.name || "", label })}<span class="plabel">{sentenceCase(label)}</span>{/if}
+      </span>
     {:else}
       <span class="phint">{hint}</span>
     {/if}
@@ -334,7 +411,7 @@
     width: 320px;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
     padding: 10px;
     display: flex;
     flex-direction: column;
@@ -342,12 +419,12 @@
     box-shadow: var(--shadow-pop);
     z-index: 50;
     transform-origin: bottom right;
-    animation: ep-pop var(--dur-standard) var(--ease-out);
+    animation: ep-pop var(--dur-enter) var(--ease-out);
   }
   @keyframes ep-pop {
     from {
       opacity: 0;
-      transform: translateY(6px) scale(0.97);
+      transform: translateY(4px);
     }
   }
   .row {
@@ -396,11 +473,11 @@
     box-shadow: var(--shadow-pop);
     z-index: 5;
     transform-origin: top right;
-    animation: ep-pop var(--dur-quick) var(--ease-out);
+    animation: ep-pop var(--dur-enter) var(--ease-out);
   }
   .tone-cell.sel {
     background: var(--bg-input);
-    box-shadow: inset 0 0 0 1.5px var(--accent);
+    box-shadow: inset 0 0 0 1.5px var(--accent-hover);
   }
   /* Five categories became nine, and with recents and a guild pack that is
      eleven tabs in a 290px panel. They share the width evenly and clip nothing:
@@ -409,7 +486,7 @@
   .tabs {
     display: flex;
     gap: 1px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--hairline);
   }
   .tab {
     position: relative;
@@ -432,7 +509,8 @@
     bottom: -1px;
     height: 2px;
     border-radius: 2px;
-    background: var(--accent);
+    /* The tab underline is ink, as on every other tab strip. */
+    background: var(--text);
     opacity: 0;
     transform: scaleX(0.4);
     transition: opacity var(--dur-standard) ease, transform var(--dur-standard) ease;
@@ -497,11 +575,10 @@
   }
   .section-label {
     grid-column: 1 / -1;
-    font-size: var(--fs-micro);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-muted);
-    padding: 4px 2px 2px;
+    padding: 6px 2px 2px;
   }
   .none {
     grid-column: 1 / -1;
@@ -529,7 +606,7 @@
   .pchar {
     font-size: 26px;
     line-height: 1;
-    animation: pv-pop var(--dur-quick) var(--ease-spring);
+    animation: pv-pop var(--dur-enter) var(--ease-spring);
   }
   @keyframes pv-pop {
     from {
@@ -550,6 +627,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .pnames {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .plabel {
+    font-size: var(--fs-compact);
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .phint {
     font-size: var(--fs-compact);
     color: var(--text-muted);
@@ -560,7 +650,7 @@
   }
   /* Mobile: a full-width bottom panel with finger-sized cells and tabs,
      instead of the small anchored popover. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .ep-scrim {
       display: block;
       position: fixed;
@@ -569,7 +659,7 @@
       background: var(--scrim);
       border: none;
       border-radius: 0;
-      animation: ep-fade var(--dur-standard) ease;
+      animation: ep-fade var(--dur-enter) ease;
     }
     @keyframes ep-fade {
       from {
@@ -651,5 +741,131 @@
     .preview {
       display: none;
     }
+  }
+
+  /* ---- docked in the phone composer's Express panel ----
+     After the media block on purpose: these win over its fixed sheet. No
+     position, radius, shadow, rise or scrim: the panel is the surface. */
+  .picker.docked {
+    position: static;
+    flex: 1;
+    min-height: 0;
+    width: auto;
+    padding: 0;
+    gap: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    animation: none;
+  }
+  .picker.docked .grid {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    /* 8 columns of 44 visual cells in 48 targets. */
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    grid-auto-rows: 48px;
+    gap: 0;
+    padding: var(--sp-1) var(--sp-2);
+    scroll-behavior: auto;
+    scroll-snap-type: none;
+  }
+  .picker.docked .cell {
+    display: grid;
+    place-items: center;
+    min-height: 48px;
+    padding: 0;
+    font-size: 28px;
+    border-radius: var(--radius-md);
+  }
+  .picker.docked .cell:hover {
+    transform: none;
+  }
+  .picker.docked .cell:active {
+    background: var(--accent-soft);
+    transform: scale(0.88);
+  }
+  .picker.docked .cimg {
+    width: 30px;
+    height: 30px;
+  }
+  .picker.docked .section-label {
+    align-self: end;
+    padding: 0 var(--sp-1) 6px;
+  }
+  .picker.docked .none {
+    padding: var(--sp-5) var(--sp-3);
+  }
+  .picker.docked .preview {
+    display: none;
+  }
+  .dock-tabs {
+    flex: none;
+    height: 40px;
+    align-items: stretch;
+    gap: 0;
+    padding: 0 var(--sp-1);
+    border-top: 1px solid var(--hairline);
+    border-bottom: none;
+  }
+  .picker.docked .dock-tabs .tab {
+    min-width: 0;
+    padding: 0;
+    font-size: 19px;
+    border-radius: 0;
+  }
+  .picker.docked .dock-tabs .tab::after {
+    top: -1px;
+    bottom: auto;
+    background: var(--accent);
+  }
+  .picker.docked .dock-tabs .tones {
+    flex: 1 1 0;
+    min-width: 0;
+    border-left: 1px solid var(--hairline);
+  }
+  .picker.docked .dock-tabs .tone-btn {
+    flex: 1;
+    opacity: 1;
+    filter: none;
+  }
+  .tone-pop.up {
+    top: auto;
+    bottom: calc(100% + 6px);
+    transform-origin: bottom right;
+  }
+  .picker.docked .tone-cell {
+    min-width: 48px;
+    min-height: 48px;
+    font-size: 24px;
+  }
+  /* The search strip: one sideways row of results above the keyboard. */
+  .picker.docked.strip .grid {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 48px;
+    grid-auto-rows: 48px;
+    align-content: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding: 4px var(--sp-2);
+  }
+  .picker.docked.strip .section-label {
+    display: none;
+  }
+  .picker.docked.strip .none {
+    grid-column: auto;
+    flex-direction: row;
+    padding: 0 var(--sp-2);
+    white-space: nowrap;
+  }
+  .picker.docked.strip .none-face {
+    font-size: 20px;
+  }
+  :global(:root[data-motion="reduced"]) .picker.docked .cell:active {
+    transform: none;
   }
 </style>

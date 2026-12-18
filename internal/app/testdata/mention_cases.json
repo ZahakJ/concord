@@ -1,0 +1,23 @@
+{
+  "self": "SELF 0000",
+  "name": "ada",
+  "roles": ["Moderator"],
+  "rows": [
+    {"content": "hey @ada, look", "mirrored": false, "mention": true},
+    {"content": "hey @ada, look", "mirrored": true, "mention": false},
+    {"content": "@everyone the release is out", "mirrored": false, "mention": true},
+    {"content": "@everyone the release is out", "mirrored": true, "mention": false},
+    {"content": "@here", "mirrored": false, "mention": true},
+    {"content": "@here", "mirrored": true, "mention": false},
+    {"content": "calling @Moderator now", "mirrored": false, "mention": true},
+    {"content": "calling @Moderator now", "mirrored": true, "mention": false},
+    {"content": "ada without the at", "mirrored": false, "mention": false},
+    {"content": "@adamant is someone else", "mirrored": false, "mention": false},
+    {"content": "nothing for anyone", "mirrored": true, "mention": false},
+    {"content": "write to x@ada.com about it", "mirrored": false, "mention": false},
+    {"content": "hi@ada", "mirrored": false, "mention": false},
+    {"content": "ask mods@Moderator.org", "mirrored": false, "mention": false},
+    {"content": "(@ada) can you look", "mirrored": false, "mention": true},
+    {"content": "ping @Moderator.", "mirrored": false, "mention": true}
+  ]
+}

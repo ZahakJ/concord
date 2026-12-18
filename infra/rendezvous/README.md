@@ -17,8 +17,8 @@ the build inputs.
 |---|---|
 | `Dockerfile` | Builds the node alone (`go build ./cmd/rendezvous`) into a distroless image. Build context is the repository root so the vendored MLS `replace` resolves; `.dockerignore` whitelists the four trees the build reads. |
 
-The deployment descriptor for fly.io is `fly.rendezvous.toml` in the repository
-root, and the node's source is `cmd/rendezvous/`.
+The deployment descriptor for fly.io is `fly.rendezvous.toml` in this directory (deploy it from the repository
+root), and the node's source is `cmd/rendezvous/`.
 
 ## Building the image
 

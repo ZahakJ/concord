@@ -70,6 +70,9 @@ func OpenWithPassphrase(passphrase string, sealed []byte) ([]byte, error) {
 	if len(box.Nonce) != nonceSize {
 		return nil, ErrWrongPassphrase
 	}
+	if !validKDF(box.ArgonTime, box.ArgonMemory, box.ArgonThreads, box.Salt) {
+		return nil, errCorruptEnvelope
+	}
 	key := deriveKeyWithParams(passphrase, box.Salt, box.ArgonTime, box.ArgonMemory, box.ArgonThreads)
 	var nonce [nonceSize]byte
 	copy(nonce[:], box.Nonce)

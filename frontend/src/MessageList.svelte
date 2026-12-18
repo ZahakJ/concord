@@ -1,16 +1,24 @@
 <script>
+  import { edgeFade } from "./lib/edgefade.js";
+  import { cleanCopy } from "./lib/cleancopy.js";
+  import { strangerLine } from "./lib/contactdevices.js";
+  import { systemNote } from "./lib/systemnote.js";
   // The feed: date dividers, consecutive-sender grouping, drag-and-drop
   // attachments, pins/search panels, and the out-of-sync banner.
+  import { feedTabs } from "./lib/feedtabs.js";
   import Icon from "./Icon.svelte";
+  import { isNotesLike } from "./lib/notes.js";
   import EmptyState from "./EmptyState.svelte";
   import { pushLayer } from "./lib/navstack.svelte.js";
   import Message from "./Message.svelte";
+  import PanelStrip from "./PanelStrip.svelte";
+  import { isPanelAnchor } from "./lib/panels.js";
   import ArchiveMessage from "./ArchiveMessage.svelte";
   import PendingMessage from "./PendingMessage.svelte";
-  import CatchUpCard from "./CatchUpCard.svelte";
   import Avatar from "./Avatar.svelte";
   import BottomSheet from "./BottomSheet.svelte";
   import { haptic } from "./lib/touch.js";
+  import { tooltip } from "./lib/tooltip.js";
   import { isEmote } from "./lib/emote.js";
   import {
     S,
@@ -18,17 +26,21 @@
     activeChannel,
     registerFeed,
     registerFeedReveal,
+    feedLandsOnNew,
+    loadArchiveNewer,
     trimLoadedHistory,
     scrollSoon,
     feedNearBottom,
-    scrollToMessage,
+    jumpToMessage,
     memberByFpr,
+    leaveGuildNow,
     nameFor,
     voiceMembersFor,
     nameColorFor,
     flash,
     markRead,
     loadOlder,
+    retryHistory,
     clockOpts,
     nudge,
     refreshGuilds,
@@ -37,29 +49,90 @@
     openCallStage,
     archiveChannel,
     loadArchiveOlder,
+    toggleMemberPanel,
+    postParentOf,
+    setPref,
+    appLocale,
+    openGuildPage,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
+  import { evictedCopy } from "./lib/evicted.js";
+  import { syncBannerActions, cannotRepairText } from "./lib/syncbanner.js";
+  import { seatBannerLines } from "./lib/seatbanner.js";
   import { plainSnippet } from "./lib/snippet.js";
+  import { recordText } from "./lib/callflow.js";
+  import { deviceNote, DEVICE_VERIFY, DEVICE_VERIFIED } from "./lib/devicenote.js";
   import { gameAt, isGameToken } from "./lib/games.js";
-  import { msOf, rangeLabel } from "./lib/chronicle.js";
+  import { msOf, rangeLabel, archiveRunStarts } from "./lib/chronicle.js";
+  import { authorName } from "./lib/mirror.js";
+  import { archiveSpot, linkNoteParts, linkNotes, mergeLinkNotes, seamText, showSeam } from "./lib/provenance.js";
+  import { mirrorEnded, startedAt } from "./lib/bridgechip.js";
+  import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
   import { pointOf } from "./lib/place.js";
-  import { isGuildSetupArmed } from "./lib/setup.js";
+  import { continuesGroup } from "./lib/grouping.js";
+  import { dayLabel } from "./lib/daylabel.js";
+  import { refreshReceipts } from "./lib/receipts.svelte.js";
+  import { showInspectorTab } from "./lib/inspector.svelte.js";
 
   let { onDropFiles, onJoinVoice } = $props();
 
   let feedEl = $state(null);
   let atBottom = $state(true);
   let lastScrollTop = 0;
+  let layoutHold = 0; // until then, scroll events are the layout settling, not the reader
   $effect(() => registerFeed(feedEl));
 
   // Below this the full hover bar cannot be reserved without leaving the text a
-  // ribbon: 340px of gutter out of an 880px feed still reads at ~60 characters,
-  // out of a 483px forum panel it leaves 143px.
-  const NARROW_BAR = 880;
+  // ribbon: 250px of gutter out of a 640px feed still reads at ~45 characters,
+  // out of a 483px forum panel it would leave 180px.
+  const NARROW_BAR = 640;
   let barNarrow = $state(false);
+
+  // A row the feed keeps in view while the room around it changes: Reply and
+  // Edit on a phone ask for it (lib/kbfocus.js keepInView), because the
+  // keyboard and the reply strip are about to take a third of the screen.
+  // It is decided here, in the passes that would otherwise pin the feed to
+  // the newest message, so the conversation has one scroll writer. Two used
+  // to take turns: this file pinned to the bottom on every resize, and a
+  // frame later kbfocus pulled the replied-to row back down, and the feed
+  // shook between the two for the length of the keyboard's arrival.
+  //
+  // The hold ends after a moment, when its row leaves the DOM, or when the
+  // reader touches the feed.
+  let held = null; // { row, until }
+  function placeHeld() {
+    if (!held || !feedEl) return false;
+    if (!held.row.isConnected || performance.now() > held.until) {
+      held = null;
+      return false;
+    }
+    const ch = feedEl.clientHeight;
+    const st = feedEl.scrollTop;
+    const max = Math.max(0, feedEl.scrollHeight - ch);
+    const f = feedEl.getBoundingClientRect();
+    const r = held.row.getBoundingClientRect();
+    const top = r.top - f.top + st;
+    const bottom = top + r.height;
+    // Where the feed would be without the row (the newest message, or where
+    // the reader left it), then the least movement that shows the row: its
+    // top, or for a row taller than the feed, its last lines, the part
+    // nearest the reply.
+    let want = atBottom ? max : st;
+    if (bottom > want + ch) want = bottom - ch + 8;
+    else if (top < want) want = r.height + 16 > ch ? bottom - ch + 8 : top - 8;
+    want = Math.round(Math.min(max, Math.max(0, want)));
+    // Following the newest message would take the row off the screen at the
+    // next resize: the reader is on this row now.
+    if (want < max - 1) atBottom = false;
+    if (Math.abs(want - st) > 1) {
+      feedEl.scrollTop = want;
+      lastScrollTop = want;
+    }
+    return true;
+  }
 
   // Keep the feed pinned to the newest message while the user is at the bottom,
   // even as late-loading content (images, embeds, avatars, custom fonts) grows
@@ -69,7 +142,33 @@
   // every size change as long as we were already at the bottom.
   $effect(() => {
     if (!feedEl) return;
+    let lastW = feedEl.clientWidth;
+    let lastH = feedEl.clientHeight;
+    viewH = lastH;
     const repin = () => {
+      const w = feedEl.clientWidth;
+      const h = feedEl.clientHeight;
+      viewH = h;
+      if (w !== lastW || h !== lastH) {
+        layoutHold = performance.now() + 500;
+        // Every cached height was measured at the old width. Kept, they
+        // described a different layout: crossing the phone breakpoint measured
+        // rows at a transient sliver of a width, cached advances of thousands
+        // of pixels, and the "known heights" fast path then never looked again
+        // — 128,000px of feed with two rows in it.
+        if (w !== lastW) {
+          const anchor = atBottom ? null : takeAnchor();
+          advance.clear();
+          guessed.clear();
+          typeMean.clear();
+          typeSamples.clear();
+          measure();
+          applyPads();
+          settle(atBottom, anchor);
+        }
+        lastW = w;
+        lastH = h;
+      }
       // The hover bar's gutter is reserved out of every row, so the pane has to
       // say which of the two reservations it can afford. Its OWN width, not the
       // window's: the same feed is 1290px wide in a maximised window and 483px
@@ -77,9 +176,11 @@
       // the bar is laid out in, so the app's 125%/150% steps fall out of this
       // for free rather than needing a second rule.
       barNarrow = feedEl.clientWidth < NARROW_BAR;
-      if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
+      if (!placeHeld() && atBottom) feedEl.scrollTop = feedEl.scrollHeight;
       // A row that changed height is a row whose cached advance is now a lie,
-      // and the window is sized from those numbers.
+      // and the window is sized from those numbers, so the next pass reads
+      // them again before it decides anything.
+      heightsStale = true;
       scheduleWindow();
     };
     // A fixed-height scroll container's OWN box doesn't change as content grows,
@@ -88,6 +189,15 @@
     // spacers are skipped deliberately: their height is an OUTPUT of the
     // measure pass, so observing them would feed it back into itself.
     const ro = new ResizeObserver(repin);
+    const hold = (e) => {
+      e.preventDefault();
+      held = { row: e.detail.row, until: performance.now() + e.detail.ms };
+      placeHeld();
+    };
+    const letGo = () => (held = null);
+    feedEl.addEventListener("feedhold", hold);
+    feedEl.addEventListener("touchstart", letGo, { passive: true });
+    feedEl.addEventListener("wheel", letGo, { passive: true });
     ro.observe(feedEl); // container resize (e.g. mobile keyboard opening)
     const watch = () => {
       for (const child of feedEl.children) if (!child.classList.contains("vs")) ro.observe(child);
@@ -98,7 +208,23 @@
     return () => {
       ro.disconnect();
       mo.disconnect();
+      feedEl.removeEventListener("feedhold", hold);
+      feedEl.removeEventListener("touchstart", letGo);
+      feedEl.removeEventListener("wheel", letGo);
+      held = null;
     };
+  });
+
+  // An archive card open in a row (ArchiveCard) holds the feed where it is:
+  // the reader is looking at that row, as if they had scrolled up to it, so
+  // nothing pins the feed to the newest message underneath the card. When the
+  // last card closes, the feed is at the bottom again only if it really is.
+  $effect.pre(() => {
+    const held = S.archiveCardHold > 0;
+    untrack(() => {
+      if (held) atBottom = false;
+      else if (feedEl) atBottom = feedNearBottom();
+    });
   });
 
   // Entrance animation: only a genuinely-APPENDED newest message animates in.
@@ -116,8 +242,13 @@
       const last = msgs[msgs.length - 1];
       // Append = same conversation AND the previous tail is still present
       // (a wholesale replacement — switch/jump — drops it).
-      const appended = ch === prevCh && (!prevLastId || ids.has(prevLastId));
-      if (last && appended && !prevIds.has(last.id)) animateId = last.id;
+      // An empty previous list is a channel loading, not a conversation:
+      // the first page arriving after a switch is not "a new message".
+      const appended = ch === prevCh && !!prevLastId && ids.has(prevLastId);
+      // Your own message has already arrived on screen as its pending row
+      // (PendingMessage eases in); the stored row replaces it in place.
+      const mine = last?.sender === S.identity.fingerprint;
+      if (last && appended && !mine && !prevIds.has(last.id)) animateId = last.id;
       else if (!appended) animateId = "";
       prevCh = ch;
       prevIds = ids;
@@ -152,7 +283,7 @@
 
   function fmtTime(iso) {
     try {
-      return new Date(iso).toLocaleString([], {
+      return new Date(iso).toLocaleString(appLocale(), {
         month: "short",
         day: "numeric",
         hour: "2-digit",
@@ -167,8 +298,8 @@
   // Clicking a pinned message jumps to it in the feed and
   // closes the panel so the flash-highlighted row isn't hidden behind it.
   function jumpToPin(m) {
-    if (scrollToMessage(m.id)) S.showPins = false;
-    else flash("That message isn't loaded yet");
+    S.showPins = false;
+    jumpToMessage(S.activeChannelId, m.id);
   }
 
   // Unpinning is irreversible and changes the channel for everyone, and on a
@@ -209,6 +340,60 @@
     retries += 1;
     await nudge();
   }
+  // A refused change of owner (app/ownerpin.go): keep the owner this device
+  // knew. There is no other way out here on purpose: one that dropped the
+  // pins would hand the guild to the rewrite.
+  async function resolveOwnerConflict() {
+    try {
+      await api.resolveOwnerConflict(S.activeGuildId);
+      await refreshGuilds();
+      flash("Kept the owner this device knew", "success");
+    } catch (err) {
+      flash(err);
+    }
+  }
+  // Leaves that carry somebody's identity under a key that is not theirs
+  // (lib/seatbanner.js for the wording, app/seatcheck.go for the check).
+  const seatLines = $derived(
+    seatBannerLines({
+      flags: activeGuild()?.seatFlags || [],
+      notices: activeGuild()?.seatNotices || [],
+      canManage: !!activeGuild()?.canManage,
+      guildName: activeGuild()?.name || "this guild",
+      owner: activeGuild()?.ownerFingerprint || "",
+      name: (f) => nameFor(f),
+    }),
+  );
+  function confirmSeatRemoval(action) {
+    const id = S.activeGuildId;
+    if (!id) return;
+    S.modal = {
+      kind: "confirm",
+      title: action.title,
+      body: action.body,
+      confirmLabel: action.confirmLabel,
+      onConfirm: async () => {
+        try {
+          await api.removeSeatDevice(id, action.index, action.deviceKey);
+          await refreshGuilds();
+        } catch (err) {
+          flash(err);
+        }
+        S.modal = null;
+      },
+    };
+  }
+  async function dismissSeatNotices() {
+    const id = S.activeGuildId;
+    if (!id) return;
+    try {
+      await api.dismissSeatNotices(id);
+    } catch {
+      /* the banner simply stays */
+    }
+    await refreshGuilds();
+  }
+
   async function continueFromHere() {
     const id = S.activeGuildId;
     if (!id) return;
@@ -221,15 +406,34 @@
     await refreshGuilds();
   }
 
-  const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted));
+  // A pinned panel anchor is already on screen as the channel's panel, so it
+  // stays out of the pinned-messages list (docs/CHANNEL-PANELS.md §2).
+  const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted && !isPanelAnchor(m)));
+  // Pins live in the inspector's Pins tab wherever the inspector can show (a
+  // guild channel with room beside it). "Show pinned messages" from the
+  // palette or a shortcut opens that tab; the popover below remains for the
+  // places the inspector does not reach (DMs, a cramped window, the stage).
+  $effect(() => {
+    if (!S.showPins || S.isMobile || S.cramped || S.callStage || activeGuild()?.kind === "dm") return;
+    untrack(() => {
+      showInspectorTab("pins");
+      if (!S.prefs.memberPanel) toggleMemberPanel();
+      S.showPins = false;
+    });
+  });
   const byId = $derived(new Map(S.messages.map((m) => [m.id, m])));
   const isDMView = $derived(activeGuild()?.kind === "dm");
+  // Ticks under our own messages: fetched when a DM opens, then kept current by
+  // the "receipts" event (lib/receipts.svelte.js).
+  $effect(() => {
+    if (isDMView && S.activeChannelId) refreshReceipts(S.activeChannelId);
+  });
 
   // Empty-channel greeting: what to show before the first message exists.
   // Notes and DMs get personal copy; guild channels get "start of #channel".
   const emptyInfo = $derived.by(() => {
     const g = activeGuild();
-    if (g?.dmNotes)
+    if (isNotesLike(g))
       return {
         icon: "edit",
         title: "Your private notes",
@@ -241,8 +445,8 @@
         icon: "smile",
         title: g.name || "New conversation",
         body: group
-          ? `This is the very start of ${g.name || "this group"}. Everything here is end-to-end encrypted. Say hi 👋`
-          : `This is the very beginning of your conversation with ${g.name || "your friend"}. It's end-to-end encrypted — just the two of you. Say hi 👋`,
+          ? `This is the start of ${g.name || "this group"}. Everything here is end-to-end encrypted.`
+          : `This is the start of your conversation with ${g.name || "your friend"}. It's end-to-end encrypted — just the two of you.`,
       };
     }
     const c = activeChannel();
@@ -252,15 +456,28 @@
     // ("Voice Lounge", not "voice-lounge"), so "#Voice Lounge" read as a typo.
     // The icon and the body already branched here; the title was the holdout.
     const voice = c?.type === "voice";
+    // One headline for an empty channel and for the top of a full one, the
+    // way the room is named everywhere else; no emoji in the app's own voice.
     return {
       icon: voice ? "speaker" : "hash",
-      title: voice ? `Welcome to ${name}` : `Welcome to #${name}`,
+      title: voice ? `This is the start of ${name}` : `This is the start of #${name}`,
       body: voice
-        ? `This is the chat alongside the ${name} voice channel. Drop a link or a note for whoever's on the call.`
-        : `This is the start of #${name}. Say hi 👋`,
+        ? `The chat alongside the ${name} voice channel. Drop a link or a note for whoever's on the call.`
+        : c?.topic || "Nothing has been said here yet.",
       voice,
       name,
     };
+  });
+  // The same block, compact, where a channel's history begins: it replaced a
+  // line of faint italic ("This is the beginning of the channel."), which was
+  // a second pattern beside the empty-channel one — and said "channel" about a
+  // forum post.
+  const startInfo = $derived.by(() => {
+    const g = activeGuild();
+    if (postParentOf(S.activeChannelId)) return { icon: "forum", title: "This is the start of the discussion", body: "" };
+    if (isNotesLike(g)) return { icon: "edit", title: "This is the start of your notes", body: "" };
+    if (g?.kind === "dm") return { icon: "smile", title: "This is the start of your conversation", body: "" };
+    return { icon: emptyInfo.icon, title: emptyInfo.title, body: activeChannel()?.topic || "" };
   });
   // A channel you MADE never got the hero a fresh #general gets: CreateChannel
   // posts one "created this channel" system row, `rows.length` stops being 0,
@@ -268,14 +485,6 @@
   // whole content is the announcement that it exists is empty, so the hero
   // asks whether anyone has SAID anything, not whether the array is empty.
   const noConversation = $derived(rows.every((r) => r.m.kind === "system"));
-  // The setup card replaces this hero while it is alive: two welcome
-  // compositions with a hole between them was the first screen of a new guild.
-  const setupOwnsHero = $derived.by(() => {
-    void S.setupRev;
-    const g = activeGuild();
-    return !!g && g.isOwner && g.kind !== "dm" && isGuildSetupArmed(g.id);
-  });
-
   // …and the thing an owner should do next in a room they just made.
   const canSetTopic = $derived(
     !!activeChannel() &&
@@ -293,11 +502,6 @@
 
   // The id of the first message newer than where we left off (and not our own),
   // marking where the "New messages" divider goes. "" when nothing is new.
-  // The catch-up summary, when one is armed for the guild on screen. Read here
-  // rather than inside the card so the item list can decide whether the row
-  // exists at all — a card that renders nothing would still be an element the
-  // window has to pair with.
-  const catchUp = $derived(S.catchUp?.guildId === S.activeGuildId ? S.catchUp : null);
 
   const newLineId = $derived.by(() => {
     if (!S.readAnchor) return "";
@@ -318,11 +522,31 @@
   const foldedGame = (m) =>
     !m.deleted && isGameToken(m.content) && gameAt(S.messages, m)?.kind === "folded";
 
+  // The line a link draws where join lines go (MIGRATION-DISCORD 2.18): in
+  // the guild's first channel, at the time the owner confirmed it, for a link
+  // the core draws. Nothing is sent; it is read from the signed table.
+  const noteChannel = $derived.by(() => {
+    const g = activeGuild();
+    return g && g.kind !== "dm" ? g.channels?.[0]?.id || "" : "";
+  });
+  // Once the owner ended the mirror the guild reads as a plain guild with
+  // its history (DISCORD-BRIDGE 14.1): no seam and no link lines. Each
+  // brought-over row keeps its dotted time.
+  const ended = $derived(mirrorEnded(S.bridge?.policy));
+  const endedBridges = $derived(
+    ended ? new Set([S.bridge?.policy?.bridge, ...(S.bridge?.policy?.former || []).map((f) => f.bridge)].filter(Boolean)) : new Set(),
+  );
+  const feedMessages = $derived(
+    noteChannel && noteChannel === S.activeChannelId && S.chronicle && !ended
+      ? mergeLinkNotes(S.messages, linkNotes(S.chronLinks), { reachedStart: S.feedReachedStart })
+      : S.messages,
+  );
+
   const rows = $derived.by(() => {
     const out = [];
     let prev = null;
-    for (const m of S.messages) {
-      // A deleted message is gone unless you opt in via Settings → "Show deleted
+    for (const m of feedMessages) {
+      // A deleted message is gone unless you opt in via Settings › "Show deleted
       // messages" — and that toggle is absolute: OFF hides them for EVERYONE,
       // moderators included. (A guild mod who turns it ON also gets a "Show
       // original" button on the tombstone; the capability rides the toggle, it
@@ -341,33 +565,20 @@
       // why a move did nothing. Filtered here rather than rendered empty, so
       // the window arithmetic never allocates a row with no height.
       if (foldedGame(m)) continue;
+      // Once the mirror ended the bridge has left, quietly: its "has
+      // joined" line would stand forever with no leave to match, and a
+      // member who joined later never knew its name. The guild reads as a
+      // plain guild (DISCORD-BRIDGE 14.1), so the line goes, for everyone.
+      if (m.kind === "system" && endedBridges.has(m.sender)) continue;
       const day = new Date(m.sent).toDateString();
       const newDay = !prev || new Date(prev.sent).toDateString() !== day;
-      // Grouping follows the AUTHOR, not the signing key: a relayed guest is a
-      // different author even though the host signed their message, so their
-      // words never tuck under the host's name (and two lines from the same
-      // guest still group together).
-      const sameAuthor =
-        prev &&
-        prev.sender === m.sender &&
-        prev.kind === m.kind &&
-        (m.kind !== "guest" || prev.senderName === m.senderName);
-      const groupable = m.kind === "" || m.kind === "guest";
-      // An emote never groups. Its whole grammar is "this person is doing
-      // something", and a row with no name header cannot say who — which is
-      // exactly what tucking "*Amina Sadiq waves*" under the message above it
-      // did. Neither does the row AFTER one, or a plain sentence would inherit
-      // the emote's header.
       const selfEmote = isEmote(m.content, m.senderName);
-      const emote = selfEmote || isEmote(prev?.content, prev?.senderName);
-      const compact =
-        !newDay &&
-        sameAuthor &&
-        groupable &&
-        !emote &&
-        !m.replyTo &&
-        !prev.deleted &&
-        new Date(m.sent) - new Date(prev.sent) < GROUP_WINDOW_MS;
+      const compact = continuesGroup(prev, m, {
+        newDay,
+        emote: selfEmote || isEmote(prev?.content, prev?.senderName),
+        firstUnread: m.id === newLineId,
+        windowMs: GROUP_WINDOW_MS,
+      });
       // …and an emote carries the actor in its own text, which is the right
       // wire decision and left the name on screen twice, 40px apart, in two
       // weights. The row draws no header: the italic line is the whole message.
@@ -387,9 +598,10 @@
   // the join is indistinguishable from scrolling anywhere else.
   const arcChan = $derived(archiveChannel());
   // The welcome card is the room's introduction while nobody has said anything
-  // yet: not while it loads, not over an archive (where "the start of #plans"
-  // would be false), and not while the setup card has the spot.
-  const showHero = $derived(noConversation && !S.feedLoading && !arcChan && !setupOwnsHero);
+  // yet: not while it loads, and not over an archive (where "the start of
+  // #plans" would be false). The setup card lives in the channel list, so a
+  // new guild's first room keeps its welcome.
+  const showHero = $derived(noConversation && !S.feedLoading && !S.historyError && !arcChan);
   const arcRange = $derived(arcChan ? rangeLabel(arcChan.firstNano, arcChan.lastNano) : "");
   const showArchive = $derived(S.feedReachedStart && !!arcChan && !S.feedLoading);
 
@@ -401,8 +613,7 @@
       const newDay = !prev || new Date(msOf(prev.nano)).toDateString() !== day;
       // A run is one author speaking without a long pause. Its first row wears
       // the face, the name, the archive chip and the absolute date.
-      const first =
-        newDay || prev.author !== m.author || m.nano - prev.nano > GROUP_WINDOW_MS * 1e6;
+      const first = newDay || archiveRunStarts(prev, m, GROUP_WINDOW_MS);
       out.push({ key: m.id || String(m.nano), m, newDay, day, first });
       prev = m;
     }
@@ -420,25 +631,33 @@
 
   const items = $derived.by(() => {
     const out = [];
+    let seamDay = "";
     if (showArchive) {
       for (const row of arcRows) {
         if (row.newDay) out.push({ k: `ad:${row.key}`, t: "arcday", day: row.day });
         out.push({ k: `a:${row.key}`, t: "arc", row });
       }
-      out.push({ k: "seam", t: "seam" });
+      // A window opened in the middle of the archive (a jump from the Media
+      // tab) has later archived messages below it, read on from here.
+      if (S.archiveNewerGap) out.push({ k: "arcgap", t: "arcgap" });
+      // The seam marks a move under way, never a plain import (provenance.js
+      // showSeam), and is gone once the mirror ended.
+      if (showSeam(S.bridge?.policy)) {
+        out.push({ k: "seam", t: "seam" });
+        const sec = startedAt(S.bridge?.policy) || S.chronicle?.created || 0;
+        seamDay = sec ? new Date(sec * 1000).toDateString() : "";
+      }
     }
     let lastM = null;
+    let first = true;
     for (const row of rows) {
       const m = row.m;
-      if (row.newDay) out.push({ k: `d:${m.id}`, t: "day", day: row.day });
-      if (m.id === newLineId) {
-        out.push({ k: "new", t: "new" });
-        // The catch-up summary belongs AT the boundary: everything below the
-        // line is what you have not read, and this is its one-paragraph
-        // version. An item of its own, not a conditional inside the divider,
-        // because the window pairs items off against elements one for one.
-        if (catchUp) out.push({ k: "catchup", t: "catchup" });
-      }
+      // The seam already names its day: a "Today" rule straight under "The
+      // move began on 17 December" was two rules for one day (walkthrough
+      // 023). The first live day is drawn only when it is another day.
+      if (row.newDay && !(first && seamDay && row.day === seamDay)) out.push({ k: `d:${m.id}`, t: "day", day: row.day });
+      first = false;
+      if (m.id === newLineId) out.push({ k: "new", t: "new" });
       // A join/create notice in a DM draws nothing at all (noise in a 1:1), and
       // an item that draws nothing has no element to pair with.
       if (m.kind === "system" && isDMView) continue;
@@ -494,6 +713,8 @@
   //     scrollbar thumb, never the words.
   const OVERSCAN = 700; // px of rendered-but-offscreen rows on each side
   const MAX_WINDOW = 160; // hard ceiling on rendered items, whatever their size
+  let viewH = 0; // the feed's own height, kept by the resize observer below
+  const REVEAL_SPAN = 48; // items mounted around a row a jump or a landing reveals
 
   let lo = $state(0);
   let hi = $state(0);
@@ -505,13 +726,39 @@
   // grouped rows pull themselves up with a negative margin; the gap between two
   // rows belongs to the row above as far as this arithmetic is concerned.
   const advance = new Map();
-  const typeMean = new Map(); // item type -> mean measured advance
+  // item type -> the typical measured advance, as the MEDIAN of recent samples.
+  // It was a running mean, and one 10,000px message (a pasted log, a 500-line
+  // list) dragged every unmeasured row's guess into the thousands: the bottom
+  // window then held a single row, the screen above it was spacer, and nothing
+  // corrected it until the reader scrolled. A median does not care how tall
+  // the outlier was.
+  const typeSamples = new Map(); // type -> recent advances (bounded)
+  const typeMean = new Map(); // type -> median of typeSamples
+  const SAMPLE_CAP = 255;
   let headerH = 0; // the push + the loading/seam markers that sit above the top spacer
   let cum = [0]; // cum[i] = summed advance of items 0..i-1
 
   const guessFor = (it) =>
     typeMean.get(it.t) ?? (it.t === "row" || it.t === "arc" || it.t === "pending" ? 46 : 30);
-  const hOf = (it) => advance.get(it.k) ?? guessFor(it);
+  // An unmeasured row keeps the guess it was first given. The median moves as
+  // rows are measured, and it used to move every guess with it: hundreds of
+  // unread rows above the window each a few pixels taller or shorter at once,
+  // so the top spacer jumped by thousands of pixels in one frame, in the
+  // middle of a scroll, with nothing on screen to anchor it to (a channel of
+  // short lines and long folded posts flips its median between the two). The
+  // browser's scroll anchoring chased it, the next window was computed from a
+  // scrollTop that no longer meant the same row, and scrolling up skipped
+  // dozens of messages at a time. A guess now changes only by being measured,
+  // which happens to rows in the window, where the anchor holds the reader.
+  // Rows that arrive later (an older page) take the median of their day.
+  const guessed = new Map(); // key -> the guess an unmeasured row was given
+  const hOf = (it) => {
+    const h = advance.get(it.k);
+    if (h !== undefined) return h;
+    let g = guessed.get(it.k);
+    if (g === undefined) guessed.set(it.k, (g = guessFor(it)));
+    return g;
+  };
 
   function rebuildCum() {
     const n = items.length;
@@ -519,6 +766,21 @@
     c[0] = 0;
     for (let i = 0; i < n; i++) c[i + 1] = c[i] + hOf(items[i]);
     cum = c;
+  }
+
+  // Where the reader is inside the archive, for the way back: the month of
+  // the archived row at the top of the feed, or "" outside the archive. One
+  // binary search per scroll event.
+  let arcSpot = $state("");
+  function checkArcSpot() {
+    if (!showArchive || !feedEl || !cum.length) {
+      if (arcSpot) arcSpot = "";
+      return;
+    }
+    const it = items[indexAt(Math.max(0, feedEl.scrollTop - headerH))];
+    const nano = it?.t === "arc" ? it.row.m.nano : it?.t === "arcday" ? Date.parse(it.day) * 1e6 : 0;
+    const next = nano ? archiveSpot(new Date(nano / 1e6), appLocale(), { plain: ended }) : "";
+    if (next !== arcSpot) arcSpot = next;
   }
 
   // Largest index whose top is at or before y.
@@ -572,25 +834,31 @@
     headerH = top.offsetTop;
     const els = [];
     for (let n = top.nextElementSibling; n && n !== bot; n = n.nextElementSibling) els.push(n);
-    const sums = new Map();
-    // The last rendered element is skipped: the bottom spacer cancels the gap
-    // above itself, so measuring against it would record an advance one gap
-    // short. It is measured on the next pass, when something follows it.
-    for (let i = 0; i + 1 < els.length; i++) {
+    const touched = new Set();
+    // The bottom spacer cancels the gap above itself (see .vs), so the last
+    // rendered element measured against it comes out one gap short; the gap is
+    // added back. It used to be skipped instead, and a window of ONE row — the
+    // shape a single very tall message forces at the bottom of a channel —
+    // then measured nothing at all and never corrected itself.
+    const gap = parseFloat(getComputedStyle(feedEl).rowGap) || 0;
+    for (let i = 0; i < els.length; i++) {
       const it = items[lo + i];
       if (!it) break;
-      const next = els[i + 1];
-      const h = next.offsetTop - els[i].offsetTop;
+      const next = els[i + 1] || bot;
+      const h = next.offsetTop - els[i].offsetTop + (next === bot ? gap : 0);
       if (h <= 0) continue; // mid-transition or display:none; keep the old value
+      if (advance.get(it.k) === h) continue;
       advance.set(it.k, h);
-      const s2 = sums.get(it.t) || [0, 0];
-      sums.set(it.t, [s2[0] + h, s2[1] + 1]);
+      let list = typeSamples.get(it.t);
+      if (!list) typeSamples.set(it.t, (list = []));
+      list.push(h);
+      if (list.length > SAMPLE_CAP) list.shift();
+      touched.add(it.t);
     }
     // Guesses for rows nobody has scrolled to yet come from the rows they have.
-    for (const [t, [total, n]] of sums) {
-      const seen = typeMean.get(t);
-      const fresh = total / n;
-      typeMean.set(t, seen == null ? fresh : Math.round(seen * 0.8 + fresh * 0.2));
+    for (const t of touched) {
+      const sorted = [...typeSamples.get(t)].sort((a, b) => a - b);
+      typeMean.set(t, sorted[sorted.length >> 1]);
     }
     rebuildCum();
   }
@@ -605,21 +873,38 @@
     // viewport. The ResizeObserver deliberately does not watch the spacers (it
     // would feed its own output back in), so the one case that must not be
     // missed is said here: while following the newest message, stay on it.
-    if (atBottom)
+    if (atBottom || held)
       tick().then(() => {
-        if (feedEl && atBottom) feedEl.scrollTop = feedEl.scrollHeight;
+        if (feedEl && !placeHeld() && atBottom) feedEl.scrollTop = feedEl.scrollHeight;
       });
   }
 
   // The row under the top of the viewport, and how far under it is.
-  function takeAnchor() {
+  //
+  // Only a MESSAGE can be an anchor. Day dividers and the NEW line come and go
+  // with the rows around them: the divider over the oldest loaded message is
+  // exactly the item an older page removes (the day now starts further up), so
+  // anchoring on it lost the reader's place on every page-back and parked them
+  // at the very top of the new page — where no scroll event can ever fire to
+  // ask for the next one.
+  const stableItem = (it) => it?.t === "row" || it?.t === "arc" || it?.t === "pending";
+  //
+  // `pastOldest` passes over the oldest loaded message. An older page is about
+  // to go in above it, and the message it lands under can take its name line
+  // away (the same sender, minutes apart: it becomes a continuation row), so
+  // its top stays put while its words move up by the header. Anchored on it,
+  // a reader parked at the top waiting for the page saw the conversation jump
+  // by that much when it came in.
+  function takeAnchor({ pastOldest = false } = {}) {
     const s = spacers();
     if (!s || !feedEl) return null;
     const [top, bot] = s;
     const st = feedEl.scrollTop;
+    const oldest = pastOldest ? items.findIndex(stableItem) : -1;
     let i = lo;
     for (let n = top.nextElementSibling; n && n !== bot; n = n.nextElementSibling, i++) {
-      if (n.offsetTop + n.offsetHeight > st) return { k: items[i]?.k, delta: n.offsetTop - st };
+      if (n.offsetTop + n.offsetHeight > st && stableItem(items[i]) && i !== oldest)
+        return { k: items[i].k, delta: n.offsetTop - st };
     }
     return null;
   }
@@ -648,7 +933,10 @@
   function windowFor() {
     const n = items.length;
     if (!n) return [0, 0];
-    const view = feedEl?.clientHeight || 600;
+    // The viewport height the resize observer last saw, not a fresh read: this
+    // runs in the middle of building a newly switched channel, where reading
+    // the box forces a whole extra layout of the page.
+    const view = viewH || feedEl?.clientHeight || 600;
     let a;
     let b;
     if (atBottom) {
@@ -663,9 +951,8 @@
       if (atBottom) a = b - MAX_WINDOW;
       else b = a + MAX_WINDOW;
     }
-    // An edit in progress must not be unmounted: the textarea's blur handler
-    // commits, so scrolling away from it would silently save a half-written
-    // message and throw the rest of it away.
+    // An edit in progress must not be unmounted: the half-written text lives
+    // only in the mounted row, and scrolling away from it would throw it away.
     const pin = S.editing?.id;
     if (pin) {
       const p = items.findIndex((x) => x.k === pin);
@@ -676,6 +963,16 @@
     }
     return [a, b];
   }
+
+  // A rendered row has changed size since the heights were last read. Most
+  // passes skip measuring (see updateWindow), which is only sound while the
+  // rendered rows keep the heights they were measured at, and they do not: a
+  // long message is measured at its full length when it mounts and folds
+  // behind "Show more" a frame later, an image or a card lays out late. Kept,
+  // the full length counted 2,000px that were not there; the window took the
+  // screen to be inside that message, stopped at the next day divider, and
+  // left the screen under it blank, the message below never drawn.
+  let heightsStale = false;
 
   let windowPending = false;
   function scheduleWindow() {
@@ -708,11 +1005,17 @@
     // that gap would have already answered "no, not at the bottom", turning one
     // frame of lag into a permanent stop just above the newest message.
     const pin = atBottom;
-    // Measure only when the answer is about to change. This runs on every
-    // scrolled frame, and measuring means reading offsetTop off forty elements —
-    // a forced layout, once per frame, for most of a fling that never leaves the
-    // window it started in. Heights cannot have changed without the rows
-    // changing, so the cached table is good enough to ask the question with.
+    // Rows that resized are read back first: the question below is asked of
+    // the height table, and a stale table gives the wrong answer.
+    if (heightsStale) {
+      heightsStale = false;
+      measure();
+    }
+    // Otherwise measure only when the answer is about to change. This runs on
+    // every scrolled frame, and measuring means reading offsetTop off forty
+    // elements — a forced layout, once per frame, for most of a fling that
+    // never leaves the window it started in. Without a resize since the last
+    // reading, the cached table is good enough to ask the question with.
     let [a, b] = windowFor();
     if (a === lo && b === hi) return;
     // Scrolling back over rows we have already measured needs neither of the
@@ -755,20 +1058,25 @@
     applyPads();
     await tick();
     if (!feedEl) return;
-    if (pin) feedEl.scrollTop = feedEl.scrollHeight;
+    if (placeHeld()) {
+      // The held row decided.
+    } else if (pin) feedEl.scrollTop = feedEl.scrollHeight;
     else restoreAnchor(anchor);
     checkLastRow();
+    // The measurements just taken can change the answer to "which rows belong
+    // on screen" — a first guess that was far too tall leaves the viewport half
+    // empty. Ask again rather than waiting for a scroll that may never come.
+    const [a, b] = windowFor();
+    if (a !== lo || b !== hi) scheduleWindow();
   }
 
-  // Switching channel is the thing a person does a hundred times an hour, and
-  // it was the one interaction in the app with no transition at all: the list
-  // swapped in a single frame, which reads as a page reload. This is the
-  // cheapest possible continuity — one opacity, on the compositor, over
-  // --dur-quick — and it is a fade IN rather than a true cross-fade because
-  // there is nothing to fade out against: the old rows are gone in the same
-  // flush that changes the id. Zeroed under prefers-reduced-motion by the CSS.
-  let feedOpacity = $state(1);
-  let fadeRaf = 0;
+  // A channel switch has no transition. It had a fade (the new rows stepping
+  // down to 0.35 and rising over --dur-quick), which put two frames and 120ms
+  // of motion between the click and a feed at full strength — on every switch,
+  // the thing a person does a hundred times an hour — and animated opacity
+  // over the largest surface in the app, which a software-composited window
+  // (the desktop shell without a working GPU) repaints in full every frame.
+  // The rows arriving at once is the continuity.
 
   // A channel switch is a different thread: every measurement is about rows that
   // no longer exist.
@@ -776,33 +1084,43 @@
   $effect(() => {
     const ch = S.activeChannelId;
     if (ch === windowChannel) return;
-    const first = !windowChannel;
     windowChannel = ch;
     untrack(() => {
       advance.clear();
+      guessed.clear();
       typeMean.clear();
+      typeSamples.clear();
       headerH = 0;
       atBottom = true;
       lastScrollTop = 0;
       lo = hi = 0;
       topPad = botPad = 0;
-      // Not on the first channel of the session: the app has its own entrance
-      // and a second fade under it reads as a stutter.
-      if (first) return;
-      feedOpacity = 0;
-      cancelAnimationFrame(fadeRaf);
-      fadeRaf = requestAnimationFrame(() => {
-        fadeRaf = requestAnimationFrame(() => (feedOpacity = 1));
-      });
+      // A hold placed for the channel we just left must not freeze this one.
+      revealHold = 0;
     });
   });
 
   // Anything that changes the list changes the window.
   $effect(() => {
-    void items.length;
+    const n = items.length;
     void S.editing?.id;
     untrack(() => {
-      scheduleWindow();
+      // An emptied feed ends any reveal hold, as a channel switch does above.
+      // Opening the channel you are already in empties it and fills it again
+      // under the same id, and a hold left from the first landing made the
+      // refill's window wait (updateWindow returns while held) with nothing
+      // to ask again when the hold ran out: the feed stayed blank.
+      if (!n) revealHold = 0;
+      // An empty window being filled (a channel opened, its rows just
+      // arrived) is computed now, in this flush, so the rows paint in the
+      // same frame as the data. Waiting for the next animation frame here
+      // cost one whole frame of blank feed on every switch.
+      if (n && !hi && feedEl) {
+        rebuildCum();
+        // A landing on the NEW divider builds its first window around the
+        // divider, not the bottom screenful it would replace a frame later.
+        if (!(feedLandsOnNew(S.activeChannelId) && revealKey("new"))) updateWindow();
+      } else scheduleWindow();
       checkLastRow();
     });
   });
@@ -811,6 +1129,9 @@
   // jump-to-message paths (reply refs, pin jumps, search hits, the reading-
   // position stash, the unread divider) still have an element to aim at.
   function revealKey(key) {
+    // A deliberate jump (a message sent, Jump to latest, a reply ref) ends a
+    // held row: the reader asked to be somewhere else.
+    held = null;
     // "follow the newest message again" — the jump-to-latest buttons, a
     // channel switch, a message you just sent. Said out loud rather than
     // inferred from geometry a frame later, because the window is still
@@ -821,14 +1142,24 @@
       scheduleWindow();
       return true;
     }
+    const arcKey = key.startsWith("arc:") ? key.slice(4) : "";
     const i = items.findIndex((x) =>
-      key === "new" ? x.t === "new" : x.t === "row" && x.row.m.id === key,
+      key === "new"
+        ? x.t === "new"
+        : arcKey
+          ? x.t === "arc" && x.row.m.id === arcKey
+          : x.t === "row" && x.row.m.id === key,
     );
     if (i < 0) return false;
     if (i >= lo && i < hi) return true;
     atBottom = false;
-    lo = Math.max(0, i - Math.floor(MAX_WINDOW / 2));
-    hi = Math.min(items.length, lo + MAX_WINDOW);
+    // A screenful and a half either side of the row, not the window's
+    // ceiling: the reveal is what lands a channel on its NEW divider, and
+    // mounting all 160 rows around it made that first frame cost 150-190 ms
+    // where a normal landing costs 30. The window grows from here as soon as
+    // the reader scrolls, like any other.
+    lo = Math.max(0, i - REVEAL_SPAN / 2);
+    hi = Math.min(items.length, lo + REVEAL_SPAN);
     applyPads();
     // Hold the window here until the caller has finished scrolling to it.
     revealHold = performance.now() + 700;
@@ -882,7 +1213,7 @@
   // is navigating onto nothing — the focus call finds no element, and the tab
   // stop it was pointing at disappears with it. Home landing on a guild's
   // "created this channel" notice is exactly how that happens.
-  const NAV_SKIP = new Set(["system", "call-missed", "device", "invite"]);
+  const NAV_SKIP = new Set(["system", "call-missed", "call", "device", "keychange", "invite"]);
   const rowKeys = () =>
     items.filter((x) => x.t === "row" && !NAV_SKIP.has(x.row.m.kind)).map((x) => x.k);
 
@@ -950,7 +1281,8 @@
     // Enter and the menu key open the same context menu a right-click does, at
     // the row's own corner. Synthesising the event rather than reaching into
     // Message.svelte keeps one definition of what that menu contains.
-    if ((e.key === "Enter" || e.key === "ContextMenu") && at >= 0) {
+    // Shift+F10 is the menu key's chord on keyboards that have no menu key.
+    if ((e.key === "Enter" || e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && at >= 0) {
       const el = feedEl?.querySelector(`[data-msg-id="${CSS.escape(cur)}"]`);
       if (!el) return;
       e.preventDefault();
@@ -971,6 +1303,55 @@
   function onFeedFocusIn(e) {
     const el = e.target?.closest?.("[data-msg-id]");
     if (el) focusKey = el.dataset.msgId;
+    barSrc = "focus";
+  }
+
+  // Pins have one home off the phone: the inspector's Pins tab (docked, or
+  // over the feed on a narrower window). A request for "the pins" that used to
+  // raise a separate popover on a tablet opens that tab instead.
+  $effect(() => {
+    if (!S.showPins || S.isMobile) return;
+    S.showPins = false;
+    showInspectorTab("pins");
+    if (!S.prefs.memberPanel) setPref("memberPanel", true);
+  });
+
+  // Threads started from messages in this channel, by the message they came
+  // from (lib/threadlinks.js): read back from the threads' own openers, the
+  // most recently active few only. Re-read when the channel or its set of
+  // threads changes.
+  let threadsBySrc = $state(new Map());
+  const childThreads = $derived.by(() => {
+    const id = S.activeChannelId;
+    const g = activeGuild();
+    if (!id || !g || g.kind === "dm") return [];
+    return (g.channels || [])
+      .filter((c) => c.parent === id)
+      .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0));
+  });
+  const childKey = $derived(S.activeChannelId + ":" + childThreads.map((c) => c.id + "/" + c.name).join(","));
+  $effect(() => {
+    void childKey;
+    const parent = S.activeChannelId;
+    const list = untrack(() => childThreads);
+    if (!list.length) {
+      threadsBySrc = new Map();
+      return;
+    }
+    let stale = false;
+    threadsBySource(list, parent, (cid) => api.messages(cid)).then((m) => {
+      if (!stale && S.activeChannelId === parent) threadsBySrc = m;
+    });
+    return () => (stale = true);
+  });
+
+  // One action bar at a time. A row shows its bar while hovered AND while it
+  // holds focus, so a focused row (Escape out of the composer lands on one)
+  // plus the row under the pointer drew two bars at once. Whichever moved last
+  // — the pointer or the focus — owns the bar; Message.svelte hides the other.
+  let barSrc = $state("hover");
+  function onFeedPointerOver(e) {
+    if (e.pointerType !== "touch") barSrc = "hover";
   }
 
   // The tab stop is chosen from the RENDERED rows, not from the whole thread,
@@ -1016,7 +1397,7 @@
         liveAnnounce = "";
         return;
       }
-      const who = last.senderName || nameFor(last.sender);
+      const who = authorName(last) || nameFor(last.sender);
       // plainSnippet: this is spoken aloud, and previewText leaves the rider
       // tokens (a disappearing timer, a send effect, a sealed timestamp) and any
       // card token in the string. A screen reader was reading out
@@ -1032,8 +1413,8 @@
   // about it: setting scrollTop to 0 when it is already 0 fires no event.
   //
   // So the feed fills itself until there is something to scroll. The guards are
-  // the same three that stop the scroll handler (in flight, exhausted, metered
-  // refusal), and the effect re-runs on archiveRows, so it walks forward one
+  // the same three that stop the scroll handler (in flight, exhausted, waiting
+  // for a holder), and the effect re-runs on archiveRows, so it walks forward one
   // page at a time and then stops on its own.
   $effect(() => {
     // Deps, read plainly so the effect re-runs as each of them settles.
@@ -1045,16 +1426,26 @@
       S.feedLoading ||
       S.archiveLoading ||
       S.archiveReachedStart ||
-      S.archiveMetered;
+      S.archiveWaiting;
     if (blocked) return;
     untrack(() => {
       // After the frame: the live rows that just arrived have to be laid out
       // before "can this scroll?" means anything.
       tick().then(() => {
-        if (!feedEl || S.archiveLoading || S.archiveReachedStart || S.archiveMetered) return;
+        if (!feedEl || S.archiveLoading || S.archiveReachedStart || S.archiveWaiting) return;
         if (feedEl.scrollHeight > feedEl.clientHeight + 240) return;
-        pageBack(() => loadArchiveOlder(false));
+        pageBack((mark) => loadArchiveOlder(mark));
       });
+    });
+  });
+
+  // A member connected while the feed was waiting for an archive page: ask
+  // again, holding the reader's place as any page back does.
+  $effect(() => {
+    if (!S.archiveRetry) return;
+    untrack(() => {
+      if (!S.archiveWaiting || S.archiveLoading || !arcChan) return;
+      pageBack((mark) => loadArchiveOlder(mark));
     });
   });
 
@@ -1090,19 +1481,37 @@
   // estimate is not good enough to hold somebody's place. Instead the window
   // slides down by however many items appeared above it — the SAME rows stay
   // rendered — and the anchor puts the pixel offset back exactly.
+  //
+  // Where the reader is gets read when the page goes in, not when it was asked
+  // for. The fetch takes a while (two hundred rows through the core) and the
+  // reader keeps scrolling meanwhile: an anchor taken at the request put them
+  // back where they had been when it went out, a jump the length of however
+  // far they had flung in between, at every older page.
   async function pageBack(fetchOlder) {
     if (!feedEl) return 0;
-    const anchor = takeAnchor();
-    const firstKey = items[lo]?.k;
-    const added = await fetchOlder();
+    let anchor = null;
+    let firstKey = "";
+    let firstAt = 0; // how far into the window that row sat
+    const mark = () => {
+      if (!feedEl) return;
+      anchor = takeAnchor({ pastOldest: true });
+      firstKey = "";
+      for (let i = lo; i < hi && !firstKey; i++)
+        if (stableItem(items[i])) {
+          firstKey = items[i].k;
+          firstAt = i - lo;
+        }
+    };
+    mark();
+    const added = await fetchOlder(mark);
     if (added > 0) {
       await tick();
       if (!feedEl) return added;
       const moved = firstKey ? items.findIndex((x) => x.k === firstKey) : -1;
       if (moved >= 0) {
-        const shift = moved - lo;
-        lo += shift;
-        hi = Math.min(items.length, hi + shift);
+        const next = Math.max(0, moved - firstAt);
+        hi = Math.min(items.length, hi + (next - lo));
+        lo = next;
       }
       rebuildCum();
       applyPads();
@@ -1113,23 +1522,48 @@
       await settle(atBottom, anchor);
       scheduleWindow();
     }
+    // Still within reach of the top (a fast fling, or a page that did not
+    // fill the screen): carry on. Paging was only ever asked for by a scroll
+    // event, and at scrollTop 0 the browser sends none, so the reader sat on
+    // the first loaded page believing it was the start of the channel.
+    if (feedEl && !atBottom) queueMicrotask(() => pageMore());
     return added;
   }
 
-  function fmtDay(day) {
-    const d = new Date(day);
-    const today = new Date().toDateString();
-    const yesterday = new Date(Date.now() - 86400000).toDateString();
-    if (day === today) return "Today";
-    if (day === yesterday) return "Yesterday";
-    return d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+  // The one place that decides whether to fetch more history above, shared by
+  // the scroll handler, the wheel at the very top, and the follow-up after a
+  // page lands.
+  async function pageMore() {
+    if (!feedEl || feedEl.scrollTop >= 240) return;
+    if (!S.feedLoading && !S.loadingOlder && !S.feedReachedStart && !S.historyError) {
+      await pageBack((mark) => loadOlder(mark));
+      return;
+    }
+    // Live history has run out and this channel has an archive above it: keep
+    // going, into pages fetched from whoever holds them. While no holder is
+    // connected the feed waits; the presence event asks again.
+    if (
+      S.feedReachedStart &&
+      arcChan &&
+      !S.archiveLoading &&
+      !S.archiveReachedStart &&
+      !S.archiveWaiting
+    ) {
+      await pageBack((mark) => loadArchiveOlder(mark));
+    }
   }
+
+  const fmtDay = (day) => dayLabel(day, new Date(), appLocale());
+  const sysNameFor = (f) => {
+    const n = nameFor(f);
+    return f && n === f.slice(0, 9) && !memberByFpr(f) ? "A former member" : n;
+  };
 
   // Missed-call lines carry their own small timestamp (regular messages get
   // theirs from Message.svelte; system join notices don't need one).
   function fmtCallTime(iso) {
     try {
-      return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...clockOpts() });
+      return new Date(iso).toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() });
     } catch {
       return "";
     }
@@ -1224,6 +1658,22 @@
     pullRefreshing = false;
     pullDist = 0;
   }
+
+  // Copying across messages: the words and who said them when, not the
+  // feed's chrome (lib/cleancopy.js). Inside one message the platform's own
+  // copy already takes just the words.
+  function onFeedCopy(e) {
+    const opts = { dateStyle: "short", timeStyle: "short", ...clockOpts() };
+    cleanCopy(e, {
+      feed: feedEl,
+      messages: S.messages,
+      nameOf: (m) => nameFor(m.sender, m.senderName),
+      timeOf: (t) => {
+        const d = new Date(t);
+        return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(appLocale(), opts);
+      },
+    });
+  }
 </script>
 
 {#if activeGuild()?.evicted}
@@ -1232,18 +1682,18 @@
        the app is still working on it. The guild is not gone — the history is on
        this device and the rail still holds it — but it has stopped being a place
        you can speak in, and the composer below has been replaced to match. -->
+  {@const gone = evictedCopy(activeGuild()?.evicted)}
   <div class="gone-banner" role="status">
     <span class="gone-text">
-      You're no longer a member of <strong>{activeGuild()?.name}</strong>.
+      {gone.lead} <strong>{activeGuild()?.name}</strong>.
       {#if activeGuild()?.evictedReason}
         <span class="gone-why">“{activeGuild().evictedReason}”</span>
       {/if}
-      {#if activeGuild()?.evicted === "banned"}
-        You were banned, so an invite won't let you back in.
-      {:else}
-        An admin can let you back in from this guild's moderation log.
-      {/if}
+      {gone.next}
     </span>
+    <!-- The history stays on this device until the person says otherwise; this
+         is how they say it, from the place that told them. -->
+    <button class="oos-act" onclick={() => leaveGuildNow(activeGuild())}>Remove from my list</button>
   </div>
 {:else if activeGuild()?.outOfSync}
   <!-- A slim strip, not a wall of red. This appears while the app is WORKING —
@@ -1259,6 +1709,7 @@
        warning the app raises. When there is nothing to wait for, say that
        instead, and offer the only honest action left. -->
   {@const alone = activeGuild()?.alone}
+  {@const acts = syncBannerActions({ alone, cannotRepair: activeGuild()?.cannotRepair, retriedInVain })}
   <div class="oos-banner" class:waiting={!syncPeers && !alone} class:settled={alone}>
     <span class="oos-dot" class:spin={syncPeers > 0 && !alone}></span>
     <span class="oos-text">
@@ -1271,13 +1722,80 @@
         Waiting for someone with the missing updates to come online
       {/if}
     </span>
-    {#if alone}
-      <button class="oos-act" onclick={continueFromHere}>Continue from here</button>
-    {:else}
+    {#if acts.retry}
       <button class="oos-act" onclick={retrySync}>Retry now</button>
-      {#if retriedInVain}
-        <button class="oos-act" onclick={continueFromHere}>Continue from here</button>
-      {/if}
+    {/if}
+    {#if acts.cannotRepair}
+      <span class="oos-stuck">{cannotRepairText(activeGuild()?.kind)}</span>
+    {/if}
+    {#if acts.continueHere}
+      <button class="oos-act" onclick={continueFromHere}>Continue from here</button>
+    {/if}
+  </div>
+{:else if activeGuild()?.ownerUnverified}
+  <!-- This device could not confirm the guild's founder from its group, so the
+       core gives nobody owner powers here and sends no owner. It ends by itself
+       when a member's copy that does match arrives; Retry asks for one now. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text">
+      This device couldn't confirm who owns this guild, so nobody has owner powers here for now.
+      It fixes itself when it reaches another member.
+    </span>
+    <button class="oos-act" onclick={retrySync}>Retry now</button>
+  </div>
+{:else if activeGuild()?.ownerConflict}
+  <!-- The core refused an ownership op dated before a handover its signer
+       had already made (app/ownerpin.go): someone tried to rewrite who owns
+       this guild. Members who joined since may disagree about the owner. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text">
+      This device turned down a change of owner dated before an earlier handover, signed by the member who handed the guild on.
+      Until you decide, channels with access settings are closed to everyone here. Check with the other members who owns the guild;
+      if this device has the wrong owner, leave the guild and join it again.
+    </span>
+    <button class="oos-act" onclick={resolveOwnerConflict}>Keep the owner I know</button>
+  </div>
+{:else if activeGuild()?.doorOpen}
+  <!-- The door is shut (app/door.go), but someone besides the owner may
+       still admit members, or, on the owner's client, one of the owner's
+       devices runs a version that does not know the door. Either lets
+       anyone with the guild's address in. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text" title="This guild admits only people it invited, but someone can still let anyone in.">
+      The door is open in effect
+    </span>
+    <button class="oos-act" onclick={() => openGuildPage("door")}>See why</button>
+  </div>
+{:else if activeGuild()?.heldLate}
+  <!-- For the owner: access records signed by a former owner reached this
+       device after the handover (app/ownerpin.go). They hold channels closed
+       until the owner keeps or discards them in the channel access editor. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text">
+      {activeGuild().heldLate === 1 ? "A channel access setting" : `${activeGuild().heldLate} channel access settings`} from a former owner
+      arrived after you became owner. Those channels are closed until you keep or discard them in the channel's access settings.
+    </span>
+  </div>
+{/if}
+
+{#if seatLines.length && !activeGuild()?.evicted}
+  <div class="oos-banner seat-banner" role="status">
+    <span class="oos-text">
+      {#each seatLines as line (line.key)}
+        <span class="seat-line">
+          {line.text}
+          {#if line.action}
+            <button class="oos-act" onclick={() => confirmSeatRemoval(line.action)}>{line.action.label}</button>
+          {/if}
+        </span>
+      {/each}
+    </span>
+    {#if activeGuild()?.seatNotices?.length}
+      <button class="oos-act" onclick={dismissSeatNotices}>Dismiss</button>
     {/if}
   </div>
 {/if}
@@ -1296,7 +1814,7 @@
         />
         <span class="pin-body">
           <span class="pin-meta">
-            <strong style={nameColorFor(m.sender) ? `color:${nameColorFor(m.sender)}` : ""}
+            <strong style={S.prefs.roleNameColors && nameColorFor(m.sender) ? `color:${nameColorFor(m.sender)}` : ""}
               >{nameFor(m.sender, m.senderName)}</strong
             >
             <span class="muted tiny">{fmtTime(m.sent)}</span>
@@ -1330,31 +1848,16 @@
 
 {#if S.showPins}
   {#if S.isMobile}
-    <!-- Same rows, native presentation. The popover below is anchored to the
-         top-right corner: on a phone that covers the newest messages you were
-         just reading and puts its only dismissal at the far corner. A sheet
-         comes up under the thumb and closes by backdrop tap or swipe-down. -->
+    <!-- The phone's presentation of the pins (elsewhere they are the
+         inspector's Pins tab, see the effect above): a sheet under the thumb
+         that closes by backdrop tap or swipe-down. -->
     <BottomSheet title="Pinned messages" onClose={() => (S.showPins = false)}>
       <div class="pins-list sheet">{@render pinRows()}</div>
     </BottomSheet>
-  {:else}
-    <div class="pins-anchor">
-      <section class="pins-pop" aria-label="Pinned messages">
-        <header class="pins-head">
-          <span class="pins-title">
-            <Icon name="pin" size={13} />
-            Pinned messages
-            {#if pinned.length}<span class="pins-count">{pinned.length}</span>{/if}
-          </span>
-          <button class="mini" title="Close" aria-label="Close pinned messages" onclick={() => (S.showPins = false)}>
-            <Icon name="close" size={12} />
-          </button>
-        </header>
-        <div class="pins-list">{@render pinRows()}</div>
-      </section>
-    </div>
   {/if}
 {/if}
+
+{#if S.activeChannelId}<PanelStrip channelId={S.activeChannelId} />{/if}
 
 <!-- The keydown listener is delegation, not an interactive element: the rows
      inside are what focus lands on (role=article, roving tabindex), and one
@@ -1364,12 +1867,16 @@
 <div
   class="feed"
   class:bar-narrow={barNarrow}
-  style:opacity={feedOpacity}
   bind:this={feedEl}
   role="log"
   aria-label="Messages"
+  use:feedTabs
+  use:edgeFade
   onkeydown={onFeedKeydown}
+  oncopy={onFeedCopy}
   onfocusin={onFeedFocusIn}
+  onpointerover={onFeedPointerOver}
+  data-bar-src={barSrc}
   ondragenter={onDragEnter}
   ondragleave={onDragLeave}
   ondragover={(e) => e.preventDefault()}
@@ -1391,11 +1898,16 @@
     // positions it passes through are not the reader deciding anything.
     if (!revealPending()) {
       const st = feedEl?.scrollTop ?? 0;
-      atBottom = st < lastScrollTop - 2 ? feedNearBottom() : atBottom || feedNearBottom();
+      // A scroll the LAYOUT caused — the pane resized (a rotation, a window
+      // dragged across the phone breakpoint) and the content reflowed under a
+      // clamped scrollTop — is not the reader scrolling up.
+      if (performance.now() >= layoutHold && !(S.archiveCardHold > 0))
+        atBottom = st < lastScrollTop - 2 ? feedNearBottom() : atBottom || feedNearBottom();
       lastScrollTop = st;
     }
     if (S.newBelow && atBottom) S.newBelow = false;
     checkLastRow();
+    checkArcSpot();
     scheduleWindow();
     // Back at the bottom with a long afternoon of paged-in history above us:
     // let it go. Everything dropped is far off the top of the screen and the
@@ -1403,23 +1915,12 @@
     if (atBottom && trimLoadedHistory()) return;
     // Near the top: page in older history and hold the reader's position — the
     // prepended rows would otherwise jump the viewport.
-    if (!feedEl || feedEl.scrollTop >= 240) return;
-    if (!S.loadingOlder && !S.feedReachedStart) {
-      await pageBack(loadOlder);
-      return;
-    }
-    // Live history has run out and this channel has an archive above it: keep
-    // going, into pages fetched from whoever holds them. A metered refusal
-    // stops here until the reader answers the card offering to fetch anyway.
-    if (
-      S.feedReachedStart &&
-      arcChan &&
-      !S.archiveLoading &&
-      !S.archiveReachedStart &&
-      !S.archiveMetered
-    ) {
-      await pageBack(() => loadArchiveOlder(false));
-    }
+    await pageMore();
+  }}
+  onwheel={(e) => {
+    // Already at the very top, a wheel moves nothing and fires no scroll —
+    // the one gesture that most plainly means "older, please".
+    if (e.deltaY < 0 && feedEl && feedEl.scrollTop <= 0) pageMore();
   }}
 >
   {#if pullDist > 0 || pullRefreshing}
@@ -1461,7 +1962,7 @@
          channels an import has just created that are most likely to have no
          live history at all. -->
     <div class="empty">
-      <EmptyState icon={emptyInfo.icon} headline={emptyInfo.title} sub={emptyInfo.body}>
+      <EmptyState icon={emptyInfo.icon} headline={emptyInfo.title} sub={emptyInfo.body} center={!!emptyInfo.voice}>
         {#snippet actions()}
           {#if canSetTopic}
             <button
@@ -1483,7 +1984,7 @@
                 <Icon name="screen" size={15} />
                 Open the call
               </button>
-            {:else if !S.callStage}
+            {:else if !S.callStage && !activeGuild()?.evicted}
               <button class="join-call" onclick={() => onJoinVoice?.(S.activeChannelId)}>
                 <Icon name="speaker" size={15} />
                 Join {emptyInfo.name}
@@ -1517,29 +2018,47 @@
       </EmptyState>
     </div>
   {/if}
-  {#if S.loadingOlder}
+  {#if S.historyError}
+    <!-- Not the empty-channel welcome: a channel whose history failed to load
+         is not a channel nobody has spoken in. -->
+    <div class="feed-error" role="alert">
+      <span class="fe-text">
+        {S.historyError.older ? "Couldn't load older messages." : "Couldn't load this conversation's messages."}
+        <span class="fe-why">{S.historyError.msg}</span>
+      </span>
+      <button
+        type="button"
+        class="fe-retry"
+        onclick={async () => {
+          const older = S.historyError?.older;
+          await retryHistory();
+          if (older) pageMore();
+        }}
+      >
+        Try again
+      </button>
+    </div>
+  {:else if S.loadingOlder}
     <div class="older-loading"><span class="ol-spin"></span> Loading older messages…</div>
   {:else if showArchive}
     <!-- Above the seam: whatever of the archive has been paged in so far, and
          the state of the fetch that would bring more. -->
     {#if S.archiveLoading}
       <div class="older-loading"><span class="ol-spin"></span> Loading archived messages…</div>
-    {:else if S.archiveMetered}
-      <!-- Not a failure — a decision the reader gets to make. Archive pages are
-           fetched from other members, and this connection is billed by the
-           byte, so nothing was downloaded. -->
-      <div class="arc-metered">
-        <span class="am-ic"><Icon name="devices" size={14} /></span>
-        <span class="am-text">Archive pages load on Wi-Fi</span>
-        <button class="am-go" onclick={() => pageBack(() => loadArchiveOlder(true))}>
-          Load anyway
-        </button>
+    {:else if S.archiveWaiting}
+      <!-- Not a failure: the page exists, and the member who holds it is not
+           connected. It loads by itself when one is. -->
+      <div class="arc-waiting" data-testid="archive-waiting" role="status">
+        <span class="aw-dot" aria-hidden="true"></span>
+        Waiting for a member who holds this part of the archive
       </div>
     {:else if S.archiveReachedStart}
-      <div class="feed-start">This is the beginning of the archive.</div>
+      <div class="feed-start arc">This is the beginning of the archive.</div>
     {/if}
   {:else if S.feedReachedStart && S.messages.length > 0 && !S.feedLoading && !showHero}
-    <div class="feed-start">This is the beginning of {isDMView ? "the conversation" : "the channel"}.</div>
+    <div class="feed-start">
+      <EmptyState compact icon={startInfo.icon} headline={startInfo.title} sub={startInfo.body} />
+    </div>
   {/if}
   <!-- Everything between the two spacers is the window; the spacers hold the
        height of the rows on either side of it that are not rendered. -->
@@ -1549,21 +2068,27 @@
       <div class="day-divider archived"><span>{fmtDay(it.day)}</span></div>
     {:else if it.t === "arc"}
       <ArchiveMessage m={it.row.m} first={it.row.first} channelId={S.activeChannelId} />
+    {:else if it.t === "arcgap"}
+      <div class="arc-gap">
+        <button class="ghost" disabled={S.archiveLoading} onclick={() => loadArchiveNewer()} data-testid="archive-later">
+          {#if S.archiveLoading}<span class="spin"></span>{/if} Show later archived messages
+        </button>
+      </div>
     {:else if it.t === "seam"}
       <!-- The seam itself. Everything above it was imported; everything below
            was said here. -->
-      <div class="arc-divider">
-        <span><Icon name="clock" size={10} /> imported archive{arcRange ? ` · ${arcRange}` : ""}</span>
+      <div class="arc-divider" data-testid="arc-seam">
+        <span use:tooltip={S.chronicle?.source ? `${S.chronicle.source}${arcRange ? ` · ${arcRange}` : ""}` : arcRange}
+          >{seamText(startedAt(S.bridge?.policy) || S.chronicle?.created, appLocale())}</span
+        >
       </div>
     {:else if it.t === "day"}
       <div class="day-divider"><span>{fmtDay(it.day)}</span></div>
-    {:else if it.t === "catchup"}
-      <CatchUpCard digest={catchUp} />
     {:else if it.t === "pending"}
       <PendingMessage entry={it.entry} first={it.first} />
     {:else if it.t === "new"}
       <div class="new-divider" class:cleared={newCleared}>
-        <span>{newCleared ? "READ UP TO HERE" : "NEW"}</span>
+        <span>{newCleared ? "Read up to here" : "New"}</span>
         {#if !newCleared}
           <button
             class="mark-read"
@@ -1572,23 +2097,31 @@
               newCleared = true;
             }}
           >
-            Mark as read <Icon name="check" size={11} />
+            Mark as read
           </button>
         {/if}
       </div>
+    {:else if it.row.m.kind === "linknote"}
+      <div class="system-msg link-note" data-testid="link-note">
+        <span>
+          <Icon name="spark" size={11} />
+          {#each linkNoteParts(it.row.m.notes, (f) => nameFor(f)) as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
+        </span>
+      </div>
     {:else if it.row.m.kind === "system"}
+      <!-- Someone this device never knew by name and who has since gone (a
+           bridge that left quietly when its mirror ended) is not drawn as a
+           fingerprint stub ("UT3R DYUH has joined the guild"). -->
+      {@const note = systemNote(it.row.m, { nameOf: (f) => sysNameFor(f), guildName: activeGuild()?.name || "", channel: activeChannel() })}
       <div class="system-msg" class:enter={it.row.m.id === animateId}>
         <span>
           <Icon name="spark" size={11} />
-          {#if it.row.m.content.startsWith("👤")}
-            <!-- Guest notices carry their own actor ("👤 Sam joined as a
-                 guest") — prefixing the HOST's name made it read as if the
-                 host said it. -->
-            {it.row.m.content}
-          {:else}
-            <strong>{it.row.m.senderName || it.row.m.sender.slice(0, 9)}</strong>
-            {it.row.m.content}
+          <!-- systemnote.js: the authenticated sender's name, never the
+               row's own; authorless only for the two guest shapes. -->
+          {#if note.actor}
+            <strong>{note.actor}</strong>
           {/if}
+          {note.text}
         </span>
       </div>
     {:else if it.row.m.kind === "invite"}
@@ -1608,7 +2141,7 @@
             {:else if mine}
               You invited them to the {what} <strong>{note.guild}</strong>
             {:else}
-              <strong>{it.row.m.senderName || it.row.m.sender.slice(0, 9)}</strong>
+              <strong>{nameFor(it.row.m.sender)}</strong>
               invited you to the {what} <strong>{note.guild}</strong>
             {/if}
           </span>
@@ -1622,29 +2155,82 @@
           {/if}
         </div>
       {/if}
-    {:else if it.row.m.kind === "call-missed"}
-      <!-- A DM ring that went unanswered. The caller's client emits it, both
-           sides render it; never pings (non-"" kinds are unread-exempt). -->
+    {:else if it.row.m.kind === "call-missed" || it.row.m.kind === "call"}
+      <!-- A call record, worded for this side (lib/callflow.js recordText).
+           "call-missed" travels — a ring nobody answered, or a decline — and
+           the caller's client emits it; "call" is this device's own record
+           and never left it. Neither pings (non-"" kinds are unread-exempt). -->
+      {@const mineCall = it.row.m.sender === S.identity.fingerprint}
       <div class="system-msg call-missed" class:enter={it.row.m.id === animateId}>
         <span>
           <span class="call-ic"><Icon name="phone" size={11} /></span>
-          {#if it.row.m.sender === S.identity.fingerprint}
-            You called — no answer
-          {:else}
-            Missed call from <strong>{it.row.m.senderName || it.row.m.sender.slice(0, 9)}</strong>
-          {/if}
+          {recordText({
+            kind: it.row.m.kind,
+            content: it.row.m.content,
+            mine: mineCall,
+            // The other side: the sender when it was them; in a 1:1 we
+            // posted, the person the conversation is with.
+            other: mineCall
+              ? isDMView && (activeGuild()?.dmMembers ?? 2) <= 2
+                ? activeGuild()?.name
+                : ""
+              : nameFor(it.row.m.sender),
+            nameOf: (f) => nameFor(f),
+          })}
           <span class="call-time">{fmtCallTime(it.row.m.sent)}</span>
+        </span>
+      </div>
+    {:else if it.row.m.kind === "keychange"}
+      <!-- A key in this 1:1 that the contact's account did not sign
+           (internal/app/devicewatch.go). The one device change that is said;
+           devices linked through the account are not. Local, never synced,
+           and the core takes no "keychange" from the wire; still, the words
+           are ours (strangerLine), never the row's content. -->
+      {@const peer = activeGuild()?.dmPeer || ""}
+      <div class="system-msg device-note keychange" role="note" class:enter={it.row.m.id === animateId}>
+        <span>
+          <span class="dev-ic warn"><Icon name="alert" size={11} /></span>
+          {strangerLine(peer ? nameFor(peer) : activeGuild()?.name)}
+          {#if peer}
+            <button
+              type="button"
+              class="dev-verify tap-hit"
+              onclick={() => (S.modal = { kind: "verify", fingerprint: peer, name: nameFor(peer) })}
+              >{DEVICE_VERIFY}</button
+            >
+          {/if}
         </span>
       </div>
     {:else if it.row.m.kind === "device"}
       <!-- Written locally when a contact links a device (internal/app/
-           devicewatch.go). It never travelled: the sync ingest drops every kind
-           but ""/"system", so our observation stays on this machine. -->
+           devicewatch.go), as a system line rather than a message from them.
+           It never travelled: the sync ingest drops every kind but ""/"system",
+           so our observation stays on this machine. -->
+      <!-- Its wording per state is in lib/devicenote.js: "Verified" names the
+           person, and a verified contact's device is still marked not checked. -->
+      {@const devName = it.row.m.senderName || nameFor(it.row.m.sender)}
+      {@const note = deviceNote({
+        content: it.row.m.content,
+        verified: !!memberByFpr(it.row.m.sender)?.verified,
+        name: devName,
+      })}
       <div class="system-msg device-note" class:enter={it.row.m.id === animateId}>
         <span>
           <span class="dev-ic"><Icon name="devices" size={11} /></span>
-          <strong>{it.row.m.senderName || it.row.m.sender.slice(0, 9)}</strong>
-          {it.row.m.content}
+          {note.text}
+          {#if note.action === "verified"}
+            <span class="dev-tag">{note.tag}</span>
+            <span class="dev-verified" title={note.markTitle}
+              ><Icon name="check" size={11} />{DEVICE_VERIFIED}<span class="sr-only">. {note.markTitle}</span></span
+            >
+          {:else}
+            <button
+              type="button"
+              class="dev-verify tap-hit"
+              onclick={() => (S.modal = { kind: "verify", fingerprint: it.row.m.sender, name: devName })}
+              >{DEVICE_VERIFY}</button
+            >
+          {/if}
         </span>
       </div>
     {:else}
@@ -1655,6 +2241,7 @@
         entering={it.row.m.id === animateId}
         tabbable={it.k === tabbableKey}
         replyRef={it.row.m.replyTo ? byId.get(it.row.m.replyTo) : null}
+        threads={threadsBySrc.get(it.row.m.id) || null}
       />
     {/if}
   {/each}
@@ -1692,30 +2279,28 @@
   {/if}
 </div>
 
-<!-- The return-to-latest cluster, BELOW the scroller rather than floating over
-     it. Sticky at `bottom: 8px` inside the feed, the pill was a plate over
-     whatever line happened to be at the viewport's lower edge — measured at
-     276x14px straight through the middle of "the migration finished overnight,
-     six hours end to…", which is normally the line you scrolled up to read.
-     There is no anchor inside a scroller that avoids that: the reader chooses
-     what is under the pill by scrolling.
-     Out here it is a band in its own right. The feed is `flex: 1` in the pane's
-     column, so the band takes its height off the feed's BOTTOM edge — the top
-     edge does not move and neither does the content already on screen, which is
-     why this costs no jump when the pill appears. -->
+<!-- The return-to-latest cluster. Sticky inside the feed it was a plate over
+     whatever line sat at the viewport's lower edge, normally the one you
+     scrolled up to read. It floats over the feed's bottom fade instead (see
+     .feed-dock below), where the content under it is already dissolving.
+     The feed's height never changes when it appears, so nothing jumps. -->
 <div class="feed-dock">
   {#if S.newBelow}
     <!-- A plain button keeps its control semantics; the live announcement lives
          in a separate visually-hidden region (below) so AT hears "new messages"
          without the button being demoted to a passive status region. -->
-    <button class="new-below" aria-label="New messages below — jump to latest" onclick={scrollSoon}>
-      New messages <span class="arrow">↓</span>
+    <button class="new-below" data-toast-clear aria-label="New messages below — jump to latest" onclick={scrollSoon}>
+      New messages <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
     <span class="sr-only" role="status" aria-live="polite">New messages below</span>
+  {:else if !atBottom && !lastRowSeen && arcSpot}
+    <!-- Inside the archive, the way back says where you are (2.18). -->
+    <button class="older-bar" data-toast-clear data-testid="archive-spot" aria-label="{arcSpot} — jump to latest" onclick={scrollSoon}>
+      <span class="ob-cta">{arcSpot}</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
+    </button>
   {:else if !atBottom && !lastRowSeen}
-    <button class="older-bar" aria-label="Viewing older messages — jump to latest" onclick={scrollSoon}>
-      <span class="ob-text">Viewing older messages</span>
-      <span class="ob-cta">Jump to latest</span>
+    <button class="older-bar" data-toast-clear aria-label="Viewing older messages — jump to latest" onclick={scrollSoon}>
+      <span class="ob-cta">Jump to latest</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
   {/if}
 </div>
@@ -1723,14 +2308,23 @@
 <style>
   /* Empty, it is nothing: no height, no line box, nothing between the feed and
      the composer. */
+  /* A zero-height layer on the feed's bottom edge: the pill floats in the
+     feed's bottom fade (app.css .edge-fade), so the feed runs all the way
+     down to the composer and dissolves right above it. A band here took the
+     pill's height off the feed and left the fade hanging 70px above the
+     composer, where nobody saw it. The pill still never sits on a line being
+     read: what is under it is already dissolving. */
   .feed-dock {
-    display: flex;
-    justify-content: center;
+    position: relative;
     flex: none;
+    height: 0;
     line-height: 0;
   }
-  .feed-dock:has(button) {
-    padding: 6px 0 2px;
+  .feed-dock > button {
+    position: absolute;
+    right: var(--sp-edge);
+    bottom: 6px;
+    z-index: 2;
   }
   .oos-banner {
     display: flex;
@@ -1743,6 +2337,16 @@
     color: var(--text);
     padding: 6px var(--sp-edge);
     font-size: var(--fs-compact);
+  }
+  /* A warning, not progress: something was done to this guild by a member. */
+  .seat-banner {
+    background: var(--warn-soft);
+  }
+  .seat-line {
+    display: block;
+  }
+  .seat-line + .seat-line {
+    margin-top: var(--sp-1);
   }
   .oos-banner.waiting {
     background: color-mix(in srgb, var(--warn) 16%, transparent);
@@ -1786,6 +2390,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The one sentence that replaces "Continue from here" when nothing here can
+     repair the copy: it must be read whole, so it wraps rather than truncates. */
+  .oos-stuck {
+    flex: 1;
+    min-width: 0;
+  }
   .oos-dot {
     width: 7px;
     height: 7px;
@@ -1818,10 +2428,8 @@
       padding-inline: var(--sp-3);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .oos-dot.spin {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .oos-dot.spin {
+    animation: none;
   }
   .side-panel {
     border-bottom: 1px solid var(--border);
@@ -1832,61 +2440,6 @@
     gap: 6px;
     max-height: 200px;
     overflow-y: auto;
-  }
-  /* Pinned-messages popover: floats below the header's pin button, over the
-     feed, via a zero-height positioning anchor (the chat column clips it). */
-  .pins-anchor {
-    position: relative;
-    height: 0;
-    z-index: 25;
-  }
-  .pins-pop {
-    position: absolute;
-    top: 8px;
-    right: 14px;
-    width: min(380px, calc(100 * var(--vw) - 48px));
-    max-height: min(420px, 60 * var(--vh));
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-elevated, var(--bg-1));
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-pop);
-    overflow: hidden;
-    animation: pins-in var(--dur-standard) var(--ease-out);
-    transform-origin: top right;
-  }
-  @keyframes pins-in {
-    from {
-      opacity: 0;
-      transform: translateY(-4px) scale(0.98);
-    }
-  }
-  .pins-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 9px 8px 9px 12px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-1);
-  }
-  .pins-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--fs-compact);
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    color: var(--text);
-  }
-  .pins-count {
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-hover);
   }
   .pins-list {
     overflow-y: auto;
@@ -1984,9 +2537,6 @@
   .feed {
     flex: 1;
     min-height: 0;
-    /* The channel-switch fade. Opacity only, so the whole thing is one
-       compositor property and never touches layout or paint. */
-    transition: opacity var(--dur-quick) var(--ease-out);
     overflow-y: auto;
     /* Never let one long unbroken string (URL, fingerprint, code) give the
        whole chat a horizontal scrollbar — content wraps or scrolls inside its
@@ -1996,16 +2546,20 @@
        The gap is named so the two window spacers can cancel their own share of
        it — see .vs. */
     padding: var(--feed-pad, 16px);
+    padding-bottom: calc(var(--feed-pad, 16px) + var(--typing-h, 24px));
     display: flex;
     flex-direction: column;
-    --feed-gap: var(--msg-gap, 12px);
+    /* No gap between rows: a group's space is carried by the row that starts
+       it (Message.svelte), and dividers carry their own, so a continuation row
+       sits flush under the one above without pulling against anything. */
+    --feed-gap: 0px;
     gap: var(--feed-gap);
     position: relative;
     /* Room at the right edge of every row for the hover action bar, so the bar
        is never over text. Sized to the widest bar the row can build (three quick
-       emoji, add-reaction, reply, forward, pin, edit, delete, ⋯ — 317px
-       measured) plus its inset. Message.svelte carries the reasoning. */
-    --act-gutter: 340px;
+       emoji, add reaction, reply, thread, ⋯ — 238px measured) plus its inset.
+       Message.svelte carries the reasoning. */
+    --act-gutter: 250px;
   }
   /* One ⋯ button: 26px of glyph, 3px of padding either side, a hairline either
      side, and the 4px the bar is inset from the row's edge. */
@@ -2042,7 +2596,7 @@
     flex: 1 1 0;
     min-height: 0;
   }
-  /* Centering only. The illustration itself — badge, dashed orbit, drifting
+  /* Placement only. The illustration itself — badge, dashed orbit, drifting
      satellite, entrance — was extracted into EmptyState.svelte for the other
      panels and then left duplicated here, which is how the two drifted: this
      copy's headline sat at a literal 18px while the shared one was on the type
@@ -2050,7 +2604,6 @@
   /* Rests on the rows below it (the push spacer above takes the slack), so
      the welcome reads straight into the day divider and the join notice. */
   .empty {
-    margin: 0 auto;
     padding-bottom: var(--sp-4);
   }
   /* The way in, at the size of a decision. */
@@ -2085,7 +2638,6 @@
   }
   .join-call:hover {
     background: var(--accent-hover);
-    box-shadow: var(--accent-glow);
   }
   /* Who is already in there, under it. "Nobody's in there yet" is worth saying
      out loud too: it is the difference between a room and a decision. */
@@ -2109,110 +2661,85 @@
   .who-face :global(.avatar) {
     border: 2px solid var(--bg-2);
   }
+  /* Dividers are left-aligned labels with a hairline to the right — sentence
+     case, never a pill. Each carries its own space above (the feed has no
+     gap; see .feed), and a new group always starts under one. */
+  /* 0.63: the day is a small centred plate on a hairline that runs both
+     ways, in the display face (which has no italic to lean on). */
   .day-divider {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-3);
     color: var(--text-muted);
+    font-family: var(--display-font);
     font-size: var(--fs-small);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin: 6px 0 -4px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    margin: 20px 0 4px;
   }
   .day-divider::before,
   .day-divider::after {
     content: "";
     flex: 1;
     height: 1px;
-    /* rule fades out toward the edges — reads as a soft centered break */
-    background: linear-gradient(to right, transparent, var(--border));
+    background: var(--hairline);
   }
-  .day-divider::after {
-    background: linear-gradient(to left, transparent, var(--border));
+  /* The date is type on the rule, not a pill: no border, no ground. */
+  .day-divider > span {
+    padding: 0 2px;
   }
-  .day-divider span {
-    padding: 2px 10px;
-    font-weight: 600;
-    background: var(--bg-1);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-  }
+  /* The New line is YOUR accent, as ink, at every size and in both themes:
+     a hairline across and the word at the end. */
   .new-divider {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: 10px;
     color: var(--accent-hover);
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    margin: 2px 0 -4px;
-    /* Its MARK AS READ is a real control and outranks any hover chrome that
+    font-size: var(--fs-tiny);
+    font-weight: 600;
+    margin: 14px 0 0;
+    /* Its Mark as read is a real control and outranks any hover chrome that
        reaches for the same pixels. */
     position: relative;
     z-index: 6;
   }
-  .new-divider::before,
-  .new-divider::after {
+  .new-divider::before {
     content: "";
     flex: 1;
     height: 1px;
-    background: color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-  .new-divider span {
-    padding: 1px 7px;
-    background: var(--accent);
-    color: var(--accent-fg);
-    border-radius: 999px;
-    /* one gentle pulse when the divider appears, then settle */
-    animation: new-pulse 1.5s ease-out 0.35s 1;
-  }
-  /* Flex-order the pseudo lines so "Mark as read" sits at the far right:
-     [line][NEW][line————————][mark as read] */
-  .new-divider::before {
-    order: 0;
-  }
-  .new-divider span {
-    order: 1;
-  }
-  .new-divider::after {
-    order: 2;
+    background: color-mix(in srgb, var(--accent-hover) 70%, transparent);
   }
   /* Acknowledged: same slot, same height, no jump — just quieter. */
   .new-divider.cleared {
     color: var(--text-faint);
   }
-  .new-divider.cleared span {
-    background: transparent;
-    color: var(--text-faint);
-    border: 1px solid var(--border);
-    animation: none;
-  }
-  .new-divider.cleared::before,
-  .new-divider.cleared::after {
-    background: color-mix(in srgb, var(--border) 70%, transparent);
+  .new-divider.cleared::before {
+    background: var(--hairline);
   }
   .new-divider .mark-read {
-    order: 3;
     display: inline-flex;
     align-items: center;
     gap: 3px;
     border: none;
     background: transparent;
-    color: var(--accent-hover);
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    color: var(--text-muted);
+    font-size: var(--fs-tiny);
+    font-weight: 500;
     padding: 1px 5px;
     border-radius: var(--radius-sm);
     cursor: pointer;
   }
   .new-divider .mark-read:hover,
   .new-divider .mark-read:active {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    background: var(--bg-3);
+    color: var(--text);
   }
-  /* Loading shimmer while a channel switch fetches history. */
+  /* Loading shimmer while a channel switch fetches history. It waits 150ms
+     (--dur-standard)
+     before it shows: most switches have their rows by then, and a skeleton
+     that flashed for two frames before them read as a blink. */
   .feed-skeleton {
+    animation: sk-late var(--dur-standard) var(--ease-out) var(--dur-standard) both;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -2256,11 +2783,9 @@
       background-position: -120% 0;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .sk-av,
-    .sk-line {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .sk-av,
+  :global(:root[data-motion="reduced"]) .sk-line {
+    animation: none;
   }
   @keyframes new-pulse {
     0% {
@@ -2270,30 +2795,51 @@
       box-shadow: 0 0 0 9px transparent;
     }
   }
+  /* System rows read as a line of the conversation, not a banner: the icon
+     sits right-aligned in the avatar column and the sentence starts where a
+     message's text starts. */
   .system-msg {
-    text-align: center;
+    text-align: start;
     font-size: var(--fs-compact);
     color: var(--text-muted);
-    padding: 2px 0;
+    padding: 4px 0;
+    margin-top: 10px;
   }
   /* Newest appended system row slides in like a message (zeroed under the
      global reduced-motion override in app.css). */
   .system-msg.enter {
-    animation: row-in 0.26s var(--ease-out) backwards;
+    animation: row-in var(--dur-standard) var(--ease-out) backwards;
+  }
+  @keyframes sk-late {
+    from {
+      opacity: 0;
+    }
   }
   @keyframes row-in {
     from {
       opacity: 0;
-      transform: translateY(8px);
+      translate: 0 3px;
     }
   }
-  .system-msg span {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
+  .system-msg > span {
+    display: block;
+    position: relative;
+    padding-left: 48px;
+  }
+  .system-msg > span > :first-child {
+    position: absolute;
+    left: 20px;
+    top: 2px;
+    width: 16px;
+    height: 16px;
+    display: grid;
+    place-items: center;
+    color: var(--text-faint);
+    background: none;
   }
   .system-msg strong {
     color: var(--text);
+    font-weight: 600;
   }
   /* Missed-call line: same quiet centered stripe as system notices, with a
      red-tinted phone badge so it reads as a call event at a glance. */
@@ -2303,8 +2849,6 @@
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: color-mix(in srgb, var(--danger, #f04747) 16%, transparent);
-    color: var(--danger, #f04747);
   }
   .call-missed .call-time {
     color: var(--text-faint);
@@ -2314,7 +2858,6 @@
   .invite-note {
     display: flex;
     align-items: center;
-    justify-content: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
   }
@@ -2324,20 +2867,63 @@
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: var(--accent-soft);
-    color: var(--accent);
   }
   .inv-join {
     padding: 2px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--accent);
-    color: var(--accent-fg);
-    font-size: var(--fs-tiny);
+    border-radius: var(--radius-sm);
+    border: none;
+    background: var(--bg-3);
+    color: var(--text);
+    font-size: var(--fs-small);
     font-weight: 600;
   }
   .inv-join:hover {
     filter: brightness(1.08);
+  }
+  /* The new-device line's Verify: the same quiet button as the invite line's
+     Join, the one other action that sits inside a system line. */
+  .device-note.keychange {
+    color: var(--warn-text);
+  }
+  .device-note .dev-ic.warn {
+    color: var(--warn-text);
+  }
+  .device-note .dev-verify {
+    margin-inline-start: var(--sp-2);
+    padding: 2px 10px;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: var(--bg-3);
+    color: var(--text);
+    font-size: var(--fs-small);
+    font-weight: 600;
+  }
+  .device-note .dev-verify:hover {
+    filter: brightness(1.08);
+  }
+  /* A verified contact's new device. The tag is about the device and comes
+     first, in the warn tone; "Verified" is about the person, in the quiet ok
+     tone the other verified marks use, so it never reads as covering the
+     device. */
+  .device-note .dev-tag {
+    margin-inline-start: var(--sp-2);
+    padding: 1px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-soft);
+    color: var(--warn-text);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .device-note .dev-verified {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-inline-start: var(--sp-2);
+    color: var(--ok-text);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    white-space: nowrap;
   }
   /* A contact's new device: worth noticing, not worth alarming. The warn tint
      says "read this" without claiming their identity changed — it didn't. */
@@ -2347,49 +2933,79 @@
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: color-mix(in srgb, var(--warn) 16%, transparent);
-    color: var(--warn-text);
   }
-  .device-note span {
-    max-width: 60ch;
-    text-align: center;
-    display: inline-flex;
-    flex-wrap: wrap;
-    justify-content: center;
-  }
+
   /* The return-to-latest cluster: both buttons share the accent-gradient
      "floating" look — a soft colored glow instead of the old flat chip. */
-  .new-below {
+  /* The return-to-now chip: right-aligned, one quiet lifted surface. */
+  .new-below,
+  /* The way back is a line of type in the feed's bottom fade, not a pill:
+     no border, no plate, no shadow. The fade under it keeps it legible. */
+  .older-bar {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: var(--sp-2) var(--sp-4);
-    border-radius: 999px;
-    background: linear-gradient(135deg, var(--accent), var(--accent-hover));
-    color: var(--accent-fg);
+    gap: 6px;
+    height: 30px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    /* The feed's own ground under the words, feathered out: no visible
+       plate, but a message passing beneath never shows through the type
+       (phone, walkthrough 082). */
+    background: var(--bg);
+    box-shadow: 0 0 10px 8px var(--bg);
+    color: var(--accent-hover);
     font-size: var(--fs-compact);
     font-weight: 600;
-    letter-spacing: 0.01em;
-    box-shadow: var(--float-shadow);
     z-index: 15;
-    animation: float-in 0.2s var(--ease-out);
-    transition: transform var(--dur-standard) ease;
+    animation: float-in var(--dur-quick) var(--ease-spring);
+  }
+  .older-bar:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   @media (pointer: fine) {
     .new-below:hover {
-      transform: translateY(-2px);
+      background: var(--bg-3);
     }
   }
   .new-below .arrow {
     font-size: var(--fs-ui);
   }
+  .feed-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-4) 12px;
+    text-align: center;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+  }
+  .fe-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text);
+  }
+  .fe-why {
+    color: var(--text-muted);
+  }
+  .fe-retry {
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font: inherit;
+    font-weight: 600;
+  }
   .older-loading,
-  .feed-start {
+  .feed-start.arc {
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     gap: var(--sp-2);
-    padding: 14px 12px 6px;
+    padding: 14px 0 6px;
     font-size: var(--fs-compact);
     color: var(--text-muted);
   }
@@ -2402,7 +3018,10 @@
     animation: att-spin 0.7s linear infinite;
   }
   .feed-start {
-    font-style: italic;
+    padding-top: var(--sp-3);
+  }
+  .feed-start :global(.empty) {
+    padding-inline: 0;
   }
   /* The seam between imported history and this channel's own. A day divider
      wearing a different coat: same centred rule, but the pill is filled and
@@ -2426,83 +3045,57 @@
   .arc-divider::after {
     background: linear-gradient(to left, transparent, var(--border));
   }
+  /* A label on the rule, not a pill: the seam is wayfinding, and the day
+     dividers on either side of it already carry the weight. */
   .arc-divider span {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 12px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    font-size: var(--fs-micro);
+    font-weight: 500;
     text-align: center;
   }
   /* Day dividers inside the archive are quieter than live ones: they are
      wayfinding through seven years, not "today". */
   .day-divider.archived span {
-    background: var(--bg-2);
     color: var(--text-faint);
     font-weight: 500;
   }
-  /* The metered offer. Deliberately not red and not a warning triangle: nothing
-     has gone wrong, the app has simply declined to spend somebody's data
-     without asking. */
-  .arc-metered {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    align-self: center;
-    max-width: 100%;
-    margin: var(--sp-3) 0 var(--sp-1);
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-  }
-  .am-ic {
-    display: inline-flex;
+  /* Waiting for a holder. One quiet line where the next page will appear:
+     not red and not a card, because nothing is wrong and nothing is asked of
+     the reader. The dot breathes so the line reads as live, not stuck. */
+  .arc-waiting {
+    margin: var(--sp-3) var(--sp-4) var(--sp-1);
+    text-wrap: balance;
     color: var(--text-faint);
-    flex-shrink: 0;
+    font-size: var(--fs-small);
+    text-align: center;
   }
-  .am-text {
-    min-width: 0;
+  .aw-dot {
+    display: inline-block;
+    vertical-align: middle;
+    margin: 0 var(--sp-2) 2px 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-faint);
+    animation: aw-breathe 2.4s ease-in-out infinite;
   }
-  .am-go {
-    flex-shrink: 0;
-    padding: var(--sp-1) var(--sp-3);
-    border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-    background: transparent;
-    color: var(--accent-hover);
-    font-size: var(--fs-compact);
-    font-weight: 600;
-  }
-  @media (pointer: fine) {
-    .am-go:hover {
-      background: var(--accent-soft);
+  @keyframes aw-breathe {
+    50% {
+      opacity: 0.25;
     }
   }
-  @media (pointer: coarse), (max-width: 768px) {
-    .am-go {
-      min-height: var(--tap-min);
-      padding-inline: var(--sp-3);
-    }
-    .arc-metered {
-      flex-wrap: wrap;
-    }
+  :global(:root[data-motion="reduced"]) .aw-dot {
+    animation: none;
   }
   @keyframes att-spin {
     to {
       transform: rotate(360deg);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .ol-spin {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .ol-spin {
+    animation: none;
   }
   /* Pull-to-refresh chip: reuses .ol-spin, floats on a small elevated disc so
      it reads over message text. Position comes from an inline transform that
@@ -2520,60 +3113,22 @@
     border-radius: 50%;
     background: var(--bg-elevated, var(--bg-1));
     border: 1px solid var(--border);
-    box-shadow: var(--float-shadow);
+    box-shadow: var(--shadow-pop);
     pointer-events: none;
     will-change: transform, opacity;
   }
-  /* "You're scrolled up" indicator: a slim glassy bar above the composer —
-     quiet context plus one accent action, not a floating blob. */
-  .older-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: 7px 16px;
-    border-radius: 999px;
-    /* 84% let the message underneath show through the words, and the blur only
-       smeared it — two lines of text on top of each other read as neither. The
-       pill is a control, not a pane of glass. */
-    background: color-mix(in srgb, var(--bg-1) 96%, transparent);
-    backdrop-filter: blur(16px) saturate(1.2);
-    -webkit-backdrop-filter: blur(16px) saturate(1.2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    font-size: var(--fs-compact);
-    box-shadow: var(--float-shadow);
-    z-index: 15;
-    animation: float-in 0.2s var(--ease-out);
-    transition: border-color var(--dur-standard) ease, transform var(--dur-standard) ease;
-  }
   .ob-cta {
-    color: var(--accent-hover);
-    font-weight: 600;
     white-space: nowrap;
-  }
-  @media (pointer: fine) {
-    .older-bar:hover {
-      background: var(--bg-1);
-      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-      transform: translateY(-1px);
-    }
-  }
-  .older-bar:active {
-    transform: none;
   }
   @keyframes float-in {
     from {
       opacity: 0;
-      transform: translateY(10px) scale(0.85);
+      transform: translateY(4px);
     }
   }
-  @media (pointer: coarse), (max-width: 768px) {
-    .older-bar .ob-text {
-      display: none; /* phones: just the action, no caption */
-    }
+  @media (max-width: 768px) {
     .older-bar {
-      padding: 10px 18px;
-      min-height: var(--tap-min);
+      height: 40px;
     }
   }
   .pin-jump {
@@ -2640,29 +3195,22 @@
        app, and both of these landed ~8px under the minimum. They are already
        pill-shaped, so the height costs nothing visually. */
     .new-below {
-      padding: 10px 18px;
-      font-size: var(--fs-ui);
-      bottom: 10px;
-      min-height: var(--tap-min);
-      justify-content: center;
+      height: 40px;
     }
     /* A touch more air between message groups at arm's length — but the SIDE
        gutter caps at --sp-edge, because an airy theme pack's 22px on both sides
        of a 360px screen is 12% of the viewport spent displaying nothing. The
        vertical value still tracks the pack, so its rhythm survives. */
     .feed {
-      --feed-gap: calc(var(--msg-gap, 12px) + 4px);
       padding: var(--feed-pad, 16px) min(var(--feed-pad, 16px), var(--sp-edge));
+      padding-bottom: calc(var(--feed-pad, 16px) + var(--typing-h, 24px));
       /* Keep a flick inside the feed instead of handing it to the page (which
          is where pull-to-refresh and rubber-banding come from). */
       overscroll-behavior-y: contain;
       -webkit-overflow-scrolling: touch;
     }
     .day-divider {
-      margin: 10px 0 -2px;
-    }
-    .day-divider span {
-      padding: 3px 12px;
+      margin: 16px 0 4px;
     }
     /* Clearing unread is one of the highest-frequency actions there is, and it
        was a 13px sliver of 10px uppercase wedged between two hairlines. */
@@ -2696,5 +3244,10 @@
       min-width: var(--tap-min);
       min-height: var(--tap-min);
     }
+  }
+  .arc-gap {
+    display: flex;
+    justify-content: center;
+    padding: var(--sp-2) 0;
   }
 </style>

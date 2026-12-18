@@ -12,7 +12,7 @@
   import { pushLayer } from "./lib/navstack.svelte.js";
   import Banner from "./Banner.svelte";
   import { rangefill } from "./lib/rangefill.js";
-  import { BANNERS, BANNER_GROUPS, isPreset, presetId } from "./lib/banners.js";
+  import { BANNERS, BANNER_GROUPS, PROFILE_BANNERS, isPreset, presetId } from "./lib/banners.js";
   import { pointOf } from "./lib/place.js";
 
   let {
@@ -33,6 +33,10 @@
 
   let tab = $state(isPreset(banner) ? "presets" : banner ? "image" : "presets");
   let sel = $state(isPreset(banner) ? presetId(banner) : "");
+  // The profile picker's twelve, plus whatever you are wearing now if it is
+  // one of the others, so it is still there to keep (lib/banners.js).
+  const worn = isPreset(banner) ? presetId(banner) : "";
+  const offered = BANNERS.filter((b) => PROFILE_BANNERS.includes(b.id) || b.id === worn);
   let ang = $state(angle);
 
   // ---- image framing ----
@@ -157,10 +161,10 @@
         <Banner banner={sel ? `preset:${sel}` : ""} {color} {color2} style={{ angle: ang }} class="hero banner" />
       </div>
       <div class="shelves">
-        {#each BANNER_GROUPS as g (g)}
+        {#each BANNER_GROUPS.filter((g) => offered.some((b) => b.group === g)) as g (g)}
           <div class="gtitle">{g}</div>
           <div class="grid">
-            {#each BANNERS.filter((b) => b.group === g) as p (p.id)}
+            {#each offered.filter((b) => b.group === g) as p (p.id)}
               <button
                 class="tile"
                 class:sel={sel === p.id}
@@ -170,7 +174,7 @@
               >
                 <Banner banner={`preset:${p.id}`} scale={0.45} class="art" />
                 <span class="tname">{p.name}</span>
-                {#if p.fx}<span class="anim-badge" title="Animated">✨</span>{/if}
+                {#if p.fx}<span class="anim-badge" title="Animated"><Icon name="animation" size={12} /></span>{/if}
               </button>
             {/each}
           </div>
@@ -200,7 +204,7 @@
           <button class="drop" onclick={() => fileInput.click()}>
             <Icon name="attach" size={22} />
             <strong>Upload an image</strong>
-            <span class="tiny muted">…or just paste one (⌘/Ctrl+V)</span>
+            <span class="tiny muted">…or just paste one (Ctrl+V or ⌘V)</span>
           </button>
         {/if}
         <input
@@ -276,11 +280,9 @@
       transform: translateY(10px) scale(0.97);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .bs-scrim,
-    .bs {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .bs-scrim,
+  :global(:root[data-motion="reduced"]) .bs {
+    animation: none;
   }
   .bs-head {
     display: flex;
@@ -432,11 +434,11 @@
     color: var(--text);
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-small);
     padding: 5px 12px;
   }
   .tiny {
-    font-size: 11px;
+    font-size: var(--fs-micro);
     margin: 0;
   }
   .bs-foot {

@@ -1,0 +1,145 @@
+package app
+
+// Copied into a 0.69.21 tree's internal/app by scripts/compat-0.69.21.sh and
+// run there: what that build does with the records of slice 2 of
+// docs/MIGRATION-DISCORD.md 11.2 (spike S3 of 11.1). It reads the records a
+// current build wrote into $CONCORD_COMPAT_DIR, with the cast's keys
+// fixedID 0x0a (owner), 0x0b (Alice), 0x0c (Bob), 0x0d (Mallory).
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func compatRead(t *testing.T, name string) []byte {
+	t.Helper()
+	dir := os.Getenv("CONCORD_COMPAT_DIR")
+	if dir == "" {
+		t.Skip("CONCORD_COMPAT_DIR is not set")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// relayed checks that raw leaves s byte for byte by sync and by the meta
+// lane, through their JSON.
+func compatRelayed(t *testing.T, what string, raw, served []byte) {
+	t.Helper()
+	if !bytes.Equal(served, raw) {
+		t.Fatalf("%s: served bytes differ from what arrived", what)
+	}
+	b, _ := json.Marshal(syncPayload{LinkTable: served})
+	var back syncPayload
+	if err := json.Unmarshal(b, &back); err != nil || !bytes.Equal(back.LinkTable, raw) {
+		t.Fatalf("%s: a sync payload changed the bytes", what)
+	}
+	mb, _ := json.Marshal(guildMeta{Type: "link_table", LinkRecord: served})
+	var gm guildMeta
+	if err := json.Unmarshal(mb, &gm); err != nil || !bytes.Equal(gm.LinkRecord, raw) {
+		t.Fatalf("%s: the meta lane changed the bytes", what)
+	}
+}
+
+func TestCompatLinkV2(t *testing.T) {
+	archive := compatRead(t, "archive.json")
+	owner, alice, bob, mallory := fixedID(t, 0x0a), fixedID(t, 0x0b), fixedID(t, 0x0c), fixedID(t, 0x0d)
+	s := linkSvc(t, mallory, owner, archive, owner, alice, bob, mallory)
+
+	// A table with ids, prev, and v1 evidence carrying the v2 fields: taken,
+	// served byte for byte, and its link drawn from the v1 signature.
+	tn := compatRead(t, "table-new-fields.json")
+	if !s.ingestLinkTable("g1", tn) {
+		t.Fatal("0.69.21 refused a table with the new fields")
+	}
+	served, _, _, _ := s.linkRecordsForSync("g1")
+	compatRelayed(t, "table with new fields", tn, served)
+	if l, ok := s.guildLinkView("g1").Links[2]; !ok || l.KeyFpr != alice.Fingerprint() {
+		t.Fatal("0.69.21 does not draw a link made by a v2 client from its v1 evidence")
+	}
+	t.Log("S3: a table with ids, prev and v2 fields in evidence is taken, relayed byte for byte, and drawn from v1")
+
+	// A claim with pid, sig2 and the marker: stored and served byte for byte.
+	cl := compatRead(t, "claim-v2.json")
+	if !s.ingestLinkClaim("g1", cl) {
+		t.Fatal("0.69.21 refused a v2 claim")
+	}
+	_, claims, _, _ := s.linkRecordsForSync("g1")
+	found := false
+	for _, c := range claims {
+		found = found || bytes.Equal(c, cl)
+	}
+	if !found {
+		t.Fatal("0.69.21 did not serve the v2 claim byte for byte")
+	}
+	t.Log("S3: a v2 claim is stored and relayed byte for byte")
+
+	// An entry with only v2 evidence: the table is taken and relayed byte
+	// for byte, and the entry dropped (drawn with the old name).
+	v2 := compatRead(t, "table-v2-only.json")
+	if !s.ingestLinkTable("g1", v2) {
+		t.Fatal("0.69.21 refused a table whose entry rests on v2 alone")
+	}
+	served, _, _, _ = s.linkRecordsForSync("g1")
+	compatRelayed(t, "table with a v2-only entry", v2, served)
+	if l, ok := s.guildLinkView("g1").Links[1]; ok {
+		t.Fatalf("0.69.21 drew an entry whose only evidence is v2: %+v", l)
+	}
+	t.Log("S3: an entry with only v2 evidence is dropped by 0.69.21; its table is relayed byte for byte")
+
+	// The fork record: an unknown meta type and an unknown sync field.
+	fork := compatRead(t, "fork.json")
+	s.applyLinkMeta("g1", guildMeta{Type: "link_fork", LinkRecord: fork})
+	if served, _, _, _ := s.linkRecordsForSync("g1"); !bytes.Equal(served, v2) {
+		t.Fatal("the fork record changed the held table on 0.69.21")
+	}
+	var p syncPayload
+	if err := json.Unmarshal([]byte(`{"linkFork":`+string(fork)+`}`), &p); err != nil {
+		t.Fatalf("0.69.21 cannot read a sync payload with a fork record: %v", err)
+	}
+	t.Log("S3: a fork record on the meta lane and in a sync payload is ignored")
+}
+
+// A governance op of a type 0.69.21 does not know, its pid in RoleID and the
+// name in Name: verified, folded to nothing, and relayed with its signature
+// intact.
+func TestCompatUnknownOpWithRoleIDShape(t *testing.T) {
+	compatRead(t, "archive.json")
+	owner := fixedID(t, 0x0a)
+	s := chronicleTestService(t, owner, owner)
+	before, _ := replayGuildOpsIn("g1", owner.PublicKey(), nil, false, govOp.verifySig)
+	for i, rid := range []string{strings.Repeat("5a", 16), "pid:" + strings.Repeat("5a", 16), strings.Repeat("x", 300)} {
+		// Each op later than the last: a live op at or below its signer's
+		// last seq is refused as backdated, whatever its type.
+		op := govOp{Seq: uint64(i + 1), Signer: owner.PublicKey(), Type: "persona_retire", RoleID: rid, Name: "Deleted User", Time: time.Now().UnixNano()}
+		op.Sig = owner.Sign(op.signingBytes())
+		st, verdicts := replayGuildOpsIn("g1", owner.PublicKey(), []govOp{op}, true, govOp.verifySig)
+		if v := verdicts[op.hash()]; !v.Verified || v.Applied {
+			t.Fatalf("RoleID %q: verdict %+v, want verified and not applied", rid, v)
+		}
+		if len(st.Roles) != len(before.Roles) || len(st.Banned) != 0 {
+			t.Fatalf("RoleID %q: the unknown op changed the fold", rid)
+		}
+		if !s.ingestGovOp("g1", op, true) {
+			t.Fatalf("RoleID %q: 0.69.21 did not keep the op", rid)
+		}
+		var relayed []govOp
+		for _, raw := range s.govOpsFor("g1") {
+			var o govOp
+			if json.Unmarshal(raw, &o) == nil && o.Type == "persona_retire" && o.RoleID == rid {
+				relayed = append(relayed, o)
+			}
+		}
+		if len(relayed) != 1 || !relayed[0].verifySig() || relayed[0].hash() != op.hash() {
+			t.Fatalf("RoleID %q: the op was not relayed with its signature intact", rid)
+		}
+	}
+	t.Log("S3: an unknown op type with a pid in RoleID is kept, verified, folded to nothing and relayed intact")
+}

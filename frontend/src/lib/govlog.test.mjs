@@ -66,9 +66,44 @@ eq(
   "channel renamed with no former name in the log",
 );
 eq(
+  govSentenceText(e({ type: "channel_rename", channelName: "bob-name", name: "alice-name", prevName: "off-topic" })),
+  "Ada renamed #off-topic to #alice-name",
+  "a rename row names what its own op set, not the channel's current name",
+);
+eq(
   govSentenceText(e({ type: "channel_move", channelName: "rules" })),
   "Ada moved #rules to another category",
   "channel moved",
+);
+eq(
+  govSentenceText(e({ type: "channel_topic", channelName: "rules", name: "Be kind" })),
+  "Ada set the topic of #rules to “Be kind”",
+  "topic set",
+);
+eq(
+  govSentenceText(e({ type: "channel_topic", channelName: "rules" })),
+  "Ada cleared the topic of #rules",
+  "topic cleared",
+);
+eq(
+  govSentenceText(e({ type: "channel_type", channelName: "dashboard", name: "text" })),
+  "Ada turned #dashboard into a text channel",
+  "channel converted",
+);
+eq(
+  govSentenceText(e({ type: "channel_type", channelName: "news", name: "announcement" })),
+  "Ada turned #news into an announcement channel",
+  "channel converted to announcement",
+);
+eq(
+  govSentenceText(e({ type: "post_meta", channelName: "crash on start", name: "solved", add: true })),
+  "Ada marked the post #crash on start answered",
+  "post answered",
+);
+eq(
+  govSentenceText(e({ type: "forum_banner", channelName: "ideas" })),
+  "Ada removed the banner of #ideas",
+  "forum banner removed",
 );
 eq(
   govSentenceText(e({ type: "guild_rename", name: "Riverside", prevName: "Riverbank" })),
@@ -87,12 +122,23 @@ eq(
   "emoji removed",
 );
 eq(govSentenceText(e({ type: "unmute" })), "Ada unmuted Ben", "unmute");
+eq(
+  govSentenceText(e({ type: "link_add", name: "Malikovnikov's Rule" })),
+  "Ada linked Ben to the archived author Malikovnikov's Rule",
+  "link added",
+);
+eq(
+  govSentenceText(e({ type: "link_remove", name: "Malikovnikov's Rule" })),
+  "Ada unlinked Ben from the archived author Malikovnikov's Rule",
+  "link removed",
+);
 eq(govSentenceText(e({ type: "mute" })), "Ada muted Ben", "mute with no expiry");
 eq(
   govSentenceText(e({ type: "mute", until: 1000000 })),
   "Ada muted Ben until " + new Date(1000000000).toISOString(),
   "mute until",
 );
+eq(govSentenceText(e({ type: "mute", until: 253402300799 })), "Ada muted Ben until unmuted", "mute with no end");
 eq(
   govSentenceText(e({ type: "role_upsert", roleName: "Moderator", created: true })),
   "Ada created the role Moderator",
@@ -207,18 +253,35 @@ assert(matchesFilter({ type: "ban" }, "members"), "ban is a member action");
 assert(!matchesFilter({ type: "ban" }, "roles"), "ban is not a role action");
 assert(matchesFilter({ type: "claim_heir" }, "ownership"), "claim is an ownership action");
 assert(matchesFilter({ type: "whatever" }, "all"), "an unknown type still shows under all");
+assert(!matchesFilter({ type: "channel_position" }, "all"), "a place within a category is not a row");
 // Every op type the backend can emit belongs to exactly one group, or it is
 // unreachable behind every filter but "Everything".
 const KNOWN = [
   "role_upsert", "role_delete", "role_assign", "ban", "unban", "mute", "unmute",
   "remove_member", "readmit",
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
-  "channel_create", "channel_rename", "channel_delete", "channel_move",
-  "guild_rename", "emoji_add", "emoji_remove",
+  "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
+  "channel_view", "channel_type", "channel_links", "forum_tags", "forum_banner", "post_meta",
+  "guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove",
+  "persona_hold", "persona_open", "persona_offer", "persona_mode",
+  "channel_access", "bot_mark", "thread_bind", "thread_unbind",
 ];
 for (const t of KNOWN) {
   const groups = GOV_FILTERS.filter((f) => f.types && f.types.includes(t));
   eq(groups.length, 1, `${t} belongs to exactly one filter group`);
+}
+
+// ---- channel access --------------------------------------------------------
+{
+  const base = { signer: "AAAA", signerName: "Avi", target: "BBBB", targetName: "Jabir", channelId: "c1", channelName: "general" };
+  eq(
+    govSentenceText({ ...base, type: "channel_access", name: "everyone except bots" }),
+    "Avi set who can see #general: everyone except bots",
+    "an access record reads as the node wrote it",
+  );
+  eq(govSentenceText({ ...base, type: "channel_access", name: "everyone" }), "Avi opened #general to everyone", "an open record");
+  eq(govSentenceText({ ...base, type: "bot_mark", add: true }), "Avi marked Jabir as a bot", "bot mark");
+  eq(govSentenceText({ ...base, type: "bot_mark", add: false }), "Avi unmarked Jabir as a bot", "bot unmark");
 }
 
 if (failures) {
@@ -226,3 +289,12 @@ if (failures) {
   process.exit(1);
 }
 console.log("govlog.test.mjs: all checks passed");
+
+// ---- the register (MIGRATION-DISCORD 2.18) ----
+{
+  const base = { signer: "AAAA", signerName: "Avi" };
+  eq(govSentenceText({ ...base, type: "persona_hold", name: "deuterium" }), "Avi held back the name deuterium", "a hold");
+  eq(govSentenceText({ ...base, type: "persona_open", name: "deuterium" }), "Avi released the name deuterium", "a release");
+  eq(govSentenceText({ ...base, type: "persona_mode", name: "handed" }), "Avi chose to hand out old messages", "handed");
+  eq(govSentenceText({ ...base, type: "persona_mode", name: "ask" }), "Avi let members ask for their old messages", "ask");
+}

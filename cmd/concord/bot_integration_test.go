@@ -1,14 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/mediatok"
 )
 
 // await reads lines until one has the given type and satisfies pred, keeping
@@ -203,6 +213,142 @@ func TestBotEndToEnd(t *testing.T) {
 		if v["type"] == "message" && v["sender"] == botSvc.Fingerprint() {
 			t.Fatalf("the bot heard its own message: %v", v)
 		}
+		if v["type"] == "error" {
+			t.Fatalf("unexpected error line: %v", v)
+		}
+	}
+}
+
+// pngWithText is a w x h PNG carrying a tEXt chunk after IHDR, the kind of
+// chunk an editor or a phone writes a location or a name into.
+func pngWithText(t *testing.T, w, h int, key, val string) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 7)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	b := buf.Bytes()
+	const ihdrEnd = 8 + 4 + 4 + 13 + 4
+	data := append([]byte(key+"\x00"), val...)
+	chunk := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+	chunk = append(chunk, "tEXt"...)
+	chunk = append(chunk, data...)
+	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
+	return append(append(append([]byte{}, b[:ihdrEnd]...), chunk...), b[ihdrEnd:]...)
+}
+
+// TestBotAttachEndToEnd: a real bot sends a picture from a file on disk, and a
+// person in the guild receives it as a picture that opens, with the details
+// stored inside it removed on the way out, as the composer's are.
+func TestBotAttachEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := func(dir string) *app.Service {
+		svc, err := app.Start(ctx, app.Config{DataDir: dir, Passphrase: "test-pass", DisableMDNS: true})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+		return svc
+	}
+	botHome := t.TempDir()
+	alice, botSvc := start(t.TempDir()), start(botHome)
+	var mu sync.Mutex
+	var pics []domain.Message
+	alice.OnMessage(func(m domain.Message) {
+		if strings.Contains(m.Content, "concord://attach/") {
+			mu.Lock()
+			pics = append(pics, m)
+			mu.Unlock()
+		}
+	})
+	g, err := alice.CreateGuild("Gallery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	general := g.Channels[0]
+	code, err := alice.InviteCode(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const secret = "GPS 51.4779N 0.0015W"
+	outbox := t.TempDir()
+	pic := filepath.Join(outbox, "shot.png")
+	if err := os.WriteFile(pic, pngWithText(t, 4, 3, "Location", secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := startBot(t, ctx, botSvc, func(b *bot) { b.home, b.filesRoot = botHome, outbox })
+	var seen []map[string]any
+	h.await("ready", 10*time.Second, &seen, nil)
+	h.send(fmt.Sprintf(`{"cmd":"join","invite":%q}`, code))
+	h.await("joined", 60*time.Second, &seen, nil)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if n, _ := alice.MemberCount(g.ID); n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("guild did not reach 2 members")
+		}
+	}
+
+	var got domain.Message
+	for i := 0; ; i++ {
+		if i == 15 {
+			t.Fatalf("alice never received the bot's picture; saw %v", seen)
+		}
+		h.send(fmt.Sprintf(`{"cmd":"attach","channel":"Gallery/#%s","files":[%q],"text":"the view","id":%d}`, general.Name, pic, i))
+		sent := h.await("sent", 20*time.Second, &seen, func(v map[string]any) bool { return v["id"] == float64(i) })
+		ok := false
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !ok; time.Sleep(100 * time.Millisecond) {
+			mu.Lock()
+			for _, m := range pics {
+				if m.ID == sent["messageId"] {
+					got, ok = m, true
+				}
+			}
+			mu.Unlock()
+		}
+		if ok {
+			break
+		}
+	}
+	if got.ReplyTo != "" || !strings.HasSuffix(got.Content, "\nthe view") {
+		t.Fatalf("message = %q", got.Content)
+	}
+	items := mediatok.Parse(got.Content)
+	if len(items) != 1 || items[0].Kind != mediatok.Photo || items[0].Subtype != "png" || items[0].W != 4 || items[0].H != 3 {
+		t.Fatalf("token = %+v", items)
+	}
+	// Alice opens it as her client would.
+	uri, err := alice.FetchAttachment(general.ID, items[0].BlobID, items[0].Keys, items[0].Subtype)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64, ok := strings.CutPrefix(uri, "data:image/png;base64,")
+	if !ok {
+		t.Fatalf("data URL %.40q", uri)
+	}
+	plain, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(plain))
+	if err != nil || img.Bounds().Dx() != 4 || img.Bounds().Dy() != 3 {
+		t.Fatalf("picture does not open: %v %v", err, img)
+	}
+	if bytes.Contains(plain, []byte(secret)) || bytes.Contains(plain, []byte("tEXt")) {
+		t.Fatal("the picture arrived with the details stored inside it")
+	}
+	for _, v := range seen {
 		if v["type"] == "error" {
 			t.Fatalf("unexpected error line: %v", v)
 		}

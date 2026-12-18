@@ -19,11 +19,14 @@
 //	     "timestampEdited": null,
 //	     "content": "hello",
 //	     "author": {"id": "…", "name": "ada", "nickname": "Ada",
-//	                "avatarUrl": "…"},
+//	                "isBot": false, "avatarUrl": "…"},
 //	     "attachments": [{"url": "…", "fileName": "cat.png",
 //	                      "fileSizeBytes": 20480}],
-//	     "reactions":   [{"emoji": {"id": "…", "code": "👍", "name": "thumbsup",
+//	     "reactions":   [{"emoji": {"id": "", "name": "👍", "code": "thumbsup",
 //	                                "imageUrl": "…"}, "count": 3}],
+//	     "embeds":      [{"title": "…", "description": "…", "fields": […]}],
+//	     "stickers":    [{"name": "…"}],
+//	     "isPinned":    false,
 //	     "reference":   {"messageId": "…"}}
 //	  ]
 //	}
@@ -62,18 +65,22 @@
 //
 // A local asset path comes out of the export file, which means it is untrusted
 // input naming a file on the importing machine. Every path is resolved against
-// the export directory and refused if it escapes it (see localAssetPath), so an
-// export cannot talk the importer into sealing /etc/shadow into a guild's
-// history.
+// the export directory, refused if it escapes it or passes through a symlink,
+// and opened without following links (see localAssetPath and OpenLocalAsset),
+// so an export cannot talk the importer into sealing /etc/shadow into a
+// guild's history.
 package chronimport
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -89,13 +96,37 @@ type Guild struct {
 // Channel is one exported channel's header. CategoryID may be absent even when
 // Category (the name) is present, and vice versa; the importer treats the name
 // as authoritative because that is what it matches against a real guild.
+//
+// For a thread the export tools write the PARENT CHANNEL into CategoryID and
+// Category ("the original schema did not account for threads"), so the two
+// fields mean "where this sits" rather than strictly "which category"; see
+// IsThread and the layout in layout.go.
+//
+// Position is not written by DiscordChatExporter, which keeps no sidebar order
+// at all; it is read when a tool does write it (a JSON number, or a string of
+// one), and an export that has it imports in that order instead of file order.
 type Channel struct {
-	ID         string `json:"id"`
-	Type       string `json:"type"`
-	CategoryID string `json:"categoryId"`
-	Category   string `json:"category"`
-	Name       string `json:"name"`
-	Topic      string `json:"topic"`
+	ID         string          `json:"id"`
+	Type       string          `json:"type"`
+	CategoryID string          `json:"categoryId"`
+	Category   string          `json:"category"`
+	Name       string          `json:"name"`
+	Topic      string          `json:"topic"`
+	Position   json.RawMessage `json:"position"`
+}
+
+// SidebarPosition is the channel's recorded place in its community's sidebar,
+// or ok=false when the export did not record one.
+func (c Channel) SidebarPosition() (int, bool) {
+	t := scalarText(c.Position)
+	if t == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(t))
+	if err != nil || n < 0 || n > 1<<20 {
+		return 0, false
+	}
+	return n, true
 }
 
 // Author is a message's writer as the export names them. Nickname is the
@@ -105,6 +136,9 @@ type Author struct {
 	Name      string `json:"name"`
 	Nickname  string `json:"nickname"`
 	AvatarURL string `json:"avatarUrl"`
+	// IsBot marks a bot account or a webhook; the archive shows a tag for it,
+	// as the source community did.
+	IsBot bool `json:"isBot"`
 }
 
 // Display is the name to show: the community nickname where there was one,
@@ -155,12 +189,27 @@ func (e Emoji) Custom() bool { return e.ID != "" }
 
 // Label is how the emoji appears in a reaction tally: the literal character for
 // a unicode emoji, the :shortcode: form for a custom one.
+//
+// For a unicode emoji DiscordChatExporter writes the character as Name and its
+// shortcode as Code ({"name": "🙂", "code": "slight_smile"}); other tools have
+// written them the other way round. So the field that holds a picture
+// character wins whichever it is, and a pair of plain words (an emoji whose
+// character the tool did not record) reads as a :shortcode:, never as a bare
+// word in a pill.
 func (e Emoji) Label() string {
 	if !e.Custom() {
-		if c := strings.TrimSpace(e.Code); c != "" {
-			return c
+		name, code := strings.TrimSpace(e.Name), strings.TrimSpace(e.Code)
+		for _, s := range []string{name, code} {
+			if s != "" && !plainWord(s) {
+				return s
+			}
 		}
-		return strings.TrimSpace(e.Name)
+		for _, s := range []string{code, name} {
+			if s != "" {
+				return ":" + strings.Trim(s, ":") + ":"
+			}
+		}
+		return ""
 	}
 	if n := strings.TrimSpace(e.Name); n != "" {
 		return ":" + n + ":"
@@ -175,6 +224,20 @@ func (e Emoji) Label() string {
 type Reaction struct {
 	Emoji Emoji `json:"emoji"`
 	Count int   `json:"count"`
+}
+
+// plainWord reports whether s is only ASCII letters, digits and the shortcode
+// punctuation: a name for an emoji rather than the emoji.
+func plainWord(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '_', r == '-', r == '~', r == ':', r == '+':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Reference is a reply's pointer at what it answers.
@@ -195,6 +258,73 @@ type Message struct {
 	Attachments     []Attachment `json:"attachments"`
 	Reactions       []Reaction   `json:"reactions"`
 	Reference       *Reference   `json:"reference"`
+	IsPinned        bool         `json:"isPinned"`
+	// Embeds and Stickers stay raw until something asks for their text (see
+	// EmbedText and StickerNames): they are the parts of an export whose shape
+	// varies most between tools and versions, and a typed decode would turn an
+	// odd embed into a malformed MESSAGE, losing its body with it.
+	Embeds   json.RawMessage `json:"embeds"`
+	Stickers json.RawMessage `json:"stickers"`
+}
+
+// UnmarshalJSON reads a message the way the package doc promises: tolerantly.
+// An id or a timestamp written as a JSON number (an epoch, a snowflake) is
+// taken as one; anything else of the wrong type is an error for THIS message
+// only, which walkMessages counts and steps over.
+func (m *Message) UnmarshalJSON(b []byte) error {
+	type plain Message
+	var aux struct {
+		plain
+		ID        json.RawMessage `json:"id"`
+		Timestamp json.RawMessage `json:"timestamp"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*m = Message(aux.plain)
+	m.ID = scalarText(aux.ID)
+	m.Timestamp = scalarText(aux.Timestamp)
+	if n, err := strconv.ParseFloat(m.Timestamp, 64); err == nil && len(aux.Timestamp) > 0 && aux.Timestamp[0] != '"' {
+		m.Timestamp = epochStamp(n)
+	}
+	return nil
+}
+
+// scalarText is a JSON string's text, or a number's digits as written; "" for
+// anything else (null, an object, an array).
+func scalarText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return n.String()
+	}
+	return ""
+}
+
+// epochStamp turns a numeric timestamp into the RFC 3339 form the rest of the
+// package reads. Seconds, milliseconds and microseconds are told apart by
+// size: no conversation happened before 2001 in milliseconds-as-seconds.
+func epochStamp(n float64) string {
+	var t time.Time
+	switch {
+	case n >= 1e15:
+		t = time.UnixMicro(int64(n))
+	case n >= 1e12:
+		t = time.UnixMilli(int64(n))
+	default:
+		sec := math.Floor(n)
+		t = time.Unix(int64(sec), int64((n-sec)*1e9))
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // timeLayouts are the stamp forms seen in the wild, tried in order. RFC3339 and
@@ -232,6 +362,10 @@ func parseStamp(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// ParseStamp reads a timestamp the way message stamps are read, for the other
+// stamps a message carries (its edit time).
+func ParseStamp(s string) (time.Time, bool) { return parseStamp(s) }
+
 // At is the message's instant in unix nanoseconds, or ok=false when the export
 // gave no readable stamp.
 func (m Message) At() (int64, bool) {
@@ -246,9 +380,15 @@ func (m Message) At() (int64, bool) {
 // export is full of. They are not conversation, they reference members who will
 // never exist in the destination guild, and importing them means a reader
 // scrolling a decade of history spends a third of it on "X joined".
+//
+// A slash command's answer is NOT a notice. DiscordChatExporter has no name
+// for Discord's types 20 and 23 and writes the number; the answer is what a
+// bot said in the conversation (a dice roll, a translation, a quiz), and
+// dropping it left the question in the archive and took the reply away.
 func (m Message) Skippable() bool {
 	switch m.Type {
-	case "", "Default", "Reply", "ThreadStarterMessage":
+	case "", "Default", "Reply", "ThreadStarterMessage",
+		"20", "23", "ChatInputCommand", "ContextMenuCommand", "ApplicationCommand":
 		return false
 	}
 	return true
@@ -267,6 +407,12 @@ type Header struct {
 // one as fatal, because one bad file in a directory of four hundred must not
 // cost the other three hundred and ninety-nine.
 var ErrNotAnExport = fmt.Errorf("chronimport: not a channel export file")
+
+// ErrTruncated marks a file that stopped being JSON partway through its
+// messages: cut short by a download, a full disk, a crash of the exporting
+// tool. Everything before the break was handed to the caller and counts; the
+// file is not one that "could not be opened".
+var ErrTruncated = fmt.Errorf("chronimport: the file ends partway through its messages")
 
 // Walk streams one export file: head once, then msg for every message in it, in
 // file order.
@@ -378,10 +524,19 @@ func walkMessages(dec *json.Decoder, msg func(*Message) error) (malformed int64,
 	for dec.More() {
 		m = Message{}
 		if err := dec.Decode(&m); err != nil {
-			// A single unreadable element is not a broken file — but the decoder
-			// cannot resynchronise past it, so the rest of the array is lost and
-			// the file is reported as truncated rather than silently short.
-			return malformed, ErrNotAnExport
+			// A value of the wrong type (content as a number, an object where a
+			// string goes) is one bad message: the decoder has read the whole
+			// element before judging it, so it is positioned at the next one.
+			// This used to end the walk, and the other messages of the file
+			// vanished while the scan said none were malformed.
+			var te *json.UnmarshalTypeError
+			if errors.As(err, &te) {
+				malformed++
+				continue
+			}
+			// Anything else is the JSON itself breaking off, and the decoder
+			// cannot find its feet again after that.
+			return malformed, ErrTruncated
 		}
 		if m.ID == "" {
 			malformed++
@@ -398,7 +553,7 @@ func walkMessages(dec *json.Decoder, msg func(*Message) error) (malformed int64,
 		}
 	}
 	if _, err := dec.Token(); err != nil { // the closing ]
-		return malformed, ErrNotAnExport
+		return malformed, ErrTruncated
 	}
 	return malformed, nil
 }
@@ -437,7 +592,14 @@ func skipValue(dec *json.Decoder) error {
 // is listed: the asset directories sitting beside the JSON hold thousands of
 // images and walking them would be the slowest part of a scan that never needs
 // to know they exist until an attachment names one.
+//
+// An export can also be one channel's file on its own. Then the list is that
+// file, and its folder is the root its attachments resolve against
+// (ExportRoot).
 func ExportFiles(dir string) ([]string, error) {
+	if single, ok := singleFile(dir); ok {
+		return []string{single}, nil
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -450,11 +612,89 @@ func ExportFiles(dir string) ([]string, error) {
 		if !strings.EqualFold(filepath.Ext(e.Name()), ".json") {
 			continue
 		}
+		if strings.EqualFold(e.Name(), SidecarName) {
+			continue // the guild sidecar, not a channel (sidecar.go)
+		}
 		out = append(out, filepath.Join(dir, e.Name()))
 	}
 	// os.ReadDir already sorts by filename; being explicit about relying on it.
 	return out, nil
 }
+
+// singleFile reports whether path names one channel export file rather than a
+// folder of them: a regular .json file that is not the guild sidecar.
+func singleFile(path string) (string, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", false
+	}
+	name := filepath.Base(path)
+	if !strings.EqualFold(filepath.Ext(name), ".json") || strings.EqualFold(name, SidecarName) {
+		return "", false
+	}
+	return path, true
+}
+
+// IsSingleFile reports whether an export path is one channel file.
+func IsSingleFile(path string) bool {
+	_, ok := singleFile(path)
+	return ok
+}
+
+// ExportRoot is the folder an export's relative paths resolve against: the
+// export folder itself, or the folder a single exported file sits in.
+func ExportRoot(path string) string {
+	if IsSingleFile(path) {
+		return filepath.Dir(path)
+	}
+	return path
+}
+
+// AssetRoot is the folder an export's attachments, avatars and emoji may be
+// read from. For a folder export it is the folder. For one channel's file it
+// is only the media folder DiscordChatExporter writes beside that file,
+// "<file name>_Files", and never the rest of the folder the file was saved
+// in: a channel file in Downloads or the home must not be able to name
+// .ssh/id_ed25519 as an attachment.
+//
+// The media folder is not trusted as a root of its own: the lookup
+// (assetCandidates) starts from the folder above it and takes the media
+// folder's name as a required first path component, so the walk that refuses
+// links refuses a linked media folder too. No real folder there, no assets.
+func AssetRoot(path string) string {
+	if !IsSingleFile(path) {
+		return path
+	}
+	dir, base := filepath.Split(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	for _, name := range []string{base + mediaSuffix, stem + mediaSuffix} {
+		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && fi.IsDir() {
+			return filepath.Join(dir, name)
+		}
+	}
+	return filepath.Join(dir, base+mediaSuffix)
+}
+
+// mediaFolder reports whether root is the media folder beside a single
+// exported file ("x.json_Files" or "x_Files" next to "x.json"), and if so
+// the folder it sits in and its name.
+func mediaFolder(root string) (parent, name string, ok bool) {
+	parent, name = filepath.Split(filepath.Clean(root))
+	stem, cut := strings.CutSuffix(name, mediaSuffix)
+	if !cut || stem == "" {
+		return "", "", false
+	}
+	for _, f := range []string{stem, stem + ".json"} {
+		if IsSingleFile(filepath.Join(parent, f)) {
+			return filepath.Clean(parent), name, true
+		}
+	}
+	return "", "", false
+}
+
+// mediaSuffix ends the name of the media folder DiscordChatExporter writes
+// beside a single exported file.
+const mediaSuffix = "_Files"
 
 // isRemoteURL reports whether an attachment URL points somewhere on the network
 // rather than at a file the export brought with it.
@@ -486,14 +726,71 @@ func isRemoteURL(u string) bool {
 // This is the security boundary of the whole importer. The URL is a string a
 // stranger's tool wrote into a file, and the caller is about to read whatever it
 // names and seal it into a guild's permanent history. So: remote URLs are never
-// opened, the path is resolved against the export root, symlinks are resolved
-// before the containment check rather than after, and anything that lands
-// outside the root is refused. "../../.ssh/id_ed25519" has to be a miss, not a
-// blob every member of the guild can fetch.
+// opened, absolute paths and paths that climb out are refused, and a symlink
+// anywhere below the export root — file or directory, pointing out or back in —
+// is refused outright. "../../.ssh/id_ed25519" has to be a miss, not a blob
+// every member of the guild can fetch, and so does "d/id_ed25519" when the
+// archive extractor restored "d" as a link to the home directory.
+//
+// Refusing every link rather than resolving and re-checking is what keeps this
+// simple enough to trust: with no links below the root, the lexically cleaned
+// path IS the file, so containment is a string property. No real export needs
+// a link; an extractor that restores one is restoring something the export
+// tool did not write.
+//
+// This is the check; OpenLocalAsset is the read. Between a check and an open
+// somebody can swap a directory for a link, so anything that reads the bytes
+// goes through OpenLocalAsset, which walks the same path again without
+// following links at the moment it opens it.
 func localAssetPath(root, raw string) (string, bool) {
+	rootReal, rels := assetCandidates(root, raw)
+	for _, rel := range rels {
+		if p, ok := checkBeneath(rootReal, rel); ok {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// OpenLocalAsset opens the file an asset URL names inside the export directory
+// for reading, or reports ok=false. The file is opened one path component at a
+// time without following symlinks (see openBeneath), so what is read is what
+// was checked, and it is a regular file: a FIFO, a device or a directory is
+// refused. The file's Name is its path under the root, for the extension.
+func OpenLocalAsset(root, raw string) (*os.File, bool) {
+	rootReal, rels := assetCandidates(root, raw)
+	for _, rel := range rels {
+		if f, err := openBeneath(rootReal, rel); err == nil {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+// assetCandidates resolves the export root (which the owner chose, and which may
+// itself be reached through a link) and lists the relative, cleaned paths an
+// asset URL could mean, none of which is absolute or climbs out of the root.
+func assetCandidates(root, raw string) (string, []string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || isRemoteURL(raw) {
-		return "", false
+		return "", nil
+	}
+	if root == "" {
+		return "", nil
+	}
+	// A single file's media folder: the walk starts above it, and every
+	// candidate must begin with its name (AssetRoot).
+	media := ""
+	if parent, name, ok := mediaFolder(root); ok {
+		root, media = parent, name
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", nil
+	}
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return "", nil
 	}
 	// Exports percent-encode spaces and non-ASCII in asset paths. Try the
 	// decoded form first and fall back to the literal one, because a filename
@@ -502,68 +799,77 @@ func localAssetPath(root, raw string) (string, bool) {
 	if dec, err := url.PathUnescape(raw); err == nil && dec != raw {
 		cands = append([]string{dec}, cands...)
 	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return "", false
-	}
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
+	var rels []string
 	for _, c := range cands {
 		c = filepath.FromSlash(c)
-		if filepath.IsAbs(c) {
+		if filepath.IsAbs(c) || filepath.VolumeName(c) != "" {
 			// An absolute path in an export is never something we brought with
 			// us. Refused outright rather than checked for containment: the only
 			// way it could pass is by naming a file inside the export directory,
 			// which the relative form already covers.
 			continue
 		}
-		p := filepath.Join(rootAbs, c)
-		st, err := os.Lstat(p)
-		if err != nil {
+		c = filepath.Clean(c)
+		if c == "." || c == ".." || strings.HasPrefix(c, ".."+string(filepath.Separator)) {
 			continue
 		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			// Resolve it, then re-check containment: a symlink is exactly how an
-			// export would try to reach outside its own directory.
-			p, err = filepath.EvalSymlinks(p)
-			if err != nil {
-				continue
+		if media != "" {
+			// The file names its assets from its own folder, as
+			// "<file>_Files/x.png"; a bare "x.png" means the same file. Either
+			// way the candidate starts with the media folder's name.
+			if rest, ok := strings.CutPrefix(c, media+string(filepath.Separator)); ok && rest != "" {
+				c = rest
 			}
-			st, err = os.Stat(p)
-			if err != nil {
-				continue
-			}
+			c = filepath.Join(media, c)
 		}
-		if !st.Mode().IsRegular() {
-			continue
-		}
-		if !withinRoot(rootAbs, p) {
-			continue
-		}
-		return p, true
+		rels = append(rels, c)
 	}
-	return "", false
+	return rootReal, rels
 }
 
-// LocalAttachmentPath resolves an attachment to a readable file inside the
-// export, or reports ok=false — which is the answer for a remote-only export,
-// for a file the user deleted after exporting, and for anything trying to name
-// a path outside the directory.
-func LocalAttachmentPath(root string, a Attachment) (string, bool) {
-	return localAssetPath(root, a.URL)
+// checkBeneath walks rel below root one component at a time with Lstat, and
+// accepts it only if no component is a link, every one but the last is a
+// directory, and the last is a regular file.
+func checkBeneath(root, rel string) (string, bool) {
+	parts := strings.Split(rel, string(filepath.Separator))
+	p := root
+	for i, part := range parts {
+		p = filepath.Join(p, part)
+		st, err := os.Lstat(p)
+		if err != nil || st.Mode()&os.ModeSymlink != 0 {
+			return "", false
+		}
+		if i < len(parts)-1 && !st.IsDir() {
+			return "", false
+		}
+		if i == len(parts)-1 && !st.Mode().IsRegular() {
+			return "", false
+		}
+	}
+	if !withinRoot(root, p) {
+		return "", false
+	}
+	return p, true
 }
 
-// LocalAvatarPath resolves an author's portrait the same way.
-func LocalAvatarPath(root string, a Author) (string, bool) {
-	return localAssetPath(root, a.AvatarURL)
+// OpenLocalAttachment opens an attachment's file inside the export, or reports
+// ok=false — which is the answer for a remote-only export, for a file the user
+// deleted after exporting, and for anything trying to name a path outside the
+// directory.
+func OpenLocalAttachment(root string, a Attachment) (*os.File, bool) {
+	return OpenLocalAsset(root, a.URL)
 }
 
-// LocalEmojiPath resolves a custom emoji's image the same way. The stat carries
+// OpenLocalAvatar opens an author's portrait the same way.
+func OpenLocalAvatar(root string, a Author) (*os.File, bool) {
+	return OpenLocalAsset(root, a.AvatarURL)
+}
+
+// OpenLocalEmoji opens a custom emoji's image the same way. The stat carries
 // the URL it was found at so the importer does not have to hold the whole
 // reaction that named it.
-func LocalEmojiPath(root string, e EmojiStat) (string, bool) {
-	return localAssetPath(root, e.ImageURL)
+func OpenLocalEmoji(root string, e EmojiStat) (*os.File, bool) {
+	return OpenLocalAsset(root, e.ImageURL)
 }
 
 // withinRoot reports whether p is root itself or sits under it.

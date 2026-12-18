@@ -3,7 +3,7 @@
   // local-only extras that depend on what's installed on this machine.
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
@@ -12,6 +12,9 @@
   let { onClose, onSaved } = $props();
 
   let bootstrap = $state("");
+  // { builtIn, builtInHosts, fromBuild }: whether the address in use is the
+  // one built in to this copy rather than one somebody set.
+  let source = $state(null);
   let publicDht = $state(false);
   // A number input binds to a number, or to null when it is empty or holds
   // something that isn't one — which is exactly the "pick one for me" case.
@@ -19,21 +22,28 @@
   onMount(async () => {
     try {
       bootstrap = ((await api.getBootstrap()) || []).join("\n");
+      source = await api.getRendezvousSource().catch(() => null);
       publicDht = !!(await api.getPublicDht());
       port = (await api.getListenPort()) || null;
+      storedPort = port;
     } catch {
       /* ignore */
     }
   });
 
+  // Saved only by Save (or Enter). It used to save on blur as well, so
+  // clicking anywhere in the pane — to read the (i) beside it, say — committed
+  // a setting that publishes this computer's public IP address.
+  let storedPort = $state(null);
   let savedPort = $state("");
   const portOk = $derived(port === null || (Number.isInteger(port) && port >= 1024 && port <= 65535));
+  const portDirty = $derived((port ?? null) !== (storedPort ?? null));
   async function savePort() {
-    if (!portOk) return;
+    if (!portOk || !portDirty) return;
     try {
       await api.setListenPort(port ?? 0);
+      storedPort = port ?? null;
       savedPort = port ? String(port) : "off";
-      setTimeout(() => (savedPort = ""), 2400);
     } catch (err) {
       flash(err);
     }
@@ -72,10 +82,18 @@
       await api.setBootstrapLive(draft);
       bootstrap = draft;
       editing = false;
+      source = await api.getRendezvousSource().catch(() => null);
       onSaved?.(); // parent toasts the confirmation
     } catch (err) {
       flash(err);
     }
+  }
+
+  // Clearing the built-in address is a choice like any other: it is saved, so
+  // the build's default does not come back by itself.
+  async function clearAddr() {
+    draft = "";
+    await save();
   }
 
   // Live shape-check while editing: every non-blank line should be a
@@ -86,7 +104,7 @@
 </script>
 
 <RailShell title="Connection" here="connection" {onClose}>
-  <SettingGroup
+  <SettingsSection
     label="Rendezvous server"
     info="The tiny relay that lets friends on other networks find you. You only need to set this if you host it yourself — friends get it automatically from your invite code. Blank means same-Wi-Fi only."
   >
@@ -96,7 +114,7 @@
           <textarea
             class="code-box"
             rows="3"
-            placeholder="/dns4/relay.example.org/tcp/4001/p2p/12D3Koo…"
+            placeholder="Paste the rendezvous address"
             bind:value={draft}
           ></textarea>
           {#if ok}
@@ -108,7 +126,7 @@
         <div class="foot">
           <span class="hint">Applies live to new connections.</span>
           <button class="ghost cancel" onclick={() => (editing = false)}>Cancel</button>
-          <button class="save" disabled={bad} onclick={save}>Save</button>
+          <button class="primary save" disabled={bad} onclick={save}>Save</button>
         </div>
       {:else if bootstrap.trim()}
         <div class="addr-row">
@@ -120,18 +138,25 @@
             <Icon name="edit" size={15} />
           </button>
         </div>
+        {#if source?.fromBuild}
+          <div class="built-in">
+            <span class="hint">Built in to this copy of Concord ({source.builtInHosts.join(", ")}). Replace it with the pencil, or</span>
+            <button class="ghost cancel" onclick={clearAddr}>Clear it</button>
+          </div>
+        {/if}
       {:else}
         <div class="addr-row empty">
           <span class="hint">Not set — you can only reach friends on the same Wi-Fi.</span>
-          <button class="save" onclick={startEdit}>Set address</button>
+          <button class="primary save" onclick={startEdit}>Set address</button>
         </div>
       {/if}
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Direct connection"
-    note="Pinning a port publishes this computer's public IP address — to peers, and inside the invite codes you hand out. Applies after a restart."
+    info="Pinning a port publishes this computer's public IP address — to peers, and inside the invite codes you hand out."
+    note="Applies after a restart."
   >
     <SettingRow
       icon="bolt"
@@ -149,9 +174,10 @@
           max="65535"
           placeholder="e.g. 4001"
           bind:value={port}
-          onblur={savePort}
+          oninput={() => (savedPort = "")}
+          onkeydown={(e) => e.key === "Enter" && savePort()}
         />
-        <button class="save" disabled={!portOk} onclick={savePort}>Save</button>
+        <button class="primary save" disabled={!portOk || !portDirty} onclick={savePort}>Save</button>
       </div>
     </SettingRow>
     <!-- The fallback keeps the app running, so nothing else would ever hint
@@ -165,6 +191,11 @@
     {/if}
     {#if !portOk}
       <p class="note-line">Pick a number between 1024 and 65535, or leave it blank.</p>
+    {:else if portDirty && port}
+      <p class="note-line warn">
+        Not saved yet. Saving publishes this computer's public IP address to peers and in the
+        invite codes you hand out.
+      </p>
     {:else if savedPort}
       <p class="note-line">
         {#if savedPort === "off"}
@@ -174,11 +205,12 @@
         {/if}
       </p>
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Fallback discovery"
-    note="Joining the public network makes your peer ID and IP visible to strangers there. Your messages stay encrypted either way. Applies after a restart."
+    info="Joining the public network makes your peer ID and IP visible to strangers there. Your messages stay encrypted either way."
+    note="Applies after a restart."
   >
     <SettingRow
       icon="search"
@@ -188,9 +220,10 @@
       checked={publicDht}
       onclick={togglePublicDht}
     />
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Diagnostics">
+  <SettingsSection label="Diagnostics">
+    <SettingRow icon="bolt" title="Can people reach me?" to="reach" from="connection" />
     <SettingRow
       icon="poll"
       title="Stats &amp; diagnostics"
@@ -198,16 +231,23 @@
       to="stats"
       from="connection"
     />
-  </SettingGroup>
+  </SettingsSection>
 
 </RailShell>
 
 <style>
+  .built-in {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
   .conn {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 14px;
+    padding: 12px 0;
   }
   .hint {
     font-size: var(--fs-compact);
@@ -258,10 +298,10 @@
     gap: 6px;
   }
   .port-box {
-    width: 92px;
+    width: 108px;
     font-family: var(--mono-font);
     font-size: var(--fs-compact);
-    padding: 7px 10px;
+    /* The app's one field height (app.css input): no padding of its own. */
     border-radius: var(--radius-md);
     text-align: right;
   }
@@ -276,7 +316,7 @@
   }
   .note-line {
     margin: 0;
-    padding: 0 14px 12px;
+    padding: 0 0 12px;
     font-size: var(--fs-small);
     line-height: 1.5;
     color: var(--text-muted);
@@ -284,10 +324,11 @@
   .note-line.warn {
     color: var(--danger-text);
   }
+  /* Unset: the sentence, then the action at the trailing edge at its own
+     size — not a full-width accent bar across the pane. */
   .addr-row.empty {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
+    justify-content: space-between;
+    gap: var(--sp-5);
   }
   .code-wrap {
     display: flex;
@@ -339,18 +380,14 @@
     min-width: 0;
   }
   .cancel {
-    padding: 7px 14px;
-    font-size: var(--fs-ui);
+    flex-shrink: 0;
   }
   .save {
     flex-shrink: 0;
-    padding: 7px 18px;
-    font-size: var(--fs-ui);
-    font-weight: 600;
   }
   /* SettingRow drops the control onto its own line at this width — spend that
      line, rather than clipping "e.g. 4001" to "e.g. 400" in a 92px box. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     .port {
       width: 100%;
     }
@@ -369,6 +406,10 @@
     }
     .addr-row {
       gap: 10px;
+    }
+    .addr-row.empty {
+      flex-direction: column;
+      align-items: flex-start;
     }
   }
 </style>

@@ -1,5 +1,7 @@
 <script>
+  import { listFor } from "../lib/lookup.js";
   // The guild calendar: agenda list + month grid (toggle), day drill-down,
+  import Segmented from "../Segmented.svelte";
   // and the create/edit form. The agenda leads on phones — a month grid is a
   // toggle there, never the landing view, because 393px turns grids into
   // squint tests. Desktop lands on the grid. Editorial throughout: typography
@@ -8,13 +10,14 @@
   // Notes self-DM (private to you) — see the isDM/isNotes derivations below.
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
+  import { isNotesLike } from "../lib/notes.js";
   import EmptyState from "../EmptyState.svelte";
   import Select from "../Select.svelte";
   import Switch from "../Switch.svelte";
   import EventCard from "../EventCard.svelte";
   import { fly, slide } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { S, flash } from "../lib/state.svelte.js";
+  import { S, flash, appLocale } from "../lib/state.svelte.js";
   import { api, on } from "../lib/api.js";
   import {
     EV,
@@ -27,6 +30,7 @@
   } from "../lib/events.svelte.js";
   import { REPEATS, expand, repeatSentence } from "../lib/recurrence.js";
   import { encodeEventToken } from "../lib/eventtoken.js";
+  import { reducedMotion } from "../lib/motion.js";
 
   let { onClose, onJoinVoice } = $props();
 
@@ -34,7 +38,7 @@
   // a background refresh changes the active guild id.
   const gid = S.modal?.guildId || S.activeGuildId;
   const g = $derived(S.guilds.find((x) => x.id === gid) || null);
-  const records = $derived(EV.byGuild[gid] || []);
+  const records = $derived(listFor(EV.byGuild, gid));
 
   // Every reading surface below works on OCCURRENCES, not records: a series is
   // one record and many days, and the agenda, the grid and the day drill-down
@@ -54,7 +58,7 @@
   // call. Notes is the degenerate case: a single-member DM (just you), so its
   // events are private reminders — no call, no guests, only words.
   const isDM = $derived(g?.kind === "dm");
-  const isNotes = $derived(!!g?.dmNotes);
+  const isNotes = $derived(isNotesLike(g));
   const dmChannel = $derived(isDM ? g?.channels?.[0] || null : null);
   // "you both" for a 1:1, "everyone" once it's a group DM.
   const dmEveryone = $derived((g?.dmMembers ?? 2) > 2 ? "everyone" : "you both");
@@ -90,12 +94,12 @@
         ? 'Dentist, deadline, "call mom" — events here are private to you, synced to your own devices, and show up in Your calendar tagged Private.'
         : isDM
           ? `"When are we hopping on?" — put a time on it. Everyone in this chat sees it, and Join drops ${dmEveryone} straight into the call.`
-          : "Game night, standup, the big launch — whatever this crew does together, give it a time and everyone can RSVP right here.",
+          : "Give it a time and everyone can RSVP.",
   );
   let editing = $state(null); // null | draft {id?, title, details, location, start, durMin}
   let showPast = $state(false);
 
-  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const reduceMotion = reducedMotion();
 
   // Load on open; recheck on every guild-updated — that's the signal the core
   // emits for event upserts/removals/RSVPs (local and gossiped alike).
@@ -115,12 +119,12 @@
   // ---- month grid ----
   let month = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   let pageDir = $state(1); // which way the fresh month slides in from
-  const monthName = $derived(month.toLocaleDateString([], { month: "long" }));
+  const monthName = $derived(month.toLocaleDateString(appLocale(), { month: "long" }));
   const monthYear = $derived(month.getFullYear());
-  const monthLabel = $derived(month.toLocaleDateString([], { month: "long", year: "numeric" }));
+  const monthLabel = $derived(month.toLocaleDateString(appLocale(), { month: "long", year: "numeric" }));
   // Monday-start; 2024-01-01 is a Monday, so it mints locale day initials.
   const dayNames = [...Array(7)].map((_, i) =>
-    new Date(2024, 0, 1 + i).toLocaleDateString([], { weekday: "narrow" }),
+    new Date(2024, 0, 1 + i).toLocaleDateString(appLocale(), { weekday: "narrow" }),
   );
   const cells = $derived.by(() => {
     const lead = (month.getDay() + 6) % 7;
@@ -225,7 +229,7 @@
   const tzName = (() => {
     try {
       const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const abbr = new Intl.DateTimeFormat([], { timeZoneName: "short" })
+      const abbr = new Intl.DateTimeFormat(appLocale(), { timeZoneName: "short" })
         .formatToParts(new Date())
         .find((p) => p.type === "timeZoneName")?.value;
       return abbr ? `${z} (${abbr})` : z;
@@ -258,7 +262,7 @@
   const locText = $derived(locChannels.filter((c) => c.type !== "voice"));
   // The picked channel's display label — doubles as the free-text Location so
   // ICS exports and not-yet-synced peers still see "🔊 lounge" instead of air.
-  const locLabel = (c) => (c.type === "voice" ? `🔊 ${c.name}` : `# ${c.name}`);
+  const locLabel = (c) => (c.type === "voice" ? `${c.name} (voice)` : `#${c.name}`);
 
   function blankDraft() {
     // A tapped day pre-fills its evening; otherwise an hour from now, like
@@ -333,6 +337,8 @@
     showPicker = false;
     durMore = false;
   }
+  // Opened as "New event" (the palette, Your calendar): straight to the form.
+  if (S.modal?.compose) queueMicrotask(startCreate);
   function startEdit(ev) {
     editing = {
       id: ev.id,
@@ -418,12 +424,6 @@
     editing.locationChannelId = list[next].id;
     focusChecked(e.currentTarget);
   }
-  function doorKeys(e) {
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
-    e.preventDefault();
-    editing.autoAdmit = !editing.autoAdmit;
-    focusChecked(e.currentTarget);
-  }
   // Whether the event being edited already has a live guest link — the form
   // then points at the card (copy/revoke live there) instead of offering to
   // mint a second one.
@@ -456,8 +456,8 @@
     if (!editing) return "";
     if (isNaN(draftAt)) return "Pick a time";
     const d = new Date(draftAt);
-    const day = d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-    const t = (x) => x.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const day = d.toLocaleDateString(appLocale(), { weekday: "short", month: "short", day: "numeric" });
+    const t = (x) => x.toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit" });
     // A disabled Create button always explains itself — unreachable in
     // practice (local pre-selects a channel), cheap insurance regardless.
     const tail = editing.mode === "local" && !editing.locationChannelId ? " · pick a channel" : "";
@@ -485,7 +485,7 @@
     const now = new Date();
     if (selectedDay) {
       const t = at(new Date(selectedDay), 18);
-      const lbl = new Date(t).toLocaleDateString([], { weekday: "short" });
+      const lbl = new Date(t).toLocaleDateString(appLocale(), { weekday: "short" });
       push(`That evening (${lbl} 6 PM)`, t);
     }
     push("Tonight 7 PM", at(now, 19));
@@ -503,7 +503,7 @@
   // organizer is actually setting up, and the weekday falls straight out of
   // the start time.
   const draftWeekday = $derived(
-    isNaN(draftAt) ? "" : new Date(draftAt).toLocaleDateString([], { weekday: "long" }),
+    isNaN(draftAt) ? "" : new Date(draftAt).toLocaleDateString(appLocale(), { weekday: "long" }),
   );
   function pickChip(ms) {
     editing.start = toLocalInput(ms);
@@ -525,7 +525,7 @@
         : null;
     // The DM's channel label ("dm") means nothing on a card or in an .ics —
     // the human-true location is the conversation itself.
-    const locStr = locCh ? (isDM ? `📞 ${g?.name || "this chat"}` : locLabel(locCh)) : editing.location.trim();
+    const locStr = locCh ? (isDM ? `Call with ${g?.name || "this chat"}` : locLabel(locCh)) : editing.location.trim();
     const locChId = locCh ? locCh.id : "";
     // Recurrence: a rule and an optional end, both on the one record. The
     // occurrences are expanded by whoever reads the calendar (lib/recurrence),
@@ -827,26 +827,15 @@
                     {#if editing.guests}
                       <div class="room-door" transition:slide={{ duration: reduceMotion ? 0 : 150, easing: cubicOut }}>
                         <span class="muted tiny">At the door</span>
-                        <div class="seg" role="radiogroup" aria-label="At the door" onkeydown={doorKeys}>
-                          <button
-                            type="button"
-                            class="seg-btn"
-                            class:on={!editing.autoAdmit}
-                            role="radio"
-                            aria-checked={!editing.autoAdmit}
-                            tabindex={!editing.autoAdmit ? 0 : -1}
-                            onclick={() => (editing.autoAdmit = false)}
-                          >They knock</button>
-                          <button
-                            type="button"
-                            class="seg-btn"
-                            class:on={editing.autoAdmit}
-                            role="radio"
-                            aria-checked={editing.autoAdmit}
-                            tabindex={editing.autoAdmit ? 0 : -1}
-                            onclick={() => (editing.autoAdmit = true)}
-                          >Straight in</button>
-                        </div>
+                        <Segmented
+                          label="At the door"
+                          value={editing.autoAdmit ? "in" : "knock"}
+                          onChange={(v) => (editing.autoAdmit = v === "in")}
+                          options={[
+                            { value: "knock", label: "They knock" },
+                            { value: "in", label: "Straight in" },
+                          ]}
+                        />
                         <span class="room-sub">{editing.autoAdmit ? "Guests walk right into the room." : "Knocking means you admit each guest."}</span>
                       </div>
                     {/if}
@@ -891,14 +880,15 @@
     </div>
   {:else}
     <div class="bar">
-      <div class="seg" role="tablist" aria-label="Calendar view">
-        <button class="seg-btn" class:on={view === "agenda"} role="tab" aria-selected={view === "agenda"} onclick={() => (view = "agenda")}>
-          <Icon name="list" size={13} /> Agenda
-        </button>
-        <button class="seg-btn" class:on={view === "grid"} role="tab" aria-selected={view === "grid"} onclick={() => (view = "grid")}>
-          <Icon name="calendar" size={13} /> Month
-        </button>
-      </div>
+      <Segmented
+        label="Calendar view"
+        value={view}
+        onChange={(v) => (view = v)}
+        options={[
+          { value: "agenda", label: "Agenda" },
+          { value: "grid", label: "Month" },
+        ]}
+      />
       <span class="spring"></span>
       {#if events.length}
         <button class="ghost export" title="Export the whole calendar as .ics" onclick={exportAll}>
@@ -950,7 +940,7 @@
                 aria-label="{c.key}{c.count ? `, ${c.count} event${c.count === 1 ? '' : 's'}` : ''}"
                 onclick={() => pickDay(c.key)}
               >
-                <span class="dn">{c.n}</span>
+                <span class="dn">{c.n.toLocaleString(appLocale())}</span>
                 <span class="chipstack" aria-hidden="true">
                   {#each c.titles.slice(0, 2) as t, i (i)}
                     <span class="evchip" class:live={c.live && i === 0}>{t}</span>
@@ -985,13 +975,7 @@
         {/each}
       {:else}
         {#if !pastEvents.length}
-          <EmptyState icon="calendar" headline={emptyHead} sub={emptyBody}>
-            {#snippet actions()}
-              <button class="primary" onclick={startCreate}>
-                <Icon name="plus" size={13} /> Plan something
-              </button>
-            {/snippet}
-          </EmptyState>
+          <EmptyState icon="calendar" headline={emptyHead} sub={emptyBody} />
         {/if}
       {/each}
       {#if pastEvents.length}
@@ -1012,6 +996,15 @@
 </RailShell>
 
 <style>
+  /* Sentence case, not the shouted kicker: day headings, the legend and the
+     form's echo line read as labels ("Friday 13 November"), in the small
+     size at 600, the way every other group label in the app does. */
+  .kicker {
+    font-size: var(--fs-small);
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+  }
   .bar {
     display: flex;
     align-items: center;
@@ -1020,30 +1013,6 @@
   }
   .spring {
     flex: 1;
-  }
-  .seg {
-    display: inline-flex;
-    padding: 3px;
-    gap: 2px;
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-  }
-  .seg-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 11px;
-    border-radius: calc(var(--radius-md) - 3px);
-    background: transparent;
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-    font-weight: 600;
-  }
-  .seg-btn.on {
-    background: var(--bg-1);
-    color: var(--text);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
   }
   .primary {
     display: inline-flex;
@@ -1134,10 +1103,8 @@
   }
   .dow {
     text-align: center;
-    font-size: var(--fs-tiny);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
+    font-size: var(--fs-small);
+    font-weight: 600;
     padding: 2px 0 6px;
     color: var(--text-faint);
   }
@@ -1411,26 +1378,21 @@
   .where-seg {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 2px;
-    padding: 3px;
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    gap: var(--sp-4);
+    box-shadow: inset 0 -1px 0 var(--hairline);
   }
+  /* A choice of two, each a word and a line about it: the chosen one inked,
+     with the accent rule under it. No track, no filled half. */
   .wseg {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     text-align: left;
     gap: 1px;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: calc(var(--radius-md) - 3px);
+    padding: var(--sp-2) 0;
+    border-radius: 0;
     min-height: var(--tap-min);
     background: transparent;
-    transition:
-      background var(--dur-quick) ease,
-      color var(--dur-quick) ease,
-      box-shadow var(--dur-calm) var(--ease-calm);
   }
   .wseg-t {
     font-size: var(--fs-ui);
@@ -1443,21 +1405,17 @@
     color: var(--text-faint);
     transition: color var(--dur-quick) ease;
   }
-  .wseg:hover {
-    background: var(--bg-3);
-  }
   .wseg:hover .wseg-t {
     color: var(--text);
   }
   .wseg[aria-checked="true"] {
-    background: var(--accent);
-    box-shadow: var(--accent-glow);
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .wseg[aria-checked="true"] .wseg-t {
-    color: var(--accent-fg);
+    color: var(--text);
   }
   .wseg[aria-checked="true"] .wseg-h {
-    color: color-mix(in srgb, var(--accent-fg) 72%, transparent);
+    color: var(--text-muted);
   }
   /* The reveal slot: no fixed height — Details below rides the change; slide
      handles the overflow clipping for free. */
@@ -1477,10 +1435,8 @@
     overscroll-behavior: contain; /* the dialog must not steal the thumb */
   }
   .chkick {
-    font-size: var(--fs-tiny);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-faint);
     padding: var(--sp-2) var(--sp-2) var(--sp-1);
   }
@@ -1651,16 +1607,11 @@
     justify-content: flex-end;
     gap: var(--sp-2);
   }
-  .actions .ghost {
-    padding: 7px 14px;
+  :global(:root[data-motion="reduced"]) .riser {
+    animation: none;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .riser {
-      animation: none;
-    }
-    .wseg {
-      transition: background var(--dur-quick) ease, color var(--dur-quick) ease; /* drop the glow bloom */
-    }
+  :global(:root[data-motion="reduced"]) .wseg {
+    transition: background var(--dur-quick) ease, color var(--dur-quick) ease; /* drop the glow bloom */
   }
   @media (pointer: coarse), (max-width: 768px) {
     .dayhead {
@@ -1669,19 +1620,6 @@
     .slotchip {
       min-height: 44px;
       padding: 6px 15px;
-    }
-    /* One-handed at 393px: every Where control is a real target. The cells,
-       rows and room label already ride --tap-min (44px here); the door
-       segment's buttons are the one pair that needs the floor stated. */
-    .room-door .seg-btn {
-      min-height: var(--tap-min);
-    }
-    .room-door .seg {
-      align-self: stretch;
-    }
-    .room-door .seg-btn {
-      flex: 1;
-      justify-content: center;
     }
     /* The bar wraps on a phone; the create CTA takes its row whole. */
     .primary.new {

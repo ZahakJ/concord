@@ -18,7 +18,7 @@ Every guild and every channel has one of three levels:
 
 A channel uses its own level if you set one, otherwise its guild's, otherwise **All messages**.
 
-- **Guild:** open the guild's menu in the guild rail and pick a level under **Notifications**.
+- **Guild:** right-click the guild in the guild shortcuts (or the guild column in the Rail layout) and pick a level under **Notifications**.
 - **Channel:** open the channel's menu and pick a level under **Notifications**, or **Use guild default** to go back to following the guild.
 - **Mute a channel quickly:** on the desktop, the bell on a channel row toggles **Mute channel** / **Unmute channel**. On a phone, a muted channel shows the bell, and tapping it unmutes. The quick switcher (`Ctrl+K`) also offers **Mute #channel** and **Unmute #channel**. Muting sets the channel to **Nothing**. Unmuting returns it to the guild default.
 
@@ -59,7 +59,7 @@ Alert words are stored on this device only. They are never sent anywhere, never 
 | **Call ringtone** | Classic | The ringtone for incoming calls: Classic, Digital, Chime, Marimba or Pulse. Picking one plays it. |
 | **Test the speakers** | — | Plays a chime and checks that it reached your speakers. |
 
-Direct messages play their own chime, and mentions play a ping.
+A message that would notify you (see the levels above) makes a sound when it arrives in another channel or direct message, or while Concord is in the background: direct messages play their own chime, mentions and alert words a ping, and other messages a soft note. The channel on screen stays silent unless **Blip on every message** is on, and that blip plays only while Concord is in the foreground. Several messages at once play one sound, but a direct message or a mention still sounds right after a quieter note. A busy channel sounds at most once every ten seconds. On Android in the background, the sound is the notification's own, set in the **Messages** notification channel, and each conversation sounds at most once every ten seconds. Sending a message makes no sound.
 
 ## Desktop notifications
 
@@ -68,7 +68,19 @@ On Linux, macOS, Windows and the web build, Concord asks for permission to show 
 - a new message arrives in a channel set to **All messages**, while the window is hidden;
 - you are mentioned, an alert word matches, or a direct message arrives, while the window is hidden or just not focused.
 
-Only new messages from other people notify. Catching up on history after being offline does not. The notification shows the sender's name (with `@` in front for a mention) and the first 120 characters of the message; there is no setting to hide the text. Each channel has at most one notification at a time. Click it to jump to the channel.
+Only new messages from other people notify. Catching up on history after being offline does not. Each channel has at most one notification at a time. Click it to jump to the channel. When the message a notification shows is deleted or disappears, the notification closes, unless it already shows a later message from the same conversation.
+
+### What a notification shows
+
+**Settings → Privacy & safety → Notification shows** decides how much of a message reaches the lock screen and the notification shade, on the desktop, the web build and Android:
+
+| Choice | What appears |
+|---|---|
+| **Nothing** (the default) | "Concord" and "New message": no sender, no place, no text |
+| **Name only** | The sender's name and where it was sent, and "New message" |
+| **Name and message** | The sender's name (with `@` in front for a mention), where it was sent, and the first 120 characters of the message |
+
+The setting is kept on this device only. Changing it takes down the notifications already on screen. Concord can hide only what it writes itself: the system may still show that Concord sent something.
 
 Incoming calls ring inside the app; they do not post a system notification. Neither do message requests.
 
@@ -76,17 +88,17 @@ The window title shows how many mentions are waiting, for example `(3) #general 
 
 ## Badges, the Inbox, and marking read
 
-- The guild rail shows an unread count on each guild you are not looking at. It turns red when any of it mentions you or matches an alert word. Folders add up the guilds inside them.
-- The **Inbox** (the bell on the guild rail) collects every mention, reply and alert word aimed at you, with **Mentions** and **Replies** filters and **Mark all read**.
+- The guild shortcuts (the guild column in the Rail layout) show an unread count on each guild you are not looking at. It turns red when any of it mentions you or matches an alert word. Folders add up the guilds inside them.
+- The **Inbox** (the bell beside the **Jump to** field above the channel list, on the guild column in the Rail layout, or the **Inbox** tab on a phone) collects every mention, reply and alert word aimed at you, with **Mentions** and **Replies** filters and **Mark all read**.
 - **Mark as read** is on every guild, channel and direct message menu, and on the new-messages divider. `Esc` marks the current channel read, and `Shift+Esc` marks everything read.
 
-Read state syncs to your other linked devices and to nobody else.
+Read state syncs to your other linked devices. Nobody else learns it, except the people in a direct message or group DM when you and they both have **Read receipts** on; see [Privacy and encryption](privacy.md#what-other-people-see).
 
 ## Android
 
 ### Permission
 
-Android 13 and later need permission to post notifications. Concord does not ask at startup. The first time you would have been notified, a bar appears: **You just missed a message.** Choose **Enable** to grant permission. You can also grant it under **Settings → Notifications & sounds → Show notifications**, which opens the system settings if you blocked it earlier.
+Android 13 and later need permission to post notifications. Concord does not ask at startup, because Android stops offering its prompt after it has been dismissed twice. The first time a message would have notified you, a bar appears above the channel list: **You just missed a message.** **Turn on** opens Android's prompt; **Not now** hides the bar for good. The same permission is under **Settings → Notifications & sounds → System → Show notifications**, which reads **Allowed**, **Allow…** or **Blocked**. Tapping it asks again while Android still allows that, and otherwise opens Concord's page in Android's settings.
 
 ### Message notifications
 
@@ -95,7 +107,17 @@ Messages stack by conversation, up to six lines each. Tap one to open the channe
 - **Reply** answers from the notification. It needs the phone unlocked on Android 12 and later, and is not offered when **App lock** is on.
 - **Mark read** marks the conversation read on all your devices and clears the notification.
 
-The levels above decide what notifies for as long as the interface is running. Once Android has closed the interface but the connection is still running, only **direct messages** notify, because the guild and channel levels live in the interface's own storage.
+With **Name and message** chosen, a secured lock screen shows what **Nothing** shows, and the name and text appear once the phone is unlocked. When a message is deleted or disappears, its line leaves the stacked notification, and the notification is removed if that was its only line. A notification you already swiped away does not come back.
+
+### What delivers them
+
+The published builds use no push service: the phone's own connection receives each message, and the notification is made on the phone.
+
+- **Concord on screen:** no notifications. The in-app sounds and badges say what arrived.
+- **In the background:** the interface posts a notification for every message the levels above allow. Direct messages are also posted by the connection itself. It follows your **Do Not Disturb** status in Concord and each direct message's level as they stood when Concord went to the background. A direct message set to **Only @mentions** is left to the interface, because only the interface can tell a mention.
+- **Interface closed by Android, or the app swiped away:** the connection keeps running under **Stay connected**, and only direct messages notify, under the same rule.
+- **Process killed by Android:** the Stay connected service starts it again, the connection reconnects, and direct messages notify.
+- **Force stopped, or Stay connected off once the process has gone:** nothing arrives until you open Concord. Messages wait in your rendezvous's mailbox.
 
 The Android notification channels are **Messages** (new messages and mentions), **Connection** (the Stay connected service) and **Calls** (shown during a call, with a **Hang up** action). You can tune each one in Android's own app settings.
 

@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -32,6 +33,8 @@ import (
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/httpapi"
+	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/store"
 	"github.com/ZahakJ/concord/internal/version"
 )
 
@@ -82,6 +85,10 @@ func Start(dataDir string) (*Node, error) {
 	}
 	token := hex.EncodeToString(raw)
 
+	// An APK downloaded for an update is spent once its build runs, and one
+	// that never installed is fetched and verified afresh, not trusted from disk.
+	bridge.CleanupStagedUpdates()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := httpapi.New(ctx, false,
 		httpapi.WithAuthToken(token),
@@ -92,6 +99,9 @@ func Start(dataDir string) (*Node, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", srv.HandleRPC)
 	mux.HandleFunc("/events", srv.HandleEvents)
+	mux.HandleFunc("/files/ingest", srv.HandleFileIngest)
+	mux.HandleFunc("/files/read", srv.HandleFileRead)
+	mux.HandleFunc("/hello", srv.HandleHello)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -100,7 +110,7 @@ func Start(dataDir string) (*Node, error) {
 		return nil, fmt.Errorf("loopback listen: %w", err)
 	}
 
-	httpSrv := &http.Server{Handler: mux}
+	httpSrv := &http.Server{Handler: httpapi.HostGuard(ln.Addr().String(), nil, mux)}
 	go func() { _ = httpSrv.Serve(ln) }()
 
 	return &Node{
@@ -110,6 +120,22 @@ func Start(dataDir string) (*Node, error) {
 		port:    ln.Addr().(*net.TCPAddr).Port,
 		token:   token,
 	}, nil
+}
+
+// StagedUpdateJSON is the verified update APK waiting for the system
+// installer, as {"path","sha256","version","size"}, or "" when none is staged.
+// The native installer reads it here, from the core, and never from the page:
+// the page may ask for an install, but cannot name the file or its hash.
+func (n *Node) StagedUpdateJSON() string {
+	s, ok := bridge.StagedUpdate()
+	if !ok {
+		return ""
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // Port is the loopback TCP port serving /rpc and /events.
@@ -125,6 +151,129 @@ func (n *Node) Token() string { return n.token }
 func (n *Node) DispatchJSON(method, argsJSON string) string {
 	return n.srv.Bridge().DispatchJSON(method, argsJSON)
 }
+
+// Fingerprint unlock. These are the only way U (the secret the phone's
+// biometric-bound Keystore key releases) reaches the core: in process, from
+// native code. None of them is an RPC method, so script in the page can
+// neither read U nor open the App Lock gate.
+
+// UseDeviceSecret unlocks with the fingerprint slot slotID, or, with a
+// session open, checks U and opens the App Lock gate. The caller zeroes u
+// afterwards; the core zeroes everything it derived from it.
+func (n *Node) UseDeviceSecret(slotID, u []byte) error {
+	return n.srv.Bridge().UseDeviceSecret(slotID, u)
+}
+
+// The outcomes of UnlockWithDeviceSecret. Typed, so the phone never has to
+// read an error's words to decide whether an enrolment is dead.
+const (
+	// DeviceSecretOK: unlocked, or the gate opened.
+	DeviceSecretOK = 0
+	// DeviceSecretDead: U was unwrapped and still does not open the slot.
+	// This enrolment can never work again; the phone deletes its half.
+	DeviceSecretDead = 1
+	// DeviceSecretFailed: anything else (no slot, a link in progress, a
+	// disk error). Nothing is deleted on it.
+	DeviceSecretFailed = 2
+)
+
+// UnlockWithDeviceSecret is UseDeviceSecret answering with one of the
+// DeviceSecret codes.
+func (n *Node) UnlockWithDeviceSecret(slotID, u []byte) int {
+	return deviceSecretCode(n.srv.Bridge().UseDeviceSecret(slotID, u))
+}
+
+// deviceSecretCode maps a device-secret unlock's error to its code.
+func deviceSecretCode(err error) int {
+	switch {
+	case err == nil:
+		return DeviceSecretOK
+	case errors.Is(err, identity.ErrDeviceSlotMismatch):
+		return DeviceSecretDead
+	}
+	return DeviceSecretFailed
+}
+
+// AppLockState is App Lock as the core holds it: 1 on, 0 off, -1 unknown (no
+// session). The phone's FLAG_SECURE and the tray's Reply follow it, rather
+// than what the page last said.
+func (n *Node) AppLockState() int {
+	on, known := n.srv.Bridge().AppLockActive()
+	switch {
+	case !known:
+		return -1
+	case on:
+		return 1
+	}
+	return 0
+}
+
+// NotifyContextJSON is what the native notifier needs, as JSON
+// {"self": fingerprint, "dms": {channelID: name}}, or "" with no session.
+// In process only, and answered behind the App Lock gate: notifications keep
+// coming while the app is locked, which the page's Identity and Guilds calls,
+// refused behind the gate, cannot serve.
+func (n *Node) NotifyContextJSON() string {
+	nc, err := n.srv.Bridge().NotifyContext()
+	if err != nil {
+		return ""
+	}
+	b, err := json.Marshal(nc)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// VerifyDeviceSecret is UseDeviceSecret for an open session: the App Lock
+// gate's check.
+func (n *Node) VerifyDeviceSecret(slotID, u []byte) error {
+	return n.srv.Bridge().UseDeviceSecret(slotID, u)
+}
+
+// EnrolDeviceSecret turns fingerprint unlock on with the phone's new U and
+// enrolment id. passphrase "" means "the passphrase was typed to unlock a
+// moment ago" (the core checks, and uses that up).
+func (n *Node) EnrolDeviceSecret(slotID, u []byte, passphrase string) error {
+	return n.srv.Bridge().EnrolDeviceSecret(slotID, u, passphrase)
+}
+
+// DropDeviceSlot turns fingerprint unlock off in the keystore.
+func (n *Node) DropDeviceSlot() error { return n.srv.Bridge().DropDeviceSlot(nil) }
+
+// DeviceSlotID is the enrolment id of the keystore's fingerprint slot, or
+// nil. It reads nothing secret; the lock screen uses it to tell whether the
+// phone's wrapped U and the slot belong together.
+func (n *Node) DeviceSlotID() []byte {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return nil
+	}
+	return appsvc.DeviceSlotID(dir)
+}
+
+// SetDeviceWrapper tells the core which enrolment the phone holds a wrapped
+// U for (nil or empty: none), so a slot nothing can open is dropped at the
+// next passphrase unlock.
+func (n *Node) SetDeviceWrapper(slotID []byte) { n.srv.Bridge().SetDeviceWrapper(slotID) }
+
+// EngageAppLock closes the App Lock gate if fingerprint unlock and App Lock
+// are on. The phone calls it when the app goes to the background.
+func (n *Node) EngageAppLock() bool { return n.srv.Bridge().EngageAppLock() }
+
+// HoldGate stops the page being served at once, before EngageAppLock has
+// run (Bridge.HoldGate). It takes no lock: safe on the phone's main thread,
+// whatever the core is doing.
+func (n *Node) HoldGate() { n.srv.Bridge().HoldGate() }
+
+// LeaveAllVoice leaves every voice room (Bridge.LeaveAllVoice). The shell
+// calls it when a call ends without the page: Recents, the activity
+// finishing, a fresh page after a reload.
+func (n *Node) LeaveAllVoice() { n.srv.Bridge().LeaveAllVoice() }
+
+// DeclineCall says no to a DM call ringing here, for the native incoming-call
+// notification (Bridge.DeclineCall). Answers behind the App Lock gate.
+func (n *Node) DeclineCall(channelID string) error { return n.srv.Bridge().DeclineCall(channelID) }
 
 // SetEventSink registers sink to receive every bridge event alongside the SSE
 // stream. Pass nil to detach. Must be called after Start (it chains the hooks
@@ -167,6 +316,13 @@ func (n *Node) SetEventSink(sink EventSink) {
 		}
 		emit("voice-signal", v)
 	}
+	prevPanel := b.OnPanel
+	b.OnPanel = func(p bridge.PanelChange) {
+		if prevPanel != nil {
+			prevPanel(p)
+		}
+		emit("panel", p)
+	}
 	prevTyping := b.OnTyping
 	b.OnTyping = func(t bridge.TypingInfo) {
 		if prevTyping != nil {
@@ -188,12 +344,49 @@ func (n *Node) SetEventSink(sink EventSink) {
 		}
 		emit("read-state", r)
 	}
+	prevReceipts := b.OnReceipts
+	b.OnReceipts = func(r bridge.ReceiptsView) {
+		if prevReceipts != nil {
+			prevReceipts(r)
+		}
+		emit("receipts", r)
+	}
+	prevHidden := b.OnHidden
+	b.OnHidden = func(h bridge.HiddenView) {
+		if prevHidden != nil {
+			prevHidden(h)
+		}
+		emit("message-hidden", h)
+	}
+	prevChatPrefs := b.OnChatPrefs
+	b.OnChatPrefs = func(m map[string]store.ChatPref) {
+		if prevChatPrefs != nil {
+			prevChatPrefs(m)
+		}
+		emit("chat-prefs", m)
+	}
 	prevStory := b.OnStory
 	b.OnStory = func(u bridge.StoryUpdate) {
 		if prevStory != nil {
 			prevStory(u)
 		}
 		emit("story", u)
+	}
+	// The gate and the session's end, for what the shell holds open over the
+	// page (the embedded photo picker): "applock" {gated}, "session-end".
+	prevAppLock := b.OnAppLock
+	b.OnAppLock = func(gated bool) {
+		if prevAppLock != nil {
+			prevAppLock(gated)
+		}
+		emit("applock", map[string]bool{"gated": gated})
+	}
+	prevEnd := b.OnSessionEnd
+	b.OnSessionEnd = func() {
+		if prevEnd != nil {
+			prevEnd()
+		}
+		emit("session-end", nil)
 	}
 	prevImport := b.OnChronicleImport
 	b.OnChronicleImport = func(p appsvc.ChatImportProgress) {

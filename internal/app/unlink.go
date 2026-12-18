@@ -2,13 +2,19 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -174,7 +180,7 @@ func (s *Service) UnlinkDevice(deviceKeyHex string) error {
 	s.markDeviceRevoked(hex.EncodeToString(raw), rev.RevokedAt)
 
 	// The half that holds: drop its leaf wherever we can commit.
-	failed := s.removeDeviceLeaves(raw)
+	failed, pending := s.removeDeviceLeaves(raw)
 
 	// And tell it, if it happens to be here right now. If it isn't, the hello
 	// reply catches it whenever it next connects.
@@ -186,10 +192,94 @@ func (s *Service) UnlinkDevice(deviceKeyHex string) error {
 		s.host.UnprotectDevice(id)
 		go s.pushRevocation(id, rev)
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("app: unlinked, but %s still list that device — reopen them when you can commit there", plural(len(failed), "guild", "guilds"))
+	if len(failed) > 0 || len(pending) > 0 {
+		return &UnlinkIncompleteError{Failed: failed, Pending: pending}
 	}
 	return nil
+}
+
+// UnlinkIncompleteError: the device is unlinked (revoked, told when it next
+// connects, no longer treated as this account), but some guilds or direct
+// messages still hold its leaf, so it keeps receiving their new messages
+// until the leaf goes.
+//
+// Pending are conversations where this device may not remove a member: only
+// their owner or a manage-members holder can (for a direct message, its
+// owner: the person who started it), and honest members refuse a removal
+// commit from anyone else. Committing it anyway advanced only this device's
+// own copy of the group and cut it out of the conversation, both ways and
+// silently; so it is not attempted. Failed are conversations where this
+// device could have committed but the removal failed.
+type UnlinkIncompleteError struct {
+	Failed  []UnlinkSpot
+	Pending []UnlinkSpot
+}
+
+// UnlinkSpot names one guild or direct message an unlink could not finish.
+type UnlinkSpot struct {
+	Kind string `json:"kind"` // "guild" or "dm"
+	ID   string `json:"id"`
+	// Name is the guild's name, or for a direct message the other people in
+	// it, by display name.
+	Name string `json:"name"`
+	// RemovableBy is who can remove the leaf there: for a direct message the
+	// display name of the person who started it; empty for a guild (its owner
+	// or a moderator).
+	RemovableBy string `json:"removableBy,omitempty"`
+}
+
+func spotNames(spots []UnlinkSpot) string {
+	names := make([]string, len(spots))
+	for i, sp := range spots {
+		if sp.Kind == "dm" {
+			names[i] = "direct message with " + sp.Name
+		} else {
+			names[i] = sp.Name
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+func (e *UnlinkIncompleteError) Error() string {
+	var parts []string
+	if len(e.Pending) > 0 {
+		parts = append(parts, fmt.Sprintf("that device stays listed in %s until someone there who can remove members does so (%s)",
+			plural(len(e.Pending), "conversation", "conversations"), spotNames(e.Pending)))
+	}
+	if len(e.Failed) > 0 {
+		parts = append(parts, fmt.Sprintf("removing it from %s failed (%s); unlink it again to retry",
+			plural(len(e.Failed), "conversation", "conversations"), spotNames(e.Failed)))
+	}
+	return "app: unlinked, but " + strings.Join(parts, "; ")
+}
+
+// unlinkSpot describes a guild or direct message for an unlink report.
+func (s *Service) unlinkSpot(id, name, kind string, groupID []byte) UnlinkSpot {
+	sp := UnlinkSpot{Kind: "guild", ID: id, Name: name}
+	if kind != "dm" {
+		return sp
+	}
+	sp.Kind = "dm"
+	nameOf := func(fpr string) string {
+		if n := strings.TrimSpace(s.ProfileOf(fpr).Name); n != "" {
+			return n
+		}
+		if len(fpr) > 8 {
+			return fpr[:8]
+		}
+		return fpr
+	}
+	if others, ok := s.dmOtherAccounts(groupID); ok && len(others) > 0 {
+		names := make([]string, len(others))
+		for i, f := range others {
+			names[i] = nameOf(f)
+		}
+		sp.Name = strings.Join(names, ", ")
+	}
+	if owner := s.effectiveOwner(id); owner != "" {
+		sp.RemovableBy = nameOf(owner)
+	}
+	return sp
 }
 
 // markDeviceRevoked stamps the registry so the device stops being dialled and
@@ -208,38 +298,48 @@ func (s *Service) markDeviceRevoked(key string, at int64) {
 	s.saveDeviceRegistry(append(recs, ownDevice{Key: key, Revoked: at}))
 }
 
-// removeDeviceLeaves drops a device's MLS leaf from every guild it is in,
-// returning the guilds where we could not. A guild we do not have commit
-// authority in is one of those: the device keeps receiving that guild's traffic
-// until somebody who can commit removes it, which the caller must say out loud
-// rather than report success.
-func (s *Service) removeDeviceLeaves(devicePub []byte) []string {
+// removeDeviceLeaves drops a device's MLS leaf from every guild it is in where
+// this device may commit membership changes, returning the guilds where that
+// failed and those where it may not (pending). In a pending guild the removal
+// is not attempted: honest members apply a membership commit only from the
+// owner or a manage-members holder (authorizedCommitter), so a commit from
+// anyone else advances only the committer's own copy of the group, and it can
+// then neither read nor be read by the rest. The device keeps that guild's
+// traffic until somebody who can commit removes it, which the caller must say
+// out loud rather than report success.
+func (s *Service) removeDeviceLeaves(devicePub []byte) (failed, pending []UnlinkSpot) {
 	s.mu.RLock()
 	type target struct {
-		id      string
-		groupID []byte
+		id, name, kind string
+		groupID        []byte
 	}
 	guilds := make([]target, 0, len(s.guilds))
 	for _, g := range s.guilds {
-		guilds = append(guilds, target{g.ID, g.GroupID})
+		guilds = append(guilds, target{g.ID, g.Name, g.Kind, g.GroupID})
 	}
 	s.mu.RUnlock()
 
-	var failed []string
 	for _, g := range guilds {
-		creds, err := s.mls.Members(s.ctx, g.groupID)
+		leaves, err := s.mls.Leaves(s.ctx, g.groupID)
 		if err != nil {
-			failed = append(failed, g.id)
+			failed = append(failed, s.unlinkSpot(g.id, g.name, g.kind, g.groupID))
 			continue
 		}
-		for _, c := range creds {
-			cert, ok := identity.ParseDeviceCert(c)
-			if !ok || !bytes.Equal(cert.DevicePub, devicePub) {
+		for _, l := range leaves {
+			// The device's own leaf: its certificate, on the key it names. A
+			// leaf that only carries the certificate is not the device.
+			cert, ok := identity.ParseDeviceCert(l.Credential)
+			if !ok || !bytes.Equal(cert.DevicePub, devicePub) || !bytes.Equal(l.Key, devicePub) {
 				continue
 			}
-			commit, err := s.mls.Remove(s.ctx, g.groupID, c)
+			// The same rule the other members apply to our commit.
+			if !s.authorizedCommitter(g.id, s.myCredential) || s.mintBarred(g.id) != nil {
+				pending = append(pending, s.unlinkSpot(g.id, g.name, g.kind, g.groupID))
+				break
+			}
+			commit, err := s.mls.RemoveLeaf(s.ctx, g.groupID, l.Index, l.Key)
 			if err != nil {
-				failed = append(failed, g.id)
+				failed = append(failed, s.unlinkSpot(g.id, g.name, g.kind, g.groupID))
 				break
 			}
 			s.logCommit(g.groupID, commit)
@@ -251,7 +351,21 @@ func (s *Service) removeDeviceLeaves(devicePub []byte) []string {
 	if len(failed) > 0 {
 		s.emitGuildUpdate()
 	}
-	return failed
+	sortUnlinkSpots(failed)
+	sortUnlinkSpots(pending)
+	return failed, pending
+}
+
+// sortUnlinkSpots puts a report in the same order every time: guilds before
+// direct messages, then by name, then by id.
+func sortUnlinkSpots(spots []UnlinkSpot) {
+	slices.SortFunc(spots, func(a, b UnlinkSpot) int {
+		return cmp.Or(
+			cmp.Compare(b.Kind, a.Kind), // "guild" before "dm"
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
 }
 
 // pushRevocation hands a revocation straight to the device, by greeting it. Our
@@ -268,10 +382,15 @@ func (s *Service) pushRevocation(p peer.ID, rev *identity.DeviceRevocation) {
 }
 
 // OnUnlinked registers a callback fired when THIS device is told it has been
-// unlinked and has erased itself. The shell uses it to drop the session and say
-// so — without it the app keeps a closed service around and every action fails
-// with a database error, which is a confusing way to learn you were unlinked.
-func (s *Service) OnUnlinked(fn func()) {
+// unlinked and has tried to erase itself. The shell uses it to drop the session
+// and say so — without it the app keeps a closed service around and every
+// action fails with a database error, which is a confusing way to learn you
+// were unlinked. err is nil when the erase completed, and otherwise
+// ErrDeviceUnlinkedNotErased naming what is still here (with
+// ErrDeviceUnlinkedReplaced when another account is here now): the shell must
+// not say the device was erased when it was not. An erase that did not finish
+// is retried in the background, and fn is called again with how that ended.
+func (s *Service) OnUnlinked(fn func(err error)) {
 	s.mu.Lock()
 	s.onUnlinked = append(s.onUnlinked, fn)
 	s.mu.Unlock()
@@ -282,70 +401,373 @@ func (s *Service) OnUnlinked(fn func()) {
 // names OUR device key. Both halves are required: the first means only the
 // account holder can trigger it, the second means a revocation for a sibling
 // device passes straight through.
+//
+// A revocation of this device key, signed by this account, on an install
+// whose device marker cannot be read now is acted on too: whether it is for
+// this install cannot be told, and the erase checks again, under the lock,
+// before anything goes (thisDeviceHere).
 func (s *Service) applyRevocation(rev *identity.DeviceRevocation) {
-	if !s.revokesUs(rev) {
+	if ok, err := s.revocationApplies(rev); !ok && err == nil {
 		return
 	}
 	s.saveRevocations(append(s.revocations(), rev))
-	go s.wipeSelf()
+	go func() { _ = s.wipeSelf() }()
 }
 
 // revokesUs is the whole safety check for the self-erase, kept in one place and
 // deliberately strict.
 func (s *Service) revokesUs(rev *identity.DeviceRevocation) bool {
+	ok, err := s.revocationApplies(rev)
+	return ok && err == nil
+}
+
+// revocationApplies is revokesUs that also says when it cannot tell: the
+// revocation is this account's, for this device key, and the device marker
+// that says whether this install is that linked device cannot be read (err).
+// That is not "not linked", and a caller must not treat this install as
+// unrevoked on the strength of it.
+func (s *Service) revocationApplies(rev *identity.DeviceRevocation) (bool, error) {
 	if rev == nil || !rev.Verify() {
-		return false
+		return false, nil
 	}
 	if !ed25519Equal(rev.AccountPub, s.id.PublicKey()) {
-		return false
+		return false, nil
 	}
 	// Our device key is the key our libp2p host runs on. An install that was
 	// never linked has no device key of its own — its host key IS the account
 	// key — and revoking the account key is not something this path will ever do.
 	dev := s.id.DevicePublicKey()
-	if len(dev) == 0 {
-		return false
+	if len(dev) == 0 || !bytes.Equal(rev.DevicePub, dev) {
+		return false, nil
 	}
-	if _, linked := loadDeviceMarker(s.dataDir, s.id.PublicKey(), dev); !linked {
-		return false
+	_, linked, err := readDeviceMarker(s.dataDir, s.id.PublicKey(), dev)
+	if err != nil {
+		return false, err
 	}
-	return bytes.Equal(rev.DevicePub, dev)
+	return linked, nil
 }
 
 // selfRevoked reports (at startup) that this device is already known to be
 // unlinked — because a previous session was told and the erase did not finish,
 // or because the record survived. Cheap and local; the network path is
-// applyRevocation.
-func (s *Service) selfRevoked() bool {
+// applyRevocation. err: a revocation of this device key is stored, and the
+// device marker cannot be read to tell whether it applies.
+func (s *Service) selfRevoked() (bool, error) {
+	var cannotTell error
 	for _, r := range s.revocations() {
-		if s.revokesUs(r) {
-			return true
+		ok, err := s.revocationApplies(r)
+		if ok {
+			return true, nil
+		}
+		if err != nil {
+			cannotTell = err
+		} else if s.revokedWithoutMarker(r) {
+			s.markerGone = true
+			return true, nil
 		}
 	}
-	return false
+	return false, cannotTell
+}
+
+// revokedWithoutMarker reports a revocation this account signed for this
+// install's own device key, stored here, on an install with no device marker
+// at all: a linked device whose erase removed the marker and stopped before
+// the rest. It is that device, and the start erases it.
+func (s *Service) revokedWithoutMarker(rev *identity.DeviceRevocation) bool {
+	if rev == nil || !rev.Verify() || !ed25519Equal(rev.AccountPub, s.id.PublicKey()) {
+		return false
+	}
+	dev := s.id.DevicePublicKey()
+	if len(dev) == 0 || !bytes.Equal(rev.DevicePub, dev) {
+		return false
+	}
+	_, err := os.Lstat(deviceMarkerPath(s.dataDir))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // wipeSelf erases everything this install holds and stops it.
 //
-// It removes the device marker along with the keystore and database: without
-// that, a revoked device restarted before the erase completed would come back
-// presenting the certificate it was just told to stop using. The network config
+// It removes the device marker along with the keystore and database, and the
+// marker last (resetDataIn): an erase that stops part-way leaves an install
+// that still reads as linked, so the next start finds the revocation still
+// applies (selfRevoked, before anything is served) and finishes the erase,
+// instead of opening a revoked device as an ordinary install. The network config
 // is deliberately KEPT — it is not account data, and leaving it means the person
 // holding the device can re-link it (a fresh, freshly-authorized device) without
 // having to find their rendezvous address again.
-func (s *Service) wipeSelf() {
+//
+// The revocation was for one account's device, and the erase is checked
+// against that under the keystore lock, with it (thisDeviceHere): another
+// window or process may have restored or linked an account here since, and
+// that is not erased (ErrDeviceUnlinkedReplaced). An erase that could not be
+// done or checked now (the lock busy, the marker unreadable, a file held) is
+// tried again in the background, checked again each time, and the shell is
+// told when it finishes; the next start, which runs this before anything is
+// served, is the fallback.
+//
+// The erase runs in the session's erase gate: Close waits for an erase in
+// flight, and once Close has run no erase of this session starts or is tried
+// again (errClosedBeforeErase); the stored revocation, or the erase record of
+// one that began, has the next start finish it.
+func (s *Service) wipeSelf() error {
 	dir := s.dataDir
+	account, device := s.id.PublicKey(), s.id.DevicePublicKey()
 	s.mu.RLock()
-	cbs := append([]func(){}, s.onUnlinked...)
+	cbs := append([]func(error){}, s.onUnlinked...)
 	s.mu.RUnlock()
 
-	s.Close()
-	_ = os.Remove(deviceMarkerPath(dir))
-	_ = ResetIdentity(dir)
-	log.Printf("concord/app: this device was unlinked from its account; local data erased")
-	for _, cb := range cbs {
-		cb()
+	g := s.erase
+	var err error
+	if !g.enter() {
+		err = errClosedBeforeErase
+	} else {
+		s.closeSession()
+		err = eraseRevoked(dir, account, device, s.markerGone)
+		g.leave()
 	}
+	tell(cbs, err)
+	if err != nil && !errors.Is(err, ErrDeviceUnlinkedReplaced) && !errors.Is(err, errClosedBeforeErase) {
+		retryEraseRevokedDevice(g, dir, account, device, s.markerGone, cbs)
+	}
+	return err
+}
+
+// errClosedBeforeErase: the session was closed before its self-erase began.
+// Nothing was erased now; the revocation is stored, and the next start
+// erases the device before it opens anything.
+var errClosedBeforeErase = fmt.Errorf("%w; the app closed first, and the next start erases it", ErrDeviceUnlinkedNotErased)
+
+// eraseGate ties a session's self-erase to its Close. An erase attempt holds
+// the gate while it removes anything; Close shuts it, so no attempt starts
+// after, and waits (at most closeEraseWait) for an attempt in flight. One
+// still running then is logged and left: its record has the next start
+// finish it. Kept apart from the Service so a retry loop does not keep the
+// session (and the keys it holds) in memory. A nil gate (a Service not made
+// by Start) never shuts.
+type eraseGate struct {
+	mu   sync.Mutex
+	shut bool          // under mu
+	done chan struct{} // closed when the gate shuts
+	busy chan struct{} // holds one token while an attempt runs
+}
+
+// closeEraseWait bounds how long Close waits for an erase in flight. A
+// variable for tests.
+var closeEraseWait = 30 * time.Second
+
+func newEraseGate() *eraseGate {
+	return &eraseGate{done: make(chan struct{}), busy: make(chan struct{}, 1)}
+}
+
+func (g *eraseGate) isShut() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.shut
+}
+
+// enter takes the gate for one erase attempt; false once it is shut.
+func (g *eraseGate) enter() bool {
+	if g == nil {
+		return true
+	}
+	if g.isShut() {
+		return false
+	}
+	select {
+	case g.busy <- struct{}{}:
+	case <-g.done:
+		return false
+	}
+	if g.isShut() {
+		<-g.busy
+		return false
+	}
+	return true
+}
+
+func (g *eraseGate) leave() {
+	if g != nil {
+		<-g.busy
+	}
+}
+
+// shutAfterErase shuts the gate, then waits for an attempt in flight, at
+// most until deadline (Close's call plus closeEraseWait).
+func (g *eraseGate) shutAfterErase(deadline time.Time) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if !g.shut {
+		g.shut = true
+		close(g.done)
+	}
+	g.mu.Unlock()
+	select {
+	case g.busy <- struct{}{}:
+		<-g.busy
+		return
+	default:
+	}
+	t := time.NewTimer(time.Until(deadline))
+	defer t.Stop()
+	select {
+	case g.busy <- struct{}{}:
+		<-g.busy
+	case <-t.C:
+		log.Printf("concord/app: closing while this device's erase is still running; the next start finishes it")
+	}
+}
+
+// wait sleeps for d, or until the gate shuts; false when it shut.
+func (g *eraseGate) wait(d time.Duration) bool {
+	if g == nil {
+		time.Sleep(d)
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-g.done:
+		return false
+	}
+}
+
+// tell logs how a self-erase went and tells the shell.
+func tell(cbs []func(error), err error) {
+	if err != nil {
+		log.Printf("concord/app: %v", err)
+	} else {
+		log.Printf("concord/app: this device was unlinked from its account; local data erased")
+	}
+	for _, cb := range cbs {
+		cb(err)
+	}
+}
+
+// eraseRevokedDevice is one attempt at the self-erase of the device whose
+// account and device keys are given, checked under the keystore lock.
+func eraseRevokedDevice(dir string, account, device ed25519.PublicKey) error {
+	return eraseRevoked(dir, account, device, false)
+}
+
+// eraseRevoked is eraseRevokedDevice; markerGone: the device was found
+// revoked with no device marker (revokedWithoutMarker), and one still absent
+// does not make it another device.
+func eraseRevoked(dir string, account, device ed25519.PublicKey, markerGone bool) error {
+	var why error
+	err := resetIdentityIf(dir, true, func() bool {
+		why = thisDeviceHere(dir, account, device, markerGone)
+		return why == nil
+	}, nil)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrDataNotErased):
+		// Names what is still here.
+		return fmt.Errorf("%w: %w. %s", ErrDeviceUnlinkedNotErased, err, eraseHeldAdvice)
+	case errors.Is(err, identity.ErrKeystoreChanged) && why != nil:
+		// Another account, or a device linked again (ErrDeviceUnlinkedReplaced),
+		// or a marker that cannot be read now.
+		return fmt.Errorf("%w; %w", ErrDeviceUnlinkedNotErased, why)
+	case errors.Is(err, identity.ErrKeystoreBusy):
+		return fmt.Errorf("%w; nothing was erased yet, and it is tried again: %w", ErrDeviceUnlinkedNotErased, err)
+	default:
+		// The erase stops at the keystore: everything is still here.
+		return fmt.Errorf("%w; nothing was erased yet: %w", ErrDeviceUnlinkedNotErased, err)
+	}
+}
+
+// thisDeviceHere reports, for the self-erase and under the keystore lock,
+// whether dataDir still holds the device the revocation named: nil when the
+// device marker certifies this account and this device key (revokesUs
+// checked the same) and the keystore names no other account.
+//
+// ErrDeviceUnlinkedReplaced when it does not: every restore or link onto a
+// linked install replaces or removes the marker, so one that landed since is
+// seen, and a keystore naming another account is another account's. Any
+// other error when it cannot be told now (the marker or the keystore cannot
+// be read): that is worth trying again, and is not a refusal.
+//
+// A keystore that names no account in the clear (written before builds
+// recorded it), one that cannot be parsed (it names no one), and none at all
+// (an erase that stopped part-way) leave the marker to decide. No keystore
+// and no account data at all is a device already erased (by a start that
+// ran the erase first, say): nil, and the erase has nothing left to do.
+//
+// markerGone: the erase is of a device found revoked with no device marker;
+// with the marker still absent and the keystore naming this account, it is
+// that device.
+func thisDeviceHere(dataDir string, account, device ed25519.PublicKey, markerGone bool) error {
+	pub, err := identity.ReadAccountPub(keystorePathIn(dataDir))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if !hasAccountData(dataDir) {
+			return nil
+		}
+	case errors.Is(err, identity.ErrDamagedKeystore):
+	case err != nil:
+		return fmt.Errorf("nothing was erased yet: the keystore cannot be read, so whose it is cannot be told: %w", err)
+	case pub != nil && !ed25519Equal(pub, account):
+		return ErrDeviceUnlinkedReplaced
+	}
+	_, linked, err := readDeviceMarker(dataDir, account, device)
+	if err != nil {
+		return fmt.Errorf("nothing was erased yet: the device marker cannot be read, so whether this is still the unlinked device cannot be told: %w", err)
+	}
+	if !linked {
+		if _, serr := os.Lstat(deviceMarkerPath(dataDir)); markerGone && errors.Is(serr, fs.ErrNotExist) && pub != nil && ed25519Equal(pub, account) {
+			return nil
+		}
+		return ErrDeviceUnlinkedReplaced
+	}
+	return nil
+}
+
+// retryEraseRevokedDevice keeps trying a self-erase that did not finish, in
+// the background (see selfEraseRetryPause), one loop per data directory. It
+// stops when an attempt erases the device, when the device turns out to hold
+// another account, or when it finds the device already erased (by the next
+// start, say); the shell is told each of those. Giving up is safe: the
+// revocation is stored, and the next start erases before it serves anything.
+//
+// The loop belongs to the session's erase gate g: an attempt holds the gate,
+// and the loop ends without another attempt once the session is closed.
+func retryEraseRevokedDevice(g *eraseGate, dir string, account, device ed25519.PublicKey, markerGone bool, cbs []func(error)) {
+	fast, pause, slow, slowPause := selfEraseRetryAttempts, selfEraseRetryPause, selfEraseSlowAttempts, selfEraseSlowPause
+	if fast+slow == 0 {
+		return
+	}
+	if _, running := selfErasing.LoadOrStore(dir, struct{}{}); running {
+		return
+	}
+	selfErasers.Add(1)
+	go func() {
+		defer selfErasers.Done()
+		defer selfErasing.Delete(dir)
+		for i := 0; i < fast+slow; i++ {
+			d := pause
+			if i >= fast {
+				d = slowPause
+			}
+			if !g.wait(d) || !g.enter() {
+				return // closed: the next start finishes the erase
+			}
+			if !HasIdentity(dir) && !hasAccountData(dir) && !erasePendingIn(dir) {
+				g.leave()
+				tell(cbs, nil) // erased meanwhile
+				return
+			}
+			err := eraseRevoked(dir, account, device, markerGone)
+			g.leave()
+			if err == nil || errors.Is(err, ErrDeviceUnlinkedReplaced) {
+				tell(cbs, err)
+				return
+			}
+		}
+	}()
 }
 
 // plural counts a thing in a user-facing sentence. It exists because the one
@@ -358,3 +780,29 @@ func plural(n int, one, many string) string {
 	}
 	return fmt.Sprintf("%d %s", n, many)
 }
+
+// ErrDeviceUnlinkedNotErased is returned by Start when this install finds a
+// valid revocation for its own device key and could not finish erasing
+// itself. The error names what is still here; the next start tries again.
+var ErrDeviceUnlinkedNotErased = errors.New("app: this device has been unlinked from the account, but erasing it did not finish")
+
+// ErrDeviceUnlinkedReplaced: this device was unlinked, but by the time it
+// came to erase itself another account had been restored or linked here (or
+// it had been linked again with a new device key). That is not what the
+// revocation named, so nothing was erased, and nothing will be on its
+// account. Reported together with ErrDeviceUnlinkedNotErased.
+var ErrDeviceUnlinkedReplaced = errors.New("app: nothing was erased: this device now holds another account, or was linked again, since the unlink arrived")
+
+// Retrying a self-erase that could not finish (the keystore busy, the device
+// marker unreadable, a file held): every selfEraseRetryPause for
+// selfEraseRetryAttempts tries, then every selfEraseSlowPause for
+// selfEraseSlowAttempts more, each try checked again under the keystore
+// lock. The next start remains the fallback. Variables for tests.
+var (
+	selfEraseRetryPause    = 5 * time.Second
+	selfEraseRetryAttempts = 60 // five minutes
+	selfEraseSlowPause     = 5 * time.Minute
+	selfEraseSlowAttempts  = 288          // a day
+	selfErasing            sync.Map       // data dir -> struct{}: one retry loop each
+	selfErasers            sync.WaitGroup // the running loops, so a test can wait for them
+)

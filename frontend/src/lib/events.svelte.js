@@ -5,7 +5,7 @@
 // guild-updated signal for every calendar change, so consumers refresh on the
 // channel they already listen to — no new event stream.
 import { api } from "./api.js";
-import { S, clockOpts } from "./state.svelte.js";
+import { S, clockOpts, appLocale } from "./state.svelte.js";
 
 // guildId -> [events], sorted by startUnix (the backend's order).
 export const EV = $state({ byGuild: {} });
@@ -40,18 +40,18 @@ export function fmtDayHeading(key) {
   const opts = { weekday: "long", month: "long", day: "numeric" };
   // A different year is the one case "October 12" actively misleads.
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
-  return d.toLocaleDateString([], opts);
+  return d.toLocaleDateString(appLocale(), opts);
 }
 
 // "6:00 PM", "6:00 – 8:30 PM", or "6:00 PM → Mar 2 1:00 AM" when the end
 // crosses midnight (dropping the day there would read as time travel).
 export function fmtEventTime(ev) {
   const t = (u) =>
-    new Date(u * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+    new Date(u * 1000).toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit", ...clockOpts() });
   if (!ev.endUnix) return t(ev.startUnix);
   if (dayKey(ev.startUnix) !== dayKey(ev.endUnix)) {
-    const d = new Date(ev.endUnix * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
-    return `${t(ev.startUnix)} → ${d} ${t(ev.endUnix)}`;
+    const d = new Date(ev.endUnix * 1000).toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
+    return `${t(ev.startUnix)} – ${d} ${t(ev.endUnix)}`;
   }
   return `${t(ev.startUnix)} – ${t(ev.endUnix)}`;
 }

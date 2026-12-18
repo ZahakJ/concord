@@ -22,7 +22,7 @@ export const GUILD_TEMPLATES = [
     id: EMPTY_TEMPLATE,
     name: "Start empty",
     blurb: "Just #general. Build it yourself.",
-    icon: "hash",
+    icon: "pen",
     plan: [],
   },
   {
@@ -92,6 +92,40 @@ export function templateById(id) {
   return GUILD_TEMPLATES.find((t) => t.id === id) || GUILD_TEMPLATES[0];
 }
 
+// scaffoldTemplate plays a starter layout back through the ORDINARY creation
+// calls: the same CreateCategory / CreateChannel the sidebar's "+" makes, in
+// order, so a templated guild is byte-for-byte a hand-built one. Used at
+// creation and from the setup card. A failed row is reported through onError
+// and the rest carry on: an uncategorised channel beats no channel. Returns a
+// sentence for the toast, or "" when nothing was scaffolded.
+export async function scaffoldTemplate(api, guildID, templateID, onError = () => {}) {
+  const plan = templateById(templateID)?.plan || [];
+  if (!plan.length) return "";
+  let cats = 0;
+  let chans = 0;
+  for (const group of plan) {
+    let categoryID = "";
+    try {
+      // The bridge hands the CategoryView back precisely so the channels can
+      // be placed without a refresh-and-match-by-name round trip.
+      categoryID = (await api.createCategory(guildID, group.category))?.id || "";
+      cats++;
+    } catch (err) {
+      onError(err);
+    }
+    for (const ch of group.channels) {
+      try {
+        const name = ch.type === "voice" ? ch.name : slugChannelName(ch.name);
+        await api.createChannel(guildID, name, ch.type, categoryID);
+        chans++;
+      } catch (err) {
+        onError(err);
+      }
+    }
+  }
+  return `${chans} channel${chans === 1 ? "" : "s"} in ${cats} categor${cats === 1 ? "y" : "ies"}`;
+}
+
 // channelCount is what the tile prints under its name, so the choice can be
 // made without reading a plan.
 export function templateChannelCount(t) {
@@ -116,6 +150,15 @@ export function templatePreview(t) {
     { category: "", channels: [{ name: "general", type: "text" }] },
     ...(t?.plan || []),
   ];
+}
+
+// templateSummary is the tile's one line: the rooms the template makes, as
+// they will be named in the sidebar (voice rooms without the #). An empty
+// start says what it is rather than leaving the line blank.
+export function templateSummary(t) {
+  const chans = (t?.plan || []).flatMap((c) => c.channels);
+  if (!chans.length) return "Just #general — add the rest as you go";
+  return chans.map((c) => (c.type === "voice" ? c.name : "#" + c.name)).join(", ");
 }
 
 // The glyph a channel row wears, by type. One place, so the preview and the

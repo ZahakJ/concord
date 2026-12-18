@@ -29,11 +29,11 @@
   </div>
 </div>
 <div class="layout">
-  <nav class="nav" data-nav aria-label="Manual"><a class="nav__link nav__home" href="../">Overview</a><div class="nav__section"><div class="nav__title">Start here</div><a class="nav__link" href="../getting-started/">Getting started</a><a class="nav__link" href="../identity/">Accounts and identity</a><a class="nav__link" href="../devices/">Multiple devices</a><a class="nav__link" href="../backups/">Backups and recovery</a></div><div class="nav__section"><div class="nav__title">Talking</div><a class="nav__link" href="../guilds/">Guilds and channels</a><a class="nav__link" href="../roles/">Roles and permissions</a><a class="nav__link" href="../forums/">Forum boards</a><a class="nav__link" href="../direct-messages/">Direct messages</a><a class="nav__link" href="../files-and-media/">Files and media</a><a class="nav__link" href="../search/">Search</a><a class="nav__link" href="../voice-and-video/">Voice and video</a><a class="nav__link" href="../notifications/">Notifications</a></div><div class="nav__section"><div class="nav__title">Safety</div><a class="nav__link" href="../moderation/">Moderation and safety</a><a class="nav__link" href="../privacy/">Privacy and encryption</a></div><div class="nav__section"><div class="nav__title">Making it yours</div><a class="nav__link" href="../settings/">Settings and themes</a><a class="nav__link" href="../shortcuts/">Keyboard shortcuts</a><a class="nav__link is-current" href="../bots/" aria-current="page">Bots</a><a class="nav__link" href="../rendezvous/">Running a rendezvous</a></div><div class="nav__section"><div class="nav__title">Help</div><a class="nav__link" href="../troubleshooting/">Troubleshooting</a><a class="nav__link" href="../faq/">FAQ</a></div><div class="nav__section"><div class="nav__title">Developers</div><a class="nav__link" href="../architecture/">Architecture</a><a class="nav__link" href="../protocol/">Protocol and data model</a><a class="nav__link" href="../building/">Building from source</a><a class="nav__link" href="../testing/">Testing</a><a class="nav__link" href="../contributing/">Contributing</a><a class="nav__link" href="../releasing/">Releasing</a><a class="nav__link" href="../design/">Design in depth</a><a class="nav__link" href="../push/">Push wakes</a></div></nav>
+  <nav class="nav" data-nav aria-label="Manual"><a class="nav__link nav__home" href="../">Overview</a><div class="nav__section"><div class="nav__title">Start here</div><a class="nav__link" href="../getting-started/">Getting started</a><a class="nav__link" href="../identity/">Accounts and identity</a><a class="nav__link" href="../devices/">Multiple devices</a><a class="nav__link" href="../backups/">Backups and recovery</a></div><div class="nav__section"><div class="nav__title">Talking</div><a class="nav__link" href="../guilds/">Guilds and channels</a><a class="nav__link" href="../roles/">Roles and permissions</a><a class="nav__link" href="../forums/">Forum boards</a><a class="nav__link" href="../direct-messages/">Direct messages</a><a class="nav__link" href="../files-and-media/">Files and media</a><a class="nav__link" href="../search/">Search</a><a class="nav__link" href="../voice-and-video/">Voice and video</a><a class="nav__link" href="../notifications/">Notifications</a></div><div class="nav__section"><div class="nav__title">Safety</div><a class="nav__link" href="../moderation/">Moderation and safety</a><a class="nav__link" href="../privacy/">Privacy and encryption</a></div><div class="nav__section"><div class="nav__title">Making it yours</div><a class="nav__link" href="../settings/">Settings and themes</a><a class="nav__link" href="../shortcuts/">Keyboard shortcuts</a><a class="nav__link is-current" href="../bots/" aria-current="page">Bots</a><a class="nav__link" href="../rendezvous/">Running a rendezvous</a></div><div class="nav__section"><div class="nav__title">Help</div><a class="nav__link" href="../troubleshooting/">Troubleshooting</a><a class="nav__link" href="../faq/">FAQ</a></div><div class="nav__section"><div class="nav__title">Developers</div><a class="nav__link" href="../architecture/">Architecture</a><a class="nav__link" href="../protocol/">Protocol and data model</a><a class="nav__link" href="../building/">Building from source</a><a class="nav__link" href="../testing/">Testing</a><a class="nav__link" href="../interface/">Interface</a><a class="nav__link" href="../contributing/">Contributing</a><a class="nav__link" href="../releasing/">Releasing</a><a class="nav__link" href="../design/">Design in depth</a><a class="nav__link" href="../push/">Push wakes</a></div></nav>
   <div class="scrim" data-scrim hidden></div>
   <main class="main" id="content">
     <div class="crumb">Making it yours</div>
-    <details class="toc-inline"><summary>On this page</summary><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></details>
+    <details class="toc-inline"><summary>On this page</summary><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--3" href="#calling-any-method">Calling any method</a><a class="toc__link toc__link--3" href="#what-the-operator-allows">What the operator allows</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a><a class="toc__link toc__link--2" href="#agents">Agents</a><a class="toc__link toc__link--3" href="#set-one-up">Set one up</a><a class="toc__link toc__link--3" href="#what-it-answers">What it answers</a><a class="toc__link toc__link--3" href="#runtimes">Runtimes</a><a class="toc__link toc__link--3" href="#how-the-owner-controls-it">How the owner controls it</a><a class="toc__link toc__link--3" href="#whose-it-is-and-revoking">Whose it is, and revoking</a></details>
     <article class="doc">
 <h1 id="bots">Bots</h1>
 <p>How to write a bot for Concord: run the headless <code>concord --bot</code> and drive it with newline-delimited JSON from any language.</p>
@@ -52,6 +52,8 @@ bot a data directory and passphrase of its own:</p>
 <pre data-lang="sh"><code class="language-sh">export CONCORD_HOME=~/bots/dice        # the bot's identity and history live here
 export CONCORD_PASSPHRASE='…'          # unlocks it; required, since a bot has no terminal to type it in
 concord --status                       # creates the identity, prints its fingerprint</code></pre>
+<p>A bot that sends files also needs <code>CONCORD_BOT_FILES</code>, the one directory it
+may send from (see <code>attach</code>); without it, <code>attach</code> is refused.</p>
 <p><code>CONCORD_BOOTSTRAP</code> and <code>CONCORD_DISABLE_MDNS</code> work as they do for
 <code>concord --serve</code>. One data directory is one bot; never run two processes on
 the same one.</p>
@@ -64,9 +66,25 @@ membership is stored in <code>CONCORD_HOME</code>, so later runs need no invite.
 examples below take the code as an optional first argument and send this for
 you. Keep the bot running for a little while after it first joins: like a
 person's client, it needs a moment to settle into the guild.</p>
+<h2 id="bots-and-restricted-channels"><a class="anchor" href="#bots-and-restricted-channels" aria-hidden="true">#</a>Bots and restricted channels</h2>
+<p>A bot says it is a bot: every profile <code>concord --bot</code> sends carries that
+declaration. The declaration decides nothing by itself. What counts is the
+guild's own bot mark, which only the guild's owner sets (&quot;Mark as bot&quot; on a
+member). The owner's app sets it automatically when it admits a declared bot,
+before the bot is in the group; until the owner has decided, a declared bot
+gets no key in a channel that keeps bots out. The owner can unmark it, and
+the bot's declaration never overrides that.</p>
+<p>A channel can deny bots, roles or people (channel settings, &quot;Who can see
+this&quot;). Messages, files, typing, receipts and calls in such a channel are
+encrypted under a key only the allowed members hold. A bot left out of it sees
+nothing there: no <code>message</code> events, the channel is absent from <code>list</code>, and
+<code>send</code> to it fails. A channel can also let a bot read but not post; then
+<code>send</code> fails with &quot;you can read but not post here&quot;. A bot on a build older than
+the release that added this can read no restricted channel at all, allowed or
+not.</p>
 <h2 id="events-stdout"><a class="anchor" href="#events-stdout" aria-hidden="true">#</a>Events (stdout)</h2>
 <p>Every line is one JSON object with a <code>type</code>.</p>
-<div class="table"><table><thead><tr><th><code>type</code></th><th>When</th><th>Fields</th></tr></thead><tbody><tr><td><code>ready</code></td><td>Once, at start</td><td><code>fingerprint</code>, <code>peerId</code>, <code>name</code>, <code>guilds</code> (see <code>list</code>)</td></tr><tr><td><code>message</code></td><td>Someone else posted</td><td><code>guildId</code>, <code>guild</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (fingerprint), <code>senderName</code>, <code>content</code>, <code>sent</code> (RFC 3339, UTC), <code>replyTo</code>?, <code>kind</code>?, <code>dm</code>?</td></tr><tr><td><code>edit</code></td><td>A message the bot saw was edited</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code>, <code>content</code></td></tr><tr><td><code>delete</code></td><td>A message the bot saw was deleted</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code></td></tr><tr><td><code>member</code></td><td>Someone joined or left a guild the bot is in</td><td><code>action</code> (<code>join</code>/<code>leave</code>), <code>guildId</code>, <code>guild</code>, <code>fingerprint</code>, <code>name</code></td></tr><tr><td><code>guild</code></td><td>The bot joined or left a guild</td><td><code>action</code>, <code>guildId</code>, <code>guild</code></td></tr><tr><td>replies</td><td>Answer to a command</td><td>see below; carries the command's <code>id</code></td></tr><tr><td><code>error</code></td><td>A command failed or a line was malformed</td><td><code>error</code>, <code>id</code> (if the line had one)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th><code>type</code></th><th>When</th><th>Fields</th></tr></thead><tbody><tr><td><code>ready</code></td><td>Once, at start</td><td><code>fingerprint</code>, <code>peerId</code>, <code>name</code>, <code>guilds</code> (see <code>list</code>)</td></tr><tr><td><code>message</code></td><td>Someone else posted</td><td><code>guildId</code>, <code>guild</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (fingerprint), <code>senderName</code>, <code>content</code>, <code>sent</code> (RFC 3339, UTC), <code>replyTo</code>?, <code>kind</code>?, <code>dm</code>?, <code>mentionsMe</code>, <code>mentionReasons</code>?, <code>unverified</code>?, <code>mirrored</code>?</td></tr><tr><td><code>edit</code></td><td>A message the bot saw was edited</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code>, <code>content</code></td></tr><tr><td><code>reaction</code></td><td>Someone added (<code>action: &quot;add&quot;</code>) or removed (<code>&quot;remove&quot;</code>) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported</td><td><code>action</code>, <code>emoji</code>, <code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (who reacted), <code>senderName</code>, <code>messageSender</code>, <code>onOwnMessage</code>, <code>dm</code></td></tr><tr><td><code>delete</code></td><td>A message the bot saw was deleted</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code></td></tr><tr><td><code>member</code></td><td>Someone joined or left a guild the bot is in</td><td><code>action</code> (<code>join</code>/<code>leave</code>), <code>guildId</code>, <code>guild</code>, <code>fingerprint</code>, <code>name</code></td></tr><tr><td><code>guild</code></td><td>The bot joined or left a guild</td><td><code>action</code>, <code>guildId</code>, <code>guild</code></td></tr><tr><td>replies</td><td>Answer to a command</td><td>see below; carries the command's <code>id</code></td></tr><tr><td><code>error</code></td><td>A command failed or a line was malformed</td><td><code>error</code>, <code>id</code> (if the line had one)</td></tr></tbody></table></div>
 <p>Notes:</p>
 <ul>
 <li>The bot never receives its own messages, from this process or any other
@@ -76,15 +94,39 @@ the guild&quot;; filter on <code>kind</code> if you only want what people typed.
 <li>History is not reported: neither what arrives by sync nor anything sent more
 than a few minutes before the bot started. A bot does not answer week-old
 commands on restart.</li>
-<li><code>sender</code> is the authenticated identity. <code>senderName</code> is self-chosen and
-decorative; never authorize anything by it.</li>
+<li>A message is reported once. The bot remembers the last 131,072 message ids
+it has seen, and when it lets one go, nothing sent before that message is
+reported again, so a reaction on an old command never brings the command
+back as new. A message dated more than a few minutes ahead of now is not
+reported either.</li>
+<li>A message that arrives by catch-up with no signature is history whatever
+date it carries, so it is never a <code>message</code> event. The core also refuses
+such a row outright when it names an account that signs and is dated since
+that account began to.</li>
+<li><code>sender</code> is the authenticated identity, with two exceptions that the event
+marks. <code>unverified</code> is set on a message that reached the bot through
+another member's catch-up with no signature on it: <code>sender</code> is then that
+member's claim, and any member can make one in anybody's name. <code>mirrored</code>
+is set on a bridge's message that stands for somebody outside Concord.
+Never authorize anything by the <code>sender</code> of either. <code>senderName</code> is
+self-chosen and decorative; never authorize anything by it.</li>
+<li><code>mentionsMe</code> says the message is addressed to the bot, and
+<code>mentionReasons</code> says how, in this order: <code>&quot;user&quot;</code> (an @mention of the
+bot's name), <code>&quot;role:&lt;id&gt;&quot;</code> for each role the bot holds that was pinged,
+<code>&quot;everyone&quot;</code>, <code>&quot;here&quot;</code>. Roles are named by id, so a renamed or new role
+needs no change in the bot. It is the app's own rule, judged against the
+roles the bot holds when the message arrives (for <code>history</code>, when asked):
+an address like <code>x@name.com</code> is no mention, only a member (not a relayed
+guest) can reach a role, @everyone or @here, a row mirrored from Discord
+addresses nobody, and a ping in a channel the bot may not read does not
+count.</li>
 </ul>
 <h2 id="commands-stdin"><a class="anchor" href="#commands-stdin" aria-hidden="true">#</a>Commands (stdin)</h2>
 <p>One JSON object per line, with <code>cmd</code>. Every command may carry an <code>id</code> (any
 JSON value); its reply and any error echo it back. Unknown fields are an error,
 so typos are not silently ignored. A malformed line produces an <code>error</code> and the
 bot carries on. Lines over 1 MiB are discarded.</p>
-<div class="table"><table><thead><tr><th><code>cmd</code></th><th>Fields</th><th>Reply</th></tr></thead><tbody><tr><td><code>send</code></td><td><code>channel</code>, <code>text</code>, <code>replyTo</code>? (a <code>messageId</code>)</td><td><code>{&quot;type&quot;:&quot;sent&quot;,&quot;channelId&quot;,&quot;messageId&quot;}</code></td></tr><tr><td><code>react</code></td><td><code>channel</code>, <code>message</code> (a <code>messageId</code>), <code>emoji</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;react&quot;}</code>. Toggles: reacting twice removes it.</td></tr><tr><td><code>join</code></td><td><code>invite</code></td><td><code>{&quot;type&quot;:&quot;joined&quot;,&quot;guild&quot;:{…}}</code></td></tr><tr><td><code>list</code></td><td>—</td><td><code>{&quot;type&quot;:&quot;guilds&quot;,&quot;guilds&quot;:[{&quot;id&quot;,&quot;name&quot;,&quot;dm&quot;?,&quot;channels&quot;:[{&quot;id&quot;,&quot;name&quot;,&quot;type&quot;?,&quot;ref&quot;}]}]}</code></td></tr><tr><td><code>members</code></td><td><code>guild</code> (id or name)</td><td><code>{&quot;type&quot;:&quot;members&quot;,&quot;guildId&quot;,&quot;members&quot;:[{&quot;fingerprint&quot;,&quot;name&quot;}]}</code></td></tr><tr><td><code>name</code></td><td><code>text</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;name&quot;}</code>. Sets the bot's display name.</td></tr><tr><td><code>quit</code></td><td>—</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;quit&quot;}</code>, then the bot exits.</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th><code>cmd</code></th><th>Fields</th><th>Reply</th></tr></thead><tbody><tr><td><code>send</code></td><td><code>channel</code>, <code>text</code>, <code>replyTo</code>? (a <code>messageId</code>)</td><td><code>{&quot;type&quot;:&quot;sent&quot;,&quot;channelId&quot;,&quot;messageId&quot;}</code></td></tr><tr><td><code>attach</code></td><td><code>channel</code>, <code>files</code> (1 to 10 absolute paths the bot process can read), <code>text</code>? (a caption), <code>replyTo</code>?, <code>mode</code>? (<code>clean</code>, the default; <code>asis</code>; <code>droptext</code>), <code>spoiler</code>?</td><td><code>{&quot;type&quot;:&quot;sent&quot;,&quot;channelId&quot;,&quot;messageId&quot;,&quot;messageIds&quot;}</code>. Sends files the way the app's composer does, through the same calls. One file is one message with the caption in it; several are ONE message, the files in the order given and the caption under them, sent once every file is ready (<code>messageIds</code> then holds that one id). The reply goes on that message. A png, jpeg, gif or webp picture up to 5 MB goes inline; anything else up to 25 MB goes in one piece; a larger file, up to 8 GB, goes the large-file way. Location and other details stored inside pictures and videos are removed first. A file whose details cannot be removed, or a video with subtitle tracks, is refused as in the app unless <code>mode</code> says to send it as it is (<code>asis</code>) or without its text tracks (<code>droptext</code>). Sending files is off until <code>CONCORD_BOT_FILES</code> names the one directory the bot may send from; set it to a folder that holds only what the bot should share. Each path must be absolute and name a regular file, not a symlink, whose real location is under that directory and not in <code>/proc</code>, <code>/sys</code> or <code>/dev</code>. The bot's identity (the files at the top of <code>CONCORD_HOME</code> and everything under its <code>mls</code> folder) is never sent, whatever path or hard link names it. Every path is checked before anything is sent. The bot answers nothing else while a large file is being sent.</td></tr><tr><td><code>react</code></td><td><code>channel</code>, <code>message</code> (a <code>messageId</code>), <code>emoji</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;react&quot;}</code>. Toggles: reacting twice removes it.</td></tr><tr><td><code>join</code></td><td><code>invite</code></td><td><code>{&quot;type&quot;:&quot;joined&quot;,&quot;guild&quot;:{…}}</code></td></tr><tr><td><code>list</code></td><td>—</td><td><code>{&quot;type&quot;:&quot;guilds&quot;,&quot;guilds&quot;:[{&quot;id&quot;,&quot;name&quot;,&quot;dm&quot;?,&quot;channels&quot;:[{&quot;id&quot;,&quot;name&quot;,&quot;type&quot;?,&quot;ref&quot;}]}]}</code></td></tr><tr><td><code>members</code></td><td><code>guild</code> (id or name)</td><td><code>{&quot;type&quot;:&quot;members&quot;,&quot;guildId&quot;,&quot;members&quot;:[{&quot;fingerprint&quot;,&quot;name&quot;}]}</code></td></tr><tr><td><code>name</code></td><td><code>text</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;name&quot;}</code>. Sets the bot's display name.</td></tr><tr><td><code>bio</code></td><td><code>text</code> (empty clears it)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;bio&quot;}</code>. Sets the bot's &quot;about me&quot; (at most 600 bytes).</td></tr><tr><td><code>presence</code></td><td><code>text</code>: <code>online</code>, <code>idle</code>, <code>dnd</code> or <code>invisible</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;presence&quot;}</code>. Sets the dot on the bot's picture, as the status menu does in the app: idle is the moon, dnd do not disturb, invisible appears offline.</td></tr><tr><td><code>status</code></td><td><code>text</code> (empty clears it)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;status&quot;}</code>. Sets the bot's short status line.</td></tr><tr><td><code>avatar</code></td><td><code>text</code>: a base64 png, jpeg, gif or webp data URI, at most 64 KB (empty clears it)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;avatar&quot;}</code>. Sets the bot's profile picture, the same field a person sets in Settings.</td></tr><tr><td><code>dm</code></td><td><code>fingerprint</code> (a member's, any spacing)</td><td><code>{&quot;type&quot;:&quot;dm&quot;,&quot;guildId&quot;,&quot;channelId&quot;}</code>. Opens (or reuses) the direct conversation with that member; send into <code>channelId</code>.</td></tr><tr><td><code>verify</code></td><td><code>fingerprint</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;verify&quot;}</code>. Marks a member verified on the bot's word. A bot compares no safety numbers: pass only fingerprints the operator has checked. Group DMs need verified members.</td></tr><tr><td><code>group</code></td><td><code>fingerprints</code> (array), optional <code>text</code> (the group's name)</td><td><code>{&quot;type&quot;:&quot;group&quot;,&quot;guildId&quot;,&quot;channelId&quot;}</code>. Opens a group DM with verified members (at most 10 people).</td></tr><tr><td><code>icon</code></td><td><code>channel</code> (any channel of a group DM), <code>text</code> (a base64 png, jpeg, gif or webp data URI, at most 64 KB; empty removes the photo)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;icon&quot;,&quot;guildId&quot;}</code>. Sets the group DM's photo for every member, as &quot;Change group photo&quot; does in the app. Any member may set it. Use a square picture: the app shows it cropped to a circle.</td></tr><tr><td><code>timer</code></td><td><code>channel</code>, <code>secs</code> (0, 300, 3600, 28800, 86400 or 604800)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;timer&quot;,&quot;channelId&quot;,&quot;secs&quot;}</code>. Sets the chat's disappearing timer: everything this bot sends there afterwards deletes itself on both sides after <code>secs</code>. 0 turns it off.</td></tr><tr><td><code>fetch</code></td><td><code>channel</code>, <code>text</code> (an attachment token from a message body, bare <code>concord://…</code> or in its <code>![image](…)</code> / <code>[file](…)</code> form)</td><td><code>{&quot;type&quot;:&quot;fetched&quot;,&quot;channelId&quot;,&quot;path&quot;,&quot;mime&quot;,&quot;bytes&quot;}</code>. Decrypts the first attachment in <code>text</code> and writes it to <code>files/fetched/&lt;blobId&gt;.&lt;ext&gt;</code> in <code>CONCORD_HOME</code> (mode 0600). Delete it once read; the bot also drops files older than 10 minutes, keeps at most 16 (64 MiB), and empties the folder when it starts and stops. Images get the same size limits the app applies before showing one; large files are not supported.</td></tr><tr><td><code>edit</code></td><td><code>channel</code>, <code>message</code>, <code>text</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;edit&quot;,&quot;channelId&quot;,&quot;messageId&quot;}</code>. Replaces the text of one of the bot's own messages, as Edit does in the app.</td></tr><tr><td><code>delete</code></td><td><code>channel</code>, <code>message</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;delete&quot;,&quot;channelId&quot;,&quot;messageId&quot;}</code>. Deletes one of the bot's own messages, or anyone's where its role may manage messages.</td></tr><tr><td><code>pin</code>, <code>unpin</code></td><td><code>channel</code>, <code>message</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;pin&quot;}</code>. Pins or unpins a message for the guild; needs the Manage messages permission. Pinning what is pinned changes nothing.</td></tr><tr><td><code>poll</code></td><td><code>channel</code>, <code>text</code> (the question), <code>options</code> (2 to 10), <code>multi</code>? (several answers allowed), <code>replyTo</code>?</td><td><code>{&quot;type&quot;:&quot;sent&quot;,&quot;channelId&quot;,&quot;messageId&quot;}</code>. Posts a poll the app shows as one.</td></tr><tr><td><code>vote</code></td><td><code>channel</code>, <code>message</code> (the poll), <code>option</code> (1 to 10)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;vote&quot;}</code>. Votes as the app does, with the option's number reaction; voting again takes it back. Votes arrive as <code>reaction</code> events with emoji 1️⃣ to 🔟.</td></tr><tr><td><code>history</code></td><td><code>channel</code>, <code>limit</code>? (default 50, at most 200), <code>before</code>?, <code>since</code>? (RFC 3339 or Unix seconds)</td><td><code>{&quot;type&quot;:&quot;history&quot;,&quot;channelId&quot;,&quot;messages&quot;:[…],&quot;before&quot;?}</code>. Stored messages before <code>before</code> (default now), oldest first, each shaped like a <code>message</code> event with <code>edited</code>? and <code>pinned</code>?. When older ones remain, pass the reply's <code>before</code> back for the page before. <code>since</code> stops at that time. Deleted messages and blocked senders are left out.</td></tr><tr><td><code>replies</code></td><td><code>channel</code>, <code>message</code></td><td><code>{&quot;type&quot;:&quot;replies&quot;,&quot;channelId&quot;,&quot;messageId&quot;,&quot;messages&quot;:[…]}</code>. The replies to a message among the channel's last 5000, oldest first.</td></tr><tr><td><code>threads</code></td><td><code>channel</code> (a forum)</td><td><code>{&quot;type&quot;:&quot;threads&quot;,&quot;channelId&quot;,&quot;threads&quot;:[{&quot;channelId&quot;,&quot;title&quot;,&quot;pinned&quot;,&quot;solved&quot;,&quot;author&quot;,&quot;excerpt&quot;}]}</code>. The forum's posts; each is a channel to <code>history</code> or <code>send</code> into.</td></tr><tr><td><code>thread</code></td><td><code>channel</code> (a forum), <code>text</code> (the title), <code>body</code>? (the first message)</td><td><code>{&quot;type&quot;:&quot;thread&quot;,&quot;guildId&quot;,&quot;channelId&quot;,&quot;title&quot;}</code>. Opens a forum post.</td></tr><tr><td><code>typing</code></td><td><code>channel</code>, <code>stop</code>?</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;typing&quot;}</code>. Shows the bot as typing in the channel, as the app does while a person types; <code>stop</code> ends it.</td></tr><tr><td><code>read</code></td><td><code>channel</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;read&quot;}</code>. Marks the channel read up to its latest message, as opening it does in the app.</td></tr><tr><td><code>search</code></td><td><code>text</code>, <code>limit</code>?</td><td><code>{&quot;type&quot;:&quot;search&quot;,&quot;messages&quot;:[…]}</code>. Searches the bot's stored history in every channel it can see, as the app's search does.</td></tr><tr><td><code>nick</code></td><td><code>guild</code>, <code>text</code> (empty clears it)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;nick&quot;}</code>. Sets the bot's nickname in one guild.</td></tr><tr><td><code>invite</code></td><td><code>guild</code></td><td><code>{&quot;type&quot;:&quot;invite&quot;,&quot;guildId&quot;,&quot;invite&quot;}</code>. An invite code, where the bot may invite.</td></tr><tr><td><code>block</code>, <code>unblock</code></td><td><code>fingerprint</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;block&quot;}</code>. A blocked member's messages no longer reach the bot.</td></tr><tr><td><code>kick</code>, <code>ban</code></td><td><code>guild</code>, <code>fingerprint</code>, <code>text</code>? (a reason)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;kick&quot;}</code>. Removes (and for <code>ban</code>, keeps out) a member, where the bot's role allows it.</td></tr><tr><td><code>unban</code>, <code>unmute</code></td><td><code>guild</code>, <code>fingerprint</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;unban&quot;}</code>.</td></tr><tr><td><code>mute</code></td><td><code>guild</code>, <code>fingerprint</code>, <code>minutes</code>, <code>text</code>? (a reason)</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;mute&quot;}</code>. Mutes a member for <code>minutes</code>, where the bot's role allows it.</td></tr><tr><td><code>leave</code></td><td><code>guild</code></td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;leave&quot;,&quot;guildId&quot;}</code>. Leaves a guild, as Leave does in the app. A <code>guild</code> event with <code>action: &quot;leave&quot;</code> follows.</td></tr><tr><td><code>call</code></td><td><code>method</code>, <code>args</code>? (a JSON array in order, or an object naming them as <code>rpcs</code> does)</td><td><code>{&quot;type&quot;:&quot;result&quot;,&quot;method&quot;,&quot;result&quot;}</code>. Calls any method the app calls, by name; see <a href="#calling-any-method">Calling any method</a>.</td></tr><tr><td><code>rpcs</code></td><td>—</td><td><code>{&quot;type&quot;:&quot;rpcs&quot;,&quot;rpcs&quot;:[{&quot;name&quot;,&quot;args&quot;:[{&quot;name&quot;,&quot;type&quot;}]}],&quot;allow&quot;}</code>. The methods this bot may <code>call</code>, with their arguments.</td></tr><tr><td><code>quit</code></td><td>—</td><td><code>{&quot;type&quot;:&quot;ok&quot;,&quot;cmd&quot;:&quot;quit&quot;}</code>, then the bot exits.</td></tr></tbody></table></div>
 <p>A <code>channel</code> is any of:</p>
 <ul>
 <li>a channel id, such as the <code>channelId</code> of a message you are answering;</li>
@@ -94,6 +136,60 @@ bot carries on. Lines over 1 MiB are discarded.</p>
 </ul>
 <p>Names match exactly, then ignoring case. A name that matches more than one
 channel is an error, not a guess.</p>
+<p><code>docs/BOTS-PARITY.md</code> maps every call the app makes to one of these
+commands, or says why a bot has none.</p>
+<h3 id="calling-any-method"><a class="anchor" href="#calling-any-method" aria-hidden="true">#</a>Calling any method</h3>
+<p>The commands above are shorthands. Everything else a person does in the app, a
+bot does with <code>call</code>, naming the method the app's page calls and its
+arguments:</p>
+<pre data-lang="json"><code class="language-json">{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;CreateChannel&quot;,&quot;args&quot;:{&quot;guildID&quot;:&quot;…&quot;,&quot;name&quot;:&quot;announcements&quot;,&quot;ctype&quot;:&quot;announcement&quot;,&quot;category&quot;:&quot;&quot;}}
+{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:2,&quot;method&quot;:&quot;RenameChannel&quot;,&quot;args&quot;:[&quot;…guild id…&quot;,&quot;…channel id…&quot;,&quot;news&quot;]}
+{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:3,&quot;method&quot;:&quot;UpsertRole&quot;,&quot;args&quot;:{&quot;guildID&quot;:&quot;…&quot;,&quot;roleID&quot;:&quot;&quot;,&quot;name&quot;:&quot;Helpers&quot;,&quot;color&quot;:&quot;#3366cc&quot;,&quot;perms&quot;:4,&quot;position&quot;:2}}</code></pre>
+<p><code>rpcs</code> lists the methods and the name and JSON type of each argument. Every
+argument must be given, with that type (<code>&quot;&quot;</code> for an empty string); a call
+with one missing, extra or of the wrong type is refused before it runs. The
+answer is what the app gets: an id, a record, or nothing.</p>
+<p><code>LinkCard</code>, the link preview, fetches the page from the bot's own host, so
+every site a bot previews learns that host's public IP address, as a
+person's would learn theirs.</p>
+<p>A call goes through the same code as the app's own button, with the same
+checks. A bot can create, rename and delete channels and categories when one
+of its roles has Manage channels; set who may see a channel when it owns the
+guild; assign roles below its own; and so on, exactly as a person with the
+same roles. It has no power of its own: the guild's owner gives a bot a role
+as they would a person, and taking the role away, or the guild, stops it at
+once. A modified bot that sends what its roles do not allow is refused by
+every other member's device when it arrives.</p>
+<p>Some methods belong to the person at the device rather than to the account
+in its guilds, and are refused to bots with the reason: the passphrase and
+App Lock, the identity, its recovery phrase and backups, linking and
+unlinking devices, network settings and this device's own settings,
+emptying its trash, updates, tokens for the app's shell, and files outside
+the bot's files directory (<code>attach</code> and <code>fetch</code> handle
+files). Calls and voice need a media stack the headless binary lacks.
+<code>docs/BOTS-PARITY.md</code> lists every method and which it is.</p>
+<h3 id="what-the-operator-allows"><a class="anchor" href="#what-the-operator-allows" aria-hidden="true">#</a>What the operator allows</h3>
+<p>Whoever starts a bot decides what it may do, with <code>--allow</code>:</p>
+<pre data-lang="sh"><code class="language-sh">concord --bot                                        # the commands above; no call
+concord --bot --allow send,react,history             # only these
+concord --bot --allow default,CreateChannel,RenameChannel
+concord --bot --allow all                            # every command and every method open to bots
+concord --bot --allow-file ~/bots/dice/allow         # the same list, from a file</code></pre>
+<p>The list holds command names and method names, separated by commas, spaces
+or new lines (in a file, <code>#</code> starts a comment). <code>default</code> is the commands in
+the table above, and is what a bot gets with no <code>--allow</code>, so a bot started
+as before can do what it did before and nothing more. A name that is neither
+a command nor a method open to bots is an error at start.</p>
+<p>The list is fixed when the bot starts; nothing it reads or is sent can
+change it. It is checked before the guild's permissions: a command off the
+list is refused even where the bot's roles would allow it. <code>quit</code> and <code>rpcs</code>
+are always answered.</p>
+<p>The list bounds the line protocol. Anything that runs <code>concord</code> with the
+bot's <code>CONCORD_HOME</code> and passphrase is the operator, and can start it with
+another list.</p>
+<p>From a terminal, <code>concord rpcs</code> prints the methods open to bots, and
+<code>concord call --allow LIST METHOD 'ARGS'</code> makes one call on the profile in
+<code>CONCORD_HOME</code> and prints the answer; without <code>--allow</code> it refuses.</p>
 <p>The bot exits cleanly on <code>quit</code>, at the end of stdin, and on SIGINT or SIGTERM.</p>
 <h2 id="example-ping-in-shell"><a class="anchor" href="#example-ping-in-shell" aria-hidden="true">#</a>Example: ping, in shell</h2>
 <p>POSIX <code>sh</code> and <code>jq</code>. Answers <code>!ping</code> with <code>pong</code>, as a reply.</p>
@@ -144,12 +240,276 @@ to a log into a message, for as long as it runs:</p>
 <p>Keep it running rather than starting one per alert. A bot that starts, posts
 and exits has had no time to find the guild's members, and the message waits in
 mailboxes instead of arriving.</p>
+<h2 id="agents"><a class="anchor" href="#agents" aria-hidden="true">#</a>Agents</h2>
+<p>An agent is a bot with an owner. It answers @mentions through an AI model in
+every channel it is a member of, as any member would, except where its owner
+turned a channel off. In a guild its owner owns, everyone sees
+whose it is: its bot badge reads <code>Bot · &lt;owner's name&gt;</code>. <code>concord agent</code> is
+that bot, ready-made. It drives the
+line protocol above from inside the same process, so it can do nothing a bot
+script cannot.</p>
+<h3 id="set-one-up"><a class="anchor" href="#set-one-up" aria-hidden="true">#</a>Set one up</h3>
+<ol>
+<li>In the app: Settings, Agents, <strong>Add an agent</strong>. Pick a runtime. The app
+shows one command and a pairing code.</li>
+<li>Run that command on the computer the agent will live on, and paste the code
+when it asks. It creates the agent's own account in its own directory,
+joins a private chat with you and prints its fingerprint.</li>
+<li>Back in the app, compare the fingerprint with the terminal and <strong>Approve</strong>.</li>
+<li>Add the agent to a guild. In each of its channels it is <strong>Answers anyone</strong>
+until you choose <strong>Answers me</strong> or <strong>Off</strong> there.</li>
+</ol>
+<p>The command is one of:</p>
+<pre data-lang="sh"><code class="language-sh">concord agent pair                                   # Claude Code
+concord agent pair --runtime local --model &lt;name&gt;    # a model on this machine
+concord agent pair -- ./my-runtime --flag            # a command of your own</code></pre>
+<p>The code is read from standard input, never taken as an argument, so it does
+not stay in your shell's history or in the process list.</p>
+<p><code>--name</code> sets its display name (default &quot;Agent&quot;) and <code>--model</code> picks the
+model. After the first time, <code>concord agent</code> starts it again; keep it running.
+<code>concord agent --help</code> lists the rest.</p>
+<p>A code is good for one agent, for fifteen minutes, on the device that made
+it: the first account to use it is the only one that device lets in, no other
+device of yours lets anyone in, and after fifteen minutes nobody gets in, even
+if the app was quit with the dialog still open. Once you approve, the pairing
+chat admits nobody else, for good: revoking the agent does not reopen it, and every device
+of your account holds that seal (it is told live, and again whenever your
+devices greet each other, so one that was off or takes the chat later has it
+too). Closing the dialog without approving seals the
+chat to everyone and drops it, so the code is dead and an account you turned
+down is not left in a chat with you. A pairing you did not approve can be run
+again in the same directory with a new code; an approved one cannot: revoke it
+and use a fresh directory.</p>
+<p>The agent's directory is <code>CONCORD_HOME</code>, or <code>concord-agent</code> in the user config
+directory. It is never a person's profile: pairing refuses a directory that
+already holds one, and every command refuses a directory that anyone but you
+may read or write, or that is a symlink. When <code>CONCORD_PASSPHRASE</code> is unset the agent makes a
+passphrase and keeps it in that directory, readable by you alone.</p>
+<h4 id="adopting-a-bot-you-already-run"><a class="anchor" href="#adopting-a-bot-you-already-run" aria-hidden="true">#</a>Adopting a bot you already run</h4>
+<p>A bot that already runs as <code>concord --bot</code> can become an agent and keep its
+account: its key, its guilds, its history and the fingerprint people verified.
+Point <code>CONCORD_HOME</code> at its directory, give its passphrase in
+<code>CONCORD_PASSPHRASE</code>, and pair with <code>--adopt</code>:</p>
+<pre data-lang="sh"><code class="language-sh">CONCORD_HOME=~/bots/ledger CONCORD_PASSPHRASE=… concord agent pair --adopt</code></pre>
+<p>In the app, Add an agent has the choice &quot;A bot I already run&quot;, which writes
+<code>--adopt</code> into the command it shows; Settings, Agents shows the command too.</p>
+<p>Approval is the same as for a new agent: the code, then the fingerprint
+compared and approved in the app. What is refused, and why:</p>
+<ul>
+<li>A directory whose account has never run as <code>concord --bot</code>. Every start of
+<code>concord --bot</code> leaves a <code>bot.declared</code> file in its directory (the bot flag
+itself is said live and never stored), and that file is the test. A
+person's profile has none, so it is never adopted. A bot last started by a
+build older than this one needs one start with the new build first.</li>
+<li>The app's own profile directory on this machine, whatever has run in it:
+that is a person's account. A bot to adopt runs in a directory of its own.</li>
+<li>A directory whose agent its owner already approved, whoever's code is
+given. An approved agent is never paired again, so a second code is not a
+way to move it to another owner. A pairing never approved can be started
+over, as for a new agent.</li>
+<li>A bot's directory without <code>--adopt</code>. Nothing is rebound silently.</li>
+</ul>
+<p>Until its owner approves it, an adopted bot keeps every guild it is in. Once
+approved, it leaves, for good, every guild and chat its owner is not a member
+of (see &quot;What it answers&quot;).</p>
+<h3 id="what-it-answers"><a class="anchor" href="#what-it-answers" aria-hidden="true">#</a>What it answers</h3>
+<ul>
+<li>It reads every channel it is a member of, as any member does. It answers a
+message that @mentions it by name or a role it holds, or replies to one of
+its own, as a threaded reply. @everyone and @here do not ask it to speak. In the pairing chat it answers its owner without a mention,
+while that chat holds only the two of them.</li>
+<li>That is every channel's default (<strong>Answers anyone</strong>). Its owner can turn a
+channel <strong>Off</strong>, or to <strong>Answers me</strong> (their own @mentions and replies only).
+<strong>Answers everything</strong> (every message there, unprompted) is never a default:
+only its owner can turn it on, channel by channel.</li>
+<li>A bot is answered only when it @mentions the agent: never for replying to
+it, nor in an <strong>Answers everything</strong> channel, so two agents cannot keep
+answering each other.</li>
+<li>A member other than its owner is answered at most 20 times in 10 minutes,
+and all such members together at most 60 times in 10 minutes, since a cap
+per member grows with the members and with however many accounts one
+person makes. Past either, the agent passes over their messages until the
+window moves on. Its owner is not counted in either.</li>
+<li>Only where its owner is. It leaves (for real, 1:1 chats included) any guild
+or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.</li>
+<li>Only what a member typed: never a system notice, a relayed guest, an edit or
+another bot's control line. And only what is proven theirs: a message that
+arrived through another member with no signature (<code>unverified</code>) is never
+answered, since its sender is only that member's claim and could name the
+owner; nor is a bridge's message standing for somebody outside (<code>mirrored</code>).</li>
+<li>Each message once, and only one dated within a day of now. A reaction on
+an old request does not run it again, whoever reacts.</li>
+<li>One message at a time, its owner's first, with a two-minute limit. A member
+holds at most two places in the queue, so one member cannot crowd the others
+out. A message it could not answer gets a ⚠️ reaction.</li>
+<li>A reply mentions nobody. Every <code>@</code> in it is defused, so an agent cannot ping
+<code>@everyone</code> or set off another agent.</li>
+<li>A reply carries no link card. The agent never fetches one, and any
+<code>[...](...)</code> markup in what the model wrote is broken up, so it cannot draw
+a card, a picture or an embed either. A link stays a plain link that no
+member's app opens until it is tapped.</li>
+<li>Each message stands alone, and what the model sees comes only from the
+channel the reply goes to: that one message, with the name of its channel
+and sender. The agent keeps no memory of earlier ones and reads no other
+channel for it.</li>
+</ul>
+<h3 id="runtimes"><a class="anchor" href="#runtimes" aria-hidden="true">#</a>Runtimes</h3>
+<p>A runtime turns one message into one reply. The message is always data: it
+arrives on standard input or in a request body, never as an argument and never
+through a shell. The runtime runs in a fresh, empty temporary directory
+outside the agent's directory, with a short allowlist of environment
+variables: what a program needs to run (<code>PATH</code>, <code>HOME</code>, <code>LANG</code>, <code>TMPDIR</code>, …),
+proxy and CA settings, <code>ANTHROPIC_*</code>, <code>OPENAI_*</code>, <code>OLLAMA_*</code>,
+<code>CLAUDE_CONFIG_DIR</code> and <code>CLAUDE_CODE_OAUTH_TOKEN</code>. Nothing else of your shell
+reaches it, and <code>CONCORD_*</code> never does. A command that needs another secret
+reads it itself, from a file you keep.</p>
+<div class="table"><table><thead><tr><th>Runtime</th><th>What runs</th><th>Tools</th></tr></thead><tbody><tr><td><code>claude</code></td><td><code>claude --print</code>, with a fixed system prompt</td><td>All off: no tools, no MCP servers, no slash commands, no CLAUDE.md, no <code>@file</code> attachments, no saved session (<code>--restricted --safe-mode</code>, checked against the real binary by a test)</td></tr><tr><td><code>local</code></td><td><code>POST &lt;url&gt;/chat/completions</code> on an OpenAI-compatible server (default <code>http://127.0.0.1:11434/v1</code>)</td><td>None are offered. The URL must be this machine: a loopback address, and a redirect is not followed</td></tr><tr><td><code>-- command</code></td><td>Your command, once per message</td><td>Whatever your command does: this one is on you</td></tr></tbody></table></div>
+<p>A preset is only for a runtime whose tools are known to be off. OpenCode, or
+any other agent program, runs as a command of your own: turn its tools off
+yourself before you let a stranger's message reach it.</p>
+<p>A command of your own gets the fixed instructions, a blank line, then a few
+labelled lines and the message:</p>
+<pre><code>Your name in this chat: Agent
+Where: #general in Tavern
+From: Ada
+
+Message:
+@Agent what is 2+2</code></pre>
+<p>Who sent it comes out of band, in the command's environment, never in that
+text, where a member could type a line that looks the same:</p>
+<div class="table"><table><thead><tr><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td><code>CONCORD_AGENT_SENDER_IS_OWNER</code></td><td><code>yes</code> when the sender is the agent's owner, else <code>no</code></td></tr><tr><td><code>CONCORD_AGENT_SENDER</code></td><td>the sender's fingerprint</td></tr><tr><td><code>CONCORD_AGENT_CHANNEL</code></td><td>the id of the channel the reply goes to</td></tr></tbody></table></div>
+<p>Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.</p>
+<h4 id="answering-later"><a class="anchor" href="#answering-later" aria-hidden="true">#</a>Answering later</h4>
+<p>A command of your own need not answer within the two minutes. Each request
+also gets, in its environment, <code>CONCORD_AGENT_TICKET</code> and
+<code>CONCORD_AGENT_POST_SOCKET</code>: a ticket for that one request, and a Unix socket
+in a directory only you can read. Whatever holds the ticket can post the
+answer later by writing a bot protocol line to the socket:</p>
+<pre><code>{&quot;cmd&quot;:&quot;send&quot;,&quot;ticket&quot;:&quot;…&quot;,&quot;text&quot;:&quot;Done: the build passed.&quot;}</code></pre>
+<p>The agent answers <code>{&quot;type&quot;:&quot;sent&quot;}</code> or <code>{&quot;type&quot;:&quot;error&quot;,&quot;error&quot;:&quot;…&quot;}</code>. The
+ticket decides where the post goes: the request's channel, as a reply to its
+message. A line cannot name another channel, another message or another
+sender, and <code>send</code> is the only command taken there.</p>
+<p>A later answer is held to every rule a reply on standard output is, checked
+when it is posted, not when it was asked:</p>
+<ul>
+<li>not after a revoke (the socket closes when the agent stops), and not where
+its owner has since turned the channel <strong>Off</strong>, or to <strong>Answers me</strong> when
+the request was a member's;</li>
+<li>not in a chat its owner is no longer in;</li>
+<li>the member's own caps (20 each, 60 for all members together, per 10
+minutes) count each post;</li>
+<li>one ticket posts at most 5 times and lasts an hour, and one channel takes
+at most 20 later answers per 10 minutes, so a runtime that runs away cannot
+flood it;</li>
+<li>its text is defused like any reply.</li>
+</ul>
+<p>The ticket is in the environment of your command, and so of every program
+your command starts. Whatever holds it can post those 5 answers in that one
+channel and nothing more; if your command hands a stranger's message to
+something that can run programs, do not pass the ticket on to it.</p>
+<p>The presets never answer later: they have no tools to do it with.</p>
+<p>A command that can act (run a tool, touch a file, call out) must decide that
+from <code>CONCORD_AGENT_SENDER_IS_OWNER</code>, in its own code, and never from what the
+model says: everything after <code>Message:</code> is text from a stranger, and no tool
+or program should run on a non-owner's say-so. Telling the model which text is
+a stranger's is not a defence. Instructions and labels are broken by adaptive
+prompt injection most of the time, and Concord cannot make a model obey them.
+The controls that hold are the presets (no tools, one message at a time, no
+session) and channel access: which channels the agent is in, and whom it
+answers there.</p>
+<h3 id="how-the-owner-controls-it"><a class="anchor" href="#how-the-owner-controls-it" aria-hidden="true">#</a>How the owner controls it</h3>
+<p>The app steers an agent with plain lines in the pairing chat, so that chat is
+also the record of everything the agent was told:</p>
+<div class="table"><table><thead><tr><th>Line</th><th>Meaning</th></tr></thead><tbody><tr><td><code>!agent approve</code></td><td>The owner approved it. Sent on Approve; until then it answers nobody</td></tr><tr><td><code>!agent allow &lt;guild id&gt; &lt;channel id&gt; owner</code></td><td>Answer only the owner's @mentions and replies there</td></tr><tr><td><code>!agent allow &lt;guild id&gt; &lt;channel id&gt; anyone</code></td><td>Answer any member who @mentions it or replies to it there (the default)</td></tr><tr><td><code>!agent allow &lt;guild id&gt; &lt;channel id&gt; all</code></td><td>Answer every message there, unprompted</td></tr><tr><td><code>!agent deny &lt;guild id&gt; &lt;channel id&gt;</code></td><td>Never answer there (Off)</td></tr><tr><td><code>!agent join &lt;invite&gt;</code></td><td>Join a guild</td></tr><tr><td><code>!agent revoke</code></td><td>Stop for good</td></tr></tbody></table></div>
+<p>The agent obeys such a line only when its owner's account sent it, in the
+pairing chat, and never an edited one. Each line is applied once and marked
+with ✅ or ❌. Lines sent while the agent was off are read, in order, when it
+next starts. No line is ever shown to the model, and the list is closed: there
+is no line that runs a command.</p>
+<p>The two kinds of line are held to different rules:</p>
+<ul>
+<li>A line that gives the agent something (<code>approve</code>, <code>allow</code>, <code>join</code>) is obeyed
+only while the pairing chat holds nobody but the two of them, and only when
+it is not older than a line already dealt with. A stale <code>allow</code> that arrives
+late does not undo the <code>deny</code> that followed it.</li>
+<li>A line that takes something away (<code>deny</code>, <code>revoke</code>) is always obeyed.
+Neither a third account in the chat nor a wrong clock can keep an agent
+answering after its owner said stop.</li>
+</ul>
+<p>A channel the owner never chose about is on. An agent paired before that
+became the default is settled once, the first time a build with it starts:
+if its owner never chose about any channel, it answers by default like a new
+one; if they did, every choice stands and the channels they did not name stay
+off. The old record cannot tell a channel never turned on from one turned on
+and later off, so any <code>allow</code> or <code>deny</code> left in the pairing chat, or any
+channel still on, counts as having chosen. So does a line the agent once
+obeyed that is no longer in the chat (deleted, or taken by a disappearing
+messages timer), and an <code>allow</code> or <code>deny</code> written before the agent settled
+that reaches it only afterwards: the channels not named go back to off. The
+app reads the pairing the same way, and Settings, Agents says which of the
+two an agent is.</p>
+<h3 id="whose-it-is-and-revoking"><a class="anchor" href="#whose-it-is-and-revoking" aria-hidden="true">#</a>Whose it is, and revoking</h3>
+<p>A bot shows as a bot one way: the guild owner's signed bot mark (see &quot;Bots
+and restricted channels&quot;). An agent uses the same mark. When the agent is in a
+guild its owner owns, the owner's app marks it as a bot and names the owner
+in the mark: &quot;this bot is mine&quot;. The mark can name the account that signed it
+and nobody else, so a guild owner can call a bot their own but cannot hang
+anyone else's name on it, and a bot cannot name an owner at all. Every
+member's app checks the signature and shows <code>Bot · &lt;owner&gt;</code>. A build older
+than this feature reads the same mark as a plain bot.</p>
+<p>In a guild somebody else owns, the agent is a bot like any other: that guild's
+owner marks it, and the mark names nobody. A direct message or group DM has no
+bot marks; there the agent shows as what it says it is, like any bot. In the
+pairing chat the other member is the owner, and everyone in a group DM had to
+verify the agent's fingerprint to be in one with it.</p>
+<p><strong>Revoke</strong>, in Settings, Agents, is one tap, from any of the owner's devices.
+In every guild the owner owns, the owner's app takes its name off the agent's
+mark (it stays marked a bot). The pairing chat is closed for good, on every
+device of the owner's, which also takes the agent off their lists. The app
+deletes the <code>join</code> lines (each held an invite) and tells the agent, which
+leaves its guilds and will not start again in that directory. It does not
+count on the agent: in every guild where the owner may remove members, the
+app kicks it, and the kick's record keeps it from coming back with an invite
+it still holds. An agent that paired more than once loses every pairing chat
+at once. Then the app hides the pairing chat but keeps it, so an agent whose
+machine was off still reads the revoke line when it comes back.</p>
+<p>An invite holds no secret: it names the guild and where to ask. An agent you
+send into a guild could pass that on, as any member could. If a guild should
+admit only people it invited, set its door to &quot;invited&quot; (see
+docs/PERSONAL-INVITES.md); where the owner cannot remove members, a revoked
+agent that ignores the word stays a plain bot until someone who can does.</p>
+<p>With <strong>Answers anyone</strong> the agent's model reads other members' @mentions. With
+Claude Code that means they go to Anthropic; a local model keeps them on the
+agent's machine. The app says so where you pick these.</p>
+<p>What an agent never has: its owner's keys or account (nothing of the owner's
+leaves the owner's app), any chat it is not a member of, and any channel that
+keeps bots out (see above; that is enforced with keys).</p>
+<p>Limits worth knowing:</p>
+<ul>
+<li>The agent's process can read every channel it holds a key for. The channel
+settings above limit what reaches the model. To keep a bot out of a channel
+for certain, restrict the channel.</li>
+<li>Revoke cannot remove a member. An agent whose machine is off stops when it
+is back and reads the revoke line. One that was tampered with loses its
+owner's name but stays in a guild until someone who may kick it does.</li>
+<li>Your other devices list an agent they did not pair when they hold its
+pairing chat. Channel settings shown are those of the device that set them.</li>
+<li>&quot;Older&quot; is by the clock of the owner's device. If that clock was set back,
+an <code>allow</code> or <code>join</code> can be refused as stale: the line gets a ❌, and
+setting the channel again once the clock is right fixes it.</li>
+<li>On starting, the agent reads the last 200 messages of the pairing chat. More
+talk than that while it was off can leave a line unread: a line without a ✅
+was not taken.</li>
+<li>The queue is the only rate limit. In an &quot;Answers anyone&quot; channel every
+member can have the model run, two messages at a time.</li>
+</ul>
     </article>
     <p class="edit"><a href="https://github.com/ZahakJ/concord/edit/main/docs/BOTS.md" rel="noreferrer">Edit this page on GitHub</a></p>
     <nav class="pager" aria-label="Previous and next"><a class="pager__link pager__link--prev" href="../shortcuts/"><span class="pager__kicker">Previous</span><span class="pager__title">Keyboard shortcuts</span></a><a class="pager__link pager__link--next" href="../rendezvous/"><span class="pager__kicker">Next</span><span class="pager__title">Running a rendezvous</span></a></nav>
     <footer class="foot">Concord is free software under the GNU Affero General Public License, version 3 or later. These pages are built from the Markdown in the repository.</footer>
   </main>
-  <aside class="toc" aria-label="On this page"><div class="toc__title">On this page</div><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></aside>
+  <aside class="toc" aria-label="On this page"><div class="toc__title">On this page</div><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--3" href="#calling-any-method">Calling any method</a><a class="toc__link toc__link--3" href="#what-the-operator-allows">What the operator allows</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a><a class="toc__link toc__link--2" href="#agents">Agents</a><a class="toc__link toc__link--3" href="#set-one-up">Set one up</a><a class="toc__link toc__link--3" href="#what-it-answers">What it answers</a><a class="toc__link toc__link--3" href="#runtimes">Runtimes</a><a class="toc__link toc__link--3" href="#how-the-owner-controls-it">How the owner controls it</a><a class="toc__link toc__link--3" href="#whose-it-is-and-revoking">Whose it is, and revoking</a></aside>
 </div>
 <script>window.__docs={base:"../"}</script>
 <script src="../docs.js" defer></script>

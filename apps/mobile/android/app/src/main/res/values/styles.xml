@@ -32,4 +32,5 @@
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_concord</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
+
 </resources>

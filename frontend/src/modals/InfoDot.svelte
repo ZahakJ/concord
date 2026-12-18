@@ -102,7 +102,9 @@
   onresize={() => open && place()}
 />
 
-<span class="wrap" bind:this={dot} onmouseenter={onEnter} onmouseleave={onLeave} role="presentation">
+<!-- The word joiner keeps the dot on the line of the word it follows: a
+     label that just filled its line used to drop the dot alone onto the next. -->
+&#8288;<span class="wrap" bind:this={dot} onmouseenter={onEnter} onmouseleave={onLeave} role="presentation">
   <!-- tap-hit, not a bigger dot: this is the app's answer to a tooltip and it
        sits inline beside a setting's label, where a 44px circle would shove the
        row apart. The glyph stays 14px; only the hit box grows, and only on
@@ -204,9 +206,7 @@
       transform: translateY(-3px);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .bubble {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .bubble {
+    animation: none;
   }
 </style>

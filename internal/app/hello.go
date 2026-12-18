@@ -10,6 +10,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/store"
 	"github.com/ZahakJ/concord/internal/version"
 )
 
@@ -58,11 +59,33 @@ type helloFrame struct {
 	// proved the phone was running any of them — sideloaded Android builds do
 	// not self-update, and there was no way to see that from the other device.
 	AppVersion string `json:"appVersion,omitempty"`
+	// ChanSeal is the channel-access version this build reads (chanseal: 1;
+	// 2 adds audience keys, BOT-ACCESS.md).
+	// Absent from an older build, which is how a restricted channel's settings
+	// count the members who cannot read it yet (D7). Sent with Credential.
+	ChanSeal int `json:"chanSeal,omitempty"`
+	// Door is the door version this build applies (door.go). Absent from an
+	// older build, which is how the owner's client refuses to shut the door
+	// while one of his devices would still let anyone in.
+	Door int `json:"door,omitempty"`
 	// Revoked, when present, tells the peer that the device it just introduced
 	// has been unlinked from this account. Only ever sent to a device of OUR
 	// account, and only carrying a revocation OUR account key signed — see
 	// unlink.go for exactly how much that does and does not promise.
 	Revoked *identity.DeviceRevocation `json:"revoked,omitempty"`
+	// AccountRevoked is the devices this account has unlinked, as the
+	// account signed them, for a peer we can place: a guild member's door
+	// then refuses them too (peerrevoke.go). Kept by the receiver only when
+	// the sender is placed as the signing account. Older builds ignore it.
+	AccountRevoked []*identity.DeviceRevocation `json:"accountRevoked,omitempty"`
+	// Session names this run of the sender's service: random, minted at start,
+	// the same in every hello it sends until it stops. A device that restarts
+	// and redials before we notice its old connection die never gets a fresh
+	// connection event from the host, so the per-connection claims (greeted,
+	// answered) stay held from the dead connection; a changed Session is how
+	// we tell, and it releases them (resetPeerSession). Older builds leave it
+	// out and are treated as before.
+	Session string `json:"session,omitempty"`
 	// GuildInvites lets a device of this account into servers it is not in yet.
 	//
 	// Invites used to be handed over exactly once, during linking, so a guild
@@ -84,6 +107,67 @@ type helloFrame struct {
 	// it only from a proven own device, and only when strictly newer than what
 	// it has (see adoptOfferedProfile), so replays and stale copies are inert.
 	Profile *Profile `json:"profile,omitempty"`
+	// Left names the guilds this device's user left, with when (unix seconds),
+	// and Arrived the guilds it offers in GuildInvites with when each arrived
+	// here (unix nanoseconds). Both ONLY to a proven device of our own account.
+	// Leaving is the account's decision, not one device's: a device that still
+	// holds a guild the user left elsewhere, from before that leave, leaves it
+	// too; and a device that left a guild the user has since joined again
+	// elsewhere takes the offer instead of vetoing it. Older builds send and
+	// read neither, and behave as before: leaving stays per device.
+	Left    map[string]int64 `json:"left,omitempty"`
+	Arrived map[string]int64 `json:"arrived,omitempty"`
+	// AgentSeals is the account's sealed pairing DMs (guild -> the agent each
+	// admits, "" for none), ONLY to and from a proven device of our own
+	// account. A device that was off when a pairing was approved or
+	// cancelled, or that takes the DM later, holds the seal all the same.
+	AgentSeals map[string]string `json:"agentSeals,omitempty"`
+	// ReadMarks is the account's read state (channel → read through,
+	// UnixMilli), ONLY to and from a proven device of our own account; read
+	// receipts never leave the account. Markers otherwise travel only as a live
+	// publish on the Notes meta topic, which has no catch-up, so a mark set
+	// before a device was linked, or before it was listening there, never
+	// reached it. Merged like any remote marker (max, capped by readSkew).
+	// Older builds neither send nor read it.
+	ReadMarks map[string]int64 `json:"readMarks,omitempty"`
+	// Receipts is the account's read-receipts setting with its change stamp,
+	// ONLY to and from a proven device of our own account, so a device linked
+	// later learns it without waiting for the next change. Newest stamp wins.
+	Receipts *receiptsPref `json:"receipts,omitempty"`
+	// Hides are "Delete for me" registers, only to and
+	// from a proven device of our own account (hide.go). Older builds ignore them.
+	Hides []store.HideRec `json:"hides,omitempty"`
+	// HideReq asks an own device for the registers it changed after this
+	// stamp; the answer carries a page in Hides, the stamp to resume from in
+	// HideNext, and HideMore while pages remain.
+	HideReq  *int64 `json:"hideReq,omitempty"`
+	HideNext int64  `json:"hideNext,omitempty"`
+	HideMore bool   `json:"hideMore,omitempty"`
+	// Contacts is a page of the account's contact-link state, and
+	// ContactReq the cursor asking for one (contactsync.go); only to and from
+	// a proven device of our own account. Older builds ignore both.
+	Contacts   *contactSync `json:"contacts,omitempty"`
+	ContactReq *int64       `json:"contactReq,omitempty"`
+	// ChatPrefs is the account's pins and archive state (chatprefs.go), under
+	// the same rule as ReadMarks: only to and from a proven device of our own
+	// account. Older builds neither send nor read it.
+	ChatPrefs map[string]store.ChatPref `json:"chatPrefs,omitempty"`
+	// TypingOn and TypingAt are the account's typing-indicator choice and its
+	// stamp (typingsync.go), ONLY to and from a proven device of our own
+	// account. The live publish on Notes has no catch-up, so a device that was
+	// offline when the switch was turned off would otherwise keep sending.
+	// Merged newest-wins, capped by readSkew, never re-broadcast. Older builds
+	// neither send nor read it.
+	TypingOn *bool `json:"typingOn,omitempty"`
+	TypingAt int64 `json:"typingAt,omitempty"`
+	// ProfileAt is the edit stamp of the profile record we could hand this
+	// peer's account over the profile stream (profilerecord.go): our own stamp
+	// to a device of our account, and to a member the stamp of the record they
+	// announced to us. It is how a device restored from its phrase, which knows
+	// nobody, learns that someone it never asked holds its profile. Sent only
+	// to a peer the connection authenticates as that account; older builds
+	// neither send nor read it.
+	ProfileAt int64 `json:"profileAt,omitempty"`
 }
 
 // helloTimeout bounds one exchange. A hello is an optimization, not a step in
@@ -148,19 +232,49 @@ func (s *Service) greet(p peer.ID) {
 		s.greeted.release(p)
 		return
 	}
-	req, err := json.Marshal(helloFrame{
+	offer, hint := s.profileOffer(p)
+	var typingAt int64
+	// The typing offer sets typingAt; take both before the literal, which
+	// does not fix the order of a call and a plain read inside it.
+	typingOn := s.typingOfferFor(p, &typingAt)
+	req, err := marshalHello(helloFrame{
 		Credential:   s.myCredential,
+		Session:      s.helloSession,
 		Name:         s.deviceLabel(),
 		AppVersion:   version.Version,
+		ChanSeal:     chanSealVersion,
+		Door:         doorVersion,
 		GuildInvites: s.guildInvitesFor(p),
-		Profile:      s.profileForDevice(p),
+		Profile:      offer,
+		Left:         s.leftGuildsFor(p),
+		Arrived:      s.arrivalsFor(p),
+		AgentSeals:   s.agentSealsFor(p),
+		ReadMarks:    s.readMarksFor(p),
+		Receipts:     s.receiptsPrefFor(p),
+		HideReq:      s.hideReqFor(p),
+		ContactReq:   s.contactReqFor(p),
+		ChatPrefs:    s.chatPrefsFor(p),
+		TypingOn:     typingOn,
+		TypingAt:     typingAt,
+		ProfileAt:    hint,
+
+		AccountRevoked: s.revocationsToShare(p),
 	})
 	if err != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, helloTimeout)
 	defer cancel()
-	resp, err := s.host.SayHello(ctx, p, req)
+	var resp []byte
+	if s.dropOwnHellos.Load() > 0 && s.ownDevice(p) && s.dropOwnHellos.Add(-1) >= 0 {
+		err = errHelloDropped
+	} else {
+		resp, err = s.host.SayHello(ctx, p, req)
+	}
+	s.noteGreetResult(p, err)
+	if err == nil && s.ownDevice(p) {
+		s.ownProfile.holds(p, hint)
+	}
 	if err != nil {
 		// Let a later connect try again — an old peer with no handler, or a
 		// connection that died mid-stream, are both worth one more attempt.
@@ -211,30 +325,65 @@ func (s *Service) handleHello(_ context.Context, from peer.ID, req []byte) ([]by
 	// The request itself is still ingested every time: it is signature-checked
 	// and idempotent, and refusing to read it would be the wrong thing to
 	// harden.
-	s.ingestHello(from, req)
+	s.ingestHelloFrom(from, req, true)
+	// A catch-up page for an own device's cursor. It rides EVERY answer, the
+	// short one too: the continuation pages of one sync all arrive on a
+	// connection that has already been answered once.
+	var page helloFrame
+	var asked helloFrame
+	if json.Unmarshal(req, &asked) == nil {
+		s.hidePageFor(from, asked.HideReq, &page)
+		s.contactPageFor(from, asked.ContactReq, &page)
+	}
 	if !s.answered.claim(from) {
-		return json.Marshal(helloFrame{})
+		// Except the revocation, which costs nothing to look up and must not
+		// wait on the claim. A device that restarts and redials faster than we
+		// notice its old connection die finds the claim still held from that
+		// connection; answering it with nothing left an unlinked device running
+		// with the account's keys until it happened to reconnect again.
+		page.Revoked = s.revocationFor(from)
+		return json.Marshal(page)
+	}
+	// The claim is per connection, and the connection's end is what releases
+	// it. A hello read just before its connection dropped is still being
+	// handled when that release runs, and its claim then outlived the
+	// connection it belonged to, for good: every later connection from that
+	// peer got the short answer. Checked after claiming, so a drop either came
+	// first and is seen here, or comes later and releases the claim itself.
+	if !s.host.HasConnection(from) {
+		s.answered.release(from)
 	}
 
 	// Answer only someone we can place — which, thanks to the request we just
 	// ingested, now includes the linked device that could not be placed a
 	// microsecond ago. A peer we still can't place gets an empty frame: a clear
 	// "nothing for you" rather than a dropped stream they'd retry against.
-	var out helloFrame
+	out := page
 	// The revocation goes out regardless of whether we would otherwise talk to
 	// this peer: telling a device we unlinked that it has been unlinked is the
 	// one message it is still owed, and it is signed, so it proves itself.
 	out.Revoked = s.revocationFor(from)
+	out.Session = s.helloSession
 	// The other half of the exchange: whichever side answers also offers. The
 	// requester learned nothing about us until this frame, so its own offer may
 	// have been empty; this is what makes the sync symmetric.
 	out.GuildInvites = s.guildInvitesFor(from)
-	out.Profile = s.profileForDevice(from)
+	out.Profile, out.ProfileAt = s.profileOffer(from)
+	out.Left = s.leftGuildsFor(from)
+	out.Arrived = s.arrivalsFor(from)
+	out.AgentSeals = s.agentSealsFor(from)
+	out.ReadMarks = s.readMarksFor(from)
+	out.Receipts = s.receiptsPrefFor(from)
+	out.ChatPrefs = s.chatPrefsFor(from)
+	out.TypingOn = s.typingOfferFor(from, &out.TypingAt)
+	out.AccountRevoked = s.revocationsToShare(from)
 	if out.Revoked == nil && s.canPlace(from) {
 		out.Credential, out.Name = s.myCredential, s.deviceLabel()
 		out.AppVersion = version.Version
+		out.ChanSeal = chanSealVersion
+		out.Door = doorVersion
 	}
-	return json.Marshal(out)
+	return marshalHello(out)
 }
 
 // ingestHello verifies and applies one side of the exchange.
@@ -255,8 +404,23 @@ func (s *Service) guildInvitesFor(p peer.ID) []string {
 	if !s.ownDevice(p) {
 		return nil
 	}
-	codes, _ := s.linkGuildInvites()
+	codes, missing := s.ownGuildOffers()
+	ids := make([]string, 0, len(missing))
+	for _, g := range missing {
+		ids = append(ids, g.ID)
+	}
+	s.noteOfferGaps(p, ids)
 	return codes
+}
+
+// profileOffer is what a greeting or its answer carries of our profile to a
+// device of ours: the inline copy when it fits, and the stamp. A test can
+// turn it off (testPushProfileOnly) to watch the push lane on its own.
+func (s *Service) profileOffer(p peer.ID) (*Profile, int64) {
+	if s.testPushProfileOnly.Load() {
+		return nil, 0
+	}
+	return s.profileForDevice(p), s.profileHintFor(p)
 }
 
 // profileForDevice returns our stored profile to offer a peer, or nil for
@@ -272,8 +436,22 @@ func (s *Service) profileForDevice(p peer.ID) *Profile {
 	if sp.UpdatedAt == 0 {
 		return nil // never edited: nothing to converge on
 	}
+	// A profile with pictures does not fit: the hello frame is capped at 64 KiB
+	// by every build that reads it, and a banner alone may be 256 KiB. Sending
+	// it anyway made the writer refuse the whole frame, and the guild invites
+	// and read marks riding with it never arrived either. Past the budget the
+	// profile is left out — a device on this build fetches it over the profile
+	// stream on the ProfileAt hint; an older one gets what it got before, which
+	// was nothing.
+	if b, err := json.Marshal(sp); err != nil || len(b) > helloProfileBudget {
+		return nil
+	}
 	return &sp
 }
+
+// helloProfileBudget is the most of the hello frame the inline profile may
+// take, leaving room for invites, read marks and the certificate.
+const helloProfileBudget = 32 << 10
 
 // adoptOfferedProfile applies a profile that rode in on a hello. The receive-
 // side gate is everything here: only a peer that PROVED itself a device of
@@ -290,9 +468,30 @@ func (s *Service) adoptOfferedProfile(from peer.ID, p *Profile) {
 // redeemOfferedInvites joins guilds this device is not in yet. Codes are only
 // acted on when they came from a device of our own account; anything else is
 // ignored outright rather than merely deprioritised.
-func (s *Service) redeemOfferedInvites(from peer.ID, codes []string) {
-	if len(codes) == 0 || !s.ownDevice(from) {
+func (s *Service) redeemOfferedInvites(from peer.ID, codes []string, arrived map[string]int64) {
+	if !s.ownDevice(from) {
 		return
+	}
+	// Only once every code here has been looked at (and any Notes among them
+	// joined): a sibling has told us what the account holds, so a linked
+	// device that still has no Notes may mint one (notesGroup). A sibling
+	// holding no groups at all says so too, with no codes.
+	defer func() {
+		s.joiningMu.Lock()
+		s.siblingOffered = true
+		s.joiningMu.Unlock()
+	}()
+	if len(codes) == 0 {
+		return
+	}
+	// Note every Notes offer before any join, and join it first: one guild
+	// whose owner is unreachable costs a dial timeout, and Notes is the group
+	// this device would otherwise start a copy of.
+	codes = NotesFirst(codes)
+	for _, code := range codes {
+		if ic, err := decodeInviteCode(strings.TrimSpace(code)); err == nil {
+			s.noteNotesOffer(code, ic)
+		}
 	}
 	have := map[string]bool{}
 	for _, g := range s.Guilds() {
@@ -316,6 +515,12 @@ func (s *Service) redeemOfferedInvites(from peer.ID, codes []string) {
 		ic, err := decodeInviteCode(strings.TrimSpace(code))
 		if err != nil || have[ic.GuildID] {
 			continue
+		}
+		// We left this guild, but the device offering it arrived in it after
+		// that: the user came back to it there, on purpose (no automatic path
+		// adopts a guild over a leave). The leave is superseded, here too.
+		if at := s.store.LeftAt(ic.GuildID); at > 0 && arrived[ic.GuildID] > leftEnd(at) {
+			_ = s.store.ClearGuildLeft(ic.GuildID)
 		}
 		have[ic.GuildID] = true
 		// joinOfferedInvite re-checks "already a member" under the per-guild
@@ -341,7 +546,14 @@ func (s *Service) regreetOwnDevices() {
 	}
 }
 
+// ingestHello takes in the answer to a hello of ours.
 func (s *Service) ingestHello(from peer.ID, raw []byte) {
+	s.ingestHelloFrom(from, raw, false)
+}
+
+// ingestHelloFrom takes in a hello frame from p: one p sent us unasked
+// (handleHello, asked) or p's answer to ours.
+func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 	var f helloFrame
 	if json.Unmarshal(raw, &f) != nil {
 		return
@@ -351,8 +563,37 @@ func (s *Service) ingestHello(from peer.ID, raw []byte) {
 	// device we already know is exactly that. ownDevice is what gates both the
 	// invites and the profile.
 	defer func() {
-		go s.redeemOfferedInvites(from, f.GuildInvites)
-		go s.adoptOfferedProfile(from, f.Profile)
+		// After the certificate below is learnt, so that a device this very
+		// hello places as ours has its Session recorded too.
+		s.notePeerSession(from, f.Session, asked)
+		// After the certificate below is learnt: the sender must be placed as
+		// the account that signed what it carries.
+		s.adoptPeerRevocations(from, f.AccountRevoked)
+		go func() {
+			// Leaves first: an offer for a guild the user has left elsewhere
+			// must not race the leave that should take it away. Seals before
+			// offers: a pairing DM taken from them is closed from the start.
+			s.adoptAgentSeals(from, f.AgentSeals)
+			s.followSiblingLeaves(from, f.Left)
+			s.redeemOfferedInvites(from, f.GuildInvites, f.Arrived)
+		}()
+		go func() {
+			// A device of ours offering a stamp holds that stamp: nothing older
+			// needs telling to it.
+			if f.ProfileAt > 0 && s.ownDevice(from) {
+				s.ownProfile.offered(from, f.ProfileAt)
+			}
+			// The inline copy first: when it is there it is the same profile,
+			// and adopting it makes the stamp the hint is compared with current.
+			s.adoptOfferedProfile(from, f.Profile)
+			s.fetchOwnProfile(from, f.ProfileAt)
+		}()
+		go s.adoptOfferedReadMarks(from, f.ReadMarks)
+		go s.adoptOfferedReceiptsPref(from, f.Receipts)
+		go s.adoptOfferedHides(from, f)
+		go s.adoptOfferedContacts(from, f.Contacts)
+		go s.adoptOfferedChatPrefs(from, f.ChatPrefs)
+		s.adoptOfferedTypingPref(from, f.TypingOn, f.TypingAt)
 	}()
 	// A revocation naming THIS device is the one thing we act on before anything
 	// else, since acting on it means we stop existing.
@@ -374,11 +615,17 @@ func (s *Service) ingestHello(from peer.ID, raw []byte) {
 	// which is how the revocation reaches it — but it must not be re-adopted as
 	// this account by the very hello that brings it back. Without this, unlinking
 	// undid itself the moment the device reconnected.
-	if isDevice && s.deviceIsRevoked(cert.DevicePub) {
+	if isDevice && (s.deviceIsRevoked(cert.DevicePub) || s.certRevoked(cert)) {
 		return
 	}
 	before := s.presence(from).Fingerprint
 	s.learnDeviceCert(f.Credential)
+	s.noteChanSealCap(accountFingerprintOf(f.Credential), from.String(), f.ChanSeal)
+	// The original device dials with the bare account key, a linked one with
+	// a certificate; both are ours when the account is.
+	if accountFingerprintOf(f.Credential) == s.id.Fingerprint() {
+		s.noteOwnDoorCap(from.String(), f.Door)
+	}
 	if isDevice {
 		// If it's one of OURS, write it down — so this recognition survives
 		// restarts even when the device's leaf is in no roster we can read.
@@ -417,7 +664,8 @@ func (s *Service) peerResolved(p peer.ID) {
 		s.recordPeer(p, pp.Fingerprint) // protect + remember: they're one of ours
 		s.announceProfileAll()
 		s.reannounceVoice()
-		s.syncFromPeer(p) // the catch-up the connect tail declined to attempt
+		s.reofferOnCommitterConnect(p) // a committer we could not offer for
+		s.syncFromPeer(p)              // the catch-up the connect tail declined to attempt
 		s.healStrandedGuilds()
 	}()
 }

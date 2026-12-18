@@ -97,6 +97,15 @@ type Group struct {
 	pskMu                 sync.RWMutex
 	cachedPsks            map[string][]byte
 	PSKStore              PSKStore
+	// Concord-added, none of it stored (group/concord_pq.go): the extension
+	// types this client's own leaf advertises when a commit rewrites it, what
+	// the welcome this group was joined from said, and the external
+	// pre-shared keys that are an exporter value of the current epoch.
+	advertised   []uint16
+	joinFacts    *JoinFacts
+	exporterPSKs map[string]string
+	lastCommit   *CommitFacts
+
 	// paddingSize controls the block size used to pad encrypted application
 	// messages (RFC 9420 §14). Zero disables padding.
 	paddingSize int
@@ -522,8 +531,21 @@ func NewGroup(
 		TreeHash:    ratchetTree.TreeHash(),
 	}
 
-	// Initialize key schedule with zeros for first epoch
-	initSecret := ciphersuite.ZeroSecretCS(cipherSuite)
+	// Concord: upstream started the first epoch's key schedule from an
+	// all-zero init secret (and the commit secret below is zero), so a new
+	// group's first epoch secret was a function of its GroupContext and
+	// nothing else. RFC 9420 section 11 has "Epoch secret: A fresh random
+	// value of size KDF.Nh". A random init secret gives that: the epoch
+	// secret is derived from it, and nobody else ever derives epoch 0. It
+	// matters past epoch 0, because a group's only member commits with no
+	// path, so the first join's epoch is derived from this one and a zero
+	// commit secret (docs/POST-QUANTUM.md section 3.2 in the Concord tree).
+	initBytes := make([]byte, cipherSuite.HashLength())
+	defer clear(initBytes) // NewSecretForCS keeps a copy
+	if _, err := rand.Read(initBytes); err != nil {
+		return nil, fmt.Errorf("drawing the first epoch's secret: %w", err)
+	}
+	initSecret := ciphersuite.NewSecretForCS(cipherSuite, initBytes)
 	keySchedule := schedule.NewKeySchedule(cipherSuite, initSecret)
 
 	// Compute epoch secrets
@@ -577,7 +599,7 @@ func NewGroup(
 	}
 
 	// Initialize secret tree
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, 1, group.cipherSuite)
+	group.secretTree, err = newSecretTree(epochSecrets, 1, group.cipherSuite)
 	if err != nil {
 		return nil, fmt.Errorf("initializing secret tree: %w", err)
 	}
@@ -1211,6 +1233,7 @@ func (g *Group) createUpdatePath(
 	if caps == nil {
 		caps = &treesync.LeafNodeCapabilities{}
 	}
+	caps = g.withAdvertised(caps) // Concord-added
 
 	// Determine signature key bytes to embed in the leaf node.
 	// For ECDSA: convert to *ecdsa.PublicKey (and keep raw bytes nil).
@@ -2304,7 +2327,7 @@ func (g *Group) MergeCommit(stagedCommit *StagedCommit) error {
 	g.keySchedule = schedule.NewKeySchedule(g.cipherSuite, g.epochSecrets.InitSecret)
 
 	// Update secret tree for new epoch
-	g.secretTree, err = secrettree.NewTree(g.epochSecrets.EncryptionSecret, g.ratchetTree.NumLeaves, g.cipherSuite)
+	g.secretTree, err = newSecretTree(g.epochSecrets, g.ratchetTree.NumLeaves, g.cipherSuite)
 	if err != nil {
 		return fmt.Errorf("updating secret tree: %w", err)
 	}
@@ -2350,6 +2373,7 @@ func (g *Group) MergeCommit(stagedCommit *StagedCommit) error {
 // collectPSKsFromProposals resolves PSK values for all PreSharedKey proposals in the list.
 // Used by both CommitWithContext (sender) and MergeCommit (receiver) to populate the key schedule.
 func (g *Group) collectPSKsFromProposals(proposals []*Proposal) ([]schedule.Psk, error) {
+	g.recordCommit(proposals) // Concord-added (concord_pq.go)
 	var psks []schedule.Psk
 	for _, proposal := range proposals {
 		if proposal.Type != ProposalTypePreSharedKey || proposal.PreSharedKey == nil {
@@ -2384,7 +2408,16 @@ func (g *Group) collectPSKsFromProposals(proposals []*Proposal) ([]schedule.Psk,
 				PskEpoch:   pid.PskEpoch,
 			})
 		} else { // External or Branch PSK
-			pskBytes, ok = g.cachedPsks[string(pid.ID)]
+			// Concord-added: an id registered with SetExporterPSKs is
+			// derived from the epoch this commit leaves, never looked up.
+			if derived, isExporter, xErr := g.exporterPSK(pid, proposals); isExporter {
+				if xErr != nil {
+					return nil, fmt.Errorf("deriving exporter PSK: %w", xErr)
+				}
+				pskBytes, ok = derived, true
+			} else {
+				pskBytes, ok = g.cachedPsks[string(pid.ID)]
+			}
 			if !ok && g.PSKStore != nil {
 				pskBytes, err = g.PSKStore.GetPSK(pid.ID)
 				if err != nil {
@@ -2917,7 +2950,7 @@ func NewGroupFromReInit(
 		extensionHandlers:     cfg.extensionHandlers,
 	}
 	group.cachedPsks[string(reInit.GroupID)] = resumptionSecret.AsSlice()
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, ratchetTree.NumLeaves, cs)
+	group.secretTree, err = newSecretTree(epochSecrets, ratchetTree.NumLeaves, cs)
 	if err != nil {
 		return nil, fmt.Errorf("initializing secret tree: %w", err)
 	}

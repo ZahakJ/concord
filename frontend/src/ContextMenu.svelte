@@ -10,6 +10,10 @@
   // notification level, a channel's type) says what it's choosing, given this
   // menu deliberately has no submenus. `active` ticks the one in force.
   //
+  // opts.hero = {char|img, code, label, count} leads the menu with one thing
+  // drawn large — the who-reacted list opens on the emoji itself and its name,
+  // since "what is that" is half of what a reaction pill gets asked.
+  //
   // A `range:true` item is a slider — {label, value, onInput, fmt?}. It exists
   // for per-participant call volume, which is a setting with a POSITION rather
   // than a choice from a list: "quieter" is not a menu entry, and the mesh has
@@ -23,6 +27,7 @@
   // to be finger-sized). Every openContextMenu() caller — messages, channels,
   // guilds, members — upgrades automatically.
   import Icon from "./Icon.svelte";
+  import Kbd from "./Kbd.svelte";
   import BottomSheet from "./BottomSheet.svelte";
   import Avatar from "./Avatar.svelte";
   import { S, closeContextMenu } from "./lib/state.svelte.js";
@@ -52,7 +57,11 @@
     const box = S.isMobile ? sheetEl : el;
     if (!S.contextMenu || !box) return;
     prevFocus = document.activeElement;
-    box.querySelector(".cm-item:not(:disabled), .as-item:not(:disabled)")?.focus();
+    // Never onto a destructive row: Shift+F10 then Enter is how the keyboard
+    // opens a row's menu and takes its first item, and that pair must not be
+    // a deletion. With nothing safe to land on, the menu itself holds focus.
+    const first = box.querySelector(".cm-item:not(:disabled, .danger), .as-item:not(:disabled, .danger)");
+    (first || box).focus();
     return () => {
       // Restore — but only if nobody else has claimed the caret in the meantime.
       //
@@ -162,6 +171,19 @@
   const pct = (v) => `${Math.round(v * 100)}%`;
 </script>
 
+{#snippet heroCard(h)}
+  <div class="cm-hero">
+    <span class="cm-hero-big" aria-hidden="true">
+      {#if h.img}<img src={h.img} alt="" />{:else}{h.char}{/if}
+    </span>
+    <span class="cm-hero-text">
+      <span class="cm-hero-code">{h.code ? `:${h.code}:` : h.label || "Reaction"}</span>
+      {#if h.code && h.label}<span class="cm-hero-label">{h.label}</span>{/if}
+    </span>
+    {#if h.count}<span class="cm-hero-count">{h.count}</span>{/if}
+  </div>
+{/snippet}
+
 {#snippet volumeRow(item)}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div class="cm-range" onkeydown={onRangeKey}>
@@ -190,6 +212,7 @@
 {#if S.contextMenu}
   {#if S.isMobile}
     <BottomSheet onClose={closeContextMenu} title={S.contextMenu.title || ""}>
+      {#if S.contextMenu.hero}{@render heroCard(S.contextMenu.hero)}{/if}
       {#if S.contextMenu.quick}
         {@const quick = S.contextMenu.quick}
         <!-- Quick-reaction row: the most common action gets the top slot. -->
@@ -199,8 +222,13 @@
               class="as-emoji"
               aria-label={"React " + em}
               onclick={() => {
+                // Take the handler BEFORE closing: `quick` is a {@const} over
+                // S.contextMenu, read again on every access, and closing sets
+                // that to null. Calling through it afterwards threw, so no
+                // reaction from this row ever reached the message.
+                const pick = quick.onPick;
                 closeContextMenu();
-                quick.onPick(em);
+                pick(em);
               }}
             >{em}</button>
           {/each}
@@ -211,8 +239,9 @@
               class="as-emoji as-more"
               aria-label="More reactions"
               onclick={() => {
+                const more = quick.onMore; // the same, see the row above
                 closeContextMenu();
-                quick.onMore();
+                more();
               }}
             ><Icon name="plus" size={20} /></button>
           {/if}
@@ -253,7 +282,7 @@
               <span class="cm-text"
                 >{item.label}{#if item.sub}<span class="cm-sub">{item.sub}</span>{/if}</span
               >
-              {#if item.active}<span class="cm-tick" aria-hidden="true">✓</span>{/if}
+              {#if item.active}<span class="cm-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
             </button>
           {/if}
         {/each}
@@ -262,7 +291,8 @@
   {:else}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="cm-backdrop" onpointerdown={closeContextMenu} oncontextmenu={(e) => e.preventDefault()}></div>
-    <div class="cm" bind:this={el} style="left:{pos.x}px; top:{pos.y}px" role="menu" onkeydown={onMenuKey}>
+    <div class="cm" bind:this={el} style="left:{pos.x}px; top:{pos.y}px" role="menu" tabindex="-1" onkeydown={onMenuKey}>
+      {#if S.contextMenu.hero}{@render heroCard(S.contextMenu.hero)}{/if}
       {#each S.contextMenu.items as item (item)}
         {#if item.sep}
           <div class="cm-sep"></div>
@@ -286,11 +316,12 @@
                  a member list. -->
             {#if item.avatar}<Avatar {...item.avatar} size={18} />
             {:else if item.swatch}<span class="cm-swatch" style="background:{item.swatch}"></span>
-            {:else if item.icon}<Icon name={item.icon} size={14} />{/if}
+            {:else if item.icon}<Icon name={item.icon} size={16} />{/if}
             <span class="cm-text"
               >{item.label}{#if item.sub}<span class="cm-sub">{item.sub}</span>{/if}</span
             >
-            {#if item.active}<span class="cm-tick" aria-hidden="true">✓</span>{/if}
+            {#if item.active}<span class="cm-tick" aria-hidden="true"><Icon name="check" size={13} /></span>
+            {:else if item.kbd}<span class="cm-kbd" aria-hidden="true"><Kbd>{item.kbd}</Kbd></span>{/if}
           </button>
         {/if}
       {/each}
@@ -299,6 +330,65 @@
 {/if}
 
 <style>
+  /* The thing a menu is about, drawn large over its rows (opts.hero). */
+  .cm-hero {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 6px 8px 10px;
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--border);
+  }
+  .cm-hero-big {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-md);
+    background: var(--bg-3);
+    font-size: 32px;
+    line-height: 1;
+    filter: var(--emoji-edge, none);
+  }
+  .cm-hero-big img {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    /* a hold on it must not raise the phone's image preview */
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+  }
+  .cm-hero-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+  .cm-hero-code {
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cm-hero-label {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .cm-hero-count {
+    flex: none;
+    min-width: 24px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-3);
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
   /* The row's own column, so a second line stacks under the label rather than
      beside the icon. */
   .cm-text {
@@ -308,7 +398,19 @@
   }
   .cm-sub {
     font-size: var(--fs-small);
+    line-height: 1.25;
     color: var(--text-muted);
+  }
+  /* A row with a second line (a link's domain under "Open link") gets the
+     room the single-line rows have around their one line, instead of being
+     packed into the same 32px. */
+  .cm-item:has(.cm-sub) {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .cm-item:has(.cm-sub) .cm-text {
+    gap: 1px;
+    line-height: 1.25;
   }
   /* ---- mobile action-sheet rows ---- */
   .as-quick {
@@ -328,7 +430,7 @@
     padding: 0; /* beat the global button padding — it un-centers the glyph */
     font-size: 24px;
     line-height: 1;
-    background: var(--bg-2);
+    background: var(--bg-3);
     color: var(--text);
     border-radius: 50%;
   }
@@ -368,8 +470,8 @@
     width: 54px;
     height: 54px;
     border-radius: var(--radius-lg);
-    background: var(--bg-2);
-    color: var(--accent-hover);
+    background: var(--bg-3);
+    color: var(--text);
     transition: transform var(--dur-quick) ease;
   }
   .as-tile.danger .as-tile-ic {
@@ -394,6 +496,8 @@
   .as-item {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
+    font-weight: 400;
     gap: 14px;
     width: 100%;
     min-height: 48px;
@@ -420,7 +524,7 @@
   }
   .as-sep {
     height: 1px;
-    background: var(--border);
+    background: var(--hairline);
     margin: 5px 10px;
   }
 
@@ -430,19 +534,23 @@
     inset: 0;
     z-index: 400;
   }
+  /* Holds focus only when every row is destructive; a place, not a control. */
+  .cm:focus-visible {
+    outline: none;
+  }
   .cm {
     position: fixed;
     z-index: 401;
-    min-width: 200px;
+    min-width: 220px;
     max-width: 280px;
-    padding: var(--sp-1);
+    padding: 6px;
     background: var(--bg-elevated, var(--bg-1));
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-pop);
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 0;
     overscroll-behavior: contain;
     /* Never taller than the viewport — a long menu scrolls instead of pushing
        items off-screen where they can't be reached. */
@@ -451,30 +559,38 @@
     /* Gentle rise-in so the menu arrives instead of blinking into place. Only
        opacity/translate animate — never scale — so the on-open flip measurement
        (which reads width/height) stays exact. */
-    animation: cm-in 0.18s var(--ease-out);
+    animation: cm-in var(--dur-enter) var(--ease-out);
   }
   @keyframes cm-in {
     from {
       opacity: 0;
-      transform: translateY(-6px);
+      transform: translateY(-4px);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .cm {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .cm {
+    animation: none;
   }
+  /* 32px rows, a 16px muted icon, the label in ink. The same look as Menu's
+     rows: a context menu and a dropdown are one surface. */
   .cm-item {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    justify-content: flex-start;
+    gap: 10px;
     width: 100%;
-    padding: var(--sp-2) var(--sp-3);
+    min-height: 34px;
+    padding: 0 8px 0 10px;
     background: transparent;
     color: var(--text);
     text-align: left;
     font-size: var(--fs-ui);
-    border-radius: var(--radius-sm);
+    font-weight: 400;
+    /* Concentric with the panel: its corner less the 6px inset. */
+    border-radius: calc(var(--radius-lg) - 6px);
+  }
+  .cm-item > :global(svg) {
+    flex: none;
+    color: var(--text-muted);
   }
   /* A quiet plate, not a filled accent brick — a menu that paints every
      hovered row in the brand colour reads as a selected command, not as
@@ -482,30 +598,32 @@
   .cm-item:hover,
   .cm-item:focus-visible {
     background: var(--bg-3);
-    color: var(--text);
     outline: none;
   }
-  .cm-item.danger {
-    color: var(--danger-text);
+  /* …but the plate alone is not a focus indicator: a keyboard user arrowing
+     down to Delete has to see which row Enter will run. The menu the keyboard
+     is driving rings its active row, inset, in the accent. Hover moves focus
+     (above), so the pointer's row and the keyboard's row are one row. */
+  :global(:root[data-kbd]) .cm-item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent-hover);
   }
-  .cm-item.danger:hover,
-  .cm-item.danger:focus-visible {
-    background: var(--danger-soft);
+  .cm-item.danger,
+  .cm-item.danger > :global(svg) {
     color: var(--danger-text);
   }
   .cm-sep {
     height: 1px;
-    background: var(--border);
-    margin: 4px 2px;
+    background: var(--hairline);
+    margin: 4px 6px;
   }
   /* Group label. Shared by both presentations — the sheet's rows are bigger,
      but a heading that reads as a heading is the same job either way. */
+  /* Sentence case, like every label: type and weight make it a heading, not
+     capitals and tracking. */
   .cm-header {
-    padding: var(--sp-2) var(--sp-3) var(--sp-1);
-    font-size: var(--fs-tiny);
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    padding: var(--sp-2) 10px var(--sp-1);
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-muted);
   }
   /* The sheet's rows are twice the size of the popover's, so its group labels
@@ -513,7 +631,6 @@
   .as-list .cm-header {
     padding: var(--sp-2) var(--sp-3) var(--sp-1);
     font-size: var(--fs-compact);
-    letter-spacing: 0.02em;
   }
   /* The slider row. Two lines — a label with its read-out, then the track —
      because a slider squeezed in beside its own name has nowhere to travel. */
@@ -553,14 +670,15 @@
     flex-shrink: 0;
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
   }
+  /* A shortcut hint, when the item has one: the key, at the row's end. */
+  .cm-kbd {
+    margin-left: auto;
+    padding-left: var(--sp-3);
+  }
   .cm-tick {
     margin-left: auto;
     font-size: var(--fs-compact);
-    font-weight: 800;
+    font-weight: 600;
     color: var(--accent-hover);
-  }
-  .cm-item:hover .cm-tick,
-  .cm-item:focus-visible .cm-tick {
-    color: currentColor;
   }
 </style>

@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
 )
 
 // PubSub is Concord's group message bus, built on libp2p gossipsub. Each
@@ -19,26 +21,112 @@ type PubSub struct {
 	ps   *pubsub.PubSub
 	self peer.ID
 
-	mu       sync.Mutex
-	topics   map[string]*pubsub.Topic
-	subs     map[string]*pubsub.Subscription
-	handlers map[string]TopicHandler
+	mu     sync.Mutex
+	topics map[string]*pubsub.Topic
+	subs   map[string]*pubsub.Subscription
 
-	// alt carries the same ciphertext over links that are not the internet —
-	// Bluetooth, radio, a QR code (internal/transport). Nil until SetAlt.
-	alt Alt
+	// overflow is told about every message from someone else that arrived
+	// while our reader was too far behind to take it; see OnOverflow.
+	overflowMu sync.Mutex
+	overflow   func(topic string, via peer.ID)
+
+	// gate, when set, says which peers may be sent a topic's messages; see
+	// SetPeerGate.
+	gate atomic.Pointer[func(pid peer.ID, topic string) bool]
 }
 
-// Alt is the slice of internal/transport's Manager the bus talks to. It is an
-// interface so this package does not depend on that one.
-type Alt interface {
-	// Observe records a payload and reports whether it is new.
-	Observe(payload []byte) bool
-	Send(topic string, payload []byte)
-	Carry(topic string)
-	Drop(topic string)
-	Carries(topic string) bool
+// SetPeerGate has fn decide, per topic, which peers this node sends that
+// topic's messages to: its own publishes, what it forwards, and what it
+// gossips about. Without one, gossipsub sends a topic's messages to every
+// connected peer that announces a subscription to it, and a node announces
+// the topics it holds to every peer it connects to; so anyone who can connect
+// can read a topic's name off a participant, subscribe, and from then on
+// receive every message on it: sealed, but with its moment, its size and its
+// publisher. fn answers false for a peer that has no business with a topic.
+//
+// fn is called from gossipsub's event loop: it must answer from memory and
+// take no lock that is held across a Publish. It is asked for every peer a
+// message, an IHAVE or an IDONTWANT would go to, so a peer it turns away
+// later is sent nothing more even while it is still in the mesh; that needs
+// the patched router in third_party/go-libp2p-pubsub (PATCHES.md). The
+// topic's name is still told to every connected peer.
+func (p *PubSub) SetPeerGate(fn func(pid peer.ID, topic string) bool) {
+	if fn == nil {
+		p.gate.Store(nil)
+		return
+	}
+	p.gate.Store(&fn)
 }
+
+func (p *PubSub) allowPeer(pid peer.ID, topic string) bool {
+	if fn := p.gate.Load(); fn != nil {
+		return (*fn)(pid, topic)
+	}
+	return true
+}
+
+// subBuffer is how many messages a topic's subscription holds for its reader.
+//
+// The reader decrypts and stores each message before taking the next, and
+// gossipsub DROPS whatever arrives while the buffer is full. The library's
+// default is 32, which a burst outruns in about a second: at 25 messages a
+// second an online member silently missed a quarter of a channel, and only
+// got it back from the anti-entropy sync a minute or two later. A deeper
+// buffer rides out a burst instead; the memory is spent only while one is
+// happening. A phone gets less of it, and leans on OnOverflow for the rest.
+func subBuffer(mobile bool) int {
+	if mobile {
+		return 256
+	}
+	return 2048
+}
+
+// subBufferSize is subBuffer for this platform; a variable so a test can make
+// a subscription small enough to overflow on purpose.
+var subBufferSize = subBuffer(onMobile)
+
+// OnOverflow registers fn to hear of a message from another peer that gossipsub
+// had to drop because this node's reader was behind, with the topic and the
+// peer that forwarded it — the one to ask for what was missed. Called from
+// gossipsub's event loop, so fn must not block.
+func (p *PubSub) OnOverflow(fn func(topic string, via peer.ID)) {
+	p.overflowMu.Lock()
+	p.overflow = fn
+	p.overflowMu.Unlock()
+}
+
+// overflowTracer is the gossipsub tracer that reports dropped deliveries to
+// OnOverflow. Every other event is ignored.
+type overflowTracer struct{ p *PubSub }
+
+func (t overflowTracer) UndeliverableMessage(m *pubsub.Message) {
+	if m.GetFrom() == t.p.self || m.Topic == nil {
+		return // our own message, delivered to our own reader: nothing lost
+	}
+	t.p.overflowMu.Lock()
+	fn := t.p.overflow
+	t.p.overflowMu.Unlock()
+	if fn != nil {
+		fn(*m.Topic, m.ReceivedFrom)
+	}
+}
+func (overflowTracer) AddPeer(peer.ID, protocol.ID)                         {}
+func (overflowTracer) RemovePeer(peer.ID)                                   {}
+func (overflowTracer) Join(string)                                          {}
+func (overflowTracer) Leave(string)                                         {}
+func (overflowTracer) Graft(peer.ID, string)                                {}
+func (overflowTracer) Prune(peer.ID, string)                                {}
+func (overflowTracer) ValidateMessage(*pubsub.Message)                      {}
+func (overflowTracer) DeliverMessage(*pubsub.Message)                       {}
+func (overflowTracer) RejectMessage(*pubsub.Message, string)                {}
+func (overflowTracer) DuplicateMessage(*pubsub.Message)                     {}
+func (overflowTracer) ThrottlePeer(peer.ID)                                 {}
+func (overflowTracer) RecvRPC(*pubsub.RPC)                                  {}
+func (overflowTracer) SendRPC(*pubsub.RPC, peer.ID)                         {}
+func (overflowTracer) SendRPCCompleted(*pubsub.RPC, peer.ID, time.Duration) {}
+func (overflowTracer) DropRPC(*pubsub.RPC, peer.ID)                         {}
+func (overflowTracer) OnNewOutboundStream(peer.ID, protocol.ID)             {}
+func (overflowTracer) OnClosedOutboundStream(peer.ID)                       {}
 
 // TopicHandler receives a decrypted-elsewhere payload published to a topic,
 // along with the peer that authored it.
@@ -105,17 +193,30 @@ func (n *Host) NewPubSub(ctx context.Context) (*PubSub, error) {
 	if params, tuned := gossipsubParams(onMobile); tuned {
 		opts = append(opts, pubsub.WithGossipSubParams(params))
 	}
+	out := &PubSub{
+		self:   n.h.ID(),
+		topics: map[string]*pubsub.Topic{},
+		subs:   map[string]*pubsub.Subscription{},
+	}
+	// The gate (SetPeerGate) is gossipsub's peer filter. The vendored router
+	// asks it on every send of a topic's messages and message ids
+	// (third_party/go-libp2p-pubsub/PATCHES.md). No Concord build speaks
+	// floodsub, so the protocol is not offered at all.
+	var protos []protocol.ID
+	for _, id := range pubsub.GossipSubDefaultProtocols {
+		if id != pubsub.FloodSubID {
+			protos = append(protos, id)
+		}
+	}
+	opts = append(opts, pubsub.WithRawTracer(overflowTracer{out}),
+		pubsub.WithPeerFilter(out.allowPeer),
+		pubsub.WithGossipSubProtocols(protos, pubsub.GossipSubDefaultFeatures))
 	ps, err := pubsub.NewGossipSub(ctx, n.h, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("net: start gossipsub: %w", err)
 	}
-	return &PubSub{
-		ps:       ps,
-		self:     n.h.ID(),
-		topics:   map[string]*pubsub.Topic{},
-		subs:     map[string]*pubsub.Subscription{},
-		handlers: map[string]TopicHandler{},
-	}, nil
+	out.ps = ps
+	return out, nil
 }
 
 // Subscribe joins a topic (if not already joined) and delivers every message
@@ -132,13 +233,12 @@ func (p *PubSub) Subscribe(ctx context.Context, topic string, handler TopicHandl
 		p.mu.Unlock()
 		return nil // already subscribed
 	}
-	sub, err := t.Subscribe()
+	sub, err := t.Subscribe(pubsub.WithBufferSize(subBufferSize))
 	if err != nil {
 		p.mu.Unlock()
 		return fmt.Errorf("net: subscribe %s: %w", topic, err)
 	}
 	p.subs[topic] = sub
-	p.handlers[topic] = handler
 	p.mu.Unlock()
 
 	go func() {
@@ -149,9 +249,6 @@ func (p *PubSub) Subscribe(ctx context.Context, topic string, handler TopicHandl
 			}
 			if msg.GetFrom() == p.self {
 				continue
-			}
-			if alt := p.altFor(topic); alt != nil && !alt.Observe(msg.Data) {
-				continue // already arrived over another link
 			}
 			handler(msg.GetFrom(), msg.Data)
 		}
@@ -169,6 +266,19 @@ func (p *PubSub) Subscribed(topic string) bool {
 	return ok
 }
 
+// TopicPeers lists the peers this node has heard announce a subscription to a
+// topic: the peers a publish there can reach right now. A peer missing from it
+// may still be connected, just not (yet) listening.
+func (p *PubSub) TopicPeers(topic string) []peer.ID {
+	p.mu.Lock()
+	t, ok := p.topics[topic]
+	p.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return t.ListPeers()
+}
+
 // Unsubscribe stops delivery for a topic: the subscription is cancelled and the
 // reader goroutine exits on its next Next.
 //
@@ -184,12 +294,7 @@ func (p *PubSub) Unsubscribe(topic string) {
 	p.mu.Lock()
 	sub := p.subs[topic]
 	delete(p.subs, topic)
-	delete(p.handlers, topic)
-	alt := p.alt
 	p.mu.Unlock()
-	if alt != nil {
-		alt.Drop(topic)
-	}
 	if sub != nil {
 		sub.Cancel()
 	}
@@ -201,64 +306,10 @@ func (p *PubSub) Publish(ctx context.Context, topic string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	// The other links go first and regardless: they matter most exactly when
-	// the internet is the thing that is failing.
-	if alt := p.altFor(topic); alt != nil {
-		alt.Send(topic, data)
-	}
 	if err := t.Publish(ctx, data); err != nil {
 		return fmt.Errorf("net: publish %s: %w", topic, err)
 	}
 	return nil
-}
-
-// SetAlt attaches the non-internet links. Called once, before any Carry.
-func (p *PubSub) SetAlt(alt Alt) {
-	p.mu.Lock()
-	p.alt = alt
-	p.mu.Unlock()
-}
-
-// Carry marks a subscribed topic as one that also travels over the
-// non-internet links. Only topics whose handler ignores the sending peer may
-// be carried: a message that came over Bluetooth has no libp2p sender, and
-// these handlers authenticate the MLS author instead.
-func (p *PubSub) Carry(topic string) {
-	p.mu.Lock()
-	alt := p.alt
-	p.mu.Unlock()
-	if alt != nil {
-		alt.Carry(topic)
-	}
-}
-
-// DeliverAlt hands a ciphertext that arrived over a non-internet link to the
-// topic's handler, then republishes it to gossipsub. The republish is what
-// makes one phone with signal a gateway for a room of phones without: their
-// messages reach the rest of the guild through it, still sealed. The Manager
-// has already deduplicated, so each ciphertext is bridged at most once here.
-func (p *PubSub) DeliverAlt(ctx context.Context, topic string, data []byte) {
-	p.mu.Lock()
-	h := p.handlers[topic]
-	t := p.topics[topic]
-	p.mu.Unlock()
-	if h == nil {
-		return
-	}
-	h("", data)
-	if t != nil {
-		_ = t.Publish(ctx, data)
-	}
-}
-
-func (p *PubSub) altFor(topic string) Alt {
-	p.mu.Lock()
-	alt := p.alt
-	p.mu.Unlock()
-	if alt == nil || !alt.Carries(topic) {
-		return nil
-	}
-	return alt
 }
 
 func (p *PubSub) join(topic string) (*pubsub.Topic, error) {

@@ -56,6 +56,10 @@ func nowPlaying() (string, *Activity) {
 		if a, ok := meta["xesam:artist"].Value().([]string); ok && len(a) > 0 {
 			artist = strings.TrimSpace(a[0])
 		}
+		url, _ := meta["xesam:url"].Value().(string)
+		if !worthBroadcasting(name, url, artist) {
+			continue
+		}
 
 		act := &Activity{Artist: artist, Title: title, AtMs: time.Now().UnixMilli()}
 		if art, ok := meta["mpris:artUrl"].Value().(string); ok {

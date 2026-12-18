@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ZahakJ/concord/internal/app"
@@ -19,7 +21,10 @@ import (
 func runREPL(ctx context.Context, svc *app.Service) error {
 	// Live message feed.
 	svc.OnMessage(func(m domain.Message) {
-		fmt.Printf("\n  [%s] %s: %s\n> ", short(m.ChannelID), senderTag(m.Sender), m.Content)
+		fmt.Printf("\n%s\n> ", replLine(m))
+	})
+	svc.OnMailboxHeld(func(account string) {
+		fmt.Printf("\n  * held a classical offline message from %s (see 'mailbox')\n> ", short(account))
 	})
 	svc.OnPeerConnected(func(p app.PeerPresence) {
 		fmt.Printf("\n  * peer online %s\n> ", short(p.PeerID))
@@ -59,6 +64,22 @@ func dispatch(svc *app.Service, line string) bool {
 		return false
 	case "whoami":
 		fmt.Printf("PeerID: %s\nFingerprint: %s\n", svc.PeerID(), svc.Fingerprint())
+	case "mailbox":
+		mailboxCmd(svc, rest)
+	case "pq":
+		if rest == "" {
+			fmt.Println("usage: pq <guildID>")
+			break
+		}
+		st, err := svc.GuildPostQuantum(rest)
+		switch {
+		case err != nil:
+			fmt.Println("error:", err)
+		case st.Protected:
+			fmt.Println("post-quantum: protected")
+		default:
+			fmt.Println("post-quantum: open:", st.Why)
+		}
 	case "contacts":
 		listContacts(svc)
 	case "verify":
@@ -119,7 +140,7 @@ func dispatch(svc *app.Service, line string) bool {
 			fmt.Println("error:", err)
 			break
 		}
-		fmt.Printf("joined guild %q (channel %s)\n", g.Name, g.Channels[0].ID)
+		fmt.Printf("joined guild %q (channel %s)\n", g.Name, safeID(g.Channels[0].ID))
 	case "send":
 		chID, text, ok := strings.Cut(rest, " ")
 		if !ok || strings.TrimSpace(text) == "" {
@@ -140,7 +161,7 @@ func dispatch(svc *app.Service, line string) bool {
 			break
 		}
 		for _, m := range msgs {
-			fmt.Printf("  %s: %s\n", senderTag(m.Sender), m.Content)
+			fmt.Printf("  %s: %s\n", senderTag(m.Sender), cleanLine(m.Content))
 		}
 	default:
 		fmt.Printf("unknown command %q (try: help)\n", cmd)
@@ -156,9 +177,9 @@ func listGuilds(svc *app.Service) {
 	}
 	for _, g := range guilds {
 		n, _ := svc.MemberCount(g.ID)
-		fmt.Printf("- %s  %q  (%d members)\n", g.ID, g.Name, n)
+		fmt.Printf("- %s  %q  (%d members)\n", safeID(g.ID), g.Name, n)
 		for _, c := range g.Channels {
-			fmt.Printf("    #%s  channelID=%s\n", c.Name, c.ID)
+			fmt.Printf("    #%s  channelID=%s\n", cleanLine(c.Name), safeID(c.ID))
 		}
 	}
 }
@@ -222,6 +243,7 @@ func printHelp() {
   create <name>            create a guild (server)
   guilds                   list guilds and channel IDs
   members <guildID>        list guild members
+  pq <guildID>             is a recording of this guild closed to a quantum computer
   kick <guildID> <#>       remove a member (owner only)
   invite <guildID>         print an invite code to share
   join <code>              join a guild from an invite code
@@ -230,6 +252,9 @@ func printHelp() {
   contacts                 list known peers + verification status
   verify <peerID>          mark a peer verified (after out-of-band check)
   whoami                   show this peer's identity
+  mailbox                  classical offline messages held or recorded
+  mailbox release|discard <id>
+  mailbox require-pq on|off  hold classical offline messages
   help | quit`)
 }
 
@@ -242,9 +267,75 @@ func senderTag(pub []byte) string {
 	return fpr
 }
 
+// replLine is one live message as the console prints it. A peer wrote the
+// words, so they are cleaned (style.go) and kept to one line.
+func replLine(m domain.Message) string {
+	return fmt.Sprintf("  [%s] %s: %s", short(safeID(m.ChannelID)), senderTag(m.Sender), cleanLine(m.Content))
+}
+
 func short(s string) string {
 	if len(s) > 10 {
 		return s[:10]
 	}
 	return s
+}
+
+// mailboxCmd lists the classical mailbox envelopes the post-quantum policy
+// met, releases or discards one, or sets require_pq.
+func mailboxCmd(svc *app.Service, rest string) {
+	sub, arg, _ := strings.Cut(rest, " ")
+	arg = strings.TrimSpace(arg)
+	switch sub {
+	case "":
+		rs, err := svc.MailboxRefused()
+		if err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Printf("require-pq: %v\n", svc.MailboxRequirePQ())
+		if len(rs) == 0 {
+			fmt.Println("no held or recorded classical offline messages")
+		}
+		for _, r := range rs {
+			state := "delivered"
+			text := ""
+			if !r.Delivered {
+				state = "HELD"
+				var m domain.Message
+				if json.Unmarshal(r.Plaintext, &m) == nil {
+					text = ": " + cleanLine(m.Content)
+				}
+			}
+			fmt.Printf("  #%d %s %s from %s (%s)%s\n", r.ID, r.At.Format("2006-01-02 15:04"), state, short(r.Account), r.Reason, text)
+		}
+	case "release", "discard":
+		id, err := strconv.ParseInt(arg, 10, 64)
+		if err != nil {
+			fmt.Println("usage: mailbox release|discard <id>  (see 'mailbox')")
+			return
+		}
+		done := "released"
+		if sub == "release" {
+			err = svc.ReleaseMailboxRefused(id)
+		} else {
+			err, done = svc.DiscardMailboxRefused(id), "discarded"
+		}
+		if err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Printf("%s #%d\n", done, id)
+	case "require-pq":
+		if arg != "on" && arg != "off" {
+			fmt.Println("usage: mailbox require-pq on|off")
+			return
+		}
+		if err := svc.SetMailboxRequirePQ(arg == "on"); err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Println("require-pq:", arg)
+	default:
+		fmt.Println("usage: mailbox [release|discard <id> | require-pq on|off]")
+	}
 }

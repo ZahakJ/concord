@@ -1,4 +1,5 @@
 <script>
+  import { own } from "../lib/lookup.js";
   // Share a moment: pick a scene — any live banner preset, or your own image —
   // write the headline, and read — in plain words — exactly who gets it and
   // for how long. The audience line is mandatory honesty, not decoration: a
@@ -11,6 +12,7 @@
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
   import { BANNERS, BANNER_GROUPS } from "../lib/banners.js";
+  import { pickedPicture } from "../lib/pickimage.js";
   import { confettiBurst } from "../lib/burst.js";
 
   let { onClose } = $props();
@@ -28,20 +30,22 @@
   // caps the whole string) — base64 costs a third, hence "~180 KB" of image.
   const MAX_SCENE = 250 * 1024;
 
-  // Read an image file to a data URI. Kept raw (no canvas re-encode) so
-  // animated GIF scenes keep animating — same trade as ModalGuildSettings'
-  // applyImageFile; rejected if too big for a story record.
-  function applyImageFile(file) {
+  // Read an image file to a data URI (see pickedPicture: kept raw so animated
+  // GIF scenes keep animating); rejected if too big for a story record.
+  async function applyImageFile(file) {
     if (!file || !file.type.startsWith("image/")) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (String(reader.result).length > MAX_SCENE) {
-        flash("Image too large — keep it under ~180 KB", "error");
-        return;
-      }
-      custom = String(reader.result);
-    };
-    reader.readAsDataURL(file);
+    let uri;
+    try {
+      uri = await pickedPicture(file, MAX_SCENE);
+    } catch {
+      flash("Couldn't read that image", "error");
+      return;
+    }
+    if (uri.length > MAX_SCENE) {
+      flash("Image too large — keep it under ~180 KB", "error");
+      return;
+    }
+    custom = uri;
   }
   function pickImage() {
     const input = document.createElement("input");
@@ -63,9 +67,9 @@
 
   // ---- audience ----
   const myGuilds = $derived(S.guilds.filter((g) => g.kind !== "dm"));
-  const ag = activeGuild();
-  // Active guild pre-checked; the tray only exists on non-DM guilds, but a
-  // DM-open edge (deep link) simply starts with nothing checked.
+  // The guild it was opened for (a guild's menu, its moments viewer), else the
+  // active one, pre-checked; a DM-open edge starts with nothing checked.
+  const ag = S.guilds.find((g) => g.id === S.modal?.guildId) || activeGuild();
   let selected = $state(ag && ag.kind !== "dm" ? { [ag.id]: true } : {});
 
   // Member counts for the honesty line. The active guild's roster is already
@@ -75,7 +79,7 @@
   $effect(() => {
     if (ag && ag.kind !== "dm") counts[ag.id] = S.members.length;
     for (const g of myGuilds) {
-      if (g.id === ag?.id || counts[g.id] != null) continue;
+      if (g.id === ag?.id || own(counts, g.id) != null) continue;
       counts[g.id] = -1; // in flight — render as "…", never as 0
       api
         .members(g.id)
@@ -85,8 +89,8 @@
   });
 
   const chosen = $derived(myGuilds.filter((g) => selected[g.id]));
-  const total = $derived(chosen.reduce((n, g) => n + Math.max(0, counts[g.id] ?? 0), 0));
-  const countOf = (id) => (counts[id] == null || counts[id] < 0 ? "…" : counts[id]);
+  const total = $derived(chosen.reduce((n, g) => n + Math.max(0, own(counts, g.id) ?? 0), 0));
+  const countOf = (id) => (own(counts, id) == null || own(counts, id) < 0 ? "…" : own(counts, id));
 
   const canPost = $derived(
     !!scene && !!caption.trim() && bytes <= MAX_BYTES && chosen.length > 0 && !posting,
@@ -212,7 +216,7 @@
 
   <div class="actions">
     <button class="ghost" onclick={onClose}>Cancel</button>
-    <button disabled={!canPost} onclick={post}>{posting ? "Posting…" : "Post"}</button>
+    <button class="primary" disabled={!canPost} onclick={post}>{posting ? "Posting…" : "Post"}</button>
   </div>
 </Modal>
 
@@ -261,10 +265,8 @@
   .tpl-toggle[aria-expanded="true"] :global(svg) {
     transform: rotate(90deg);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .tpl-toggle :global(svg) {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .tpl-toggle :global(svg) {
+    transition: none;
   }
   .tiny {
     font-size: var(--fs-tiny);
@@ -298,9 +300,7 @@
     }
   }
   .gtitle {
-    font-size: var(--fs-tiny);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+    font-size: var(--fs-small);
     color: var(--text-faint);
     margin: 9px 0 4px;
   }

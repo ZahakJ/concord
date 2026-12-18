@@ -1,42 +1,118 @@
 <script>
+  import { insets } from "./lib/kbinset.js";
+  import { acct } from "./lib/pagestore.js";
+  import { draftDir } from "./lib/bidi.js";
   // The message composer: draft, :emoji: / @mention / @role / #channel /
   // slash-command
   // autocomplete, emoji picker, image attach (button/paste/drop via parent),
   // typing signals, reply banner, and ArrowUp-in-empty-composer to edit your
   // last message.
+  import BotBadge from "./BotBadge.svelte";
+  import { mutedNote, muteHasNoEnd } from "./lib/muteend.js";
   import Icon from "./Icon.svelte";
+  import QuoteLine from "./QuoteLine.svelte";
   import FormatBar from "./FormatBar.svelte";
-  import { applyFormat as formatField, chordFor, replaceRange } from "./lib/mdformat.js";
+  import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
-  import { sendText as outSendText, sendAttachment as outSendAttachment } from "./lib/outbox.svelte.js";
+  import { mirrorOnlyNote, twoWayNote, ownerMirrorNote, ownerMirrorNotes } from "./lib/bridgechip.js";
+  import { mayCreatePanel } from "./lib/panels.js";
+  import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
+  import { ALBUM_MAX } from "./lib/album.js";
+  import { nativePicture } from "./lib/postdraft.js";
+  import { makePoster } from "./lib/poster.js";
   import { roving } from "./lib/roving.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
   import EmojiPicker from "./EmojiPicker.svelte";
-  import BottomSheet from "./BottomSheet.svelte";
+  import ComposerDock from "./ComposerDock.svelte";
+  import ExpressPanel from "./ExpressPanel.svelte";
+  import AttachPanel from "./AttachPanel.svelte";
+  import ChipStrip from "./ChipStrip.svelte";
+  import GifBrowser from "./GifBrowser.svelte";
+  import { gifFileName } from "./lib/gifgrid.js";
+  import PickerSlot from "./PickerSlot.svelte";
+  import { embedPlugin, EmbedPicker } from "./lib/embedpicker.js";
+  import { next as dockNext, isPanel, isSearch, isExpress, isAttach, expressTab, KB_MIN } from "./lib/dock.js";
   import Menu from "./Menu.svelte";
-  import { untrack, onDestroy } from "svelte";
+  import { untrack, onDestroy, flushSync } from "svelte";
   import { replaceShortcodes, activeShortcode, searchEmoji } from "./lib/emoji.js";
   import { haptic } from "./lib/touch.js";
   import { emoteText } from "./lib/emote.js";
   import { plainSnippet } from "./lib/snippet.js";
-  import { S, activeChannel, activeGuild, react, flash, flashSlot, nameColorFor, mentionRefs, focusFeed } from "./lib/state.svelte.js";
+  import { S, activeChannel, activeGuild, react, flash, flashSlot, nameColorFor, memberByFpr, mentionRefs, customEmojiMap, setPref, channelMembers } from "./lib/state.svelte.js";
+  import { media, mediaReady, MEDIA_OUTSIDE_NOTE } from "./lib/mediasupport.svelte.js";
+  import { humanError } from "./lib/errors.js";
 
   import { PERM, has } from "./lib/perms.js";
   import { api } from "./lib/api.js";
+  import { typingSignal } from "./lib/typing.js";
   import { tooltip } from "./lib/tooltip.js";
   import { scheduleMessage } from "./lib/scheduled.svelte.js";
   import { stampEphemeral, channelTTL, ttlLabel } from "./lib/ephemeral.svelte.js";
   import { stampTimestamp } from "./lib/timestamp.js";
+  import { askAboutCards, cardLink, bodyLink, CARD_QUESTION, CARD_PREF, cardChoice, sendingCards, LINK_CARDS } from "./lib/linkcard.js";
+  import { youtubeID, instagramID } from "./lib/embeds.js";
+  import { linkDomain } from "./lib/regdomain.js";
   import { playSend } from "./lib/sounds.js";
   import { resampleEnvelope, voiceFileName } from "./lib/voicemsg.js";
   import { encodeFx, FX_EFFECTS } from "./lib/fxtoken.js";
   import { noteDraft } from "./lib/drafts.svelte.js";
+  import { stashStaged, takeStaged, addStaged, stagedCount, isBlankText } from "./lib/compose.js";
   import Avatar from "./Avatar.svelte";
-  import { stagedImage, dataUrlBytes } from "./lib/attachopts.js";
+  import { isNotesLike } from "./lib/notes.js";
+  import { stagedImage, dataUrlBytes, sentAsIs, AS_IS_NOTE, sentSize, canSendOriginal, SCALE_IN_MAX_BYTES } from "./lib/attachopts.js";
+  import { editable } from "./lib/photoedit.js";
+  import { displayFileName } from "./lib/attachments.js";
   import { fmtBytes } from "./lib/chronicle.js";
+  import { midTrunc, fileLabel } from "./lib/attachments.js";
+  import { isLargeFile, LARGE_MAX } from "./lib/largefile.js";
+  import { stageLarge } from "./lib/transfers.svelte.js";
+  import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
+  import { cachedAttachment } from "./lib/attachments.js";
+  import { voiceMembersFor } from "./lib/state.svelte.js";
+  import {
+    recentStrip,
+    recentRequest,
+    recentFileName,
+    recentMime,
+    dataUrlToFile,
+    isPhoto,
+    recentAllowed,
+    recentKeyOf,
+    stillOffered,
+    RECENT_MAX,
+  } from "./lib/recent.js";
+  import { wantsTypeToFocus } from "./lib/typetofocus.js";
+  import { isPttKey } from "./lib/shortcuts.js";
 
   let draft = $state("");
+  // Where the link's card (or a video's player) goes in the message being
+  // written: under the words (the default) or over them. Chosen on the link
+  // chip; it lasts for this draft's link and is carried by the order of the
+  // message's lines (lib/linkcard.js withCard), so every reader draws the same.
+  let linkAbove = $state(false);
+  // The link the chip is about: one that will get a card, or a video that
+  // gets a player, in a draft that has words besides it (a link alone has
+  // nothing to sit above or below).
+  const draftLink = $derived.by(() => {
+    if (!LINK_CARDS) return "";
+    const url = bodyLink(draft);
+    if (!url || draft.trim() === url) return "";
+    return sendingCards(cardChoice(S.prefs)) || youtubeID(url) || instagramID(url) ? url : "";
+  });
+  $effect(() => {
+    if (!draftLink) linkAbove = false;
+  });
+  // Link cards are fetched when a message is SENT (lib/outbox.svelte.js), never
+  // while it is typed: a fetch per pause in typing spent one-time links (a
+  // magic sign-in link is used up by the GET) and told sites about URLs nobody
+  // sent, half-typed prefixes included. With SEND_DEFAULT "ask", the first
+  // link sent before any choice goes out as typed and raises this question.
+  let cardAsk = $state(false);
+  function answerCardAsk(yes) {
+    cardAsk = false;
+    setPref(CARD_PREF, yes);
+  }
   // The draft's BASE DIRECTION, when the writer has asked for one: "" (decide
   // per line, the default and almost always right), "rtl", or "ltr".
   //
@@ -57,11 +133,20 @@
   // hand-written caret handling, which costs IME, mobile keyboards,
   // spellcheck, native undo and accessibility. Not a trade worth making.
   let dirMode = $state("");
+  // With no direction chosen, a draft whose lines all read one way by the
+  // majority of their letters takes that direction (lib/bidi.js): "ميزان for
+  // a scale app" is English, though it starts with an Arabic word, and the
+  // per-line CSS rule alone would lay it out right to left. Lines that
+  // disagree keep the per-line rule: a textarea has one direction.
+  const autoDir = $derived(dirMode ? "" : draftDir(draft));
+  const draftDirection = $derived(dirMode || autoDir);
   let uploading = $state(0); // files being read into `pending` (brief)
   // Staged attachments: pasting/dropping/picking a file adds a PREVIEW to the
   // composer, sent together with the text on submit.
   // Each: { id, dataUrl, w, h, name, isImage }
-  let pending = $state([]);
+  // A tray parked by an earlier mount of the composer (the phone and desktop
+  // shells each have one, and a forum board has none) comes back with it.
+  let pending = $state(takeStaged(S.activeChannelId));
   let composerEl = $state(null);
   let fileInput = $state(null);
   let cameraInput = $state(null);
@@ -70,6 +155,33 @@
 
   // A composer placeholder that reads like the conversation you're in — never
   // the internal "#dm" channel name.
+  // What a screen reader hears: the whole sentence, channel included, where
+  // a phone's placeholder has room only for "Not sent to Discord".
+  // The longest of the owner's placeholder forms that fits the box, by the
+  // box's own font and width (kept by a resize observer below).
+  let boxW = $state(0);
+  let measureCtx = null;
+  function fitNote(forms) {
+    if (!forms.length) return "";
+    if (!composerEl || !boxW) return S.isMobile ? forms[forms.length - 1] : forms[0];
+    measureCtx ??= document.createElement("canvas").getContext("2d");
+    const cs = getComputedStyle(composerEl);
+    measureCtx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const room = boxW - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) - 4;
+    return forms.find((f) => measureCtx.measureText(f).width <= room) || forms[forms.length - 1];
+  }
+  $effect(() => {
+    if (!composerEl) return;
+    const ro = new ResizeObserver(() => (boxW = composerEl?.clientWidth || 0));
+    ro.observe(composerEl);
+    return () => ro.disconnect();
+  });
+  const composerLabel = $derived.by(() => {
+    const g = activeGuild();
+    const c = activeChannel();
+    const full = S.bridge && c ? ownerMirrorNote(S.bridge.policy, c.id, c.name, !!g?.isOwner) : "";
+    return (slowLeft <= 0 && full) || composerPlaceholder;
+  });
   const composerPlaceholder = $derived.by(() => {
     if (!ch) return "Select a channel";
     // While the wait is running, the box says so. Nothing warned before Enter:
@@ -77,8 +189,8 @@
     // thing that knew, and the refusal arrived afterwards from the core.
     if (slowLeft > 0) return `Slow mode — you can send in ${slowLeft}s`;
     const g = activeGuild();
-    if (g?.dmNotes) return "Write a note to yourself…";
-    if (g?.kind === "dm") return `Message ${g.name || "your friend"}…`;
+    if (isNotesLike(g)) return "Write a note to yourself";
+    if (g?.kind === "dm") return `Message ${g.name || "your friend"}`;
     // A post is not a channel you message: "Message #Weekly meetup logistics
     // thread…" put a channel sigil on a sentence and then truncated it. What
     // you are doing in a post is replying to it — and in a thread started from
@@ -86,9 +198,15 @@
     // rather than a question somebody asked.
     if (ch.parent) {
       const parent = (g?.channels || []).find((c) => c.id === ch.parent);
-      return parent?.type === "forum" ? "Reply to this post…" : "Reply in this thread…";
+      return parent?.type === "forum" ? "Reply to this post" : "Reply in this thread";
     }
-    return `Message #${ch.name}…`;
+    // Words written here also go to the old guild, outside encryption: the
+    // box says so for as long as it is true (MIGRATION-DISCORD 2.18).
+    const twoWay = S.bridge ? twoWayNote(S.bridge.policy, ch.id, ch.name) : "";
+    // The owner writing in a mirror-only channel, live or paused: it stays
+    // here, unsent. The short form on a phone, where the long one was cut.
+    const paused = S.bridge ? fitNote(ownerMirrorNotes(S.bridge.policy, ch.id, ch.name, !!g?.isOwner)) : "";
+    return twoWay || paused || `Message #${ch.name}`;
   });
 
   const ch = $derived(activeChannel());
@@ -146,6 +264,12 @@
     clearTimeout(muteTimer);
     const until = myMutedUntil;
     if (!until) return;
+    // A mute with no end lifts only by an unmute, which arrives as a new
+    // myMutedUntil and re-runs this; there is nothing to count down to.
+    if (muteHasNoEnd(until)) {
+      mutedNow = Math.floor(Date.now() / 1000);
+      return;
+    }
     const tick = () => {
       mutedNow = Math.floor(Date.now() / 1000);
       const left = until * 1000 - Date.now();
@@ -159,24 +283,30 @@
     return () => clearTimeout(muteTimer);
   });
   const muted = $derived(myMutedUntil > mutedNow);
-  function muteLeft(secs) {
-    if (secs <= 90) return `${Math.max(1, secs)} seconds`;
-    const m = Math.round(secs / 60);
-    if (m < 60) return `${m} minute${m === 1 ? "" : "s"}`;
-    const h = Math.round(secs / 3600);
-    if (h < 48) return `${h} hour${h === 1 ? "" : "s"}`;
-    const d = Math.round(secs / 86400);
-    return `${d} day${d === 1 ? "" : "s"}`;
-  }
-
+  const mirrorNote = $derived(S.bridge ? mirrorOnlyNote(S.bridge.policy, ch?.id, !!activeGuild()?.isOwner) : "");
+  // "New panel" (docs/CHANNEL-PANELS.md §4): the posting rule, and never for a
+  // bot-marked account. The core refuses both; this only keeps the offer honest.
+  const canPanel = $derived(
+    mayCreatePanel({
+      guild: activeGuild(),
+      channel: ch,
+      bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
+      now: mutedNow,
+      mirrorNote,
+    }),
+  );
   const lockedNote = $derived.by(() => {
     if (evicted === "banned") return "You were banned from this guild.";
     if (evicted) return "You're no longer a member of this guild.";
     if (closedPost)
       return ch.lockedName ? `This post is closed — ${ch.lockedName} closed it.` : "This post is closed.";
-    if (muted) return `You're muted here — you can post again in ${muteLeft(myMutedUntil - mutedNow)}.`;
+    if (muted) return mutedNote(myMutedUntil, mutedNow);
+    // The channel's posting rule leaves this account out (app/chanaccess.go):
+    // every honest app refuses the post, so the composer does not pretend.
+    if (ch?.readOnly) return "You can read but not post here";
     if (!canPostHere) return "Only moderators can post here";
-    return "";
+    // Mirrored from Discord and not open to posting here (DISCORD-BRIDGE 9.4).
+    return mirrorNote;
   });
 
   // Touch layout: hide the desktop formatting toolbar (it can't hover-reveal on
@@ -187,6 +317,7 @@
   // in a narrow window keeps Enter-to-send.
   const mobile = $derived(S.isMobile);
   const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+  const androidApp = window.Capacitor?.getPlatform?.() === "android";
   // "There is something to send" and "it may be sent now" are two different
   // states, and only the first used to exist: the desktop Send button appears
   // with a draft and vanishes without one, which meant that during a slow-mode
@@ -202,9 +333,6 @@
   // interval is its own.
   // Same cap the sent reply strip uses: enough to tell two of somebody's
   // messages apart, not enough to become a second draft box.
-  const replySnippet = $derived(
-    S.replyingTo && !S.replyingTo.deleted ? plainSnippet(S.replyingTo.content, 80) : "",
-  );
 
   const slowSecs = $derived(Number(ch?.slowMode) || 0);
   let slowLeft = $state(0);
@@ -239,18 +367,164 @@
   // Disappearing-messages timer for this channel (0 = off). channelTTL reads the
   // reactive per-channel store, so this updates the moment you change it.
   const ephTTL = $derived(ch ? channelTTL(S.activeChannelId) : 0);
-  // Mobile markdown lives behind a toggle rather than an always-on toolbar row.
-  let showFmt = $state(false);
-  const showFmtBar = $derived(!mobile || showFmt);
-  // The phone composer is ONE row — "+", the text, emoji, and mic-or-send. The
-  // other five controls (GIF, poll, formatting, advanced compose, schedule) live
-  // in this sheet. Eight 44px targets came to 352px, which wrapped to a second
-  // row at 393px and a third at 360px, and the row's height then changed on the
-  // first keystroke as the mic dropped out.
-  let moreOpen = $state(false);
+  // The formatting bar is off by default and remembered per device. Selecting
+  // text raises the selection toolbar and the chords work either way; the bar
+  // is for whoever wants every mark in view, and once they turn it on it
+  // stays on. It used to be session state behind + → Formatting alone, so it
+  // was two clicks away, forgotten on every reload, and nothing in the box
+  // said it existed. The Aa beside emoji, + → Formatting and Ctrl+Shift+F
+  // all flip this one pref, so they can never disagree about whether it is on.
+  const showFmtBar = $derived(!!S.prefs.formatBar);
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
+  function toggleFmtBar() {
+    setPref("formatBar", !S.prefs.formatBar);
+    composerEl?.focus();
+  }
+  // Whether the draft has a non-empty selection — what raises the selection
+  // toolbar. Read off the textarea on the events that can change it.
+  let hasSel = $state(false);
+  // Names are ink unless the reader turned on "Colour names by role".
+  const inkFor = (f) => (S.prefs.roleNameColors ? nameColorFor(f) : "");
+  function trackSel() {
+    const el = composerEl;
+    hasSel = !!el && document.activeElement === el && el.selectionEnd > el.selectionStart;
+  }
+  // The phone composer is ONE row — "+", the text, emoji, and mic-or-send.
+  // Everything else "+" offers is in the dock's Attach panel (below). Eight
+  // 44px targets came to 352px, which wrapped to a second row at 393px and a
+  // third at 360px, and the row's height then changed on the first keystroke
+  // as the mic dropped out.
   // Height of the mobile emoji panel while it's open, so the composer can sit ON
   // TOP of it like a keyboard accessory instead of behind it.
   let pickerH = $state(0);
+
+  // ---- the phone's dock (ComposerDock, lib/dock.js) ----
+  //
+  // On a phone "+" and the emoji button open a panel in the keyboard's place
+  // instead of a sheet over the conversation. `dock` is which of them (or the
+  // keyboard, or nothing) owns the space under the composer; every change
+  // goes through dockEv, so the rules live in one table (lib/dock.js).
+  //
+  // While a panel is open the field keeps focus with inputmode="none": the
+  // caret stays where it was, emoji land at it, and no keyboard comes up.
+  // Tapping the field gives the keyboard back inside the same tap.
+  let dock = $state("none");
+  let lastExpress = "emoji";
+  let fieldQuiet = $state(false); // inputmode="none" on the field
+  // Picks from Android's embedded picker: what each staged item came from (its
+  // key, and a video's still and length), kept beside `pending` rather than
+  // in it, so nothing of the picker can reach the attachment token.
+  // pickStaging: taps whose copy is still being made or read.
+  let pickMeta = $state({});
+  let pickStaging = $state([]);
+  // The Attach panel grown to about 60% of the screen (ComposerDock's grip);
+  // let down again on Send, close, and any other panel.
+  let pickTall = $state(false);
+  const panelOpen = $derived(mobile && isPanel(dock));
+  let kbFallback = 0;
+  const kbNow = () => insets.read("--kb");
+  function dockEv(ev) {
+    const was = dock;
+    const n = dockNext(was, ev, { lastExpress });
+    if (n === was) return n;
+    // The photo picker is a system surface over the panel and does not move
+    // with it: take it off first, then move (lib/embedpicker.js).
+    if (was === "attach" && embed?.showing) {
+      embed.cover({ idle: true }).then(() => {
+        if (dock === was) applyDock(was, n);
+      });
+      return n;
+    }
+    // Back to the photos from Express, the More page or the keyboard: the
+    // hidden picker draws first, off screen, so it is there the moment the
+    // panel is (a few frames, at most PRIME_WAIT_MS).
+    if (n === "attach" && was !== "none" && embed?.state === "open") {
+      embed.prime().then(() => {
+        if (dock === was) applyDock(was, n);
+        else if (dock !== "attach") embed.cover({ idle: true });
+      });
+      return n;
+    }
+    applyDock(was, n);
+    return n;
+  }
+  function applyDock(was, n) {
+    if (isExpress(n)) lastExpress = expressTab(n);
+    dock = n;
+    // The panel grows only while it shows the photos.
+    if (n !== "attach") pickTall = false;
+    // The dock closed: the picker's session ends with it.
+    if (n === "none") embed?.release();
+    if (isPanel(n) && !isPanel(was)) quietField();
+    else if (n === "none" && isPanel(was)) releaseField();
+    return n;
+  }
+  // Into a panel: the field stays focused if it was (the keyboard goes down
+  // under inputmode="none"), and is not focused if it was not, so opening a
+  // panel from rest never raises a keyboard first.
+  function quietField() {
+    fieldQuiet = true;
+    flushSync();
+    clearTimeout(kbFallback);
+    // A WebView that ignores a change of inputmode keeps its keyboard up. Then
+    // the field lets go of focus instead; its selection survives, so a pick
+    // still lands where the caret was.
+    kbFallback = setTimeout(() => {
+      if (!isPanel(dock) || isSearch(dock)) return;
+      if (kbNow() > KB_MIN && document.activeElement === composerEl) composerEl.blur();
+    }, 450);
+  }
+  // Out to nothing: blur first, so dropping inputmode="none" cannot raise
+  // the keyboard on its way out.
+  function releaseField() {
+    clearTimeout(kbFallback);
+    if (document.activeElement === composerEl) composerEl.blur();
+    fieldQuiet = false;
+  }
+  // The keyboard, from inside a tap (the field's own, or the keyboard glyph).
+  function raiseKeyboard() {
+    clearTimeout(kbFallback);
+    fieldQuiet = false;
+    flushSync();
+    const el = composerEl;
+    if (!el) return;
+    // A field already focused under inputmode="none" does not show the
+    // keyboard when the mode changes; a fresh focus inside the tap does.
+    if (document.activeElement === el) el.blur();
+    el.focus({ preventScroll: true });
+  }
+  let fieldWasFocused = false;
+  function onFieldPointerDown() {
+    fieldWasFocused = document.activeElement === composerEl;
+    if (panelOpen) {
+      // Before the browser's own focus, so it raises the keyboard.
+      fieldQuiet = false;
+      flushSync();
+    }
+  }
+  function onFieldClick() {
+    if (!panelOpen) return;
+    if (fieldWasFocused) raiseKeyboard();
+    dockEv("tapField");
+  }
+  function onFieldFocus() {
+    if (mobile && !fieldQuiet && dock === "none") dock = "keyboard";
+  }
+  function onFieldBlur() {
+    if (dock === "keyboard") dock = "none";
+  }
+  // Hardware back (and Escape) closes a panel before anything under it.
+  // Keyed on the search strip too: back there returns to the full panel,
+  // which then needs a layer of its own. Closing the dock leaves it at rest
+  // with no keyboard (releaseField), so the layer hands no focus back.
+  const dockLayer = $derived(panelOpen ? (isSearch(dock) ? "strip" : "panel") : "");
+  $effect(() => {
+    if (dockLayer) return pushLayer("panel", () => dockEv("systemBack"), { restore: false });
+  });
+  // A dialog opened from anywhere closes the dock first.
+  $effect(() => {
+    if (S.modal && panelOpen) untrack(() => dockEv("openModal"));
+  });
 
   // Publish the composer's height as --composer-h, so the toast stack can sit
   // ABOVE it instead of on top of it. Toasts were pinned to the bottom-right
@@ -289,15 +563,15 @@
     // disagree about whether there is anything unsent.
     noteDraft(id, text);
     try {
-      if (text) localStorage.setItem(draftKey(id), text);
-      else localStorage.removeItem(draftKey(id));
+      if (text) acct.setItem(draftKey(id), text);
+      else acct.removeItem(draftKey(id));
     } catch {
       /* storage blocked */
     }
   }
   function loadDraft(id) {
     try {
-      return (id && localStorage.getItem(draftKey(id))) || "";
+      return (id && acct.getItem(draftKey(id))) || "";
     } catch {
       return "";
     }
@@ -310,12 +584,28 @@
     const cur = S.activeChannelId;
     untrack(() => {
       if (cur === prevChannel) return;
+      // Leaving with a typing line up: end it now, not on the 4 s timer.
+      if (lastTypingSent && prevChannel) api.stopTyping(prevChannel).catch(() => {});
+      lastTypingSent = 0;
       saveDraft(prevChannel, draft);
       draft = loadDraft(cur);
+      // The tray travels with the text: see lib/compose.js for what sending
+      // it into whichever conversation came next cost.
+      stashStaged(prevChannel, pending);
+      pending = takeStaged(cur);
+      dockEv("reset");
+      // The picker's session is this conversation's; the stashed chips keep
+      // their copies but not their ticks.
+      embed?.release();
+      pickMeta = {};
+      pickStaging = [];
+      editingAtt = "";
       prevChannel = cur;
       queueAutosize();
     });
   });
+
+  $effect(() => () => untrack(() => stashStaged(prevChannel, pending)));
 
   // Size to a restored draft once the textarea mounts.
   $effect(() => {
@@ -403,17 +693,18 @@
     // the same keyboard again here and adding our own margin reserved it TWICE
     // — on a phone the IME is nearly half the screen, so the feed collapsed to a
     // sliver above a huge grey band. Yield instead.
-    const nativeKb =
-      parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--kb")) || 0;
-    if (nativeKb > 0) {
-      document.documentElement.style.setProperty("--kb-inset", "0px");
+    // Read and written through the one inset writer (lib/kbinset.js): the
+    // latest native value even if it is still pending, and at most one write
+    // per frame however many resize and scroll events a slide fires.
+    if (insets.read("--kb") > 0) {
+      insets.set({ "--kb-inset": "0px" });
       queueAutosize();
       return;
     }
     const covered = window.innerHeight - vv.height - vv.offsetTop;
     // A collapsing browser toolbar moves this by ~50px and is not a keyboard;
     // no IME is under ~150px tall. Anything below the threshold is chrome.
-    document.documentElement.style.setProperty("--kb-inset", (covered > 90 ? Math.round(covered) : 0) + "px");
+    insets.set({ "--kb-inset": (covered > 90 ? Math.round(covered) : 0) + "px" });
     queueAutosize(); // the cap above is a share of the remaining height
   }
   $effect(() => {
@@ -480,8 +771,8 @@
       },
     },
     // Send effects: the token rides the message itself (lib/fxtoken.js), so
-    // every peer's client plays the burst when the row first scrolls into
-    // view. Sent bare, the effect's emoji stands in as the body — a message
+    // every peer's client plays the burst as it arrives, out of the message's
+    // emoji. Sent bare, the effect's emoji stands in as the body — a message
     // that is pure fireworks still needs a row to live in.
     { name: "confetti", usage: "/confetti [message]", desc: "Send with a confetti burst", args: true, expand: fxExpand("confetti") },
     { name: "fireworks", usage: "/fireworks [message]", desc: "Send with fireworks", args: true, expand: fxExpand("fireworks") },
@@ -573,7 +864,7 @@
   const SUGGEST_HEADS = {
     slash: "Commands",
     emoji: "Emoji",
-    mention: "Members & roles",
+    mention: "Members and roles",
     channel: "Channels",
   };
 
@@ -606,7 +897,7 @@
     }
     const emoji = activeShortcode(draft, caret);
     if (emoji) {
-      const items = searchEmoji(emoji.query, 8);
+      const items = searchEmoji(emoji.query, 8, customEmojiMap());
       suggest = items.length
         ? { kind: "emoji", start: emoji.start, items, sel: 0 }
         : null;
@@ -619,7 +910,9 @@
       // People first, then roles. Same order the renderer resolves them in, so
       // what the list offers is what the message will actually mean.
       const items = [
-        ...S.members
+        // Only who can read this channel: mentioning someone it keeps out
+        // would ping nobody.
+        ...channelMembers()
           .filter((m) => !m.isSelf && hit(m.name))
           // The picker draws a face, so it carries what a face is made of.
           // Same fields the member panel passes, so the two cannot drift.
@@ -627,6 +920,7 @@
             key: `m:${m.fingerprint}`,
             name: m.name,
             kind: "member",
+            bot: !!m.bot,
             emoji: m.emoji,
             colour: m.color,
             image: m.avatar,
@@ -643,8 +937,14 @@
       if ("everyone".startsWith(q)) {
         items.push({ key: "e:everyone", name: "everyone", kind: "everyone" });
       }
-      suggest = items.length ? { kind: "mention", start: mention.start, items, sel: 0 } : null;
-      return;
+      if (items.length) {
+        suggest = { kind: "mention", start: mention.start, items, sel: 0 };
+        return;
+      }
+      // Nobody matches, so this "@" is not a mention being typed — a query may
+      // run on past spaces (names have them), and "@Ali see #ran" read as one
+      // long @-query that ended the search here before the #channel after it
+      // was ever looked at. Fall through to the later trigger.
     }
     const chref = activeChannelRef(draft, caret);
     if (chref) {
@@ -687,7 +987,14 @@
     queueAutosize();
     // Land the caret right after what we inserted (e.g. after "/spoiler ") so
     // the user can keep typing the args — bind:value alone parks it at the end.
-    requestAnimationFrame(() => composerEl?.setSelectionRange(pos, pos));
+    // As soon as the new value is in the textarea, before any further input
+    // can arrive: a select-all and Delete right after the completion must find
+    // the caret already placed, or the move collapses their selection, the
+    // Delete removes nothing, and the next Enter sends the cleared draft.
+    // flushSync writes the new value now, so the caret is placed in this same
+    // handler rather than in whatever turn tick() would resolve on.
+    flushSync();
+    composerEl?.setSelectionRange(pos, pos);
   }
 
   // ---- markdown formatting (toolbar buttons + Ctrl/Cmd shortcuts) ----
@@ -744,6 +1051,11 @@
       if (kind) {
         e.preventDefault();
         applyFormat(kind);
+        return;
+      }
+      if (isFormatBarChord(e)) {
+        e.preventDefault();
+        toggleFmtBar();
         return;
       }
       // Ctrl/Cmd+Shift+L cycles the draft's base direction. It was Ctrl+Shift+D
@@ -811,7 +1123,7 @@
     // which may well be a picker this composer opened.
   }
 
-  function onInput() {
+  function onInput(e) {
     // The wall-of-text offer lives exactly as long as the paste is the last
     // thing you did. That is what makes Tab safe to borrow for it below.
     if (wrapPending) {
@@ -821,10 +1133,17 @@
     } else {
       wrapOffer = null;
     }
-    const now = Date.now();
-    if (now - lastTypingSent > 2000 && S.activeChannelId) {
-      lastTypingSent = now;
+    // What this edit tells the channel (lib/typing.js): insertions start the
+    // line, emptying the draft ends it, deleting alone says nothing.
+    const signal = S.activeChannelId
+      ? typingSignal({ inputType: e?.inputType || "", draft, sentAt: lastTypingSent })
+      : null;
+    if (signal === "start") {
+      lastTypingSent = Date.now();
       api.sendTyping(S.activeChannelId).catch(() => {});
+    } else if (signal === "stop") {
+      lastTypingSent = 0;
+      api.stopTyping(S.activeChannelId).catch(() => {});
     }
     saveDraft(S.activeChannelId, draft);
     queueAutosize();
@@ -854,9 +1173,18 @@
       queueAutosize();
       return;
     }
-    const text = replaceShortcodes(applySlash(raw).trim());
+    const typed = replaceShortcodes(applySlash(raw).trim());
+    // Only invisible characters is nothing typed — see lib/compose.js.
+    const text = isBlankText(typed) ? "" : typed;
     const atts = pending;
     if ((!text && atts.length === 0) || !S.activeChannelId) return;
+    // A large file Concord cannot clean goes only on the person's word, given
+    // on its chip; nothing of the message goes until then.
+    if (atts.some((a) => a.large && a.ls.route === "held" && !a.asIs)) {
+      flash("Choose “Send as it is” on the file first, or remove it", "info");
+      return;
+    }
+    const above = linkAbove && !!draftLink;
     // The Send button has been disabled all along; Enter went straight past it
     // into a refusal the core then had to explain. Nothing is thrown away —
     // the draft is still in the box, because this returns before it is cleared.
@@ -864,17 +1192,23 @@
       flashSlot("slowmode", `Slow mode — you can send in ${slowLeft}s`, "info");
       return;
     }
-    // Plane animation + a two-note tick, every platform. Deliberately NO
-    // vibration: sending is the single most frequent action in the app and it
-    // is already confirmed twice over — a buzz on every send does not read as
-    // feedback, it reads as the phone twitching in your hand. Haptics are for
-    // what you cannot see or cannot undo. (The tick rides the global sound
-    // mute like every other chime.)
+    // Plane animation, every platform. Deliberately NO vibration: sending is
+    // the single most frequent action in the app and it is already confirmed
+    // on screen. A buzz on every send reads as the phone twitching in your
+    // hand. The two-note tick is off unless the soundOnSend pref is on, for
+    // the same reason: a sound on every message sent grates.
     playLaunch();
-    playSend();
+    if (S.prefs.soundOnSend) playSend();
     const chId = S.activeChannelId;
+    // The message itself ends the line on every receiver (lib/typing.js).
+    lastTypingSent = 0;
     draft = "";
+    linkAbove = false;
     pending = [];
+    // The picker unticks what was just sent, so it starts the next message clear.
+    if (Object.keys(pickMeta).length) embed?.reset();
+    pickMeta = {};
+    pickTall = false;
     saveDraft(chId, "");
     suggest = null;
     wrapOffer = null;
@@ -894,20 +1228,42 @@
     // nothing on screen and hand the draft back on failure, which is the only
     // moment anything was said at all.
     //
-    // Attachments first, then the caption — so a pasted image sits above its
-    // text in the feed, the way a captioned picture reads. Each is its own
-    // pending row because each is its own message.
-    for (const a of atts) outSendAttachment(chId, a, nextReply());
+    // Pictures and their caption are ONE message: the caption rides after the
+    // attachments' tokens, so it sits under them and lives, renders and
+    // disappears with them. (Pictures without a caption get the channel's
+    // timer in lib/api.js, like every other send.)
+    let body = "";
     if (text) {
       // Seal before the ephemeral stamp so both tokens sit at the front in a
       // stable order; each strips independently at render.
-      const body = sealNext ? stampTimestamp(text) : text;
+      const sealed = sealNext ? stampTimestamp(text) : text;
       // The direction travels with the message. Laid out one way as it was
       // written and the other way as it is read is not the message anyone
       // wrote — and the reader's client has no way to recover the intent,
       // because the per-line rule is exactly what the writer overrode.
-      outSendText(chId, stampEphemeral(chId, body), nextReply(), dirMode);
+      // A link card, if this device sends them, is fetched by the outbox when
+      // a text message is sent, which waits for it briefly and never holds up
+      // what is sent next. A caption under pictures gets no card: the message
+      // already carries its pictures.
+      body = stampEphemeral(chId, sealed);
       sealNext = false;
+    }
+    // Two or more attachments are ONE message, an album: every file, then the
+    // caption under them (lib/outbox.svelte.js sendAlbum). It is held as one
+    // pending row until every file is ready, large uploads included, and
+    // lands whole.
+    if (atts.length > 1) outSendAlbum(chId, atts, nextReply(), text ? body : "", dirMode, text);
+    else if (atts.length === 1) {
+      const a = atts[0];
+      if (a.large) sendLarge(chId, a, nextReply(), text ? body : "", dirMode);
+      else if (text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
+      else outSendAttachment(chId, a, nextReply());
+    }
+    if (text) {
+      if (!atts.length) {
+        outSendText(chId, body, nextReply(), dirMode, above);
+        if (askAboutCards(cardChoice(S.prefs)) && cardLink(body)) cardAsk = true;
+      }
       if (chId === S.activeChannelId) armSlowMode();
     }
   }
@@ -982,14 +1338,77 @@
   function setAtt(id, key, value) {
     pending = pending.map((p) => (p.id === id ? { ...p, [key]: value } : p));
   }
+  // The picture editor, open on one staged picture (PhotoEditor.svelte). Its
+  // result replaces the staged bytes; the name, description and spoiler stay.
+  let editingPic = $state("");
+  // Loaded on first use: most sends never open it.
+  let PhotoEditor = $state(null);
+  $effect(() => {
+    if (editingPic && !PhotoEditor) import("./PhotoEditor.svelte").then((m) => (PhotoEditor = m.default));
+  });
+  function applyPicEdit(id, { dataUrl, w, h }) {
+    pending = pending.map((p) => (p.id === id ? { ...p, dataUrl, w, h, bytes: dataUrlBytes(dataUrl) } : p));
+    editingPic = "";
+  }
   function toggleSpoiler(id) {
     pending = pending.map((p) => (p.id === id ? { ...p, spoiler: !p.spoiler } : p));
+  }
+  // "Send original": this picture goes at its own size instead of scaled to
+  // 2048 (lib/attachopts.js). Per picture, per send; metadata is removed
+  // either way.
+  function toggleOriginal(id) {
+    pending = pending.map((p) => (p.id === id ? { ...p, original: !p.original } : p));
+  }
+  // The size line under a staged picture: what goes out, not what was picked.
+  function sizeLine(p) {
+    const s = sentSize(p);
+    if (!p.w) return fmtBytes(p.bytes);
+    if (s.scaled) return `${s.w}×${s.h} · from ${p.w}×${p.h}`;
+    return `${p.w}×${p.h} · ${fmtBytes(p.bytes)}${p.original && canSendOriginal(p) ? " · original" : ""}`;
+  }
+
+  // A large file (lib/largefile.js): streamed to the core while it sits in
+  // the composer ("Preparing 34%"), and sent when it is ready. The message
+  // appears when the core has sent it; a refusal is said in a toast.
+  async function sendLarge(chId, a, replyTo, text, dir) {
+    try {
+      const st = await a.ls.done;
+      const mode = a.asIs ? "asis" : "clean";
+      await api.sendStagedFile(chId, st.id, mode, text, replyTo, dir);
+    } catch (err) {
+      if (!String(err?.message || err).includes("cancelled")) flash(err);
+    }
   }
 
   function removePending(id) {
     haptic("light"); // destructive and undoable by nothing — confirm it by feel
+    pending.find((p) => p.id === id)?.ls?.abort();
+    // Removed from the chips: unticked in the picker too.
+    const key = pickMeta[id]?.key;
+    if (key) {
+      embed?.deselect(key);
+      delete pickMeta[id];
+    }
     pending = pending.filter((p) => p.id !== id);
     if (editingAtt === id) editingAtt = "";
+  }
+  // Reading a file takes a moment; the conversation may have changed by the
+  // time it is done, and the file belongs to the one it was picked in.
+  // Several files go as one message, an album, which holds ALBUM_MAX
+  // (lib/album.js): the tray stops there.
+  const trayCount = (channelId) => (channelId === prevChannel ? pending.length : stagedCount(channelId));
+  function trayFull(channelId) {
+    if (trayCount(channelId) < ALBUM_MAX) return false;
+    flash(`One message holds up to ${ALBUM_MAX} files. Send these, then add the rest.`, "info");
+    return true;
+  }
+  function stageInto(channelId, item) {
+    if (trayFull(channelId)) {
+      item.ls?.abort?.();
+      return;
+    }
+    if (channelId === prevChannel) pending = [...pending, item];
+    else addStaged(channelId, item);
   }
   const uid = () =>
     (crypto?.randomUUID?.() ?? String(Date.now()) + Math.random());
@@ -1000,11 +1419,16 @@
   // rather than dropping it.
   async function stageImage(file) {
     if (!file || !S.activeChannelId) return true;
+    const into = S.activeChannelId;
     uploading++;
     try {
       let dataUrl, w, h;
-      if (NATIVE_TYPES.includes(file.type) && file.size <= MAX_IMAGE_BYTES) {
-        dataUrl = await readAsDataURL(file);
+      // The bytes decide, not the name (see pictureType): an AVIF saved as
+      // .jpg goes through the canvas, which the core does not refuse, and a
+      // JPEG typed image/jpg is read as image/jpeg.
+      const native = await nativePicture(file, SCALE_IN_MAX_BYTES);
+      if (native) {
+        dataUrl = await readAsDataURL(native);
         ({ w, h } = await imageDims(dataUrl));
         // A truncated or corrupt PNG loads as 0x0 here and used to be staged
         // anyway: no dimensions on the chip, and a broken picture on everyone
@@ -1012,15 +1436,23 @@
         // so it goes down the file path instead of being thrown away.
         if (!w || !h) return false;
       } else {
-        ({ dataUrl, w, h } = await normalizeToJpeg(file));
+        try {
+          ({ dataUrl, w, h } = await normalizeToJpeg(file));
+        } catch (err) {
+          // Named as one of the four and not decodable as anything: the
+          // file path, as for a corrupt picture above.
+          // Any other picture this renderer cannot draw (HEIC, AVIF, TIFF,
+          // camera raw…) goes the same way: the core removes the location
+          // and device details its index stores (internal/bmffmeta), or
+          // holds it and says it would go as it is (lib/mediastrip.js).
+          if (!String(err?.message || err).includes("too large")) return false;
+          throw err;
+        }
       }
       // Defaults come from stagedImage (lib/attachopts.js), which keeps `name`
       // empty so an unedited image still goes out as the v1 token older peers
       // can render. See that file for why prefilling it here is a trap.
-      pending = [
-        ...pending,
-        stagedImage({ id: uid(), dataUrl, w, h, fileName: file.name || "" }),
-      ];
+      stageInto(into, stagedImage({ id: uid(), dataUrl, w, h, fileName: displayFileName(file.name) }));
     } catch (err) {
       const msg = String(err?.message || err);
       flash(
@@ -1039,23 +1471,60 @@
   // other files alike are STAGED; nothing sends until submit.
   export async function attachFile(file) {
     if (!file || !S.activeChannelId) return;
+    // An empty file reads as a data URL with nothing in it, which the core
+    // refuses ("attachment must be a data URL") — after the row was already in
+    // the feed, with a Retry that could only fail the same way. Said here,
+    // before anything is staged.
+    if (file.size === 0) {
+      flash(`${displayFileName(file.name) || "That file"} is empty — there's nothing in it to send`, "error");
+      return;
+    }
+    if (trayFull(S.activeChannelId)) return;
     if (file.type.startsWith("image/")) {
       if (await stageImage(file)) return;
       // Fell through: it is named as an image and is not one this renderer can
       // read. Carry on into the file branch.
     }
     if (file.size > MAX_FILE_BYTES) {
-      flash("File too large (max 25 MB)", "error");
+      if (!isLargeFile(file.size)) {
+        flash(`That file is over the ${LARGE_MAX / 1024 ** 3} GB a file can be`, "error");
+        return;
+      }
+      // Streamed to the core from here; nothing of it is read into the page.
+      const name = displayFileName(file.name) || "file";
+      const id = uid();
+      const ls = stageLarge(file, name);
+      ls.done.then(
+        () => {},
+        (err) => {
+          const msg = String(err?.message || err);
+          if (msg.includes("cancelled")) return;
+          flash(msg.replace(/^app:\s*/, ""), "error");
+          pending = pending.filter((p) => p.id !== id);
+        },
+      );
+      stageInto(S.activeChannelId, { id, large: true, ls, name, isImage: false, isVideo: file.type.startsWith("video/"), asIs: false, bytes: file.size });
       return;
     }
+    const into = S.activeChannelId;
     uploading++;
     try {
       const dataUrl = await readAsDataURL(file);
       const isVideo = file.type.startsWith("video/");
-      pending = [
-        ...pending,
-        { id: uid(), dataUrl, name: file.name || "file", isImage: false, isVideo, bytes: file.size || dataUrlBytes(dataUrl) },
-      ];
+      const asIs = await sentAsIs(dataUrl, api.fileGoesAsIs);
+      const id = uid();
+      stageInto(into, { id, dataUrl, name: displayFileName(file.name) || "file", isImage: false, isVideo, asIs, bytes: file.size || dataUrlBytes(dataUrl) });
+      // A poster frame for the video (lib/poster.js), drawn while it sits in
+      // the tray. The send does not wait for it: one sent before it is ready
+      // goes without, and the reader's player shows the first frame instead.
+      // It needs a <video> element, which an engine without an audio sink
+      // must never be handed (lib/mediasupport.svelte.js).
+      if (isVideo)
+        mediaReady()
+          .then((ok) => (ok ? makePoster(file) : null))
+          .then((p) => {
+            if (p) pending = pending.map((x) => (x.id === id ? { ...x, poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs } : x));
+          });
     } catch (err) {
       flash(err);
     } finally {
@@ -1161,9 +1630,16 @@
     preview = null;
   }
 
-  function togglePreview() {
+  async function togglePreview() {
     if (!preview) return;
     if (!prevAudio) {
+      // No <audio> on an engine it would crash (lib/mediasupport.svelte.js);
+      // the clip can still be sent and played elsewhere.
+      if (!(await mediaReady())) {
+        flash(media.inline === false ? MEDIA_OUTSIDE_NOTE : "Concord isn't responding — trying to reconnect", "error");
+        return;
+      }
+      if (!preview || prevAudio) return togglePreview();
       // The element is captured in a local: a `timeupdate` can still be in
       // flight when Send or Discard has already dropped our reference, and
       // reading `prevAudio.currentTime` from the handler then throws.
@@ -1281,7 +1757,7 @@
       const dataUrl = await readAsDataURL(blob);
       // The length and the shape ride in the filename, so the chip in the feed
       // can say "0:12" and draw the real thing without fetching a byte.
-      await api.sendFile(chId, dataUrl, voiceFileName(ext, secs, env));
+      await api.sendVoiceClip(chId, dataUrl, voiceFileName(ext, secs, env));
     } catch (err) {
       flash(err);
     } finally {
@@ -1382,7 +1858,9 @@
     const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
     if (item) {
       e.preventDefault();
-      stageImage(item.getAsFile());
+      // The picker's door, guards included: an empty image says so, and one
+      // that will not decode goes on as a file instead of vanishing.
+      attachFile(item.getAsFile());
       return;
     }
     const text = e.clipboardData?.getData("text/plain") ?? "";
@@ -1440,19 +1918,30 @@
   // down for as long as it is open — one rule, not one exception per surface.
   function typeToFocus(e) {
     if (!ch || S.modal || S.contextMenu || S.editing || S.keySurfaces) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key.length !== 1) return; // printable characters only
-    const t = e.target;
-    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    // Which keys may pull the caret in, and from where: lib/typetofocus.js.
+    if (!wantsTypeToFocus(e, e.target, { ptt: isPttKey(e) })) return;
     composerEl?.focus();
   }
 
   // Focus follows intent: switching channels or starting a reply puts the
   // caret in the box (desktop only — popping the keyboard on the phone for a
   // mere channel switch would be rude).
+  //
+  // On the frame after, not inside the switch: focusing forces a full layout
+  // of a page that is half way through being rebuilt for the new channel, and
+  // then it is laid out again once the rebuild is done. Measured at about a
+  // fifth of a switch's main-thread time; the caret a frame later is invisible.
+  //
+  // A switch, not a refresh: `ch` is a new object every time the guild list is
+  // read again (a channel made, a member joined), and reading it here took the
+  // caret back from wherever the person had put it. Only whether there is a
+  // channel counts, and a boolean that stays true changes nothing.
+  const hasCh = $derived(!!ch);
   $effect(() => {
     S.activeChannelId;
-    if (!mobile && ch) composerEl?.focus();
+    if (mobile || !hasCh) return;
+    const id = requestAnimationFrame(() => composerEl?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(id);
   });
   $effect(() => {
     if (S.replyingTo && !mobile) composerEl?.focus();
@@ -1464,6 +1953,9 @@
       S.pickerTarget = null;
       return;
     }
+    insertEmoji(e);
+  }
+  function insertEmoji(e) {
     // Insert at the caret the way accept() does. `draft += e` put the emoji at
     // the END of the message however far back you'd moved to fix a typo.
     const start = composerEl?.selectionStart ?? draft.length;
@@ -1472,7 +1964,9 @@
     const pos = start + e.length;
     saveDraft(S.activeChannelId, draft); // was only persisted on the next keystroke
     queueAutosize(); // …and the box didn't grow when a run of emoji wrapped
-    requestAnimationFrame(() => composerEl?.setSelectionRange(pos, pos));
+    // Before any further input, for the same reason as in accept().
+    flushSync();
+    composerEl?.setSelectionRange(pos, pos);
     if (mobile) {
       // The panel stays up for a run of emoji. Closing after every pick was
       // sheet down, keyboard up, sheet up again — four viewport resizes to type
@@ -1486,6 +1980,13 @@
   }
 
   function toggleEmojiPicker() {
+    if (mobile) {
+      // The dock's Express panel; while it is open this is the keyboard key.
+      haptic("light");
+      if (isExpress(dock)) raiseKeyboard();
+      dockEv("tapEmoji");
+      return;
+    }
     if (S.pickerTarget === "composer") {
       S.pickerTarget = null;
       return;
@@ -1496,31 +1997,324 @@
     S.pickerTarget = "composer";
   }
 
-  // ---- the "+" sheet (phone) ----
+  // ---- "+" on the phone: the dock's Attach panel ----
   function openMore() {
     haptic("light");
-    composerEl?.blur(); // same reason as the emoji panel
-    moreOpen = true;
+    dockEv("tapPlus");
   }
-  // Every row does its thing and dismisses — a sheet that stays up over the
-  // modal it just opened is a second scrim to get out of.
-  function fromSheet(run) {
-    moreOpen = false;
-    run();
+  // An action from the panel. One that opens a dialog closes the dock first
+  // (the S.modal effect above), so no panel stands under the dialog; a switch
+  // (seal, formatting) flips and the panel stays, lit; the pickers leave the
+  // panel up for the next pick.
+  async function runDockAction(it) {
+    if (it.disabled) return;
+    haptic("light");
+    // A dialog over the panel would open under the picker's surface.
+    if (embed?.showing) await embed.cover({ idle: true });
+    it.run();
   }
-  // Hardware back closes the sheet before it reaches the drawers or exits.
+  // "Recent" on the More page: asked for when that page opens.
   $effect(() => {
-    if (moreOpen) return pushLayer("sheet", () => (moreOpen = false));
+    if (dock === "attach.more") untrack(loadRecent);
   });
 
-  // Tab out of the composer's last toolbar goes to the message feed, not past
-  // it. See focusFeed(): the rows are earlier in the DOM than the composer, so
-  // forward Tab skipped them and landed in the Moments tray. Shift+Tab is left
-  // alone — backwards out of the cluster is the textarea, which is right.
-  function onClusterKeydown(e) {
-    if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (focusFeed()) e.preventDefault();
+  // ---- "Recent": what this account sent or received lately, anywhere ----
+  // Asked of the core only when the menu or the sheet opens (lib/recent.js),
+  // and forgotten when it closes: the items, the decrypted thumbnails, the
+  // ticks. Never drawn while this screen is shared or a guest is in the call.
+  // A tile draws a picture only when its blob is already on this device; the
+  // network is used for a pick and nothing else. A pick is checked against a
+  // fresh listing, then staged like a file from disk, so the send seals it
+  // again under a new key. Nothing leaves the device until Send.
+  let recent = $state([]);
+  let recentThumbs = $state({}); // blobId -> data URL, this opening only
+  let recentAdded = $state({}); // itemKey -> true, staged from this opening
+  let recentGen = 0;
+  const recentKey = recentKeyOf;
+  const recentOk = $derived(
+    recentAllowed({ sharing: S.sharing, callMembers: S.voice?.channelId ? voiceMembersFor(S.voice.channelId) : [] }),
+  );
+  function clearRecent() {
+    recentGen++;
+    recent = [];
+    recentThumbs = {};
+    recentAdded = {};
   }
+  // Sharing starting, or a guest arriving, while the menu is open.
+  $effect(() => {
+    if (!recentOk) untrack(clearRecent);
+  });
+  // The phone's panel closing.
+  $effect(() => {
+    if (!isAttach(dock)) untrack(clearRecent);
+  });
+  // Sharing starting, or a guest arriving: the panel closes, and with it every
+  // thumbnail it held.
+  $effect(() => {
+    if (!recentOk && panelOpen) untrack(() => dockEv("reset"));
+  });
+  async function listRecent() {
+    try {
+      return recentStrip(await api.recentMedia(RECENT_MAX), Date.now() / 1000);
+    } catch {
+      return [];
+    }
+  }
+  async function loadRecent() {
+    clearRecent();
+    if (!recentOk) return;
+    const g = recentGen;
+    const items = await listRecent();
+    if (g !== recentGen || !recentOk) return;
+    const thumbs = {};
+    for (const it of items) if (isPhoto(it) && cachedAttachment(it.blobId)) thumbs[it.blobId] = cachedAttachment(it.blobId);
+    recentThumbs = thumbs;
+    recent = items;
+    // After the sheet's open animation, so no decode lands in it.
+    setTimeout(() => fillRecentThumbs(g), 320);
+  }
+  // Local blobs only, one at a time, decrypted for this opening and not put
+  // in the feed's cache: a picture from another conversation stays out of it.
+  async function fillRecentThumbs(g) {
+    for (const it of recent) {
+      if (g !== recentGen) return;
+      if (!isPhoto(it) || !it.local || recentThumbs[it.blobId]) continue;
+      try {
+        const src = await api.fetchAttachment(it.channelId, it.blobId, it.keys, it.subtype);
+        if (g === recentGen) recentThumbs = { ...recentThumbs, [it.blobId]: src };
+      } catch {
+        // The tile keeps its glyph.
+      }
+    }
+  }
+  async function pickRecent(it) {
+    const k = recentKey(it);
+    const into = S.activeChannelId;
+    if (recentAdded[k] || !ch || !into || !recentOk) return;
+    const g = recentGen;
+    recentAdded = { ...recentAdded, [k]: true };
+    const unmark = () => {
+      if (g !== recentGen) return;
+      const rest = { ...recentAdded };
+      delete rest[k];
+      recentAdded = rest;
+    };
+    try {
+      const fresh = await listRecent();
+      if (!stillOffered(fresh, it)) {
+        unmark();
+        if (g === recentGen) recent = fresh;
+        flash(`${recentFileName(it)} can no longer be added`, "error");
+        return;
+      }
+      const r = recentRequest(it);
+      const url = await api[r.method](...r.args);
+      // Staged into the conversation it was picked for, or not at all.
+      if (S.activeChannelId !== into) {
+        unmark();
+        return;
+      }
+      await attachFile(dataUrlToFile(url, recentFileName(it), recentMime(it)));
+    } catch (err) {
+      unmark();
+      flash(`Couldn't add ${recentFileName(it)}: ${humanError(err)}`, "error");
+    }
+  }
+
+  // Everything + offers, ONCE: the desktop menu and the phone's sheet both
+  // read this list. They used to be two hand-written lists that had drifted
+  // into two vocabularies ("Upload a file" here, "Photo or file" there;
+  // "Start a thread" / "Thread"; seal and voice only on one of them).
+  // `glyph` is a text tile for the sheet; `pressed` marks a switch.
+  function toggleSeal() {
+    sealNext = !sealNext;
+    if (sealNext) haptic("light");
+    composerEl?.focus();
+  }
+  // The Android app opens the system photo picker from a "Photos and videos"
+  // tile at the top of the sheet (lib/pickmedia.js): the system shows the
+  // library, the app gets only what is picked, and no permission is asked.
+  // "Photo or file" is then "Files", the document picker it always was.
+  const picker = nativePicker(typeof window !== "undefined" ? window.Capacitor : null);
+  // ---- Android's embedded photo picker (lib/embedpicker.js, PickerPlugin) ----
+  //
+  // The Attach panel's photo area is Android's own picker, drawn by the
+  // system over the panel. Concord asks for no permission: it gets only what
+  // is tapped there, and each tap is a chip at once. A phone without the
+  // embedded picker (before Android 14, or an older photo picker module), or
+  // one where it fails, gets a button for Android's full picker instead.
+  // The session opens on the first "+" in a conversation and stays warm
+  // while the conversation is open, so the panel comes back at once; it is
+  // let go on a channel switch, in the background, on lock, and after three
+  // minutes with the panel shut.
+  const embedPlug = embedPlugin(typeof window !== "undefined" ? window.Capacitor : null);
+  let embedOk = $state(false);
+  let embedState = $state("idle");
+  embedPlug
+    ?.available?.()
+    .then((r) => (embedOk = !!r?.embedded))
+    .catch(() => {});
+  // Devtools: window.__concordPickerForce = "picker" | "fallback" | "web" |
+  // "hidden", read each time the panel opens (for screenshots).
+  let pickForce = $state("");
+  const attachView = $derived.by(() => {
+    if (["picker", "fallback", "web", "hidden"].includes(pickForce)) return pickForce;
+    if (!recentOk) return "hidden";
+    if (!picker) return "web";
+    return embedOk && embedState !== "error" ? "picker" : "fallback";
+  });
+  let pickNight = $state(true);
+  const readNight = () => document.documentElement.getAttribute("data-theme") !== "light";
+  const pickKeys = () => Object.values(pickMeta).map((m) => m.key);
+
+  let pickQueue = Promise.resolve();
+  const pickCancel = new Set();
+  const embed = embedPlug
+    ? new EmbedPicker(embedPlug, {
+        onState: (st) => (embedState = st),
+        // The grown picker's Done: the panel comes down with the picks.
+        onDone: () => (pickTall = false),
+        // A tap: the chip appears at once, with a ring, while the copy is made.
+        onPicking: (key, kind) => {
+          if (pending.length + pickStaging.length >= PICK_MAX) {
+            pickCancel.add(key);
+            embed.deselect(key);
+            haptic("light");
+            flash(`${PICK_MAX} at most per message`, "error");
+            return;
+          }
+          pickStaging = [...pickStaging, { key, kind, thumb: "" }];
+        },
+        onPicked: (ev) => {
+          pickQueue = pickQueue.then(() => stagePicked(ev));
+        },
+        // Unticked in the picker: its chip goes.
+        onUnpicked: (keys) => {
+          for (const key of keys) {
+            if (pickStaging.some((x) => x.key === key)) {
+              pickCancel.add(key);
+              pickStaging = pickStaging.filter((x) => x.key !== key);
+            }
+            for (const [id, m] of Object.entries(pickMeta)) {
+              if (m.key !== key) continue;
+              delete pickMeta[id];
+              pending = pending.filter((p) => p.id !== id);
+              if (editingAtt === id) editingAtt = "";
+            }
+          }
+        },
+      }).listen()
+    : null;
+  // One at a time, in tap order, so each lands as its own chip in that order.
+  async function stagePicked({ key, files, skipped, thumb, durMs }) {
+    const cancelled = () => !key || pickCancel.has(key);
+    try {
+      const before = new Set(pending.map((p) => p.id));
+      const r = await stageShare({
+        res: { files, skipped },
+        core: picker,
+        cap: window.Capacitor,
+        attach: async (f) => {
+          if (!cancelled()) await attachFile(f);
+        },
+      });
+      let got = false;
+      for (const p of pending) {
+        if (before.has(p.id) || pickMeta[p.id]) continue;
+        pickMeta[p.id] = { key, thumb, durMs };
+        got = true;
+      }
+      // Nothing staged from it (refused, unreadable, or unticked meanwhile):
+      // the picker should not show it ticked either.
+      if (!got && key && !pickCancel.has(key)) embed?.deselect(key);
+      if (r.note && !cancelled()) flash(r.note, "error");
+    } catch (err) {
+      embed?.deselect(key);
+      flash(`Couldn't add that photo: ${humanError(err)}`, "error");
+    } finally {
+      pickStaging = pickStaging.filter((x) => x.key !== key);
+      pickCancel.delete(key);
+    }
+  }
+  // The panel opening reads the force hook and the theme, and gives a picker
+  // that failed one more try.
+  const attachOpen = $derived(mobile && isAttach(dock));
+  $effect(() => {
+    if (!attachOpen) return;
+    untrack(() => {
+      pickForce = (typeof window !== "undefined" && window.__concordPickerForce) || "";
+      pickNight = readNight();
+      embed?.retry();
+    });
+  });
+  // In the background, and on lock, the native side ends the session itself
+  // (PickerPlugin) and says so ("closed"); picks still staged are kept as
+  // keys there, so a session reopened after a pause shows them ticked.
+  $effect(() => () => embed?.destroy());
+  $effect(() => {
+    if (!recentOk) untrack(() => embed?.release());
+  });
+
+  // A GIF from the panel's GIF tab: staged as a chip like any picture, so
+  // text can follow it before Send. It goes through attachFile's cleaning.
+  async function stageGif({ dataUrl, name }) {
+    if (pending.length + pickStaging.length >= PICK_MAX) {
+      haptic("light");
+      flash(`${PICK_MAX} at most per message`, "error");
+      return;
+    }
+    const mime = /^data:([^;,]+)/.exec(dataUrl || "")?.[1] || "image/gif";
+    const ext = mime === "image/gif" ? "" : `.${mime.split("/")[1] || "bin"}`;
+    await attachFile(dataUrlToFile(dataUrl, ext ? gifFileName({ name }).replace(/\.gif$/, ext) : gifFileName({ name }), mime));
+    haptic("light");
+    dockEv("pick");
+  }
+  let picking = $state(false);
+  async function pickPhotos() {
+    if (picking) return;
+    picking = true;
+    try {
+      const r = await pickAndStage({ core: picker, cap: window.Capacitor, attach: attachFile });
+      if (r.note) flash(r.note, "error");
+    } catch (err) {
+      flash(`Couldn't open your photos: ${humanError(err)}`, "error");
+    } finally {
+      picking = false;
+    }
+  }
+  const addItems = $derived(
+    [
+      picker && { id: "media", row: true, label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
+      { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: "Up to 5 MB images, 25 MB files", disabled: !ch || uploading > 0, run: () => fileInput.click() },
+      // coarse, not mobile: the sheet also shows in a narrowed desktop window,
+      // where "take a photo" would open a file picker and shrug. The Android
+      // app always has a camera: an emulator, or a phone with a mouse paired,
+      // reports a fine pointer.
+      (coarse || androidApp) && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
+      // No vendor named: which service the Search tab reaches is the
+      // rendezvous operator's choice, and the picker reports it.
+      { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (mobile ? dockEv("openGif") : (S.modal = { kind: "gifs" })) },
+      // The phone records from the bar's own mic button.
+      canRecord && !mobile && { id: "voice", label: "Voice message", icon: "mic", disabled: !ch, run: startRecording },
+      { id: "poll", row: true, label: "Poll", icon: "poll", disabled: !ch, run: () => (S.modal = { kind: "poll" }) },
+      canStartThread && { id: "thread", row: true, label: "Thread", icon: "forum", title: "A side conversation with its own unread count", run: () => (S.modal = { kind: "newPost", forum: ch }) },
+      canPanel && { id: "panel", label: "New panel", icon: "list", title: "A live status list for this channel", run: () => (S.modal = { kind: "newPanel", channelId: ch.id }) },
+      { id: "doodle", label: "Doodle", icon: "edit", title: "Draw — sent as strokes, not a picture", disabled: !ch, run: () => (S.modal = { kind: "doodle" }) },
+      { id: "sound", label: "Sound", icon: "speaker", title: "A recipe, not a file — a few dozen bytes each", disabled: !ch, run: () => (S.modal = { kind: "soundboard" }) },
+      { id: "game", label: "Game", icon: "die", title: "Play in the channel — the board is folded from the messages", disabled: !ch, run: () => (S.modal = { kind: "game" }) },
+      { id: "later", label: draft.trim() ? "Send later" : "Scheduled", icon: "clock", title: draft.trim() ? "Pick a time for this message" : "See what's queued", disabled: !ch, run: scheduleSend },
+      { id: "seal", label: "Seal time", icon: "stamp", title: "Prove when it was sent: seal the send time onto the next message", pressed: sealNext, disabled: !ch, run: toggleSeal },
+      { id: "fmt", label: "Formatting", icon: "bold", glyph: "Aa", title: "Bold, italics, code, quotes, links", pressed: showFmtBar, disabled: !ch, run: toggleFmtBar },
+      { id: "advanced", label: "Advanced", icon: "docpen", title: "Colours, rich embeds, preview", disabled: !ch, run: openAdvanced },
+    ].filter(Boolean),
+  );
+  // The desktop menu leads with what people add most — pictures and files,
+  // GIFs, polls, a voice note — as large tiles; the rest follow as a quieter
+  // list. The phone's panel reads the same list in its own order: the five
+  // marked `row` in its bottom row, the others on its More page.
+  const PRIMARY = ["media", "file", "camera", "gif", "voice", "poll"];
+  const primaryItems = $derived(addItems.filter((it) => PRIMARY.includes(it.id)).slice(0, 4));
+  const restItems = $derived(addItems.filter((it) => !primaryItems.includes(it)));
 
   function openAdvanced() {
     S.modal = {
@@ -1540,34 +2334,6 @@
 
 <svelte:window onkeydown={typeToFocus} />
 
-{#if S.replyingTo}
-  <div class="reply-banner">
-    <!-- The name alone cannot tell you WHICH message you picked, and in a
-         channel where somebody has just said three things in a row that is the
-         only question the banner is asked. The reply is committed before you
-         find out. Same snippet the sent quote strip prints, from the same
-         function, so the banner and the result cannot disagree. -->
-    <span class="rb-label">
-      <span class="rb-icon"><Icon name="reply" size={12} /></span>
-      Replying to <strong>{S.replyingTo.senderName || S.replyingTo.sender.slice(0, 9)}</strong>
-      {#if replySnippet}<span class="rb-snip">{replySnippet}</span>{/if}
-    </span>
-    <button class="mini" aria-label="Cancel reply" onclick={() => (S.replyingTo = null)}>
-      <Icon name="close" size={11} />
-    </button>
-    {#if mobile}
-      <!-- Swipe-to-reply is the gesture people trigger by accident, and Escape —
-           the only other way out — isn't on a phone keyboard. The whole banner
-           cancels, so the 23x15 pill isn't the sole escape. -->
-      <button
-        class="rb-cancel-all"
-        aria-hidden="true"
-        tabindex="-1"
-        onclick={() => (S.replyingTo = null)}
-      ></button>
-    {/if}
-  </div>
-{/if}
 <div class="typing-line muted">
   {#if uploading > 0}
     <span class="up-dot"></span> Adding {uploading > 1 ? `${uploading} attachments` : "attachment"}…
@@ -1576,24 +2342,75 @@
     {#if S.typingList.length === 1}
       <span
         class="typer"
-        style={nameColorFor(S.typingList[0].from) ? `color:${nameColorFor(S.typingList[0].from)}` : ""}
+        style={inkFor(S.typingList[0].from) ? `color:${inkFor(S.typingList[0].from)}` : ""}
         >{S.typingList[0].label}</span
       > is typing…
     {:else if S.typingList.length === 2}
       <span
         class="typer"
-        style={nameColorFor(S.typingList[0].from) ? `color:${nameColorFor(S.typingList[0].from)}` : ""}
+        style={inkFor(S.typingList[0].from) ? `color:${inkFor(S.typingList[0].from)}` : ""}
         >{S.typingList[0].label}</span
       > and <span
         class="typer"
-        style={nameColorFor(S.typingList[1].from) ? `color:${nameColorFor(S.typingList[1].from)}` : ""}
+        style={inkFor(S.typingList[1].from) ? `color:${inkFor(S.typingList[1].from)}` : ""}
         >{S.typingList[1].label}</span
       > are typing…
     {:else}
-      {S.typingList.length} people are typing…
+      Several people are typing…
     {/if}
   {/if}
 </div>
+
+<!-- "Recent", at the top of the desktop + menu and the phone's sheet; absent
+     when there is nothing recent. One row that scrolls sideways, fixed-size
+     tiles, so a picture arriving late changes no layout. -->
+{#snippet recentRow(inMenu)}
+  {#if recent.length}
+    <div class="recent" class:in-menu={inMenu} role="group" aria-label="Recent in Concord">
+      <div class="recent-head">
+        <span>Recent</span>
+        <span class="recent-sub">Sealed again when you send</span>
+      </div>
+      <div class="recent-strip" class:grid={inMenu}>
+        {#each inMenu ? recent.slice(0, 10) : recent as it (recentKey(it))}
+          {@const added = !!recentAdded[recentKey(it)]}
+          <button
+            type="button"
+            class="recent-tile"
+            class:menu-item={inMenu}
+            class:added
+            class:pic={isPhoto(it) && !!recentThumbs[it.blobId]}
+            disabled={!ch}
+            aria-pressed={inMenu ? undefined : added}
+            aria-label={`Add ${recentFileName(it)} again${it.senderName ? `, from ${it.senderName}` : ""}`}
+            title={recentFileName(it)}
+            onclick={() => pickRecent(it)}
+          >
+            {#if isPhoto(it) && recentThumbs[it.blobId]}
+              <img src={recentThumbs[it.blobId]} alt="" decoding="async" draggable="false" />
+            {:else}
+              <span class="recent-ic"><Icon name={isPhoto(it) ? "image" : it.kind === 2 ? "play" : "attach"} size={18} /></span>
+              {#if !isPhoto(it)}<span class="recent-name">{recentFileName(it)}</span>{/if}
+            {/if}
+            {#if added}<span class="recent-check"><Icon name="check" size={14} /></span>{/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet phonePhotos(active)}
+  <PickerSlot ctl={embed} {active} expanded={pickTall} night={pickNight} keep={pickKeys} />
+{/snippet}
+
+{#snippet dockGifs({ query, strip })}
+  <GifBrowser {query} {strip} onPick={stageGif} onAbout={() => (S.modal = { kind: "gifs" })} />
+{/snippet}
+
+{#snippet phoneRecent()}
+  {@render recentRow(false)}
+{/snippet}
 
 <!-- One textarea, two layouts. A snippet rather than a copy in each branch: two
      copies mean two `bind:this`, and whichever mounted last silently owned the
@@ -1617,17 +2434,28 @@
     bind:this={composerEl}
     class="draft"
     class:autofit={AUTOFIT}
-    dir={dirMode || null}
-    style={dirMode ? "unicode-bidi:isolate" : null}
+    dir={draftDirection || null}
+    style={draftDirection ? "unicode-bidi:isolate" : null}
     rows="1"
     placeholder={composerPlaceholder}
-    aria-label={composerPlaceholder}
+    aria-label={composerLabel}
     bind:value={draft}
     disabled={!ch}
     oninput={onInput}
     onkeydown={onKeydown}
     onpaste={onPaste}
-    onblur={() => setTimeout(() => (suggest = null), 150)}
+    onselect={trackSel}
+    onkeyup={trackSel}
+    onmouseup={trackSel}
+    onblur={() => {
+      hasSel = false;
+      setTimeout(() => (suggest = null), 150);
+      onFieldBlur();
+    }}
+    inputmode={fieldQuiet ? "none" : undefined}
+    onpointerdown={onFieldPointerDown}
+    onclick={onFieldClick}
+    onfocus={onFieldFocus}
   ></textarea>
   <!-- Shown only while an override is in force. Off by default it costs the
        people who never write bidirectional text nothing at all, and the ones
@@ -1664,7 +2492,12 @@
       {#each suggest.items as item, i (suggest.kind === "emoji" ? item[0] : suggest.kind === "slash" ? item.name : item.key)}
         <button class="suggest-item" class:sel={i === suggest.sel} onclick={() => accept(i)}>
           {#if suggest.kind === "emoji"}
-            <span class="s-emoji">{item[1]}</span> :{item[0]}:
+            {#if item[2]}
+              <img class="s-emoji s-cemoji" src={item[2]} alt="" />
+            {:else}
+              <span class="s-emoji">{item[1]}</span>
+            {/if}
+            :{item[0]}:
           {:else if suggest.kind === "slash"}
             <span class="s-slash" aria-hidden="true"><Icon name="code" size={13} /></span>
             <span class="s-cmd">{item.usage}</span>
@@ -1679,17 +2512,21 @@
               ><Avatar name={item.name} emoji={item.emoji} color={item.colour} image={item.image} size={20} /></span
             >
             <span class="s-who">{item.name}</span>
+            {#if item.bot}<BotBadge />{/if}
           {:else}
             <span class="s-emoji">@</span><span style={roleTint(item)}>{item.name}</span>
             {#if item.kind === "role"}<span class="s-desc">role</span>{/if}
             {#if item.kind === "everyone"}<span class="s-desc">notifies the whole channel</span>{/if}
           {/if}
-          <kbd class="s-enter" aria-hidden="true">↵</kbd>
+          <kbd class="s-enter" aria-hidden="true">Enter</kbd>
         </button>
       {/each}
     </div>
   {/if}
-  {#if S.pickerTarget}
+  <!-- On a phone the composer's own emoji picker is the dock's Express panel;
+       a reaction picker (pickerTarget is a message) keeps the sheet, since
+       there is no composer to dock it under. -->
+  {#if S.pickerTarget && !(mobile && S.pickerTarget === "composer")}
     <!-- onHeight: on a phone the picker is a fixed panel at the bottom edge, so
          it covered the very box it types into. Reporting its height lets the
          composer sit on top of it, the way a keyboard accessory bar does. -->
@@ -1706,10 +2543,10 @@
          replaces is the same height, so the feed does not jump when you walk
          into one. -->
     <div class="locked-strip" role="status">
-      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : "megaphone"} size={14} />
+      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : ch?.readOnly || mirrorNote ? "eye" : "megaphone"} size={14} />
       <span>{lockedNote}</span>
       {#if closedPost && canReopen}
-        <button class="reopen" onclick={reopenPost}>Reopen</button>
+        <button class="primary reopen" onclick={reopenPost}>Reopen</button>
       {/if}
     </div>
   {:else}
@@ -1749,6 +2586,19 @@
         <span class="eph-change">change</span>
       </button>
     {/if}
+    {#if cardAsk && askAboutCards(cardChoice(S.prefs))}
+      <!-- Asked once, after the first link you send while undecided. That link
+           went out as typed; the answer applies from the next one, and
+           Settings › Privacy changes it later. A choice made in Settings
+           while the question is up answers it, so it goes. -->
+      <div class="card-ask" role="dialog" aria-label="Preview cards for links you send">
+        <span>{CARD_QUESTION}</span>
+        <span class="ca-btns">
+          <button type="button" class="ca-yes" onclick={() => answerCardAsk(true)}>Yes</button>
+          <button type="button" class="ca-no" onclick={() => answerCardAsk(false)}>No thanks</button>
+        </span>
+      </div>
+    {/if}
     {#if wrapOffer}
       <!-- Beside the paste, not on top of it: the text is already in the box
            and sending it as-is stays the default. -->
@@ -1765,93 +2615,288 @@
       </div>
     {/if}
     <div class="input-shell" class:active={!!ch}>
-    {#if pending.length || uploading > 0}
+    {#if draftLink && !pending.length}
+      <!-- The link chip: which link the message will carry a preview of, and
+           where that preview sits. Two choices, so a segmented pair, each a
+           real toggle button; the order of the message's lines carries it. -->
+      <div class="link-chip" role="group" aria-label="Link preview placement">
+        <span class="lc-what">
+          <Icon name={youtubeID(draftLink) || instagramID(draftLink) ? "play" : "link"} size={12} />
+          <span class="lc-dom" dir="ltr">{linkDomain(draftLink)}</span>
+          <span class="lc-sub">preview</span>
+        </span>
+        <span class="lc-seg">
+          <button type="button" class="lc-opt" aria-pressed={linkAbove} title="Preview above the text" onmousedown={(e) => e.preventDefault()} onclick={() => (linkAbove = true)}>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="6" rx="1.5" /><path d="M3 11.5h10M3 14h6.5" /></svg>
+            <span>Above</span>
+          </button>
+          <button type="button" class="lc-opt" aria-pressed={!linkAbove} title="Preview below the text" onmousedown={(e) => e.preventDefault()} onclick={() => (linkAbove = false)}>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 2.5h10M3 5h6.5" /><rect x="2.5" y="7.5" width="11" height="6" rx="1.5" /></svg>
+            <span>Below</span>
+          </button>
+        </span>
+      </div>
+    {/if}
+    {#if S.replyingTo}
+      <div
+        class="reply-banner"
+        style={memberByFpr(S.replyingTo.sender)?.color ? `--spine:${memberByFpr(S.replyingTo.sender).color}` : ""}
+      >
+        <!-- The name alone cannot tell you WHICH message you picked, and in a
+             channel where somebody has just said three things in a row that is the
+             only question the banner is asked. The reply is committed before you
+             find out. Same snippet the sent quote strip prints, from the same
+             function, so the banner and the result cannot disagree. -->
+        <span class="rb-label">
+          <span class="rb-icon"><Icon name="reply" size={14} /></span>
+          <span class="rb-to">Replying to</span>
+          <QuoteLine
+            ref={S.replyingTo}
+            kind={S.replyingTo.deleted ? "deleted" : "ok"}
+            note="Original message was deleted"
+            face={18}
+          />
+        </span>
+        <button type="button" class="mini" aria-label="Cancel reply" onclick={() => (S.replyingTo = null)}>
+          <Icon name="close" size={11} />
+        </button>
+        {#if mobile}
+          <!-- Swipe-to-reply is the gesture people trigger by accident, and Escape —
+               the only other way out — isn't on a phone keyboard. The whole banner
+               cancels, so the 23x15 pill isn't the sole escape. -->
+          <button
+            type="button"
+        class="rb-cancel-all"
+            aria-hidden="true"
+            tabindex="-1"
+            onclick={() => (S.replyingTo = null)}
+          ></button>
+        {/if}
+      </div>
+    {/if}
+    {#if pending.length || uploading > 0 || pickStaging.length}
+      {#if mobile}
+        <!-- The phone: one row of chips, the picture itself with a cross at
+             its corner; a tap opens the options below (att-edit). -->
+        <ChipStrip
+          items={pending}
+          staging={pickStaging}
+          loading={Math.max(0, uploading - pickStaging.length)}
+          max={PICK_MAX}
+          editing={editingAtt}
+          thumbOf={(p) => pickMeta[p.id]?.thumb || ""}
+          durOf={(p) => pickMeta[p.id]?.durMs || 0}
+          onOpen={(id) => (editingAtt = editingAtt === id ? "" : id)}
+          onRemove={removePending}
+        />
+      {:else}
       <div class="attach-tray">
         {#each pending as p (p.id)}
-          <div class="att-wrap">
+          <!-- One card per staged file, the shape it will have once sent: the
+               picture (or the file's card) on top, and under it what it is and
+               what can be done to it, in one row. The row's FIRST slot is the
+               picture's own Edit (PhotoEditor: crop, turn, size, mark up),
+               which opens on the staged picture and hands back a new data URL
+               in place of p.dataUrl. -->
+          <div class="att-wrap" class:img={p.isImage}>
           <div class="att-chip" class:file={!p.isImage} class:spoilered={p.spoiler}>
-            {#if p.isImage}
-              <img src={p.dataUrl} alt="" class:blur={p.spoiler} />
-              {#if p.spoiler}<span class="att-tag">SPOILER</span>{/if}
+            {#if p.large}
+              <!-- A large file: the posted card's ring, filling while the core
+                   seals it ("Preparing"). Sending waits for it to finish. -->
+              <span class="att-file att-large" title={p.name} style={`--p:${Math.floor(p.ls.pct)}`}>
+                <span class="af-tile af-ring" class:ready={p.ls.stagedId}>
+                  <svg viewBox="0 0 36 36" aria-hidden="true"><circle class="trk" cx="18" cy="18" r="16" /><circle class="arc" cx="18" cy="18" r="16" pathLength="100" /></svg>
+                  <Icon name={p.ls.stagedId ? "check" : p.isVideo ? "play" : "attach"} size={14} />
+                </span>
+                <span class="af-meta">
+                  <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
+                  <span class="af-sub">{p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}% · ${fmtBytes(p.bytes)}`}</span>
+                </span>
+              </span>
+              <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                {#if p.ls.route === "held"}
+                  <button type="button" class="att-tool asis" class:on={p.asIs} aria-pressed={!!p.asIs} onclick={() => setAtt(p.id, "asIs", !p.asIs)}>
+                    Send as it is
+                  </button>
+                {/if}
+                <button type="button" class="att-tool danger" aria-label="Remove attachment" use:tooltip={"Remove"} onclick={() => removePending(p.id)}>
+                  <Icon name="trash" size={14} />
+                </button>
+              </span>
+            {:else if p.isImage}
+              <span class="att-pic" class:fill={!p.spoiler} style:--pic={`url("${p.dataUrl}")`}>
+                <img src={p.dataUrl} alt="" class:blur={p.spoiler} />
+                {#if p.spoiler}<span class="att-tag"><Icon name="spoiler" size={12} /> Spoiler</span>{/if}
+                {#if mobile}
+                  <!-- Touch gets ONE target — the picture itself — instead of
+                       small buttons over a thumbnail, where aiming at one
+                       regularly hit its neighbour. The actions move into the
+                       panel below, at a size a finger can actually hit. -->
+                  <button
+                    type="button"
+                    class="att-open"
+                    aria-label="Attachment options for {p.name || p.origName || 'image'}"
+                    aria-expanded={editingAtt === p.id}
+                    onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}
+                  ></button>
+                {/if}
+              </span>
+              <!-- What is about to be sent, before it is sent: "how big is
+                   this?" is a question to answer BEFORE Enter, not after the
+                   send fails. Shape before weight: the dimensions decide
+                   whether the picture lands as a postage stamp or eats the
+                   pane, and the size whether it goes through at all. -->
+              <span class="att-foot">
+                <span class="att-meta" title={p.name || p.origName || ""}>
+                  <span class="am-name">{p.name || p.origName || "image"}</span>
+                  <span class="am-num" data-testid="att-size">{sizeLine(p)}</span>
+                </span>
+                {#if !mobile}
+                  <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                    <!-- Slot 1: the picture editor (crop, turn, size, mark up). -->
+                    {#if editable(p.dataUrl)}
+                      <button
+                        type="button"
+                        class="att-tool"
+                        aria-label="Edit picture"
+                        use:tooltip={"Crop, turn, resize or mark up"}
+                        onclick={() => (editingPic = p.id)}
+                      >
+                        <Icon name="edit" size={14} />
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="att-tool"
+                      class:on={p.spoiler}
+                      aria-label={p.spoiler ? "Not a spoiler" : "Mark as spoiler"}
+                      aria-pressed={!!p.spoiler}
+                      use:tooltip
+                      onclick={() => toggleSpoiler(p.id)}
+                    >
+                      <Icon name="spoiler" size={14} />
+                    </button>
+                    {#if canSendOriginal(p)}
+                      <button
+                        type="button"
+                        class="att-tool orig"
+                        class:on={p.original}
+                        aria-label="Send original"
+                        aria-pressed={!!p.original}
+                        data-testid="att-original"
+                        use:tooltip={p.original ? "Sending at full size. Click to send it smaller" : `Send original (${p.w}×${p.h}) instead of ${sentSize({ ...p, original: false }).w}×${sentSize({ ...p, original: false }).h}`}
+                        onclick={() => toggleOriginal(p.id)}
+                      >
+                        <span class="orig-lbl">HD</span>
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="att-tool"
+                      class:on={editingAtt === p.id}
+                      aria-label="Edit name and description"
+                      use:tooltip={"Name and description"}
+                      onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}
+                    >
+                      <Icon name="docpen" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      class="att-tool danger"
+                      aria-label="Remove attachment"
+                      use:tooltip={"Remove"}
+                      onclick={() => removePending(p.id)}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </span>
+                {/if}
+              </span>
             {:else}
-              <span class="att-file"><Icon name={p.isVideo ? "play" : "attach"} size={16} /><span class="att-name">{p.name}</span></span>
-            {/if}
-            {#if mobile}
-              <!-- Touch gets ONE target — the chip itself — instead of three
-                   19px buttons 2px apart in the corner of a 66px thumbnail,
-                   where aiming at "edit" regularly deleted the attachment. The
-                   spoiler and remove controls move into the panel below, at a
-                   size a finger can actually hit. -->
-              <button
-                type="button"
-                class="att-open"
-                aria-label="Attachment options for {p.name || p.origName || 'image'}"
-                aria-expanded={editingAtt === p.id}
-                onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}
-              ></button>
-            {/if}
-            <div class="att-tools">
-              {#if p.isImage}
+              <!-- The posted file card's own shape (FileAttachment): a 36px
+                   tile, the name once on one line cut from the middle so the
+                   extension survives, and "TXT · 13 B" under it. -->
+              <span class="att-file" title={p.name}>
+                {#if p.poster}
+                  <span class="af-tile af-poster" style:--pic={`url("${p.poster}")`}><Icon name="play" size={14} /></span>
+                {:else}
+                  <span class="af-tile"><Icon name={p.isVideo ? "play" : "attach"} size={16} /></span>
+                {/if}
+                <span class="af-meta">
+                  <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
+                  <span class="af-sub">{fileLabel(p.name, p.bytes)}</span>
+                </span>
+              </span>
+              {#if mobile}
                 <button
                   type="button"
-                  class="att-tool"
-                  class:on={p.spoiler}
-                  aria-label={p.spoiler ? "Not a spoiler" : "Mark as spoiler"}
-                  aria-pressed={!!p.spoiler}
-                  use:tooltip
-                  onclick={() => toggleSpoiler(p.id)}
-                >
-                  <Icon name="spoiler" size={13} />
-                </button>
+                  class="att-open"
+                  aria-label="Attachment options for {p.name || p.origName || 'file'}"
+                  aria-expanded={editingAtt === p.id}
+                  onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}
+                ></button>
+              {:else}
+                <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                  <button
+                    type="button"
+                    class="att-tool"
+                    class:on={editingAtt === p.id}
+                    aria-label="Edit name and description"
+                    use:tooltip={"Name and description"}
+                    onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}
+                  >
+                    <Icon name="docpen" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    class="att-tool danger"
+                    aria-label="Remove attachment"
+                    use:tooltip={"Remove"}
+                    onclick={() => removePending(p.id)}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </span>
               {/if}
-              <button
-                type="button"
-                class="att-tool"
-                class:on={editingAtt === p.id}
-                aria-label="Edit name and description"
-                use:tooltip={"Edit"}
-                onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}
-              >
-                <Icon name="edit" size={13} />
-              </button>
-              <button
-                type="button"
-                class="att-tool danger"
-                aria-label="Remove attachment"
-                use:tooltip={"Remove"}
-                onclick={() => removePending(p.id)}
-              >
-                <Icon name="trash" size={13} />
-              </button>
-            </div>
-          </div>
-          <!-- What is about to be sent, before it is sent. The chip was a 100x70
-               thumbnail and a bin: no filename, no size, no dimensions, in a
-               client that refuses images over 5 MB and files over 25 MB. "How
-               big is this?" is a question to answer BEFORE Enter, not after the
-               send fails. -->
-          <span class="att-meta" title={p.name || p.origName || ""}>
-            {#if p.isImage}
-              <!-- Shape before weight: the dimensions decide whether the
-                   picture lands as a postage stamp or eats the pane, and the
-                   size decides whether it goes through at all. -->
-              <span class="am-name">{p.name || p.origName || "image"}</span>
-              <span class="am-num">{p.w ? `${p.w}×${p.h} · ` : ""}{fmtBytes(p.bytes)}</span>
-            {:else}
-              <span class="am-name">{p.name}</span>
-              <span class="am-num">{fmtBytes(p.bytes)}</span>
             {/if}
-            {#if p.spoiler}<span class="am-spoil">spoiler</span>{/if}
-          </span>
+          </div>
           </div>
         {/each}
         {#if uploading > 0}<div class="att-chip loading"><span class="att-spin"></span></div>{/if}
       </div>
+      {/if}
+      {#if pending.some((p) => p.asIs)}
+        <!-- Said before the send, for a file the core sends unchanged (a
+             document, most audio): pictures, videos and M4A audio are
+             cleaned, and what cannot be cleaned is held on its own row. -->
+        <p class="as-is-note" data-testid="as-is-note">{AS_IS_NOTE}</p>
+      {/if}
+      {#if editingPic && PhotoEditor && pending.some((p) => p.id === editingPic)}
+        {@const p = pending.find((x) => x.id === editingPic)}
+        <PhotoEditor
+          src={p.dataUrl}
+          name={p.name || p.origName || ""}
+          maxBytes={MAX_IMAGE_BYTES}
+          onDone={(r) => applyPicEdit(p.id, r)}
+          onClose={() => (editingPic = "")}
+        />
+      {/if}
       {#if editingAtt && pending.some((p) => p.id === editingAtt)}
         {@const p = pending.find((x) => x.id === editingAtt)}
         <!-- Inline rather than a dialog: you're mid-message, and a modal over
              the composer to rename a file is a heavier interruption than the
              edit is worth. -->
+        {#if p.large}
+          <!-- A large file: its name is the file's own, and the one choice
+               is for a format Concord cannot clean. -->
+          <div class="att-edit large">
+            <span class="lf-line">{p.name} · {p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}%`}</span>
+            {#if p.ls.route === "held"}
+              <button type="button" class="att-tool asis" class:on={p.asIs} aria-pressed={!!p.asIs} onclick={() => setAtt(p.id, "asIs", !p.asIs)}>Send as it is</button>
+            {/if}
+            <button type="button" class="att-done" onclick={() => (editingAtt = "")}>Done</button>
+          </div>
+        {:else}
         <div class="att-edit">
           <label>
             <span>File name</span>
@@ -1873,12 +2918,31 @@
             />
           </label>
           {#if mobile}
-            <!-- The overlay controls the chip no longer carries. Full-width rows,
-                 with the destructive one last and visually apart. -->
+            <!-- The actions the card does not carry on touch. Full-width rows,
+                 with the destructive one last and visually apart; the first
+                 row is the picture editor's Edit. -->
             <div class="att-acts">
+              {#if p.isImage && editable(p.dataUrl)}
+                <button
+                  type="button"
+                  class="att-act"
+                  onclick={() => {
+                    editingPic = p.id;
+                    editingAtt = "";
+                  }}
+                >
+                  <Icon name="edit" size={16} /> Edit picture
+                </button>
+              {/if}
               {#if p.isImage}
                 <button type="button" class="att-act" class:on={p.spoiler} aria-pressed={!!p.spoiler} onclick={() => toggleSpoiler(p.id)}>
                   <Icon name="spoiler" size={16} /> {p.spoiler ? "Not a spoiler" : "Mark as spoiler"}
+                </button>
+              {/if}
+              {#if p.isImage && canSendOriginal(p)}
+                <button type="button" class="att-act" class:on={p.original} aria-pressed={!!p.original} data-testid="att-original" onclick={() => toggleOriginal(p.id)}>
+                  <span class="orig-lbl">HD</span>
+                  {p.original ? `Sending original · ${p.w}×${p.h}` : `Send original · ${p.w}×${p.h}`}
                 </button>
               {/if}
               <button type="button" class="att-act danger" onclick={() => removePending(p.id)}>
@@ -1888,10 +2952,24 @@
           {/if}
           <button type="button" class="att-done" onclick={() => (editingAtt = "")}>Done</button>
         </div>
+        {/if}
       {/if}
     {/if}
     {#if showFmtBar}
-      <FormatBar onFormat={applyFormat} disabled={!ch} {dirMode} onCycleDir={cycleDir} />
+      <FormatBar onFormat={applyFormat} disabled={!ch} {dirMode} onCycleDir={cycleDir} onAdvanced={openAdvanced} />
+    {:else if hasSel && !mobile}
+      <!-- Over the composer's top edge, never over the feed's last line: it
+           floats into the reserved typing strip above the surface. -->
+      <div class="sel-pop">
+        <FormatBar
+          selection
+          label="Format the selection"
+          onFormat={(k) => {
+            applyFormat(k);
+            trackSel();
+          }}
+        />
+      </div>
     {/if}
     <div class="input-box" class:focused={ch} class:recording={recording || !!preview}>
       {#if recording}
@@ -1979,27 +3057,42 @@
              one line, at any width from 360px up — and the fourth slot is always
              occupied, so the composer no longer changed height on the first
              keystroke as the mic dropped out from under the text. -->
+        <!-- Turns into a cross while the Attach panel is open, and closes it. -->
         <button
           type="button"
           class="iconbtn morebtn"
-          use:tooltip={"More"}
-          aria-label="Attach a file, GIF, poll, or more"
-          aria-expanded={moreOpen}
+          class:open={isAttach(dock)}
+          use:tooltip={isAttach(dock) ? "Close" : "Add"}
+          aria-label="Add photos and more"
+          aria-expanded={isAttach(dock)}
+          aria-controls="composer-dock"
           disabled={!ch}
+          onpointerdown={(e) => e.preventDefault()}
+          onmousedown={(e) => e.preventDefault()}
           onclick={openMore}
         >
-          <Icon name="plus" size={22} />
+          <span class="morebtn-ic"><Icon name="plus" size={22} /></span>
         </button>
         {@render draftBox()}
+        <!-- While Express is open this is the way back to the keyboard, and
+             says so with its glyph. Neither it nor "+" takes focus from the
+             field: the caret, and whichever of keyboard or panel is up, stay. -->
         <button
           type="button"
-          class="iconbtn"
-          use:tooltip={"Emoji"}
-          aria-label="Emoji picker"
+          class="iconbtn xbtn"
+          class:on={isExpress(dock)}
+          use:tooltip={isExpress(dock) ? "Keyboard" : "Emoji"}
+          aria-label={isExpress(dock) ? "Back to the keyboard" : "Emoji and GIFs"}
+          aria-expanded={isExpress(dock)}
+          aria-controls="composer-dock"
           disabled={!ch}
+          onpointerdown={(e) => e.preventDefault()}
+          onmousedown={(e) => e.preventDefault()}
           onclick={toggleEmojiPicker}
         >
-          <Icon name="smile" size={22} />
+          {#key isExpress(dock)}
+            <span class="xbtn-ic"><Icon name={isExpress(dock) ? "keyboard" : "smile"} size={22} /></span>
+          {/key}
         </button>
         {#if canRecord && !hasDraft}
           <!-- Mic and send share one slot, the way every phone messenger does
@@ -2010,7 +3103,7 @@
                wait. -->
           <button
             type="button"
-            class="iconbtn"
+            class="iconbtn mic-round"
             use:tooltip
             aria-label="Record a voice message"
             disabled={!ch}
@@ -2032,106 +3125,76 @@
               <Icon name="clock" size={11} /> {slowLeft}s
             </span>
           {/if}
-          <button type="submit" class="sendbtn" class:launch={launching} aria-label="Send" disabled={!canSend}>
-            <Icon name="send" size={17} />
+          <!-- The tap must not take focus from the text box: a phone drops its
+               keyboard the moment the textarea blurs, and the button itself
+               unmounts once the draft is empty (the mic takes its place), so
+               focus would end on <body>. The press still submits; the caret,
+               and the keyboard with it, stay in the box for the next message. -->
+          <button
+            type="submit"
+            class="sendbtn"
+            class:ready={canSend}
+            class:launch={launching}
+            aria-label="Send"
+            disabled={!canSend}
+            onpointerdown={(e) => e.preventDefault()}
+            onmousedown={(e) => e.preventDefault()}
+          >
+            <Icon name="send" size={22} />
           </button>
         {/if}
       {:else}
-        <button
-          type="button"
-          class="iconbtn"
-          use:tooltip={"Attach a file or image (or paste / drop one)"}
-          aria-label="Attach a file"
-          disabled={!ch || uploading > 0}
-          onclick={() => fileInput.click()}
-        >
-          <Icon name="attach" size={20} />
-        </button>
+        <!-- One calm surface: the + menu at the start (everything you can add
+             or do), the text, then emoji and Send. Attach, GIF and the voice
+             message moved into + with the rest; the chords and drag-and-drop
+             still attach directly. -->
+        <Menu label="Add to your message" icon="plus" align="left" up onOpen={loadRecent} onClose={clearRecent}>
+          <div class="picker">
+            {@render recentRow(true)}
+            <div class="pick-prime">
+              {#each primaryItems as it, i (it.id)}
+                <button
+                  type="button"
+                  class="menu-item pick-tile hue-{i + 1}"
+                  disabled={it.disabled}
+                  aria-pressed={it.pressed ?? undefined}
+                  title={it.title}
+                  onclick={it.run}
+                >
+                  <span class="pick-well" aria-hidden="true">
+                    {#if it.glyph}<span class="pick-glyph">{it.glyph}</span>{:else}<Icon name={it.icon} size={20} />{/if}
+                  </span>
+                  <span class="pick-lbl">{it.label}</span>
+                </button>
+              {/each}
+            </div>
+            <div class="pick-rest">
+              {#each restItems as it (it.id)}
+                <button
+                  type="button"
+                  class="menu-item pick-row"
+                  disabled={it.disabled}
+                  aria-pressed={it.pressed ?? undefined}
+                  title={it.title}
+                  onclick={it.run}
+                >
+                  <Icon name={it.icon} size={16} />
+                  <span class="pick-row-lbl">{it.label}</span>
+                  {#if it.pressed}<span class="add-on"><Icon name="check" size={14} /></span>{/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        </Menu>
         {@render draftBox()}
-        <!-- One tab stop, not nine. These are a toolbar and now say so with
-             their behaviour as well as their role: ←/→ walk the cluster, Tab
-             leaves it. Getting past the composer used to cost fifteen presses.
-             -->
+        <!-- One tab stop, not several: ←/→ walk the cluster, Tab leaves it. -->
         <div
           class="icon-cluster"
           role="toolbar"
           aria-label="Composer actions"
           tabindex="-1"
           use:roving
-          onkeydown={onClusterKeydown}
         >
-        {#if canRecord && !draft.trim() && pending.length === 0}
-          <!-- Mic replaces nothing; it appears when there's no text/attachment to
-               send, the way messengers surface record-vs-send. -->
-          <button
-            type="button"
-            class="iconbtn"
-            use:tooltip
-            aria-label="Record a voice message"
-            disabled={!ch}
-            onclick={startRecording}
-          >
-            <Icon name="mic" size={20} />
-          </button>
-        {/if}
-          <!-- The guild's own GIF pack. A word, not a glyph: there is no icon
-               for "GIF" that anyone reads correctly, and this is the label
-               every other client uses.
-
-               No vendor named in the tooltip: which GIF service the Search tab
-               reaches is the rendezvous operator's choice, and the picker
-               itself reports it. A hardcoded "Tenor" here went stale the day
-               Google shut that API down (30 June 2026). -->
-          <button
-            type="button"
-            class="iconbtn gifbtn"
-            use:tooltip={"GIFs — this guild's pack, or a web search via your rendezvous"}
-            aria-label="Open the GIF picker"
-            disabled={!ch}
-            onclick={() => (S.modal = { kind: "gifs" })}
-          >GIF</button>
-          <!-- One door for the occasional controls, at every width. The wide
-               desktop strip used to lay nine glyphs flat with no grouping and
-               no overflow, so finding the emoji button meant reading nine
-               shapes; the squeezed column already folded them away and the only
-               reason the wide one did not was that it had the room. Room is not
-               a reason. Attach, GIF and emoji stay out — they are the three
-               people reach for constantly — and the rest are words in a menu,
-               which is what they wanted to be all along. -->
-          <Menu label="Add to your message" icon="plus" up>
-            <button class="menu-item" disabled={!ch} onclick={() => (S.modal = { kind: "poll" })}>
-              <Icon name="poll" size={14} /> Poll
-            </button>
-            <button class="menu-item" disabled={!ch} onclick={() => (S.modal = { kind: "doodle" })}>
-              <Icon name="edit" size={14} /> Doodle
-            </button>
-            <button class="menu-item" disabled={!ch} onclick={() => (S.modal = { kind: "soundboard" })}>
-              <Icon name="speaker" size={14} /> Sound
-            </button>
-            <button class="menu-item" disabled={!ch} onclick={() => (S.modal = { kind: "game" })}>
-              <Icon name="die" size={14} /> Game
-            </button>
-            {#if canStartThread}
-              <button class="menu-item" onclick={() => (S.modal = { kind: "newPost", forum: ch })}>
-                <Icon name="forum" size={14} /> Start a thread
-              </button>
-            {/if}
-            <button class="menu-item" disabled={!ch} onclick={openAdvanced}>
-              <Icon name="docpen" size={14} /> Advanced composer
-            </button>
-            <button
-              class="menu-item"
-              disabled={!ch}
-              onclick={() => { sealNext = !sealNext; if (sealNext) haptic("light"); composerEl?.focus(); }}
-            >
-              <Icon name="stamp" size={14} />
-              {sealNext ? "Don't seal the send time" : "Seal the send time"}
-            </button>
-            <button class="menu-item" disabled={!ch} onclick={scheduleSend}>
-              <Icon name="clock" size={14} />
-              {draft.trim() ? "Schedule this message" : "Scheduled messages"}
-            </button>
-          </Menu>
           <!-- Armed seal stays VISIBLE. Folding it into the menu is right while
                it is off — it is a rare control — but once it is armed it is a
                claim being made about the next message you send, and a claim you
@@ -2148,6 +3211,21 @@
               <Icon name="stamp" size={18} />
             </button>
           {/if}
+        <!-- The way to the formatting bar, in the box itself: two quiet
+             letters, the same "Aa" the New post dialog trails in its field.
+             Without it the bar existed only as one row of a menu, and the
+             box gave nobody a reason to look there. -->
+        <button
+          type="button"
+          class="iconbtn aabtn"
+          class:on={showFmtBar}
+          use:tooltip={{ text: `${showFmtBar ? "Hide" : "Show"} the formatting bar (${isMac ? "⌘" : "Ctrl+"}Shift+F)` }}
+          aria-label="Formatting bar"
+          aria-pressed={showFmtBar}
+          disabled={!ch}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={toggleFmtBar}
+        >Aa</button>
         <button
           type="button"
           class="iconbtn"
@@ -2171,18 +3249,16 @@
             <Icon name="clock" size={11} /> {slowLeft}s
           </span>
         {/if}
-        {#if hasDraft}
-          <!-- A send button on the desktop too. Enter keeps working and remains
-               the fast path, but "press Enter" was the ONLY path: there was no
-               glyph at any draft length, on the one screen in the app whose job
-               is to send things. It appears with something to send and goes
-               again when there isn't, so the row does not carry a permanently
-               dead control — and it STAYS, disabled, while slow mode is
-               counting, because "wait" is a state worth drawing. -->
-          <button type="submit" class="sendbtn" class:launch={launching} aria-label="Send" disabled={!canSend}>
-            <Icon name="send" size={17} />
-          </button>
-        {/if}
+        <!-- A send button on the desktop too: Enter is the fast path, but it
+             must not be the only one. It is a control the size of emoji and
+             Aa, not a filled bubble: a faint glyph while there is nothing to
+             send, the accent only once there is (text or a staged file), and
+             always in the same place, so the row does not shift on the first
+             keystroke. It stays disabled while slow mode is counting, because
+             "wait" is a state worth drawing. -->
+        <button type="submit" class="sendbtn" class:ready={canSend} class:launch={launching} use:tooltip={"Send (Enter)"} aria-label="Send" disabled={!canSend}>
+          <Icon name="send" size={20} />
+        </button>
         </div>
       {/if}
     </div>
@@ -2191,74 +3267,86 @@
   {/if}
 </div>
 
-{#if moreOpen}
-  <!-- A sheet, not a popover: this is the phone's "everything else" tray. A
-       GRID of labelled tiles, not a list of rows with subtitles: the list was
-       ten rows of 56px plus explanatory lines, which on an 844px phone ran
-       past the bottom of the sheet and had to be scrolled to reach Send later
-       — a tray you scroll is a settings page. Twelve tiles fit in three rows
-       with the label under each, which is what a thumb expects an attach tray
-       to be. The sentence each row used to carry is the tile's tooltip/title,
-       for anybody who long-presses to ask. -->
-  <BottomSheet title="Add to your message" onClose={() => (moreOpen = false)} maxHeight="calc(76 * var(--vh))">
-    <div class="sheet-grid">
-      <button type="button" class="tile" title="Up to 5 MB images, 25 MB files" onclick={() => fromSheet(() => fileInput.click())}>
-        <span class="tile-ic"><Icon name="attach" size={22} /></span>
-        <span class="tile-lbl">Photo or file</span>
-      </button>
-      {#if coarse}
-        <!-- coarse, not mobile: the sheet also shows in a narrowed desktop
-             window, where "take a photo" would open a file picker and shrug. -->
-        <button type="button" class="tile" title="Straight from the camera" onclick={() => fromSheet(() => cameraInput.click())}>
-          <span class="tile-ic"><Icon name="camera" size={22} /></span>
-          <span class="tile-lbl">Camera</span>
-        </button>
-      {/if}
-      <!-- No vendor named: which service the Search tab reaches is the
-           rendezvous operator's choice, and the picker reports it. -->
-      <button type="button" class="tile" title="This guild's pack, or a search via your rendezvous" onclick={() => fromSheet(() => (S.modal = { kind: "gifs" }))}>
-        <span class="tile-ic tile-gif">GIF</span>
-        <span class="tile-lbl">GIF</span>
-      </button>
-      <button type="button" class="tile" onclick={() => fromSheet(() => (S.modal = { kind: "poll" }))}>
-        <span class="tile-ic"><Icon name="poll" size={22} /></span>
-        <span class="tile-lbl">Poll</span>
-      </button>
-      {#if canStartThread}
-        <button type="button" class="tile" title="A side conversation with its own unread count" onclick={() => fromSheet(() => (S.modal = { kind: "newPost", forum: ch }))}>
-          <span class="tile-ic"><Icon name="forum" size={22} /></span>
-          <span class="tile-lbl">Thread</span>
-        </button>
-      {/if}
-      <button type="button" class="tile" title="Draw with a finger — sent as strokes, not a picture" onclick={() => fromSheet(() => (S.modal = { kind: "doodle" }))}>
-        <span class="tile-ic"><Icon name="edit" size={22} /></span>
-        <span class="tile-lbl">Doodle</span>
-      </button>
-      <button type="button" class="tile" title="A recipe, not a file — a few dozen bytes each" onclick={() => fromSheet(() => (S.modal = { kind: "soundboard" }))}>
-        <span class="tile-ic"><Icon name="speaker" size={22} /></span>
-        <span class="tile-lbl">Sound</span>
-      </button>
-      <button type="button" class="tile" title="Play in the channel — the board is folded from the messages" onclick={() => fromSheet(() => (S.modal = { kind: "game" }))}>
-        <span class="tile-ic"><Icon name="die" size={22} /></span>
-        <span class="tile-lbl">Game</span>
-      </button>
-      <button type="button" class="tile" class:on={showFmt} aria-pressed={showFmt} title="Bold, italics, code, quotes, links" onclick={() => fromSheet(() => (showFmt = !showFmt))}>
-        <span class="tile-ic tile-aa">Aa</span>
-        <span class="tile-lbl">Formatting</span>
-      </button>
-      <button type="button" class="tile" title="Colours, rich embeds, preview" onclick={() => fromSheet(openAdvanced)}>
-        <span class="tile-ic"><Icon name="docpen" size={22} /></span>
-        <span class="tile-lbl">Advanced</span>
-      </button>
-      <button type="button" class="tile" title={draft.trim() ? "Pick a time for this message" : "See what's queued"} onclick={() => fromSheet(scheduleSend)}>
-        <span class="tile-ic"><Icon name="clock" size={22} /></span>
-        <span class="tile-lbl">{draft.trim() ? "Send later" : "Scheduled"}</span>
-      </button>
-    </div>
-  </BottomSheet>
+{#if mobile}
+  <ComposerDock mode={dock} anchor={wrapEl} tall={pickTall} onTall={(v) => (pickTall = v)} cover={(grow) => (embed ? embed.cover(grow === undefined ? {} : { expanded: grow }) : null)} onKbHidden={() => dockEv("kbHidden")}>
+    {#snippet attach(m, resting, grip)}
+      <AttachPanel
+        mode={m}
+        actions={addItems}
+        view={attachView}
+        {resting}
+        {grip}
+        onGrip={() => (embed?.showing ? embed.cover() : null)}
+        busy={picking}
+        recent={phoneRecent}
+        photos={phonePhotos}
+        onEvent={dockEv}
+        onRun={runDockAction}
+        onPicker={() => (picker ? pickPhotos() : fileInput?.click())}
+      />
+    {/snippet}
+    {#snippet express(m, { strip, cramped })}
+      <ExpressPanel
+        mode={m}
+        {strip}
+        {cramped}
+        gif={dockGifs}
+        onEvent={(ev) => {
+          dockEv(ev);
+          if (ev === "searchBack" && composerEl && document.activeElement !== composerEl) {
+            // The caret comes back to the field, quietly.
+            composerEl.focus({ preventScroll: true });
+          }
+        }}
+        onEmoji={(e) => {
+          insertEmoji(e);
+          dockEv("pick");
+        }}
+      />
+    {/snippet}
+  </ComposerDock>
 {/if}
 
+
 <style>
+  .card-ask {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    margin-bottom: var(--sp-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-2);
+    color: var(--text);
+    font-size: var(--fs-compact);
+    line-height: 1.4;
+  }
+  .card-ask > span:first-child {
+    flex: 1 1 16em;
+  }
+  .ca-btns {
+    display: inline-flex;
+    gap: var(--sp-2);
+    margin-left: auto;
+  }
+  .ca-yes,
+  .ca-no {
+    min-height: 30px;
+    padding: 4px 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-compact);
+  }
+  .ca-yes {
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .ca-no {
+    background: var(--bg-3);
+    color: var(--text);
+  }
   .wrap-offer {
     display: flex;
     align-items: center;
@@ -2348,18 +3436,125 @@
       text-decoration: underline;
     }
   }
+  /* Inside the composer's own surface, above the text, with a hairline under
+     it: the reply is part of what you are writing, not a banner over it. */
+  /* The link chip sits where the reply banner does, in the same hairline
+     strip, so the composer does not grow a second kind of bar. */
+  .link-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: 34px;
+    padding: 0 6px 0 10px;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--hairline);
+    animation: rb-in 160ms var(--ease-out, ease-out);
+  }
+  .lc-what {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .lc-what :global(svg) {
+    flex: none;
+    color: var(--accent-hover);
+  }
+  .lc-dom {
+    color: var(--text);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lc-seg {
+    display: inline-flex;
+    flex: none;
+    padding: 2px;
+    gap: 2px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  .lc-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .lc-opt svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+  }
+  .lc-opt svg rect {
+    fill: currentColor;
+    fill-opacity: 0.18;
+  }
+  .lc-opt:hover {
+    color: var(--text);
+  }
+  .lc-opt[aria-pressed="true"] {
+    background: var(--bg-elevated, var(--bg));
+    color: var(--text);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+  }
+  .lc-opt:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  :root[data-motion="reduced"] .link-chip {
+    animation: none;
+  }
+  @media (max-width: 380px) {
+    .lc-sub {
+      display: none;
+    }
+  }
+  /* The message you are answering, as a card inside the well above the
+     text: the same quote line the sent reply will carry, on a spine in the
+     quoted person's colour, with room around it so it is a thing you are
+     replying TO rather than a header stuck to the field. */
   .reply-banner {
-    position: relative; /* anchors the phone-wide cancel overlay */
+    position: relative; /* anchors the phone-wide cancel overlay and the spine */
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: var(--sp-2);
-    padding: 6px 16px;
-    font-size: var(--fs-ui);
-    border-top: 1px solid var(--border);
-    /* Faint accent wash ties the banner to the reply you're composing. */
-    background: color-mix(in srgb, var(--accent) 7%, transparent);
-    animation: rb-in var(--dur-standard) var(--ease-out);
+    min-height: 36px;
+    margin: 6px 6px 0;
+    padding: 5px 4px 5px 14px;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--text) 4.5%, transparent);
+    border-radius: var(--radius-sm);
+    border-start-start-radius: 3px;
+    border-end-start-radius: 3px;
+    animation: rb-in 160ms var(--ease-out, ease-out);
+  }
+  .reply-banner::before {
+    content: "";
+    position: absolute;
+    inset-block: 5px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--spine, var(--accent)) 80%, transparent);
+  }
+  :global(:root[data-motion="reduced"]) .reply-banner {
+    animation: none;
   }
   @keyframes rb-in {
     from {
@@ -2367,28 +3562,27 @@
       transform: translateY(4px);
     }
   }
-  /* Quiet, one line, and the first thing to give up room — the name is what
-     has to survive a narrow composer. */
-  .rb-snip {
-    color: var(--text-muted);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .rb-label {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1;
+  }
+  /* The verb gives way first on a narrow composer: the face and the name are
+     what say which message this is. */
+  .rb-to {
+    flex-shrink: 0;
+    color: var(--text-faint);
     white-space: nowrap;
   }
-  .rb-label strong {
-    color: var(--text);
-    font-weight: 600;
+  .rb-label > :global(.ql) {
+    flex: 0 1 auto;
+  }
+  @media (max-width: 420px) {
+    .rb-to {
+      display: none;
+    }
   }
   .rb-icon {
     display: inline-flex;
@@ -2415,11 +3609,25 @@
   /* Fixed height, not min-height: the strip is always in the DOM, so anything
      that grows with its content shifts the whole composer the moment someone
      starts typing. The phone value is the larger --fs-compact plus its padding. */
+  /* A reserved strip between the feed and the composer: empty, it keeps its
+     24px, so a typing notice never pushes the conversation or covers it. */
+  /* It rides over the feed's bottom edge, not in a band of its own: the feed
+     runs down to the composer and fades out under this line (app.css
+     .edge-fade), and keeps --typing-h of room beneath its last message so at
+     rest nothing is under it. */
   .typing-line {
-    height: 20px;
-    font-size: var(--fs-compact);
-    font-style: italic;
-    padding: 3px 16px 1px;
+    height: var(--typing-h, 24px);
+    margin-top: calc(-1 * var(--typing-h, 24px));
+    position: relative;
+    z-index: 1;
+    pointer-events: none;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    padding: 0 var(--sp-edge);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -2432,6 +3640,7 @@
     }
   }
   .typing-line .typer {
+    color: var(--text);
     font-weight: 600;
     font-style: normal;
     /* Truncate the NAME, not the sentence. The line already ellipsed as a
@@ -2479,12 +3688,10 @@
   }
   /* The global reduced-motion rule only shortens durations — an infinite loop
      would still churn, so stop the dots entirely and hold a steady frame. */
-  @media (prefers-reduced-motion: reduce) {
-    .t-dots span,
-    .up-dot {
-      animation: none;
-      opacity: 0.7;
-    }
+  :global(:root[data-motion="reduced"]) .t-dots span,
+  :global(:root[data-motion="reduced"]) .up-dot {
+    animation: none;
+    opacity: 0.7;
   }
   .up-dot {
     display: inline-block;
@@ -2601,6 +3808,11 @@
   .s-emoji {
     font-size: 16px;
   }
+  .s-cemoji {
+    width: 18px;
+    height: 18px;
+    object-fit: contain;
+  }
   .s-face {
     display: inline-flex;
     flex: none;
@@ -2618,10 +3830,8 @@
     opacity: 0.9;
   }
   .suggest-head {
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-muted);
     padding: 4px 10px 3px;
   }
@@ -2660,11 +3870,11 @@
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
+    /* One calm line over a hairline, where the composer would be: no box,
+       no dashes, the same height so the feed does not jump. */
     margin: 0 var(--sp-4) var(--sp-4);
     padding: var(--sp-3) var(--sp-4);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-2);
+    border-top: 1px solid var(--hairline);
     color: var(--text-muted);
     font-size: var(--fs-compact);
     text-align: center;
@@ -2675,136 +3885,181 @@
   /* One seamless input shell: toolbar, attach, text, and emoji all live
      INSIDE a single rounded well — no borders between the pieces. */
   .input-shell {
+    position: relative;
     background: var(--bg-input);
-    border: 1px solid transparent;
+    border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     transition:
       border-color var(--dur-standard) ease,
       background var(--dur-standard) ease,
       box-shadow var(--dur-standard) ease;
   }
+  /* The composer is the default focus target, so a ring would be permanent:
+     focus only firms up the edge. */
   .input-shell.active:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
-    background: color-mix(in srgb, var(--accent) 3%, var(--bg-input));
+    border-color: var(--text-faint);
+  }
+  .as-is-note {
+    margin: 2px var(--sp-2) 4px;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
   }
   .attach-tray {
     display: flex;
-    flex-wrap: wrap;
     gap: var(--sp-2);
-    padding: 10px 10px 6px;
+    padding: var(--sp-3) var(--sp-3) var(--sp-2);
     border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+    /* One row that scrolls sideways: a tray of eight pictures is a strip, not
+       a wall that pushes the text box off the screen. */
+    overflow-x: auto;
+    scrollbar-width: thin;
     /* Several staged files make this row scroll; without containment the flick
        that runs out of tray carries on into the conversation behind it. */
     overscroll-behavior: contain;
   }
   .att-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    max-width: 132px;
-  }
-  .att-meta {
+    flex: none;
     display: flex;
     flex-direction: column;
     min-width: 0;
-    font-size: var(--fs-tiny);
-    color: var(--text-faint);
-    line-height: 1.35;
+    max-width: min(214px, 100%);
+    animation: att-stage-in var(--dur-move) var(--ease-out);
+  }
+  /* A picked file arrives in the tray with a short rise, transform only. */
+  @keyframes att-stage-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.97);
+    }
+  }
+  .att-chip {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-rest);
+  }
+  .att-chip.spoilered {
+    border-color: color-mix(in srgb, var(--warn-text) 55%, var(--border));
+  }
+  .att-pic {
+    position: relative;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--bg-0) 70%, black);
+  }
+  /* Fixed height, free width: a cover-crop showed the middle of every staged
+     picture, which is the one thing that cannot tell you whether you picked
+     the right file. The row still lines up — every card is the same height —
+     and each preview is recognisably its own image. */
+  /* The bars beside a narrow picture carry the picture itself, blurred and
+     dimmed, so the card reads as one piece instead of a photo on black. */
+  .att-pic.fill::before {
+    content: "";
+    position: absolute;
+    inset: -16px;
+    background: var(--pic) center / cover;
+    filter: blur(14px) saturate(1.2);
+    opacity: 0.55;
+  }
+  .att-chip img {
+    position: relative;
+    display: block;
+    height: 96px;
+    width: auto;
+    max-width: 212px;
+    min-width: 176px;
+    object-fit: contain;
+  }
+  /* The staged preview blurs too, so "spoiler" is a state you can see before
+     you send rather than a promise about what the other side will get. */
+  .att-chip img.blur {
+    filter: blur(10px);
+  }
+  .att-tag {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px var(--sp-2);
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #fff;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  /* Under the picture: what it is on the left, what can be done on the right. */
+  .att-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) 10px;
+    border-top: 1px solid var(--hairline);
+  }
+  .att-meta {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    line-height: 1.3;
   }
   .am-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--text-muted);
+    color: var(--text);
+    font-weight: 500;
     unicode-bidi: plaintext;
   }
   .am-num {
     font-variant-numeric: tabular-nums;
-  }
-  .am-spoil {
-    color: var(--warn-text);
-  }
-  .att-chip {
-    position: relative;
-    border-radius: var(--radius-md);
+    white-space: nowrap;
     overflow: hidden;
-    background: color-mix(in srgb, var(--border) 30%, var(--bg-input));
-    border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+    text-overflow: ellipsis;
   }
-  /* Fixed height, free width: a 64x64 cover-crop showed the middle of every
-     staged picture, which is the one thing that cannot tell you whether you
-     picked the right file. The row still lines up — every chip is the same
-     height — and each preview is now recognisably its own image. */
-  .att-chip img {
-    display: block;
-    height: 64px;
-    width: auto;
-    max-width: 148px;
-    min-width: 40px;
-    object-fit: contain;
-    transition: filter var(--dur-standard) ease;
-  }
-  /* The staged preview blurs too, so "spoiler" is a state you can see before
-     you send rather than a promise about what the other side will get. */
-  .att-chip img.blur {
-    filter: blur(8px);
-  }
-  .att-tag {
-    position: absolute;
-    left: 3px;
-    bottom: 3px;
-    padding: 0 4px;
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.72);
-    color: #fff;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.4px;
-    pointer-events: none;
-  }
-  /* The three controls, revealed on hover. A mouse can land on a
-     19px button; a fingertip covers all three, and the middle one is a delete
-     with no undo. On touch the chip is the target instead (.att-open) and these
-     move into the edit panel — see .att-acts. */
+  /* The actions, always drawn: "how do I take this one back off?" is the
+     question a staged attachment actually raises, and a keyboard user must
+     find every control at full strength. */
   .att-tools {
-    position: absolute;
-    top: 3px;
-    right: 3px;
+    flex: none;
     display: flex;
     gap: 2px;
-    transition: opacity var(--dur-quick) ease;
   }
-  /* Remove is fully drawn: "how do I take this one back off?" is the question a
-     staged attachment actually raises, and answering it only on hover means a
-     keyboard user tabs through the tray looking for a control at zero opacity.
-     Spoiler is now drawn too, quietly — hiding a picture is a decision people
-     make BEFORE they send it, and a control nobody can see is a control nobody
-     uses. Edit stays hover-only: the caption under the chip already names the
-     file, which is most of what that panel was for. Two buttons over a 64px
-     thumbnail, not three. */
-  .att-tool:not(.danger) {
-    opacity: 0;
+  .att-tool {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
   }
-  .att-tool[aria-pressed] {
-    opacity: 0.6;
+  @media (pointer: fine) {
+    .att-tool:hover {
+      background: var(--bg-3);
+      color: var(--text);
+    }
+    .att-tool.danger:hover {
+      background: color-mix(in srgb, var(--danger) 16%, transparent);
+      color: var(--danger-text);
+    }
   }
-  .att-chip:hover .att-tool,
-  .att-chip:focus-within .att-tool {
-    opacity: 1;
-  }
-  .att-tools .att-tool.danger {
-    opacity: 0.75;
-  }
-  .att-chip:hover .att-tool.danger,
-  .att-tool.danger:focus-visible {
-    opacity: 1;
-  }
-  /* Scoped to the layout class, not the media query: whether .att-open exists at
-     all is a JS decision, and the two must never disagree — a hidden overlay
-     with nothing under it is a chip with no controls. */
-  .composer.mobile .att-tools {
-    display: none;
+  .att-tool.on {
+    background: var(--accent-soft);
+    color: var(--accent-hover);
   }
   .att-open {
     position: absolute;
@@ -2817,17 +4072,16 @@
   .att-open[aria-expanded="true"] {
     box-shadow: inset 0 0 0 2px var(--accent);
   }
-  /* The chip IS the control on touch, so it has to be a target — and a 64px
-     square is the floor with nothing spare for a thumb landing off-centre. */
-  .composer.mobile .att-chip img,
-  .composer.mobile .att-chip.loading {
-    width: 84px;
-    height: 84px;
+  /* The picture IS the control on touch, so it has to be a target. */
+  .composer.mobile .att-chip img {
+    height: 104px;
+    min-width: 104px;
   }
-  /* The 34px right padding held the hover tools clear of the filename; with the
-     tools gone on touch it's just a truncated name for no reason. */
+  .composer.mobile .att-chip.loading {
+    width: 104px;
+    height: 104px;
+  }
   .composer.mobile .att-file {
-    padding-right: var(--sp-3);
     min-height: var(--tap-min);
   }
   /* Full-width rows in the edit panel — spoiler and, last and tinted, remove. */
@@ -2861,26 +4115,6 @@
     color: var(--danger-text);
     border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
   }
-  .att-tool {
-    width: 19px;
-    height: 19px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: rgba(0, 0, 0, 0.68);
-    color: #fff;
-  }
-  .att-tool:hover {
-    background: rgba(0, 0, 0, 0.86);
-  }
-  .att-tool.on {
-    background: var(--accent);
-  }
-  .att-tool.danger:hover {
-    background: var(--danger, #d9534f);
-  }
   .att-edit {
     display: flex;
     align-items: flex-end;
@@ -2891,18 +4125,29 @@
     border-radius: var(--radius-md);
     background: var(--bg-3);
   }
+  .att-edit.large {
+    align-items: center;
+  }
+  .lf-line {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+  }
   .att-edit label {
     display: flex;
     flex-direction: column;
     gap: 3px;
     flex: 1;
-    min-width: 130px;
+    min-width: min(130px, 100%);
   }
   .att-edit label span {
-    font-size: var(--fs-tiny);
-    font-weight: 700;
-    letter-spacing: 0.3px;
-    text-transform: uppercase;
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-muted);
   }
   .att-edit input {
@@ -2939,28 +4184,133 @@
       font-size: var(--fs-ui);
     }
   }
+  /* A staged file is a row, not a thumbnail: the card it will become once
+     posted, with its controls in a trailing column of their own rather than
+     laid over the name. */
+  .att-wrap:has(.att-chip.file) {
+    max-width: 320px;
+    justify-content: flex-end;
+  }
   .att-chip.file {
-    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    flex-direction: row;
     align-items: center;
-    min-height: 40px;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) 10px;
   }
   .att-file {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 34px 8px 10px;
-    max-width: 220px;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    color: var(--text);
+  }
+  .af-tile {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-sm);
+    background: var(--bg-3);
     color: var(--text-muted);
+  }
+  .af-ring {
+    position: relative;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--aurora-2) 14%, var(--bg-3));
+    color: color-mix(in srgb, var(--aurora-2) 75%, var(--text));
+  }
+  .af-ring.ready {
+    background: color-mix(in srgb, var(--accent) 16%, var(--bg-3));
+    color: var(--accent);
+  }
+  .af-ring svg {
+    position: absolute;
+    inset: 0;
+    transform: rotate(-90deg);
+  }
+  .af-ring circle {
+    fill: none;
+    stroke-width: 2.5;
+  }
+  .af-ring .trk {
+    stroke: color-mix(in srgb, var(--aurora-2) 20%, transparent);
+  }
+  .af-ring .arc {
+    stroke: var(--aurora-2);
+    stroke-linecap: round;
+    stroke-dasharray: calc(var(--p) * 1px) 100px;
+    opacity: min(1, var(--p));
+    transition: stroke-dasharray 0.4s ease;
+  }
+  .af-ring.ready .arc {
+    stroke: var(--accent);
+  }
+  /* A staged video shows the poster it will be sent with. */
+  .af-tile.af-poster {
+    background: var(--pic) center / cover no-repeat;
+    color: #fff;
+  }
+  .af-tile.af-poster :global(svg) {
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+  }
+  /* "Send original": a tiny HD badge, outlined when off and filled when on,
+     so the state reads at a glance without a tooltip. */
+  .orig-lbl {
+    display: inline-grid;
+    place-items: center;
+    min-width: 22px;
+    height: 16px;
+    padding: 0 3px;
+    border: 1.5px solid currentColor;
+    border-radius: 4px;
+    font-size: var(--fs-micro);
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1;
+  }
+  .att-tool.orig.on .orig-lbl,
+  .att-act.on .orig-lbl {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+  .att-act .orig-lbl {
+    margin-right: 2px;
+  }
+  .att-tool.asis {
+    width: auto;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-small);
+    font-weight: 600;
+  }
+  .att-large .af-sub {
+    font-variant-numeric: tabular-nums;
+  }
+  .af-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
   }
   .att-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--fs-ui);
+    font-weight: 500;
+  }
+  .af-sub {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
   .att-chip.loading {
-    width: 64px;
-    height: 64px;
+    width: 132px;
+    height: 132px;
     display: grid;
     place-items: center;
   }
@@ -2989,11 +4339,42 @@
   .input-box {
     display: flex;
     align-items: flex-end;
-    gap: 3px;
+    gap: 2px;
+    min-height: 50px;
     background: transparent;
     border: none;
     border-radius: 0;
-    padding: 3px 8px;
+    /* The panel's 8px inner margin: a lit Send circle kept off the edge. */
+    padding: var(--sp-2);
+  }
+  /* Aa, the formatting bar's switch: two letters at the icons' optical
+     weight, lit in the accent's ink while the bar is showing. */
+  .aabtn {
+    width: auto;
+    min-width: 34px;
+    padding: 0 var(--sp-1);
+    font-size: var(--fs-ui);
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+  .aabtn.on {
+    color: var(--accent-hover);
+  }
+  /* The bar arrives as a row of the same surface, fading in where it stands:
+     the box grows by the row's height once, and nothing slides. */
+  .input-shell > :global(.fmt-bar) {
+    animation: fmt-row-in var(--dur-move) var(--ease-out);
+  }
+  @keyframes fmt-row-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .sel-pop {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 40px;
+    z-index: 20;
   }
   .input-box.recording {
     align-items: center;
@@ -3071,10 +4452,8 @@
   .prev-bar.on {
     background: var(--accent);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .rec-fill {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .rec-fill {
+    transition: none;
   }
   @keyframes rec-pulse {
     0%,
@@ -3085,10 +4464,8 @@
       opacity: 0.35;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .rec-dot {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .rec-dot {
+    animation: none;
   }
   /* (Focus ring moved up to .input-shell — the whole well glows as one.) */
   /* The base-direction indicator. Deliberately small and quiet: it is a mode
@@ -3146,6 +4523,18 @@
     box-sizing: border-box;
     width: auto;
   }
+  /* An empty box is one line whatever the placeholder says: "Message
+     #brainstorm" wrapped to two lines in the phone's pill and made the bar
+     taller than the text it was waiting for. It ends in an ellipsis instead. */
+  .draft:placeholder-shown {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .draft::placeholder {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   /* Where the engine supports it, the box grows to fit its own value and JS is
      left holding only the cap — see AUTOFIT in autosize(). `auto` rather than
      the `hidden` above because the height is no longer a rounded number of ours
@@ -3177,15 +4566,10 @@
     inset: -2px;
     border-radius: inherit;
     border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
-    animation: seal-breathe 2.4s ease-in-out infinite;
+    /* Armed is a state, so it holds still: the ring used to breathe beside
+       the text you were typing. */
+    opacity: 0.8;
     pointer-events: none;
-  }
-  @keyframes seal-breathe {
-    0%, 100% { opacity: 0.45; transform: scale(1); }
-    50% { opacity: 1; transform: scale(1.06); }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .sealbtn.armed::after { animation: none; opacity: 0.8; }
   }
 
   /* The overflow trigger wears the composer's own icon-button clothes rather
@@ -3236,11 +4620,9 @@
   }
   /* app.css already zeroes transition durations under reduced motion; also
      drop the scale so hover doesn't snap the glyph around. */
-  @media (prefers-reduced-motion: reduce) {
-    .iconbtn:hover:not(:disabled),
-    .iconbtn:active:not(:disabled) {
-      transform: none;
-    }
+  :global(:root[data-motion="reduced"]) .iconbtn:hover:not(:disabled),
+  :global(:root[data-motion="reduced"]) .iconbtn:active:not(:disabled) {
+    transform: none;
   }
   .mini {
     padding: 2px 6px;
@@ -3301,20 +4683,29 @@
      selector here cannot reach a child component's element. */
   .composer.mobile :global(.fmt-bar) {
     opacity: 1;
-    flex-wrap: wrap;
-    padding-bottom: 6px;
     gap: var(--sp-1);
+    padding-bottom: var(--sp-1);
+    /* ONE row that scrolls sideways, the way a keyboard's accessory row does.
+       It used to wrap, and with ten buttons the "two rows of four" were three
+       rows: 150px of bar, which with the keyboard up left about a hundred
+       pixels of conversation above the text being formatted. */
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
   }
-  /* Two rows of four rather than eight abreast: eight shared 322px gave each
-     button 33px, side by side with its neighbours, in a row where hitting the
-     wrong one silently inserts the wrong markers into the message. */
+  .composer.mobile :global(.fmt-bar)::-webkit-scrollbar {
+    display: none;
+  }
+  /* Full finger targets, side by side: a wrong neighbour silently inserts the
+     wrong markers into the message. */
   .composer.mobile :global(.fmtbtn) {
-    flex: 1 1 21%;
+    flex: 1 0 var(--tap-min);
     width: auto;
     height: var(--tap-min);
   }
-  /* The separators are a desktop grouping cue; in a wrapped grid they'd land
-     mid-row and eat 22px that the buttons need. */
+  /* The separators are a desktop grouping cue; at finger size they only push
+     the last buttons further out of reach. */
   .composer.mobile :global(.fmt-sep) {
     display: none;
   }
@@ -3323,15 +4714,80 @@
     min-width: var(--tap-min);
     min-height: var(--tap-min);
   }
+  /* The one control that opens something rather than doing something — tinted
+     so the row reads as [more] [text] [emoji] [send] rather than four glyphs. */
+  /* The phone bar (prototype phone-channel): a hairline above, a round +,
+     the text in a pill, emoji beside it, and mic-or-send in a round button.
+     The visible circles are 40px; the hit areas stay at --tap-min. */
+  .composer.mobile .input-shell {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+  }
+  .composer.mobile .input-box {
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 0;
+  }
+  .composer.mobile .draft {
+    /* Beats the base rule's !important transparent ground: on the phone the
+       text sits in its own pill. */
+    background: var(--bg-3) !important;
+    border-radius: 20px;
+    min-height: 40px;
+    padding: 9px 14px;
+  }
+  /* The emoji key: its glyph turns to a keyboard while Express is open, and
+     the new glyph arrives with a small turn so the change is noticed. */
+  .composer.mobile .xbtn.on {
+    color: var(--accent-hover);
+  }
+  .xbtn-ic {
+    display: grid;
+    place-items: center;
+    animation: xbtn-in 160ms var(--ease-out);
+  }
+  @keyframes xbtn-in {
+    from {
+      opacity: 0;
+      transform: scale(0.72) rotate(-24deg);
+    }
+  }
+  :global(:root[data-motion="reduced"]) .xbtn-ic {
+    animation: xbtn-fade 80ms linear;
+  }
+  @keyframes xbtn-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  .morebtn-ic {
+    display: grid;
+    place-items: center;
+    transition: transform var(--dur-move) var(--ease-out);
+  }
+  .morebtn.open .morebtn-ic {
+    transform: rotate(45deg);
+  }
+  .composer.mobile .morebtn.open {
+    color: var(--text);
+  }
+  .composer.mobile .morebtn,
+  .composer.mobile .mic-round {
+    color: var(--text-muted);
+    /* A 40px disc inside the 44px target: the ground stops at the padding. */
+    padding: 2px;
+    background: var(--bg-3);
+    background-clip: content-box;
+    border-radius: 50%;
+  }
+  /* The same small glyph as emoji, in a full finger target: the ground is a
+     36px disc inside the 44px+ hit area, not a button that size. */
   .composer.mobile .sendbtn {
     width: var(--tap-min);
     height: var(--tap-min);
-    margin: 2px 0;
-  }
-  /* The one control that opens something rather than doing something — tinted
-     so the row reads as [more] [text] [emoji] [send] rather than four glyphs. */
-  .composer.mobile .morebtn {
-    color: var(--accent-hover);
+    padding: calc((var(--tap-min) - 36px) / 2);
+    background-clip: content-box;
   }
   /* The recording transport is a different child set, and the row rules above
      were written for the composing one: with align-items:flex-end the 44px send
@@ -3351,7 +4807,7 @@
      optical weight as a 20px glyph instead of shouting. Not tokenised — this is
      an optical match to a specific glyph size, not a step on the type scale. */
   .gifbtn {
-    font-size: 11px;
+    font-size: var(--fs-micro);
     font-weight: 800;
     font-family: inherit;
     letter-spacing: 0.02em;
@@ -3361,8 +4817,6 @@
      select: a long press (or a tap misread as one) raises the blue handles and
      the Copy/Share bar over the composer. */
   .gifbtn,
-  .tile-gif,
-  .tile-aa,
   .s-enter {
     -webkit-user-select: none;
     user-select: none;
@@ -3381,25 +4835,38 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /* The size of the controls beside it (emoji, Aa), and an icon: the accent
+     arrives as ink on a soft ground only while there is something to send. */
   .sendbtn {
     display: grid;
     place-items: center;
-    width: 38px;
-    height: 38px;
+    width: 34px;
+    height: 34px;
     padding: 0; /* beat the global button padding — it un-centers the icon */
     flex-shrink: 0;
     align-self: flex-end;
-    margin: 2px 0 2px 2px;
     border-radius: 50%;
-    background: var(--accent);
-    color: var(--accent-fg);
-    transition: opacity var(--dur-quick) ease, transform var(--dur-quick) ease;
+    background: transparent;
+    color: var(--text-faint);
+    transition:
+      background var(--dur-quick) var(--ease-out),
+      color var(--dur-quick) var(--ease-out),
+      transform var(--dur-quick) var(--ease-lift);
+  }
+  .sendbtn.ready {
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+  }
+  .sendbtn.ready:hover {
+    transform: scale(1.06);
   }
   .sendbtn:active:not(:disabled) {
-    transform: scale(0.9);
+    transform: scale(0.92);
   }
+  /* Nothing to send yet: present, so the row never shifts, but plainly not
+     a thing to press — fainter than the live controls beside it. */
   .sendbtn:disabled {
-    opacity: 0.35;
+    opacity: 0.55;
   }
   /* On send the plane takes off up-right, then glides back in from the left —
      one quick whoosh, clipped to the round button. */
@@ -3411,11 +4878,11 @@
   }
   @keyframes send-launch {
     45% {
-      transform: translate(26px, -26px);
+      transform: translate(22px, -22px);
       opacity: 0;
     }
     46% {
-      transform: translate(-20px, 20px);
+      transform: translate(-18px, 18px);
       opacity: 0;
     }
     100% {
@@ -3424,69 +4891,236 @@
     }
   }
 
-  /* ---- the "+" sheet: a tray of tiles ---- */
-  .sheet-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: var(--sp-2) var(--sp-1);
-    padding: var(--sp-2) var(--sp-2) var(--sp-3);
-  }
-  .tile {
+  /* ---- the media picker: Recent, the four big ones, then the rest ---- */
+  .picker {
+    width: 352px;
+    max-width: calc(100vw - 32px);
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    padding: 10px var(--sp-1) var(--sp-2);
-    background: transparent;
-    color: var(--text);
-    border: none;
-    border-radius: var(--radius-md);
-    -webkit-tap-highlight-color: transparent;
+    gap: var(--sp-1);
+    padding: 2px;
   }
-  .tile:active {
-    background: var(--bg-2);
+  .recent {
+    padding: var(--sp-1) var(--sp-3) var(--sp-3);
   }
-  .tile:active .tile-ic {
-    transform: scale(0.94);
+  .recent.in-menu {
+    padding: var(--sp-1) 2px var(--sp-2);
+    border-bottom: 1px solid var(--hairline);
+    width: 0;
+    min-width: 100%;
   }
-  .tile-ic {
-    display: grid;
-    place-items: center;
-    width: 54px;
-    height: 54px;
-    border-radius: var(--radius-lg);
-    /* --bg-2, not --bg-3: the sheet itself is grounded on --bg-elevated, which
-       aliases --bg-3, so a plate in the same colour vanished into it. */
-    background: var(--bg-2);
-    color: var(--accent-hover);
-    transition: transform var(--dur-quick) ease, background var(--dur-quick) ease;
-  }
-  /* A lit tile is a switch that is ON — Formatting is the one tile that stays
-     rather than opens. */
-  .tile.on .tile-ic {
-    background: var(--accent);
-    color: var(--accent-fg);
-  }
-  /* Word, not glyph: no icon for "GIF" reads correctly, and every other client
-     spells it out. Sized to sit as one optical weight with the 22px glyphs. */
-  .tile-gif {
-    font-size: var(--fs-compact);
-    font-weight: 800;
-    letter-spacing: 0.02em;
-  }
-  .tile-aa {
-    font-size: var(--fs-title);
-    font-weight: 700;
-  }
-  .tile-lbl {
-    max-width: 100%;
+  .recent-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 0 2px var(--sp-2);
     font-size: var(--fs-small);
     font-weight: 600;
-    line-height: 1.15;
-    text-align: center;
+    color: var(--text);
+  }
+  .recent-sub {
+    font-weight: 400;
+    color: var(--text-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* The phone's strip: big tiles in one row that scrolls sideways. */
+  .recent-strip {
+    display: flex;
+    gap: var(--sp-2);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    contain: content;
+    margin: 0 calc(-1 * var(--sp-3));
+    padding: 0 var(--sp-3);
+    scroll-snap-type: x proximity;
+    scroll-padding: 0 var(--sp-3);
+  }
+  .recent-strip::-webkit-scrollbar {
+    display: none;
+  }
+  /* The desktop grid: five across, two rows at most, so the newest ten
+     pictures read as a contact sheet above the actions. */
+  .recent-strip.grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+  }
+  .recent .recent-tile {
+    position: relative;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    width: 96px;
+    height: 96px;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-xl);
+    background: var(--bg-2);
+    color: var(--text-muted);
+    scroll-snap-align: start;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-quick) var(--ease-out);
+  }
+  .recent .recent-tile.menu-item {
+    width: auto;
+    height: auto;
+    aspect-ratio: 1;
+    border-radius: var(--radius-md);
+    padding: 0;
+    gap: 2px;
+  }
+  .recent .recent-tile.pic {
+    border-color: transparent;
+  }
+  .recent .recent-tile:active {
+    transform: scale(0.96);
+  }
+  @media (pointer: fine) {
+    .recent .recent-tile.menu-item:hover {
+      background: var(--bg-3);
+    }
+    .recent .recent-tile.pic.menu-item:hover img {
+      transform: scale(1.06);
+    }
+  }
+  .recent .recent-tile.menu-item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent-hover);
+  }
+  .recent-tile img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform var(--dur-move) var(--ease-out);
+  }
+  .recent-ic {
+    display: grid;
+    place-items: center;
+    color: var(--accent-hover);
+  }
+  .recent-name {
+    max-width: 100%;
+    padding: 0 6px;
+    font-size: var(--fs-micro);
+    line-height: 1.15;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recent .recent-tile.added {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .recent-tile.added img {
+    opacity: 0.55;
+  }
+  .recent-check {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  /* The four big ones: a tinted well over a label, each in its own hue of the
+     brand light, so the eye finds "picture" or "GIF" by colour as much as by
+     word. The wells' ink is the aurora token of the theme in force, which
+     clears 3:1 on its own tint in both. */
+  .pick-prime {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-1);
+    padding: var(--sp-1) 0;
+  }
+  .picker .pick-tile.menu-item {
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    min-height: 0;
+    padding: var(--sp-2) 2px;
+    border-radius: var(--radius-lg);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    text-align: center;
+  }
+  .pick-well {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--well) 17%, var(--bg-elevated));
+    color: color-mix(in srgb, var(--well) 74%, var(--text));
+    transition: transform var(--dur-quick) var(--ease-out);
+  }
+  .picker .pick-tile.menu-item:active .pick-well {
+    transform: scale(0.94);
+  }
+  .pick-glyph {
+    font-size: var(--fs-compact);
+    font-weight: 800;
+  }
+  .pick-lbl {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hue-1 {
+    --well: var(--aurora-1);
+  }
+  .hue-2 {
+    --well: var(--aurora-2);
+  }
+  .hue-3 {
+    --well: var(--aurora-3);
+  }
+  .hue-4 {
+    --well: var(--aurora-spark);
+  }
+  /* The rest: a quiet two-column list. */
+  .pick-rest {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px var(--sp-1);
+    padding-top: var(--sp-1);
+    border-top: 1px solid var(--hairline);
+  }
+  .picker .pick-row.menu-item {
+    gap: var(--sp-2);
+    min-height: 34px;
+    padding: 0 var(--sp-2);
+    min-width: 0;
+  }
+  .pick-row-lbl {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* A switch in the + menu (seal, formatting) says it is on with a tick at
+     the row's end, the menu's own idiom for a toggled item. */
+  .add-on {
+    margin-left: auto;
+    display: inline-flex;
+    color: var(--accent-hover);
   }
 </style>

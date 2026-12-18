@@ -88,6 +88,10 @@ func (c *DeviceCert) Verify() bool {
 	if len(c.AccountPub) != ed25519.PublicKeySize || len(c.DevicePub) != ed25519.PublicKeySize {
 		return false
 	}
+	// A small-order account key verifies forgeries (keyorder.go).
+	if !UsableAccountKey(c.AccountPub) {
+		return false
+	}
 	return ed25519.Verify(c.AccountPub, c.signingBytes(), c.Sig)
 }
 
@@ -116,6 +120,17 @@ func ParseDeviceCert(b []byte) (*DeviceCert, bool) {
 		return nil, false
 	}
 	return &c, true
+}
+
+// AccountKeyOf returns the account public key a member credential speaks for:
+// the account of a device cert that verifies, and otherwise the credential's
+// own bytes. A legacy bare 32-byte credential is the account key itself; an
+// unverified cert is returned as it is, so it cannot claim another account.
+func AccountKeyOf(cred []byte) []byte {
+	if cert, ok := ParseDeviceCert(cred); ok && cert.Verify() {
+		return cert.AccountPub
+	}
+	return cred
 }
 
 // DeviceRevocation is an account withdrawing one of its own devices: the same

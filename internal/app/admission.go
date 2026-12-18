@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
+	"errors"
 	"log"
+	"sync/atomic"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -81,7 +85,8 @@ type admissionBatch struct {
 // admit queues a validated join request, waits for its batch to commit, and
 // returns that joiner's welcome. The caller has already decided this request is
 // one we are willing to serve (authorization, ban list, credential binding); by
-// this point the only remaining question is MLS's.
+// this point the only remaining question is MLS's. req.Credential is never
+// empty here: handleInviteRequest fills it from the key package.
 func (s *Service) admit(g *domain.Guild, req inviteRequest, from peer.ID) (welcome []byte, refusal string) {
 	t := &admissionTicket{
 		req: req, from: from,
@@ -195,18 +200,30 @@ func (s *Service) lingerAdmission(b *admissionBatch) {
 // so a wave in which several joiners are retrying still costs two epochs and
 // not two per joiner.
 func (s *Service) commitAdmissions(g *domain.Guild, tickets []*admissionTicket) {
+	if s.mintBarred(g.ID) != nil {
+		for _, t := range tickets {
+			t.err = "inviter is catching up; ask another member"
+		}
+		return
+	}
 	served := s.admitRound(g, tickets)
 
 	var retry []*admissionTicket
 	for _, t := range tickets {
-		if served[t] || len(t.req.Credential) == 0 {
+		if served[t] {
 			continue
 		}
 		// The stale-leaf eviction. It is its own commit — a Remove cannot be
 		// folded into a batch that also re-adds the same signature key, since
 		// the tree would hold it twice mid-commit — but it is rare, and the
 		// re-add it enables rides the batch below.
-		rmCommit, err := s.mls.Remove(s.ctx, g.GroupID, t.req.Credential)
+		var rmCommit []byte
+		var err error
+		if staleLeafByCredential.Load() {
+			rmCommit, err = s.mls.Remove(s.ctx, g.GroupID, t.req.Credential)
+		} else {
+			rmCommit, err = s.evictStaleLeaf(g, t.req.KeyPackage)
+		}
 		if err != nil {
 			continue
 		}
@@ -236,17 +253,92 @@ func (s *Service) commitAdmissions(g *domain.Guild, tickets []*admissionTicket) 
 	s.emitGuildUpdate()
 }
 
-// admitRound runs one batch commit and fills in the welcome for every ticket
+// staleLeafByCredential makes this build's committers evict a stale leaf the
+// way builds before it do, by exact credential bytes, so a test can meet an
+// older committer. Nothing in the product ever sets it.
+var staleLeafByCredential atomic.Bool
+
+// errNoStaleLeaf: no leaf in the tree holds the joiner's signature key, so
+// there is nothing of theirs to evict.
+var errNoStaleLeaf = errors.New("app: no leaf holds the joiner's key")
+
+// evictStaleLeaf removes the leaf whose signature key is the one in the
+// joiner's key package, and returns the commit. That key is what blocks the
+// add (a tree holds each signature key once), and the key package is checked
+// to be signed by it, so the leaf removed is one whose private key the joiner
+// holds.
+//
+// It matches on the key and nothing else. It used to remove by credential
+// bytes; a device linked again keeps its key but gets a new certificate with
+// a new issue time, so its old leaf carried other bytes, the removal found
+// nothing, and the join failed with "invite failed" for good. Matching on the
+// account instead would let one device of an account evict a sibling.
+func (s *Service) evictStaleLeaf(g *domain.Guild, keyPackage []byte) ([]byte, error) {
+	key, err := mls.VerifiedKeyPackageKey(keyPackage)
+	if err != nil {
+		return nil, err
+	}
+	leaves, err := s.mls.Leaves(s.ctx, g.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range leaves {
+		if bytes.Equal(l.Key, key) {
+			return s.mls.RemoveLeaf(s.ctx, g.GroupID, l.Index, key)
+		}
+	}
+	return nil, errNoStaleLeaf
+}
+
+// admitRound admits a round of tickets and fills in the welcome for every one
 // that made it in. The returned set is who was served.
+//
+// It is one commit unless the round mixes joiners that asked for a
+// post-quantum sealed welcome with joiners from older builds, in a group that
+// can seal: one welcome serves every joiner of a commit, and an older build
+// cannot read a sealed one, so those go in two commits (mls.AdmissionBatches,
+// docs/POST-QUANTUM.md).
 func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*admissionTicket]bool {
 	served := map[*admissionTicket]bool{}
 	kps := make([][]byte, 0, len(tickets))
 	for _, t := range tickets {
 		kps = append(kps, t.req.KeyPackage)
 	}
+	batches := s.mls.AdmissionBatches(s.ctx, g.GroupID, kps)
+	if len(batches) < 2 {
+		s.admitBatch(g, tickets, served)
+		return served
+	}
+	for _, idx := range batches {
+		batch := make([]*admissionTicket, 0, len(idx))
+		for _, i := range idx {
+			batch = append(batch, tickets[i])
+		}
+		s.admitBatch(g, batch, served)
+	}
+	return served
+}
+
+// admitBatch runs one batch commit and marks who it served.
+func (s *Service) admitBatch(g *domain.Guild, tickets []*admissionTicket, served map[*admissionTicket]bool) {
+	kps := make([][]byte, 0, len(tickets))
+	for _, t := range tickets {
+		kps = append(kps, t.req.KeyPackage)
+	}
+	// A joiner that says it is a bot is marked before it is in the group, so
+	// no key is ever wrapped for it in a channel that keeps bots out (review
+	// Q4). Only the owner can mark; a moderator admitting leaves it to the
+	// owner, and meanwhile the declaration keeps it out of wraps (allowedNow).
+	for _, t := range tickets {
+		if t.req.Profile.Bot {
+			f := accountFingerprintOf(t.req.Credential)
+			s.noteDeclaredBot(f)
+			s.autoMarkBot(g.ID, f, true)
+		}
+	}
 	commit, welcome, accepted, err := s.mls.AddMembers(s.ctx, g.GroupID, kps)
 	if err != nil {
-		return served
+		return
 	}
 	s.logCommit(g.GroupID, commit)
 	// One publish for the whole batch: the saving that makes a join wave cheap
@@ -259,16 +351,14 @@ func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*a
 	}
 	for _, i := range accepted {
 		t := tickets[i]
-		t.welcome = welcome
+		// A sealed welcome holds a seal for each joiner; each is sent its own.
+		t.welcome = mls.WelcomeFor(welcome, t.req.KeyPackage)
 		served[t] = true
-		if len(t.req.Credential) > 0 {
-			// Learn the joiner's display name over this reliable stream (their
-			// gossip announce may be lost while their mesh warms up).
-			s.learnProfile(accountFingerprintOf(t.req.Credential), t.req.Profile)
-			s.clearPendingDMInvite(g.ID, accountFingerprintOf(t.req.Credential))
-		}
+		// Learn the joiner's display name over this reliable stream (their
+		// gossip announce may be lost while their mesh warms up).
+		s.learnProfile(accountFingerprintOf(t.req.Credential), t.req.Profile)
+		s.clearPendingDMInvite(g.ID, accountFingerprintOf(t.req.Credential))
 		// Keep this member reachable, especially over a relay.
 		s.host.Protect(t.from)
 	}
-	return served
 }

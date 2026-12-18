@@ -1,10 +1,11 @@
 <script>
-  // Pick a disappearing-messages timer for one conversation (this device's
-  // choice — see lib/ephemeral). Messages you send here after this carry an
-  // expiry and erase on every side when it passes.
+  // Pick a disappearing-messages timer for one conversation (your choice, on
+  // all your devices — see lib/ephemeral). Messages you send here after this
+  // carry an expiry and erase on every side when it passes.
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import { S, flash } from "../lib/state.svelte.js";
+  import { humanError } from "../lib/errors.js";
   import { TTL_OPTIONS, channelTTL, setChannelTTL } from "../lib/ephemeral.svelte.js";
 
   let { onClose } = $props();
@@ -12,8 +13,13 @@
   const channelId = $derived(S.modal?.channelId || S.activeChannelId);
   const current = $derived(channelTTL(channelId));
 
-  function pick(secs) {
-    setChannelTTL(channelId, secs);
+  async function pick(secs) {
+    try {
+      await setChannelTTL(channelId, secs);
+    } catch (e) {
+      flash(`Couldn't change the timer: ${humanError(e)}`, "error");
+      return;
+    }
     flash(secs ? `Messages now disappear after ${TTL_OPTIONS.find((o) => o.secs === secs)?.label}` : "Disappearing messages off", "success");
     onClose();
   }
@@ -21,13 +27,14 @@
 
 <Modal title="Disappearing messages" {onClose}>
   <p class="muted intro">
-    New messages you send in this conversation will erase themselves — on every
-    device — once the timer runs out. Applies to messages you type from now on.
+    Messages you send in this conversation from now on are deleted after the
+    time you choose. Messages sent from your devices still on Concord 0.60
+    don't get the timer.
   </p>
-  <div class="opts" role="radiogroup" aria-label="Disappear timer">
+  <div class="choices" role="radiogroup" aria-label="Disappear timer">
     {#each TTL_OPTIONS as o (o.secs)}
       <button
-        class="opt"
+        class="choice"
         class:sel={current === o.secs}
         role="radio"
         aria-checked={current === o.secs}
@@ -45,37 +52,5 @@
     font-size: var(--fs-ui);
     line-height: 1.5;
     margin: 0 0 12px;
-  }
-  .opts {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .opt {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 11px 14px;
-    background: var(--bg-1);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    color: var(--text);
-    font-size: var(--fs-ui);
-    text-align: left;
-    transition:
-      background var(--dur-quick) ease,
-      border-color var(--dur-quick) ease;
-  }
-  .opt:hover,
-  .opt:active {
-    background: var(--bg-3);
-    border-color: var(--accent);
-  }
-  .opt.sel {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  .opt :global(svg) {
-    color: var(--accent-hover);
   }
 </style>

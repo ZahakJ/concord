@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/mbxseal"
 	cnet "github.com/ZahakJ/concord/internal/net"
 	"github.com/ZahakJ/concord/internal/store"
 	"github.com/ZahakJ/concord/internal/transport"
@@ -37,7 +39,53 @@ import (
 // host, gossipsub bus, MLS group-crypto engine, and encrypted store, and
 // presents one UI-agnostic API. Both the headless CLI and the Wails GUI drive
 // Concord exclusively through a Service.
+// syncAskFunc and inviteAskFunc are the shapes of the two request transports
+// tests can stand in for (Service.requestSync, Service.requestInvite).
+type syncAskFunc func(ctx context.Context, to peer.ID, request []byte) ([]byte, error)
+type inviteAskFunc func(ctx context.Context, to peer.AddrInfo, request []byte) ([]byte, error)
+
 type Service struct {
+	// settleMu serializes settleChannelLayout: each settle reads the log and
+	// then writes channel by channel, and an older read must not land last.
+	settleMu sync.Mutex
+	// releaseProfile lets go of the shared profile lock (profilelock.go).
+	releaseProfile func()
+	// pinIx caches which archive pages hold pins (ChroniclePins).
+	pinIx chroniclePinIndex
+	// statIx counts each archived author's messages for the cards
+	// (chronstats.go).
+	statIx chronicleStatsIndex
+	// moveMemo keeps the move record's passed origin checks (moverecord.go).
+	moveMemo originMemo
+	// chunkIx is which archive pages each guild's manifests name
+	// (guildNamesChunk).
+	chunkIx chronicleChunkIndex
+	// forumIx is the opening messages of imported forum posts (forumarchive.go).
+	forumIx archiveForumIndex
+	// medIx is the archive's pictures and files for the Media tab
+	// (chronmedia.go).
+	medIx archiveMediaIndex
+	// linkCache keeps each guild's resolved archive links (chronlink.go), and
+	// linkPublishMu orders the owner's link-table editions on this device.
+	linkCache     linkViewCache
+	linkPublishMu sync.Mutex
+	// custody is the owner's device's queue of requests on names closed to
+	// them, declined in its next edition (chronlink_custody.go).
+	custody custodyState
+	// nameGuard keeps each guild's folded history names and seat order
+	// (nameguard.go).
+	nameGuard nameGuardState
+	// manifests keeps each guild's verified archive manifest (chronicle.go).
+	manifests manifestCache
+	// hosted: the bridge this app runs as its child, per guild, and the
+	// owner's pending adoption of its correspondence (chronlink_mirror.go).
+	hosted hostedBridges
+	// pinv is the personal-invite host's in-process state: a lock per
+	// invite and the failure budgets (pinvite.go).
+	pinv pinviteState
+	// album holds the attachments prepared for an album and not yet sent
+	// (album.go).
+	album albumState
 	// ctx is the Service's own lifetime, derived from the caller's in Start and
 	// cancelled first thing in Close. Every background loop, the gossipsub
 	// router and each topic reader hang off it. The caller's context is NOT
@@ -47,6 +95,13 @@ type Service struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	dataDir string
+	// closeOnce makes Close (and the self-erase's own close) close the session
+	// once; erase ties the self-erase to Close (eraseGate).
+	closeOnce sync.Once
+	erase     *eraseGate
+	// markerGone: selfRevoked found this device revoked with no device
+	// marker (revokedWithoutMarker).
+	markerGone bool
 
 	id    *identity.Identity
 	host  *cnet.Host
@@ -60,10 +115,35 @@ type Service struct {
 	// and files when the internet is not there (offgrid.go).
 	offgrid *transport.Manager
 
+	// relay is the call media relay (mediarelay.go): its server half on a
+	// desktop, its client half everywhere.
+	relay mediaRelay
+
+	// What this device can say about who holds each leaf (seatcheck.go).
+	seatOnce    sync.Once
+	seats       *seatState
+	seatKeyOnce sync.Once
+	seatOwnKey  []byte
+
 	mu             sync.RWMutex
 	guilds         map[string]*domain.Guild // by guild ID
 	channelToGuild map[string]string        // channel ID -> guild ID
 	onMessage      []func(domain.Message)
+	// Channel panels (panels.go): the receive limiter, cells waiting for
+	// their anchor, counters, and the debounced change feed.
+	panelRecv    panelRecvLimiter
+	panelHeld    panelHeld
+	panelStats   panelCounters
+	onPanel      []func(channelID, panelID string)
+	panelEvMu    sync.Mutex
+	panelEvDue   map[string]bool
+	panelResume  panelResume
+	panelMissing panelNoAnchor
+	panelOut     panelOut
+	panelData    panelData // the volatile lane's floor and budget (panelpush.go)
+	// depositsQueued counts the sends that went on to the offline members'
+	// mailboxes; a frame of panel data cells does not (§11).
+	depositsQueued atomic.Int64
 
 	// inviteMu serializes the add-and-publish critical section of
 	// handleInviteRequest. The owner is the sole committer, but libp2p runs one
@@ -89,6 +169,10 @@ type Service struct {
 	memberSetMu sync.Mutex
 	memberSets  map[string]*memberSet
 
+	// dmGate keeps a direct conversation's gossip between its devices
+	// (dmgate.go).
+	dmGate dmGate
+
 	// syncFlight holds the catch-ups running right now (see coalesceSync),
 	// under its own mutex for the same reason as memberSetMu.
 	syncFlightMu sync.Mutex
@@ -96,12 +180,21 @@ type Service struct {
 	// syncedAt is when a catch-up last completed per guild|peer, under
 	// syncFlightMu: the order a guild-wide catch-up asks members in.
 	syncedAt map[string]time.Time
-	// requestSync is the transport a catch-up asks over; nil means the host's
-	// sync protocol. Tests put a hand on it to hold a request open.
-	requestSync func(ctx context.Context, to peer.ID, request []byte) ([]byte, error)
+	// requestSync is the transport a catch-up asks over; unset means the
+	// host's sync protocol. Tests put a hand on it to hold a request open, or
+	// to answer as some other peer would; atomic, because the service's own
+	// catch-ups read it while a test swaps it.
+	requestSync atomic.Pointer[syncAskFunc]
+	// requestInvite is the transport a heal asks over; unset means the host's
+	// invite protocol. Tests put a hand on it to see what a heal does with a
+	// Welcome for the wrong group.
+	requestInvite atomic.Pointer[inviteAskFunc]
 	// dropLive, when set, discards a live message before it is stored: a test's
 	// stand-in for gossip losing one. Never set outside tests.
 	dropLive atomic.Pointer[func(domain.Message) bool]
+	// held keeps live message actions that arrived before what they depend on:
+	// their target row, or the readmit of their sender (heldactions.go).
+	held heldActions
 
 	// pendingDMInvites tracks DM invitees (1:1 and group) who haven't joined
 	// yet (guild ID -> set of fingerprints). When such a peer later connects we
@@ -110,6 +203,30 @@ type Service struct {
 	// lost) when it was made. Persisted in the settings table (see dmState).
 	dmInviteMu       sync.Mutex
 	pendingDMInvites map[string]map[string]bool
+	// linkDMs holds the DMs this device made for "Invite by link" (guild ID
+	// -> the account that redeemed the code, "" until someone has). The code
+	// admits one account; see linkDMRefusal. Under dmInviteMu, persisted in
+	// dmState.
+	linkDMs map[string]string
+	// openDMs are the group DMs this device shared on purpose with a code of
+	// their own (ShareableInviteCode): their door admits whoever presents one.
+	// Under dmInviteMu, persisted in dmState.
+	openDMs map[string]bool
+	// dmDoor is the DM door version dmState was last written under
+	// (dmDoorVersion). Under dmInviteMu.
+	dmDoor      int
+	dmDoorLeft  []string
+	dmDoorTries int
+
+	// The contact book (contactbook.go): links, their requests, aliases, and
+	// the requests this device sent. contactHostMu runs one throwaway host at
+	// a time (contacthost.go).
+	contactMu       sync.Mutex
+	contacts        *contactBook
+	contactDrained  map[string]time.Time
+	contactAnswered map[string]time.Time
+	contactHostMu   sync.Mutex
+	contactDirty    bool // under contactMu: the book changed in a drain
 
 	// requests holds message requests from strangers (fingerprint -> the invite
 	// we are deliberately NOT redeeming yet; see request.go). Its own mutex: the
@@ -154,17 +271,65 @@ type Service struct {
 
 	voiceMu    sync.Mutex
 	voiceRooms map[string]context.CancelFunc // channel ID -> heartbeat stop (rooms we're IN)
+	// voiceSayMu orders what this node says about its own presence: a "join"
+	// (heartbeat, link-count change, reannounce) is checked against
+	// voiceRooms and published under it, and so is the "leave". Without it a
+	// join raced past the leave — the page's link count dropping to zero as
+	// it hung up was announced a moment after the goodbye — and put the node
+	// back in everybody's roster, ringing the other side for a call nobody
+	// was in. Taken before voiceMu, never while holding it.
+	voiceSayMu sync.Mutex
+	// voiceSeq is the number on the last presence this node published
+	// (nextVoiceSeqLocked); guarded by voiceSayMu.
+	voiceSeq int64
+	// voiceSeen: per room, per node, the number on the last presence taken
+	// from it (staleVoicePresence); guarded by voiceMu.
+	voiceSeen map[string]map[peer.ID]int64
+	// voiceCtl: per room and control key, the number on the newest call
+	// control this node said, so an older one's repeats stop
+	// (repeatCallControl); guarded by voiceSayMu.
+	voiceCtl map[string]int64
+	// voiceLinks is, per room we are in, the media-connection count its page
+	// last reported (SetVoiceLinks); guarded by voiceMu like voiceRooms.
+	voiceLinks map[string]int
+	// peer -> when a failed call signal to it was last logged (voiceMu).
+	signalLost map[peer.ID]time.Time
+	// callReach rations the lookups and dials presence may cause (voice.go).
+	callReach callReach
+	// signalLog replaces log.Printf for a lost call signal; tests only.
+	signalLog func(string, ...any)
+	// voicePeers: channel -> node -> when its last "join" was heard there;
+	// voiceHolds: signals that came ahead of their sender's join (voiceroom.go).
+	// Both guarded by voiceMu.
+	voicePeers map[string]map[peer.ID]time.Time
+	voiceHolds map[peer.ID][]voiceHeld
+	// Peeks (voicepeek.go), all guarded by voiceMu:
+	// voicePeekers: channel -> node -> when its last "peek" was heard there;
+	// voicePeeks: the room this node is peeking at, while it is;
+	// voicePeekState: per room this node is in, what its page shares for
+	// peeks and whom it serves (SetVoicePeekState);
+	// voiceLive: per room, what each node in it last said it shares;
+	// peekRoomsHeard: per sender, the rooms it announced peeks at lately.
+	voicePeekers   map[string]map[peer.ID]time.Time
+	voicePeeks     map[string]*voicePeek
+	voicePeekState map[string]voicePeekState
+	voiceLive      map[string]map[peer.ID]voicePeekState
+	peekRoomsHeard map[peer.ID]map[string]time.Time
+	peekWatched    map[string]bool
+	onPeekSignal   []func(from, channelID string, data []byte)
 	// voiceWatched marks voice channels whose presence topic we passively listen
 	// to (for every voice channel in every guild), so the sidebar can show who's
 	// in a call without us having to join it — guild-wide voice presence.
 	voiceWatched    map[string]bool
 	onVoicePresence []func(from, fingerprint, channelID, action, target, dest string)
-	onVoiceSignal   []func(from string, data []byte)
+	onVoiceSignal   []func(from, channelID string, data []byte)
 
-	onTyping      []func(from, channelID string)
+	onTyping      []func(from, channelID string, stop bool)
 	onGuildUpdate []func()
 	onGuildInvite []func(GuildInvite)
 	onReadState   []func(channelID string, at int64)
+	onHidden      []func(channelID, messageID string, hidden bool)
+	onChatPrefs   []func()
 	// onStory fires when a guild's stories change ("" = expiry sweep, several
 	// guilds may have changed). See story.go.
 	onStory []func(guildID string)
@@ -180,13 +345,21 @@ type Service struct {
 	pendingReadMark map[string]int64
 	readMarkTimer   *time.Timer
 
-	// Browser-guest sessions (see guest.go): issued meeting tokens, the live
-	// sessions per channel, and the same sessions by id — a guest in a call is
-	// addressed as the voice peer "guest:<id>".
+	// "Delete for me" ops awaiting broadcast to our own devices (hide.go).
+	hideMu      sync.Mutex
+	pendingHide map[string]store.HideRec
+	hideTimer   *time.Timer
+	hideCursor  map[peer.ID]int64 // per own device: last stamp of its registers we hold
+
+	// Browser-guest sessions (see guest.go): issued links by link id, the live
+	// sessions per channel, the same sessions by id — a guest in a call is
+	// addressed as the voice peer "guest:<id>" — and the visits still in the
+	// handshake, by link id.
 	guestMu       sync.Mutex
 	guestTokens   map[string]guestToken
 	guestSessions map[string][]*guestSession
 	guestByID     map[string]*guestSession
+	guestShakes   map[string]map[*guestHandshake]bool
 	// guestDoor is the instant a channel's guest door stops being locked. A lock
 	// is re-announced every few seconds while it is on (see the front end's
 	// toggleCallLock), so treating it as a lease rather than a flag makes a
@@ -228,6 +401,84 @@ type Service struct {
 	// gate and invite gate consult. Both are guarded by mu.
 	govOps   map[string][]govOp
 	govState map[string]GuildState
+	// chanKeys caches channel keys and grants (chankeys.go); it has its own lock.
+	chanKeys chanKeyState
+	// audSelf caches, per guild, the audiences this account reads a channel
+	// of (audience.go); audMu guards it.
+	audMu   sync.Mutex
+	audSelf map[string]audSelfEntry
+	// govRound: the governance round a roster that gained an account starts
+	// before the next send (audience.go).
+	govRound govRoundState
+	// botFrom: for this account, if it is a marked bot, the from-time of its
+	// grant per channel as last seen (botaccess_svc.go). Guarded by exclMu.
+	botFrom map[string]int64
+	// botInv: bot invites this device issued, and bots waiting for the
+	// owner (botinvite.go). Its own lock.
+	botInv botInviteState
+	// sealedWaiting holds sealed frames that arrived before their key (chanlane.go).
+	sealedWaiting sealedStash
+	// declaredBot is Config.Bot: this account says it is a bot.
+	declaredBot bool
+	// sealCaps records, per account and device (peer id), whether its last
+	// hello said it reads sealed channels (chanaccess_svc.go, D7).
+	sealCapMu sync.Mutex
+	// pinvRetryKick wakes the waiting personal invites' retry loop
+	// (pinvite_retry.go).
+	pinvRetryKick chan struct{}
+	pinvRetryOnce sync.Once
+	// pinvJoinMu orders the person putting a waiting invite away against a
+	// retry attempt writing it (pinvite_retry.go).
+	pinvJoinMu sync.Mutex
+	// doorCaps: what this account's own devices said of the door (door.go).
+	doorCaps doorCapsState
+	sealCaps map[string]map[string]int
+	// headsPending: governance heads named by grants that this node has not
+	// folded yet, with when to stop waiting for each (chankeys.go, P1).
+	headsPending  map[string]map[string]pendingHead
+	headsDistrust map[string]map[string]time.Time // minter -> distrusted until
+	// botMarking dedups autoMarkBot's publishes (chanaccess_svc.go).
+	botMarkMu  sync.Mutex
+	botMarking map[string]bool
+	resigning  map[string]bool // maybeResign in flight, per guild (botMarkMu)
+	stripping  map[string]bool // stripKickedRoles in flight, per guild|member (botMarkMu)
+	// ownerPins are the handovers this device has folded, per guild, and
+	// ownerConflicts when it last refused a rewrite of them (ownerpin.go).
+	// Loaded on first use; guarded by mu.
+	ownerPins      map[string][]store.OwnerPin
+	ownerConflicts map[string]int64
+	// declaredBots are the accounts that have said they are bots, kept
+	// across restarts (review L3). Loaded on first use; guarded by mu.
+	declaredBots map[string]bool
+	// agents: what this account paired and the pairing DMs it sealed
+	// (agentlink.go). Loaded on first use; guarded by agentMu.
+	agentMu sync.Mutex
+	agents  agentState
+	// govCaughtUp: a governance sync round has completed for the guild since
+	// this device joined or started; only then are handovers pinned (review
+	// F1). refusedOps: rewrites already refused, so each is reported once
+	// (F2); ownerConflictN counts reports. preHandover: what this device held
+	// when its fold made it owner (F3). All guarded by mu.
+	govCaughtUp    map[string]bool
+	refusedOps     map[string]map[string]bool
+	ownerConflictN int
+	preHandover    map[string]heldSnapshot
+	// govResponders: accounts that served the guild's log since this device
+	// joined or started (review G1). Guarded by mu.
+	govResponders map[string]map[string]bool
+	// chanExcluded marks restricted channels this account was excluded from and
+	// has purged (chanlane.go, enforceExclusions).
+	exclMu       sync.Mutex
+	chanExcluded map[string]bool
+	// govGen counts each guild's governance rebuilds, so derived answers can
+	// be cached against it (allowedNow). allowedCache has its own lock.
+	govGen       map[string]uint64
+	allowedMu    sync.Mutex
+	allowedCache map[string]allowedEntry
+	// ownerUnverified marks founder-scheme guilds whose founder this device
+	// could not confirm from the group (founderpin.go). While set, the log is
+	// folded with no owner. Guarded by mu.
+	ownerUnverified map[string]bool
 	// govHashes indexes each guild's ingested op hashes for O(1) dedup, instead
 	// of re-hashing the whole op log on every ingest (sync replays the full log).
 	govHashes map[string]map[string]bool
@@ -249,6 +500,9 @@ type Service struct {
 	// outOfSync marks guilds whose MLS epoch gap could not be bridged by any
 	// peer's commit log (see sync.go); the UI surfaces a re-invite hint.
 	outOfSync map[string]bool
+	// outOfSyncClaimed marks the guilds in outOfSync only on a peer's word
+	// (setOutOfSyncClaim): they heal as usual, but their door stays open.
+	outOfSyncClaimed map[string]bool
 	// evicted names the guilds this device is no longer a member of, and why
 	// ("removed" or "banned"). It is a TERMINAL state and deliberately hard to
 	// enter: only a commit we could read that blanked our own leaf, or an
@@ -271,10 +525,39 @@ type Service struct {
 	// it erased the verdict a member on the other branch had just set, and the
 	// two halves sat apart with nobody flagged. See sync.go and heal.go.
 	forkedPeers map[string]map[peer.ID]bool
+	// behindSeen is, per guild, the highest epoch a member stood at while this
+	// device, strictly behind it, could not be bridged there. Unlike forkedPeers
+	// it does not lapse when that member goes offline, and it is persisted: it
+	// is what CannotRepairHere reads. Guarded by mu. See heal.go.
+	behindSeen map[string]uint64
+	// takenOut marks the guilds this device owns in which it read a commit,
+	// from another account's committer, that removes its own leaf. Persisted,
+	// and it holds the out-of-sync flag up until a heal Join. Guarded by mu.
+	// See noteTakenOut in evicted.go.
+	takenOut map[string]bool
+	// behindClaimed is, per guild, the highest epoch a member CLAIMED to stand
+	// at ahead of this device without proof (an EpochGap, or an unreadable
+	// payload with no verifiable commit). In memory only, it bars nothing.
+	// Guarded by mu. See noteBehindClaim in heal.go.
+	behindClaimed map[string]uint64
+	// seenAhead names, per guild, the peers this device itself saw standing
+	// strictly ahead of it there (an EpochGap from them, or a payload from
+	// them it could not read at a higher epoch). A device of this account is
+	// asked for a heal only if it is named here: after a restore this device
+	// may no longer know that a sibling was unlinked, and a sibling that is
+	// not ahead has nothing to give it anyway. Guarded by mu. See heal.go.
+	seenAhead map[string]map[peer.ID]bool
 	// lastReciprocal throttles the catch-up we start when a member tells us, in
 	// its own sync request, that it stands ahead of us (see handleSyncRequest),
 	// keyed guildID|peerID.
 	lastReciprocal map[string]time.Time
+	// ownerChainServed throttles the commit chain served to an owner's device
+	// this tree does not seat (ownerchain.go), keyed guildID|peerID. Guarded
+	// by mu.
+	ownerChainServed map[string]ownerChainServe
+	// behindPersistMu orders the writes of the persisted seen-behind latch.
+	// See persistBehind.
+	behindPersistMu sync.Mutex
 	// lastHealed is when an automatic re-add last completed for a guild; a fresh
 	// fork verdict inside forkEvidenceCooldown of it cannot route another one.
 	// Guarded by mu. See heal.go.
@@ -297,6 +580,41 @@ type Service struct {
 	// claimJoin for why concurrent duplicate joins are actively harmful.
 	joining   map[string]*sync.Mutex
 	joiningMu sync.Mutex
+	// offeredRetry holds, per guild, the code one of our own devices offered
+	// us that we could not redeem yet (owner unreachable, owner catching up).
+	// Retried on the heal tick; see retryOfferedInvites. Guarded by joiningMu;
+	// in-memory, because a restart greets our devices again and they re-offer.
+	offeredRetry    map[string]string
+	offeredRetrying atomic.Bool
+	// offerGaps holds, per device of ours, what the last offer to it had to
+	// leave out, so the offer is made again (see offergap.go).
+	offerGaps  map[peer.ID]*offerGap
+	offerGapMu sync.Mutex
+	// greetRetries holds, per device of ours, the retry of a hello that
+	// failed (greetretry.go).
+	greetRetries map[peer.ID]*greetRetry
+	greetRetryMu sync.Mutex
+	// dropOwnHellos makes this service's next n hellos to a device of ours
+	// fail before they are sent, as a reset connection would, so a test can
+	// lose one. Nothing in the product ever sets it.
+	dropOwnHellos atomic.Int32
+
+	// linkedDevice: this install runs on a device certificate, so the account
+	// existed before it and already has a Notes somewhere (see notesGroup).
+	linkedDevice bool
+	// started is when Start ran; notesGrace counts from it.
+	started time.Time
+	// notesOffer is the latest code one of our own devices offered us for a
+	// Notes group, and siblingOffered whether any of our devices has offered
+	// us its groups since Start. Both guarded by joiningMu; in-memory, because
+	// a restart greets our devices again and they re-offer.
+	notesOffer     string
+	siblingOffered bool
+
+	// liveGaps is topic -> the peer that forwarded a message we had to drop,
+	// waiting for the catch-up noteLiveGap schedules. Guarded by liveGapMu.
+	liveGaps  map[string]peer.ID
+	liveGapMu sync.Mutex
 
 	// blocked is the in-memory mirror of the block list (see block.go), guarded
 	// by mu. A blocked account's DM/guild invites are dropped on arrival.
@@ -305,6 +623,30 @@ type Service struct {
 	// typingOn mirrors the typing-indicator preference (see typing.go), guarded
 	// by mu — it is read on every keystroke's publish and on every inbound hint.
 	typingOn bool
+	// typingPrefMu serialises the stamped read-modify-write of the switch.
+	typingPrefMu sync.Mutex
+
+	// Receipts (see receipts.go). receiptsOn mirrors the read-receipts setting;
+	// the rest is the coalescing queue for outbound acks and read receipts.
+	receiptsOn     atomic.Bool
+	receiptsPrefMu sync.Mutex
+	receiptMu      sync.Mutex
+	pendingAcks    map[string][]string
+	pendingReads   map[string][2]int64
+	receiptTimer   *time.Timer
+	onReceipts     []func(string)
+
+	// beatsStopped is set by Close (stopBeats). The coalescing timers for
+	// receipts, hides and read markers are not armed after it, and a flush
+	// that fires anyway publishes nothing. beatFlights counts the flushes
+	// running now; Close waits for them after stopBeats (at most
+	// closeBeatWait, see waitBeats), so none normally outlives the engine,
+	// host or store. beatGate orders that count against stopBeats. The
+	// re-offer and greet-retry timers (offergap.go, greetretry.go) run
+	// through beat too.
+	beatsStopped atomic.Bool
+	beatGate     sync.Mutex
+	beatFlights  sync.WaitGroup
 
 	// gameSearchOn and gifSearchOn mirror the two off-device search switches
 	// (see offdevice.go), guarded by mu. They are read at the top of the two
@@ -318,6 +660,21 @@ type Service struct {
 	// guarded by mu. A key appearing that isn't in the set is a device that was
 	// linked into their account since we last looked.
 	devices map[string]map[string]bool
+	// deviceScanMu serializes noteDeviceLeaves end to end (read members, fold,
+	// persist, announce): scans run from the heal tick and from every applied
+	// commit, and must not interleave.
+	deviceScanMu sync.Mutex
+	// deviceLive is each contact's devices in the latest scan: in a group we
+	// share now and not unlinked by their account (guarded by mu).
+	deviceLive map[string]map[string]bool
+	// deviceLiveGroups is the same per group (hex group id -> account ->
+	// device keys), so a group that cannot be read in a scan keeps its last
+	// set instead of dropping it. Persisted (deviceLiveKey), guarded by mu.
+	deviceLiveGroups map[string]map[string]map[string]bool
+	// deviceLogMu guards the read-modify-write of the contact device log, and
+	// verifiedDevs: per verified contact, the devices known when verified.
+	deviceLogMu  sync.Mutex
+	verifiedDevs map[string]map[string]bool
 
 	// pendingMembers[guildID][fingerprint] = people you've invited who have
 	// not accepted yet. Bookkeeping for re-pushing the invite, not a roster
@@ -345,6 +702,11 @@ type Service struct {
 	// attachFlight collapses concurrent fetches of one attachment blob (e.g.
 	// the same image rendered several times) into a single network request.
 	attachFlight singleflight.Group
+	// holders scores how members have answered blob requests (blobrace.go).
+	holders holderScores
+	// files is the large-file state: the chunk store, tickets for the local
+	// endpoints, staged files and downloads (largefile.go, filexfer.go).
+	files *largeFiles
 	// chronicleFlight does the same for a page of a history archive, where the
 	// duplication is easier to provoke: a scroll that crosses a chunk boundary
 	// asks for the same megabyte from the render and from the prefetch, and both
@@ -352,6 +714,14 @@ type Service struct {
 	// because sharing one keyspace between two content-addressed namespaces is
 	// a collision waiting for somebody to reuse an id.
 	chronicleFlight singleflight.Group
+	// bridgePolicies caches each guild's Discord-bridge policy (bridgepolicy.go).
+	bridgePolicies bridgePolicyCache
+	bridgeStatuses bridgeStatusCache
+	// chronNamed remembers which guild archive named each picture on the
+	// archive pages read lately, so a picture fetched for one of them can be
+	// pinned (chroniclepins.go). Guarded by chronNamedMu.
+	chronNamedMu sync.Mutex
+	chronNamed   map[string]chronicleName
 
 	// Chat-export import (see chronimport.go). importMu guards both fields and
 	// is the enforcement of one-import-at-a-time: two running at once would
@@ -366,10 +736,25 @@ type Service struct {
 	// previews caches link-preview scrapes (see preview.go).
 	previews *previewCache
 
-	// Mailbox: X25519 keypair for sealing offline envelopes, and the parsed
-	// rendezvous nodes that host our mailbox (see mailbox.go).
-	mbxPriv [32]byte
-	mbxPub  [32]byte
+	// Mailbox: the hybrid (ML-KEM-768 + X25519) mailbox keys, both derived
+	// from the account seed, the X25519 public half older builds know us by,
+	// and this device's signed advert (see mailbox.go, mailboxpq.go).
+	mbxKeys   *mbxseal.Keys
+	mbxPub    [32]byte
+	mbxAdvert []byte
+	// mbxPins mirrors the store's pinned hybrid devices, keyed by pinKey.
+	// mbxPinMu guards it; writes go through the store's pin lock first.
+	mbxPinMu sync.RWMutex
+	mbxPins  map[string]*mbxseal.Advert
+	// mbxRequirePQ refuses classical envelopes from everyone (require_pq).
+	mbxRequirePQ atomic.Bool
+	// mbxNudged is when we last announced our profile to a group because a
+	// member sealed us a classical envelope while carrying its own advert
+	// (it has not learned our key yet). Keyed by group ID; rate limit.
+	mbxNudgeMu sync.Mutex
+	mbxNudged  map[string]time.Time
+	// onMailboxHeld (guarded by mbxNudgeMu) hears of messages require_pq held.
+	onMailboxHeld []func(account string)
 	// mbxTick counts heal ticks so the mailbox sweep can run on a slower beat
 	// than the loop it rides (see sweepMailbox). Only touched from that loop.
 	mbxTick int
@@ -379,10 +764,23 @@ type Service struct {
 	bootstrapMu sync.RWMutex
 	bootstrap   []peer.AddrInfo
 
-	// Device linking (issuer side): the secret of the currently-displayed link
-	// offer, consumed once a joiner proves it. nil = no active offer. See link.go.
-	linkMu     sync.Mutex
-	linkSecret []byte
+	// Device linking (issuer side), all under linkMu. See link.go.
+	//   linkOffer      the code on show; nil = none. Taken (set to nil) by the
+	//                  one request that proves it.
+	//   linkSpent      the secret of the code last taken, so a later request
+	//                  for it hears "already used" rather than "no code".
+	//   linkAsk        the device waiting for the owner's yes, or nil.
+	//   linkOldDevice  a pre-0.61 device tried this code and was refused.
+	//   linkWindow     the owner's time to answer; 0 = linkConfirmWindow.
+	//                  Set only by tests.
+	//   linkManual     opts out of testLinkAutoConfirm. Set only by tests.
+	linkMu        sync.Mutex
+	linkOffer     *issuedOffer
+	linkSpent     []byte
+	linkAsk       *linkAsk
+	linkOldDevice bool
+	linkWindow    time.Duration
+	linkManual    bool
 
 	// myCredential is this install's MLS leaf credential — the bare account key
 	// (single-device) or this device's cert (linked). It's what we present when
@@ -400,6 +798,26 @@ type Service struct {
 	// deviceMu. Kept in memory because learnDeviceCert consults it on every
 	// inbound message; see unlink.go.
 	revokedDevices map[string]bool
+	// peerRevoked are other accounts' unlinked devices, keyed account:device
+	// (hex), guarded by deviceMu; peerRevMu serialises their store writes.
+	// See peerrevoke.go.
+	peerRevoked map[string]bool
+	peerRevMu   sync.Mutex
+	// peerRevRecs is the kept set as stored (peerRevMu); peerRevLoaded is
+	// false when the start could not read it, and then nothing is written.
+	peerRevRecs    []*identity.DeviceRevocation
+	peerRevLoaded  bool
+	peerRevShareAt atomic.Uint64 // shareWindow's place among older records
+
+	// sendOnce serialises repeated attempts at one message (SendMessageOnce).
+	sendOnceMu sync.Mutex
+	sendOnce   map[string]*sendOnceSlot
+	// sendOnceKey is this install's secret for send-once ids (sendOnceID).
+	sendOnceKey []byte
+	// unsaved holds our own messages that went out but whose row could not be
+	// written yet (saveOwn); a background retry stores them.
+	unsavedMu sync.Mutex
+	unsaved   map[string]domain.Message
 
 	// regMu guards the persisted own-device registry (devices.go). Separate from
 	// deviceMu on purpose: the registry writes to the store, and the in-memory
@@ -419,6 +837,30 @@ type Service struct {
 	// once and is placed; an outsider spamming a gossip topic pays us nothing
 	// more than that one refused stream.
 	solicited greetSet
+	// helloSession is this run's Session in every hello (hello.go), and
+	// peerSessions the last one each peer's hellos carried.
+	helloSession   string
+	peerSessionsMu sync.Mutex
+	peerSessions   map[peer.ID]peerSession
+	// ownProfile tracks which devices of the account hold which profile edit
+	// (profilesync.go).
+	ownProfile ownProfileSync
+	// profileMu makes a profile write — a local edit, or adopting another
+	// device's — one step with the stamp check that decides it.
+	profileMu sync.Mutex
+	// testSayProfile stands in for the profile push's hello in tests. nil in
+	// the product.
+	testSayProfile func(context.Context, peer.ID, []byte) ([]byte, error)
+	// testNoSyncProfile makes this device ignore its own profile when a sync
+	// answer carries it, so a test can watch the push lane alone. false in
+	// the product.
+	testNoSyncProfile atomic.Bool
+	// testPushProfileOnly leaves our profile out of greetings and their
+	// answers (profileOffer), so a test can watch the push lane alone.
+	// false in the product.
+	testPushProfileOnly atomic.Bool
+	// profileSeal caches the sealed signature of the profile we announce.
+	profileSeal profileSealCache
 
 	// reaching holds the own-account devices we currently have a dial in flight
 	// for (devices.go), so an unreachable phone costs one attempt at a time
@@ -442,9 +884,10 @@ type Service struct {
 	presenceShown map[peer.ID]bool
 
 	// onUnlinked fires once this device has been told it is unlinked and has
-	// erased itself, so the shell can drop the session instead of leaving the UI
-	// talking to a closed store. Guarded by mu.
-	onUnlinked []func()
+	// tried to erase itself (with the erase's outcome), so the shell can drop
+	// the session instead of leaving the UI talking to a closed store. Guarded
+	// by mu.
+	onUnlinked []func(error)
 }
 
 // Profile is a member's self-asserted presentation: display name, a short
@@ -473,6 +916,10 @@ type Profile struct {
 	// MailboxPub is this member's X25519 mailbox key, shared so others can seal
 	// offline envelopes to them (see mailbox.go). Not user-facing.
 	MailboxPub []byte `json:"mbx,omitempty"`
+	// MailboxPQ is the signed adverts of this account's devices that open
+	// hybrid envelopes (mbxseal.Advert). Pinned on arrival, never stored in
+	// the profile row; older builds ignore it.
+	MailboxPQ [][]byte `json:"mbxpq,omitempty"`
 	// Activity is the structured rich-presence payload (now playing: art,
 	// duration, position snapshot). Ephemeral — never persisted, never hashed
 	// into the sync inventory, and on the wire it is the ONLY thing a change of
@@ -510,13 +957,25 @@ type Profile struct {
 	// the newest edit (last-writer-wins) and what stops a stale relay from
 	// rolling a profile back. Advisory metadata — never rendered.
 	UpdatedAt int64 `json:"updatedAt,omitempty"`
+	// Bot is the account's own declaration that it is a bot (concord --bot).
+	// It decides nothing by itself: a moderator's client turns it into a
+	// governance bot mark (chanaccess.go, D6). Like Activity it is live-only:
+	// never stored, never digested, never in the signed profile record.
+	Bot bool `json:"bot,omitempty"`
 }
 
-// Style is the customization dial-set behind Frame/Effect. Every value is an
-// enum or a bounded number — never free text or a URL — so a hostile peer's
-// profile can't inject anything into the CSS we render it with.
+// Style is the dial-set behind the banner, plus the legacy ring and
+// decoration fields. Every value is an enum or a bounded number — never free
+// text or a URL — so a hostile peer's profile can't inject anything into the
+// CSS we render it with.
+//
+// Avatar rings, decorations and card effects were removed from the client.
+// Only Angle and Fill are drawn. The other fields stay so that older peers
+// still parse our profile and we still parse theirs: they are validated and
+// relayed for older peers, never drawn here, and this build's profile editor
+// writes them empty.
 type Style struct {
-	// Ring animation.
+	// Legacy ring animation dials.
 	Speed string `json:"speed,omitempty"` // slow | normal | fast
 	Dir   string `json:"dir,omitempty"`   // cw | ccw
 	Glow  string `json:"glow,omitempty"`  // off | soft | strong
@@ -524,33 +983,17 @@ type Style struct {
 	// Banner.
 	Angle int    `json:"angle,omitempty"` // gradient angle, 0..360
 	Fill  string `json:"fill,omitempty"`  // gradient | solid  (when no image)
-	// The thing orbiting your avatar on an orbit ring: an emoji, or a 64px
-	// sprite the user uploaded (data URI).
+	// Legacy: what orbited the avatar on an orbit ring, an emoji or a 64px
+	// sprite (data URI).
 	Sat string `json:"sat,omitempty"`
-	// The Gradient ring's colorway id (see frontend lib/rings.js PALETTES).
+	// Legacy: the Gradient ring's colourway id.
 	Pal string `json:"pal,omitempty"`
-	// Dec is the worn decoration's id (see frontend lib/decorations.js): ears,
-	// a crown, wings, a jaw. A peer of Frame rather than a dial on it — the two
-	// compose, so you can wear a decoration over any ring. It rides here rather
-	// than as another positional argument on SetProfile, which already carries
-	// thirteen, and it is bounded and resolved against a table that fails
-	// closed exactly like Pal.
+	// Legacy: the worn decoration's id.
 	Dec string `json:"dec,omitempty"`
-	// Cf is a leftover profile-card frame id. The UI no longer draws or offers
-	// frames, but older profiles still carry the field and SetProfile still
-	// accepts it so a round-trip cannot wipe a value a later build might read.
-	// Bounded by validID like the other style ids.
+	// Legacy: a profile-card frame id.
 	Cf string `json:"cf,omitempty"`
-	// Dc is the colourway the worn decoration is painted in (see frontend
-	// lib/decorations.js COLORWAYS): gold, obsidian, azure… A preset id and
-	// never a colour, which is the whole reason this can ride on a peer's
-	// profile at all — the value is looked up in a table on the viewer's
-	// machine and expanded into a five-step ramp there, so nothing a peer
-	// sends reaches a fill. Empty means the wearer's own profile colour, which
-	// is what every decoration was painted in before the field existed, so an
-	// absent Dc has to keep rendering exactly that. Bounded by validID and
-	// resolved fail-closed BACK to that default: an id this build does not
-	// know paints the profile colour, never nothing and never a raw value.
+	// Legacy: the colourway a decoration was painted in, a preset id and
+	// never a colour.
 	Dc string `json:"dc,omitempty"`
 }
 
@@ -639,15 +1082,15 @@ var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{3,8}$`)
 
 func validColor(c string) bool { return c == "" || hexColorRe.MatchString(c) }
 
-// validFrame admits an avatar-ring id. The id is looked up in the client's
-// ring table (frontend/src/lib/rings.js) and, like a banner preset, ends up
-// inside CSS — so it is held to a strict charset here. An id this client
-// doesn't know simply renders as no ring.
+// validFrame admits a legacy avatar-ring id. This build draws no rings, but
+// older peers still send and read the field, and an older client looks the id
+// up in its ring table and puts it inside CSS — so it is held to a strict
+// charset before we relay it.
 func validFrame(f string) bool {
 	if f == "" {
 		return true
 	}
-	if len(f) > 32 {
+	if len(f) > 32 || reservedID(f) {
 		return false
 	}
 	for _, r := range f {
@@ -761,7 +1204,7 @@ func validID(id string) bool {
 	if id == "" {
 		return true
 	}
-	if len(id) > 32 {
+	if len(id) > 32 || reservedID(id) {
 		return false
 	}
 	for _, r := range id {
@@ -770,6 +1213,20 @@ func validID(id string) bool {
 		}
 	}
 	return true
+}
+
+// reservedID reports an id that is a member name of every JavaScript object.
+// The clients look cosmetic ids up in tables keyed by id, so an id is only
+// ever meaningful when it names an entry, and none of these ever will.
+// Compared case-insensitively: some lookups lowercase first.
+func reservedID(id string) bool {
+	switch strings.ToLower(id) {
+	case "constructor", "__proto__", "tostring", "valueof", "hasownproperty",
+		"isprototypeof", "propertyisenumerable", "tolocalestring",
+		"__definegetter__", "__definesetter__", "__lookupgetter__", "__lookupsetter__":
+		return true
+	}
+	return false
 }
 
 // validImageDataURI enforces a STRICT data-URI shape: a known raster image type
@@ -815,7 +1272,7 @@ func validBanner(b string) bool {
 		return validImageDataURI(b, maxProfileBannerBytes)
 	}
 	id, ok := strings.CutPrefix(b, "preset:")
-	if !ok || id == "" || len(id) > 32 {
+	if !ok || id == "" || len(id) > 32 || reservedID(id) {
 		return false
 	}
 	for _, r := range id {
@@ -826,10 +1283,16 @@ func validBanner(b string) bool {
 	return true
 }
 
-// validGameCover admits only https images on Steam's CDNs. This is a security
-// gate, not pedantry: covers arrive in PEERS' profile broadcasts and render as
-// <img> for everyone, so without an allowlist a peer could plant a tracking
-// URL that leaks every viewer's IP to a host they control.
+// validGameCover admits only the Steam images Concord itself puts on a game:
+// the portrait library art of a store app (the cover, games.go) and the
+// capsule the store search returns (the thumbnail), on Steam's image CDNs.
+// This is a security gate, not pedantry: covers arrive in PEERS' profile
+// broadcasts and render as <img> for everyone, so without an allowlist a peer
+// could plant a tracking URL that leaks every viewer's IP to a host they
+// control. The path is held as tightly as the host (review 37, B3): any path
+// on a Steam host was also any page of the storefront, whose own logs see the
+// viewer and whatever the path carries. The page's img-src names the same
+// hosts (frontend/index.html; csp.test.mjs holds the two lists together).
 func validGameCover(u string) bool {
 	if u == "" || len(u) > maxGameCoverBytes {
 		return false
@@ -839,14 +1302,18 @@ func validGameCover(u string) bool {
 		"https://cdn.akamai.steamstatic.com/",
 		"https://shared.cloudflare.steamstatic.com/",
 		"https://shared.akamai.steamstatic.com/",
-		"https://store.steampowered.com/",
 	} {
-		if strings.HasPrefix(u, prefix) {
-			return true
+		if rest, ok := strings.CutPrefix(u, prefix); ok {
+			return gameCoverPath.MatchString(rest)
 		}
 	}
 	return false
 }
+
+// gameCoverPath is the path of a cover or a thumbnail after the host:
+// steam/apps/<id>/library_600x900.jpg, or the store's
+// store_item_assets/steam/apps/<id>/[<hash>/]capsule_231x87.jpg?t=<stamp>.
+var gameCoverPath = regexp.MustCompile(`^(store_item_assets/)?steam/apps/[0-9]{1,10}/([0-9a-f]{40}/)?(library_600x900|capsule_231x87)\.jpg(\?t=[0-9]{1,12})?$`)
 
 // sanitizeGames normalizes a game collection: trimmed, non-empty, deduped
 // (case-insensitively), names bounded, covers allowlisted, at most maxGames
@@ -989,8 +1456,24 @@ type PeerPresence struct {
 type Config struct {
 	// DataDir is where the keystore and database live.
 	DataDir string
+	// mailboxClassicalOnly makes this service behave, for the mailbox, like a
+	// build from before envelope version 2: no advert, version 1 only. Tests
+	// use it to stand in for an older peer.
+	mailboxClassicalOnly bool
+	// mlsClassicalOnly makes this service's MLS engine behave like a build
+	// from before the post-quantum welcome (mls.Options.Classical). Tests
+	// only.
+	mlsClassicalOnly bool
 	// Passphrase unlocks the identity keystore.
 	Passphrase string
+	// Bot declares this account a bot (concord --bot): its profile says so,
+	// and a moderator's client marks it at admission (chanaccess.go, D6).
+	Bot bool
+	// DeviceSlotID and DeviceSecret, when DeviceSecret is set, unlock it
+	// through the phone's fingerprint slot instead (identity/deviceslot.go).
+	// That path opens an existing keystore only: it never creates one.
+	DeviceSlotID []byte
+	DeviceSecret []byte
 	// DisableMDNS turns off LAN discovery; tests set it for determinism.
 	DisableMDNS bool
 	// BootstrapPeers are multiaddrs of rendezvous/relay nodes for internet-wide
@@ -1003,6 +1486,24 @@ type Config struct {
 	// on purpose — no production caller can reach them.
 	listenAddrs []string
 	blockedIPs  []string
+	// wrapMLS, when set, wraps the MLS engine before the service uses it, so a
+	// test in this package can make one operation fail. Unexported for the
+	// same reason as the two above.
+	wrapMLS func(mls.Engine) mls.Engine
+}
+
+// testListenAddrs is where a Service listens when its Config names no listen
+// addresses. Only a _test.go file sets it (to loopback), so this package's
+// tests never bind every interface; production leaves it nil and keeps the
+// network package's defaults.
+var testListenAddrs []string
+
+// listenAddrsFor is cfg's own listen addresses, else testListenAddrs.
+func listenAddrsFor(cfg Config) []string {
+	if len(cfg.listenAddrs) > 0 {
+		return cfg.listenAddrs
+	}
+	return testListenAddrs
 }
 
 // Start loads (or creates) the identity, then brings up storage, networking
@@ -1015,15 +1516,41 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 			cancel()
 		}
 	}()
-	id, freshIdentity, err := identity.LoadOrCreate(keystorePathIn(cfg.DataDir), cfg.Passphrase)
+	// An erase of this device that began and did not finish is finished
+	// before anything here is opened or created.
+	if unlinked, err := finishInterruptedErase(cfg.DataDir); err != nil {
+		return nil, err
+	} else if unlinked {
+		return nil, ErrDeviceUnlinked
+	}
+	// Held for the Service's life, so a command that must be alone on the
+	// profile can tell the app is running (profilelock.go).
+	releaseProfile := func() {}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err == nil {
+		releaseProfile = holdProfile(cfg.DataDir)
+	}
+	defer func() {
+		if svc == nil {
+			releaseProfile()
+		}
+	}()
+	var id *identity.Identity
+	var freshIdentity bool
+	if cfg.DeviceSecret != nil {
+		id, err = identity.OpenWithDeviceSlot(keystorePathIn(cfg.DataDir), cfg.DeviceSlotID, cfg.DeviceSecret)
+	} else {
+		id, freshIdentity, err = identity.LoadOrCreate(keystorePathIn(cfg.DataDir), cfg.Passphrase)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("app: open identity: %w", err)
 	}
+	removeLeftoverEraseRecord(cfg.DataDir)
 
 	st, err := store.Open(dbPathIn(cfg.DataDir), deriveStoreKey(id))
 	if err != nil {
 		return nil, fmt.Errorf("app: open store: %w", err)
 	}
+	capStoredReadMarks(st, time.Now())
 
 	// Bootstrap sources, in precedence order: explicit config (env) first, then
 	// the saved connection settings (set in-app on the login screen).
@@ -1037,6 +1564,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		_ = st.Close()
 		return nil, err
 	}
+	bootstrap = withBuiltInDoors(bootstrap)
 	// Peers we have met before are discovery we own outright: they need no
 	// rendezvous, no DHT and no server, and they are why an existing group of
 	// friends keeps working after the rendezvous dies.
@@ -1060,8 +1588,8 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		BootstrapPeers:  bootstrap,
 		PublicBootstrap: netCfg.PublicDHT,
 		RememberedPeers: remembered,
-		ListenAddrs:     cfg.listenAddrs,
-		BlockedIPs:      cfg.blockedIPs,
+		ListenAddrs:     listenAddrsFor(cfg),
+		BlockedIPs:      append(append([]string(nil), cfg.blockedIPs...), e2eBlockedIPs()...),
 	})
 	if err != nil {
 		_ = st.Close()
@@ -1091,14 +1619,30 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// node can both receive and send. mlsIdentity selects the account-key
 	// credential (default) or the device cert + device signing key (linked).
 	mlsCred, mlsSigning := mlsIdentity(id, marker)
-	engine, err := mls.NewPersistent(mlsCred, mlsSigning, mlsDir)
+	var engine mls.Engine
+	engine, err = mls.NewWith(mlsCred, mlsSigning, mlsDir, mls.Options{Classical: cfg.mlsClassicalOnly})
 	if err != nil {
 		_ = host.Close()
 		_ = st.Close()
 		return nil, fmt.Errorf("app: start mls: %w", err)
 	}
+	// Groups stored by a build before 0.69.15 still hold the epoch's
+	// encryption_secret; rewrite them now rather than at their next message,
+	// which for an idle conversation may never come (review 37, S1). Once per
+	// device: the sweep leaves a marker. A failure leaves those groups to
+	// convert at their next save, as before.
+	if n, err := mls.SweepStoredGroups(ctx, engine, mlsDir); err != nil {
+		log.Printf("concord/app: rewriting older MLS group state: %d rewritten, %v", n, err)
+	}
+	if cfg.wrapMLS != nil {
+		engine = cfg.wrapMLS(engine)
+	}
 
 	s := &Service{
+		releaseProfile:   releaseProfile,
+		linkedDevice:     linked,
+		started:          time.Now(),
+		helloSession:     newHelloSession(),
 		ctx:              ctx,
 		cancel:           cancel,
 		dataDir:          cfg.DataDir,
@@ -1113,6 +1657,10 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		guilds:           map[string]*domain.Guild{},
 		channelToGuild:   map[string]string{},
 		pendingDMInvites: map[string]map[string]bool{},
+		linkDMs:          map[string]string{},
+		openDMs:          map[string]bool{},
+		contactDrained:   map[string]time.Time{},
+		contactAnswered:  map[string]time.Time{},
 		hiddenDMs:        map[string]bool{},
 		dmPeers:          map[string]string{},
 		requests:         map[string]MessageRequest{},
@@ -1123,6 +1671,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		nicks:            map[string]map[string]string{},
 		govOps:           map[string][]govOp{},
 		govState:         map[string]GuildState{},
+		ownerUnverified:  map[string]bool{},
 		slowSeen:         map[string]int64{},
 		govHashes:        map[string]map[string]bool{},
 		govHighSeq:       map[string]map[string]uint64{},
@@ -1135,6 +1684,10 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		evicted:          map[string]string{},
 		evictedReason:    map[string]string{},
 		forkedPeers:      map[string]map[peer.ID]bool{},
+		behindSeen:       map[string]uint64{},
+		takenOut:         map[string]bool{},
+		behindClaimed:    map[string]uint64{},
+		seenAhead:        map[string]map[peer.ID]bool{},
 		lastReciprocal:   map[string]time.Time{},
 		lastHealed:       map[string]time.Time{},
 		blocked:          map[string]bool{},
@@ -1144,25 +1697,52 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		inviteJoinNoted:  map[string]bool{},
 		previews:         newPreviewCache(),
 		bootstrap:        bootstrap,
+		erase:            newEraseGate(),
+		declaredBot:      cfg.Bot,
 	}
-	s.mbxPriv, s.mbxPub = deriveMailboxKeys(id)
+	// A direct conversation's gossip goes only to its devices (dmgate.go).
+	ps.SetPeerGate(s.dmGateAllows)
+	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
+		_ = host.Close()
+		_ = st.Close()
+		return nil, fmt.Errorf("app: mailbox keys: %w", err)
+	}
+	ps.OnOverflow(s.noteLiveGap)
 
 	// Before ANYTHING else reads the account: has this device been unlinked?
 	// A previous session was told and did not finish erasing, or the record
 	// survived a crash. Checked here rather than at the end of Start so a revoked
 	// install never serves a roster, answers a sync, or joins a topic.
 	s.loadRevoked()
-	if s.selfRevoked() {
-		s.wipeSelf()
+	s.loadPeerRevoked()
+	// A revocation of this device whose marker cannot be read now is not a
+	// device that was never linked: it is not opened. wipeSelf checks again
+	// under the keystore lock and says what it found.
+	if revoked, cannotTell := s.selfRevoked(); revoked || cannotTell != nil {
+		if err := s.wipeSelf(); err != nil {
+			return nil, err
+		}
 		return nil, ErrDeviceUnlinked
 	}
 
 	// Restore learned member profiles so names survive restarts (they are also
 	// repaired by invite handshakes and history sync, but this avoids a window
 	// of fingerprint-only names right after unlock).
+	if m, err := st.DeclaredBots(); err == nil {
+		s.declaredBots = m
+	}
 	if rows, err := st.Profiles(); err == nil {
 		for _, r := range rows {
-			s.profiles[r.Fingerprint] = Profile{Name: r.Name, Status: r.Status, Emoji: r.Emoji, Color: r.Color, Avatar: r.Avatar, Banner: r.Banner, Presence: r.Presence, Bio: r.Bio, Birthday: r.Birthday, MailboxPub: r.MailboxPub, Games: decodeGames(r.Games), Color2: r.Color2, Frame: r.Frame, Effect: r.Effect, Style: decodeStyle(r.Style)}
+			p := Profile{Name: r.Name, Status: r.Status, Emoji: r.Emoji, Color: r.Color, Avatar: r.Avatar, Banner: r.Banner, Presence: r.Presence, Bio: r.Bio, Birthday: r.Birthday, MailboxPub: r.MailboxPub, Games: decodeGames(r.Games), Color2: r.Color2, Frame: r.Frame, Effect: r.Effect, Style: decodeStyle(r.Style)}
+			// A stored copy is held to today's rules, not the ones it was
+			// stored under: a field an older build accepted is dropped here,
+			// field by field, exactly as learnProfile would drop it now.
+			if len(p.Banner) > maxProfileBannerBytes || !validBanner(p.Banner) {
+				p.Banner = ""
+			}
+			sanitizeProfileExtras(&p)
+			p.Name = clampBytes(p.Name, maxNameBytes)
+			s.profiles[r.Fingerprint] = p
 		}
 	}
 
@@ -1209,18 +1789,31 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Owner side of the join handshake.
 	host.HandleInvites(s.handleInviteRequest)
 
-	// Issuer side of the device-linking handshake.
-	host.HandleLink(s.handleLinkRequest)
+	// Issuer side of the device-linking handshake, and the refusal for a
+	// device that still speaks the protocol from before the confirm step.
+	host.HandleLinkConfirmed(s.handleLinkRequest)
+	host.HandleLink(s.refuseOldLinkRequest)
 
 	// "Here is which account I belong to." The one thing a linked device's PeerID
 	// cannot say for itself — see hello.go.
 	host.HandleHello(s.handleHello)
+	host.HandleProfile(s.handleProfileRequest)
 
 	// Serve history catch-up requests from reconnecting peers.
 	host.HandleSync(s.handleSyncRequest)
 
 	// Serve attachment blobs to peers rendering images we hold.
 	host.HandleAttachments(s.handleAttachRequest)
+
+	// Large files: the chunk store, swept of what nothing keeps, and the
+	// stream members pull them over.
+	if files, ferr := newLargeFiles(largeFilesDir(cfg.DataDir)); ferr != nil {
+		log.Printf("concord/app: large files unavailable: %v", ferr)
+	} else {
+		s.files = files
+		s.sweepLargeFiles()
+		host.HandleFiles(s.handleFileRequest)
+	}
 
 	// Serve pages of a guild's history archive to members reading it.
 	host.HandleChronicle(s.handleChronicleRequest)
@@ -1231,6 +1824,9 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Auto-redeem direct-message invitations pushed by a peer.
 	host.HandleDMInvites(s.handleDMInvite)
 
+	// The call media relay: serve it (desktop, switch on) and use it.
+	s.startMediaRelay()
+
 	// Inbound WebRTC signaling for voice/video.
 	host.HandleSignals(func(from peer.ID, data []byte) {
 		// Dropping their presence announcement is not enough on its own: the
@@ -1238,10 +1834,24 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		// does not already hold, so a blocked account could still offer its
 		// way into a call and put audio in your ears without ever appearing in
 		// the roster.
-		if s.IsBlocked(s.presence(from).Fingerprint) {
+		// …and neither is being unblocked: the sender has to be a current
+		// member of the guild whose call the blob is about (signalAllowed).
+		ch, kind, typ := s.signalAllowed(from, data)
+		if ch == "" {
 			return
 		}
-		s.emitVoiceSignal(from.String(), data)
+		// …and a member has to be IN the room, not just in the guild
+		// (voiceroom.go); one who is about to be is held for their join.
+		// A peek blob goes by its own gate, and to its own callback, so
+		// that it can never reach the mesh (voicepeek.go).
+		if !s.signalGate(from, ch, kind, typ, data) {
+			return
+		}
+		if kind == sigPeek {
+			s.emitPeekSignal(from.String(), ch, data)
+			return
+		}
+		s.emitVoiceSignal(from.String(), ch, data)
 	})
 
 	// Trust-on-first-use: record every peer we connect to so it can later be
@@ -1250,7 +1860,9 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// one-shot announce at join time can be missed — this makes names converge
 	// reliably (each side re-announces, and learning a new profile triggers a
 	// reply, so both peers end up with each other's names).
-	host.OnPeerConnected(func(p peer.ID) {
+	//
+	// Registered at the end of Start, not here: see the registration below.
+	onConnected := func(p peer.ID) {
 		pp := s.presence(p)
 		// The presence feed, gated on the peer being somebody we have (see
 		// OnPeerConnected). A peer we cannot place yet is silent here and is
@@ -1262,6 +1874,9 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		// account stops being a stranger within one round trip instead of
 		// whenever unrelated traffic next happens to carry its certificate.
 		go s.greet(p)
+		// A committer of a guild we could not offer one of our devices may now
+		// be dialable for it.
+		go s.reofferOnCommitterConnect(p)
 		// rememberPeer records the contact too, behind the shares-a-guild gate
 		// (see peercache.go) — and rememberMembers re-runs it when membership
 		// moves, which is what covers the peer whose invite is still in flight.
@@ -1317,13 +1932,18 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 			// newly-reachable committer is exactly who can re-add us.
 			s.healStrandedGuilds()
 		}()
-	})
+	}
 
 	host.OnPeerDisconnected(func(p peer.ID) {
 		// A fresh connection deserves a fresh introduction, in both directions.
 		s.greeted.release(p)
 		s.answered.release(p)
 		s.solicited.release(p)
+		s.forgetOfferGap(p)
+		s.ownProfile.forget(p)
+		s.forgetPeerSession(p)
+		s.forgetGreetRetry(p)
+		s.markDeviceLeft(p)
 		s.emitPeerDown(p, s.presence(p))
 	})
 
@@ -1365,6 +1985,12 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// invites) now that the guild set is known, pruning entries for guilds that
 	// no longer exist.
 	s.loadDMState()
+	s.migrateDMDoor()
+	s.loadContactBook()
+
+	// Unlinked-device records are kept for accounts we share a guild with;
+	// the guild set is known now (peerrevoke.go).
+	s.prunePeerRevocations()
 
 	// Everyone has a Notes, from the moment the account exists.
 	//
@@ -1394,10 +2020,20 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Idempotent, and a failure is not fatal: the group can still be minted by
 	// the first thing that asks for it, exactly as it always was, and refusing
 	// to open the app over a scratchpad would be the wrong trade.
+	//
+	// A LINKED device is never backfilled here, settled or not. Its account
+	// existed before it did, and the handover minted the account's Notes before
+	// handing it over, so the one it lacks is on its way: one that joined some
+	// groups and was restarted (Android kills apps freely) before Notes arrived
+	// used to mint a rival here, and the next hello gave it the account's as
+	// well. It adopts the account's from its siblings' hello instead; notesGroup
+	// says when it may mint. A restored ORIGINAL device can still mint one here
+	// that the account already has elsewhere, because nothing on it says so;
+	// notesBefore is what makes that harmless.
 	s.mu.RLock()
 	settled := len(s.guilds) > 0
 	s.mu.RUnlock()
-	if freshIdentity || settled {
+	if freshIdentity || (settled && !linked) {
 		if _, err := s.ensureNotesDM(); err != nil {
 			log.Printf("concord/app: could not create the Notes group: %v", err)
 		}
@@ -1407,14 +2043,23 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// the epoch we were removed at — and the client goes back to asking to be
 	// re-added instead of saying what happened.
 	s.loadEvicted()
+	s.loadBehindSeen()
+	s.loadTakenOut()
 	s.loadBlocked()
 	s.loadPendingMembers()
 	s.loadMessageRequests()
 	s.loadTypingPref()
+	s.loadReceiptsPref()
 	s.loadOffDeviceSearchPrefs()
 	// Seed the per-contact device roster before anything can raise an alert, so
 	// a restart doesn't report every device we already knew about as new.
 	s.loadDeviceRoster()
+	s.loadDeviceLive()
+	// The "added a new device" lines up to 0.64 wrote into 1:1s (devicewatch.go)
+	// are not shown any more; they were this device's own, and go.
+	if n, err := s.store.DeleteMessagesOfKind("device"); err == nil && n > 0 {
+		log.Printf("concord/app: removed %d old new-device lines", n)
+	}
 	s.noteDeviceLeaves()
 	// …and the devices of OUR OWN account, which no roster has to be readable
 	// for us to know about (see devices.go). Revocations were loaded before any
@@ -1453,8 +2098,16 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// reaching new members instead of quietly stopping (recordsig.go).
 	s.adoptUnsignedPackRecords()
 
+	// Only now hear about connections. The host has been dialling since
+	// cnet.New, and the handler drains the mailbox and syncs history: run
+	// against a half-loaded service it would drain envelopes for guilds not
+	// yet tracked, ack them, and drop them. The host replays every peer that
+	// connected in the meantime, so nothing that landed early goes unannounced.
+	host.OnPeerConnected(onConnected)
+
 	// Background recovery: periodically re-attempt re-add for any stranded guild.
 	go s.runHealLoop()
+	go s.runContactLoop()
 
 	// Channel-located calendar events: post the one in-channel "it's starting"
 	// announcement when an event this account authored enters its start window.
@@ -1474,6 +2127,25 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// not correctness.
 	go s.runStoryGCLoop()
 	go s.runRetentionLoop()
+	go s.runPinvRetryLoop()
+	go s.resumeCustody()
+	go s.runEphemeralLoop()
+	// The blob index backfill, then, once per device, every deleted body
+	// already at rest and its blobs (deletedbodies.go), which need the index.
+	go func() {
+		s.runBlobRefsBackfill()
+		if s.ctx.Err() == nil {
+			s.clearDeletedBodiesOnce()
+		}
+		if s.ctx.Err() == nil {
+			// Large files whose messages went while the index was
+			// incomplete (nothing was released then).
+			s.reapOrphanFiles()
+		}
+		if s.ctx.Err() == nil {
+			s.scopeImportPinsOnce()
+		}
+	}()
 
 	// Resume rich presence if the user had it on.
 	if s.RichPresenceEnabled() {
@@ -1726,15 +2398,20 @@ func (s *Service) emitPeerUp(pp PeerPresence) {
 	}
 }
 
-// emitPeerDown announces a departure, but only for a peer whose arrival we
-// announced — a down with no matching up is a phantom in the UI's feed.
+// emitPeerDown announces a departure for a peer whose arrival we announced,
+// or who is one of ours now. The second half matters: a peer that connected
+// while still a stranger (found through the rendezvous before an invite was
+// redeemed, say) had its arrival swallowed by the gate in onConnected, became
+// a member over that same connection, and then left with nobody told — the
+// interface kept it green until some unrelated refresh happened to re-ask,
+// which could be minutes. A down for a stranger stays silent.
 func (s *Service) emitPeerDown(p peer.ID, pp PeerPresence) {
 	s.mu.Lock()
 	shown := s.presenceShown[p]
 	delete(s.presenceShown, p)
 	cbs := append([]func(PeerPresence){}, s.onPeerDown...)
 	s.mu.Unlock()
-	if !shown {
+	if !shown && !s.knownContact(pp.Fingerprint) {
 		return
 	}
 	for _, cb := range cbs {
@@ -1751,6 +2428,11 @@ func (s *Service) OnMessage(fn func(domain.Message)) {
 }
 
 func (s *Service) emitMessage(m domain.Message) {
+	// A message hidden with "Delete for me" never reaches a UI or a
+	// notification, whether it is arriving for the first time or was edited.
+	if s.store.IsHidden(m.ID) {
+		return
+	}
 	s.mu.RLock()
 	cbs := append([]func(domain.Message){}, s.onMessage...)
 	s.mu.RUnlock()
@@ -1767,6 +2449,7 @@ func (s *Service) SetBootstrapLive(addrs []string) error {
 		return err
 	}
 	if infos, err := parseBootstrapPeers(addrs); err == nil {
+		infos = withBuiltInDoors(infos)
 		// Adopt them for THIS session as well, not just on disk. Without this the
 		// address is saved and dialled but s.bootstrap still holds the old set,
 		// so for the rest of the session the mailbox never registers with the new
@@ -1823,17 +2506,77 @@ func (s *Service) DisplayName() string {
 // SetDisplayName persists a display name (self-asserted; the fingerprint remains
 // the authenticated identity) and re-announces it to every guild.
 func (s *Service) SetDisplayName(name string) error {
-	if err := s.store.SetSetting("display_name", strings.TrimSpace(name)); err != nil {
+	name, err := cleanDisplayName(name)
+	if err != nil {
+		return err
+	}
+	s.profileMu.Lock()
+	if err := s.store.SetSetting("display_name", name); err != nil {
+		s.profileMu.Unlock()
 		return err
 	}
 	s.bumpProfileStamp()
+	s.profileMu.Unlock()
 	s.announceProfileAll()
-	s.regreetOwnDevices()
+	s.tellOwnDevices()
+	return nil
+}
+
+// SetProvisionalName names a device restored from its recovery phrase while
+// its real profile has not been found yet. Unlike SetDisplayName it is not an
+// edit: the stamp stays at zero, so the account's real profile — from another
+// of its devices or a member who holds its record — still wins the moment it
+// arrives, and nothing is offered to the account's other devices meanwhile. A
+// name typed on the restore screen used to be stamped as the newest edit of the
+// whole profile, with every other field blank, and the next device it met
+// adopted it: one restore wiped the avatar, bio and status everywhere.
+// Refused once the profile has a stamp: then it is an edit like any other.
+func (s *Service) SetProvisionalName(name string) error {
+	name, err := cleanDisplayName(name)
+	if err != nil {
+		return err
+	}
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+	if s.profileStamp() != 0 {
+		return errors.New("app: this account already has a profile; edit it instead")
+	}
+	if err := s.store.SetSetting("display_name", name); err != nil {
+		return err
+	}
+	s.emitGuildUpdate()
 	return nil
 }
 
 // SelfProfile returns this peer's own profile.
+//
+// The edit stamp it reports is read BEFORE the fields. Every edit writes its
+// fields one by one and its stamp last, and this used to read the stamp last
+// too, so a read that overlapped an edit could pair the old pictures with the
+// new stamp. That copy fits inline in a device hello, the other device adopted
+// it as the edit, and the real record that followed was then not newer: the
+// device kept the old pictures for good. With the stamp read first, a read
+// that overlaps an edit can only pair newer fields with an older stamp, and the
+// edit's own stamp, which follows, replaces it. The read is repeated while the
+// stamp moves, so even that is rare.
 func (s *Service) SelfProfile() Profile {
+	at := s.profileStamp()
+	p := s.selfProfileFields()
+	for try := 0; try < 3; try++ {
+		now := s.profileStamp()
+		if now == at {
+			break
+		}
+		at = now
+		p = s.selfProfileFields()
+	}
+	p.UpdatedAt = at
+	return p
+}
+
+// selfProfileFields reads the stored fields of our profile without the stamp;
+// SelfProfile adds the stamp.
+func (s *Service) selfProfileFields() Profile {
 	status, _ := s.store.GetSetting("status_text")
 	emoji, _ := s.store.GetSetting("avatar_emoji")
 	color, _ := s.store.GetSetting("accent_color")
@@ -1869,12 +2612,11 @@ func (s *Service) SelfProfile() Profile {
 	return Profile{
 		Name: s.DisplayName(), Status: status, Emoji: emoji, Color: color, Avatar: avatar,
 		Banner: banner, Presence: presence, Bio: bio, Birthday: birthday,
-		MailboxPub: s.mbxPub[:], Activity: act,
+		MailboxPub: s.mbxPub[:], MailboxPQ: s.ownMailboxAdverts(), Activity: act,
 		Games: decodeGames(rawGames), Color2: color2, Frame: frame, Effect: effect, Style: style,
 		// This device read its own games out of the store, so whatever it says
 		// — including "none" — is the truth about this account's collection.
-		GamesSet:  true,
-		UpdatedAt: s.profileStamp(),
+		GamesSet: true,
 	}
 }
 
@@ -1905,12 +2647,25 @@ func (s *Service) selfStoredProfile() Profile {
 // profile to settle it. Now nothing a song touches is hashed at all.
 func (s *Service) selfWireProfile() Profile {
 	p := s.selfStoredProfile()
+	p.Bot = s.declaredBot
+	// Invisible means appearing offline, and an offline member is not
+	// listening to anything: what is playing would say otherwise.
+	if p.Presence == "invisible" {
+		return p
+	}
 	s.activityMu.Lock()
 	if s.activity != "" {
 		p.Activity = s.activityInfo
 	}
 	s.activityMu.Unlock()
 	return p
+}
+
+// invisible reports whether the user chose to appear offline. Signals only a
+// present user sends (typing) are withheld while it holds.
+func (s *Service) invisible() bool {
+	v, _ := s.store.GetSetting("presence")
+	return strings.TrimSpace(v) == "invisible"
 }
 
 // profileStamp reads this account's profile edit stamp (UnixMilli, 0 = a
@@ -1930,6 +2685,10 @@ func (s *Service) profileStamp() int64 {
 // bumpProfileStamp advances the edit stamp to now, strictly past the previous
 // value — two edits inside one clock tick (or across skewed device clocks)
 // must never tie, or the second edit loses last-writer-wins.
+//
+// Every profile writer must hold profileMu, write its fields first and call
+// this last: SelfProfile reads the stamp before the fields and relies on that
+// order to never report a stamp newer than the fields it returns.
 func (s *Service) bumpProfileStamp() int64 {
 	at := time.Now().UnixMilli()
 	if prev := s.profileStamp(); at <= prev {
@@ -1946,6 +2705,28 @@ func (s *Service) bumpProfileStamp() int64 {
 // two devices greeting each other from ping-ponging the same profile forever.
 // Reports whether anything was adopted.
 func (s *Service) AdoptLinkedProfile(p Profile) bool {
+	// The check and the writes are one step. Two hellos land together all the
+	// time (an edit's push crossing a reconnect's greeting), and while they
+	// were two steps both copies passed the check and wrote field by field
+	// over each other: the older one's games could land last under the newer
+	// one's stamp, and no later copy was ever "newer" again to repair it.
+	s.profileMu.Lock()
+	adopted := s.adoptLinkedProfileLocked(p)
+	s.profileMu.Unlock()
+	if !adopted {
+		return false
+	}
+	s.releaseHeldReceipts() // presence may have left invisible
+	s.emitGuildUpdate()
+	// Our guilds' members may only be hearing from THIS device — tell them too.
+	s.announceProfileAll()
+	// And any other device of ours that is behind (a third device, or one
+	// that reconnected after the author pushed).
+	s.tellOwnDevices()
+	return true
+}
+
+func (s *Service) adoptLinkedProfileLocked(p Profile) bool {
 	if p.UpdatedAt <= s.profileStamp() {
 		return false
 	}
@@ -1999,9 +2780,6 @@ func (s *Service) AdoptLinkedProfile(p Profile) bool {
 	// Keep the AUTHOR's stamp, not a fresh one: re-stamping would make this
 	// device look like the newest editor and reflect the same profile back.
 	_ = s.store.SetSetting("profile_updated_at", strconv.FormatInt(p.UpdatedAt, 10))
-	s.emitGuildUpdate()
-	// Our guilds' members may only be hearing from THIS device — tell them too.
-	s.announceProfileAll()
 	return true
 }
 
@@ -2012,22 +2790,39 @@ func (s *Service) SetGames(games []Game) error {
 	if err != nil {
 		return err
 	}
+	s.profileMu.Lock()
 	if err := s.store.SetSetting(gamesSettingKey, string(raw)); err != nil {
+		s.profileMu.Unlock()
 		return err
 	}
 	s.bumpProfileStamp()
+	s.profileMu.Unlock()
 	s.announceProfileAll()
-	s.regreetOwnDevices()
+	s.tellOwnDevices()
 	return nil
 }
 
 // SetProfile persists the full self profile and re-announces it to every guild.
 func (s *Service) SetProfile(p Profile) error {
+	var err error
+	if p.Avatar, err = cleanImageURI(p.Avatar); err != nil {
+		return err
+	}
+	if p.Banner, err = cleanImageURI(p.Banner); err != nil {
+		return err
+	}
+	if p.Style != nil {
+		st := *p.Style // a copy: the caller's Style is not ours to change
+		if st.Sat, err = cleanImageURI(st.Sat); err != nil {
+			return err
+		}
+		p.Style = &st
+	}
 	if len(p.Avatar) > maxAvatarBytes {
 		return fmt.Errorf("app: avatar image too large (max %d KB)", maxAvatarBytes/1024)
 	}
-	if p.Avatar != "" && !strings.HasPrefix(p.Avatar, "data:image/") {
-		return fmt.Errorf("app: avatar must be an image data URI")
+	if p.Avatar != "" && !validImageDataURI(p.Avatar, maxAvatarBytes) {
+		return fmt.Errorf("app: avatar must be a base64 png/jpeg/gif/webp data URI")
 	}
 	if len(p.Banner) > maxProfileBannerBytes {
 		return fmt.Errorf("app: banner image too large (max %d KB)", maxProfileBannerBytes/1024)
@@ -2035,8 +2830,24 @@ func (s *Service) SetProfile(p Profile) error {
 	if !validBanner(p.Banner) {
 		return fmt.Errorf("app: banner must be an image or a preset")
 	}
-	p.Bio = clampBytes(p.Bio, maxBioBytes)
+	// The bio is refused, not cut, when it is too long: the editor counts the
+	// same bytes this does (frontend lib/profilefields.js), so the only way
+	// here is a caller that skipped it — and a silent cut is the one outcome
+	// nobody can see happen. 600 Arabic characters used to save as 323.
+	if len(strings.TrimSpace(p.Bio)) > maxBioBytes {
+		return fmt.Errorf("app: about me is too long (max %d bytes)", maxBioBytes)
+	}
+	name, err := cleanDisplayName(p.Name)
+	if err != nil {
+		return err
+	}
+	p.Name = name
 	sanitizeProfileExtras(&p)
+	s.profileMu.Lock()
+	// The picture this replaces goes into this device's past pictures
+	// (pichistory.go), which never leave it: noted once the new one is
+	// written, so a failed save records nothing.
+	prevAvatar, _ := s.store.GetSetting("avatar_image")
 	for k, v := range map[string]string{
 		"display_name": strings.TrimSpace(p.Name),
 		"status_text":  strings.TrimSpace(p.Status),
@@ -2054,15 +2865,26 @@ func (s *Service) SetProfile(p Profile) error {
 		"card_style":    encodeStyle(p.Style),
 	} {
 		if err := s.store.SetSetting(k, v); err != nil {
+			s.profileMu.Unlock()
 			return err
+		}
+		if k == "avatar_image" && prevAvatar != v {
+			s.notePastPicture(prevAvatar, v)
 		}
 	}
 	s.bumpProfileStamp()
+	s.profileMu.Unlock()
+	s.releaseHeldReceipts() // presence may have left invisible
 	s.announceProfileAll()
-	// The gossip announce above reaches PEERS; our own devices adopt the raw
-	// stored profile over the device hello instead (see selfStoredProfile for
-	// why the two copies differ), so push a fresh hello at them now.
-	s.regreetOwnDevices()
+	// Every page of this backend redraws its own rows, archived and
+	// mirrored rows of a linked persona included (MIGRATION-DISCORD 2.10),
+	// whichever session made the edit.
+	s.emitGuildUpdate()
+	// The gossip announce above reaches PEERS; our own devices ignore our own
+	// announce and take the stored profile over the device hello instead (see
+	// selfStoredProfile for why the two copies differ), pushed and retried
+	// until each has it (profilesync.go).
+	s.tellOwnDevices()
 	return nil
 }
 
@@ -2106,6 +2928,11 @@ func (s *Service) rememberNick(guildID, fingerprint, nick string) {
 // announce, invite handshake, history sync). Reports whether the fingerprint
 // was previously unknown.
 func (s *Service) learnProfile(fingerprint string, p Profile) bool {
+	// Adverts first, and for our own account too: they are signed by the
+	// account they name and pinned on their own, whatever the profile's
+	// fate below. Never kept in the profile itself.
+	s.learnMailboxAdverts(fingerprint, p.MailboxPQ)
+	p.MailboxPQ = nil
 	if fingerprint == "" || fingerprint == s.id.Fingerprint() {
 		return false
 	}
@@ -2118,6 +2945,9 @@ func (s *Service) learnProfile(fingerprint string, p Profile) bool {
 	p.Activity = sanitizeActivity(p.Activity)
 	p.Games = sanitizeGames(p.Games) // bound peers' collections like our own
 	sanitizeProfileExtras(&p)        // and their decorative extras
+	// A name is drawn and folded on every roster refresh on every peer: a
+	// peer's is held to the length our own is (maxNameBytes).
+	p.Name = clampBytes(p.Name, maxNameBytes)
 	// Don't let a partial update wipe fields we already learned. Peers relay each
 	// other's profiles over the sync roster, and a peer that only knows someone
 	// as "unknown" (empty name) would otherwise blank a good name — which the UI
@@ -2241,6 +3071,7 @@ func (s *Service) setOutOfSync(guildID string, stranded bool) {
 	} else {
 		delete(s.outOfSync, guildID)
 	}
+	delete(s.outOfSyncClaimed, guildID)
 	s.mu.Unlock()
 	if was != stranded {
 		s.emitGuildUpdate()
@@ -2251,6 +3082,39 @@ func (s *Service) setOutOfSync(guildID string, stranded bool) {
 	if stranded && !was {
 		go s.recoverOutOfSync(guildID)
 	}
+}
+
+// setOutOfSyncClaim raises the flag on a peer's unproven word: an EpochGap
+// or an empty answer naming an epoch past ours, which any member can send.
+// The guild heals as it would for any flag, but the claim alone does not shut
+// this device's door (catchingUp): otherwise one member could shut every
+// moderator's door by answering their syncs with a made-up epoch.
+func (s *Service) setOutOfSyncClaim(guildID string) {
+	s.mu.Lock()
+	already := s.outOfSync[guildID]
+	s.mu.Unlock()
+	s.setOutOfSync(guildID, true)
+	if already {
+		return
+	}
+	s.mu.Lock()
+	if s.outOfSync[guildID] {
+		if s.outOfSyncClaimed == nil {
+			s.outOfSyncClaimed = map[string]bool{}
+		}
+		s.outOfSyncClaimed[guildID] = true
+	}
+	s.mu.Unlock()
+}
+
+// catchingUp reports whether this device must not admit anyone to the guild:
+// it knows its own state is stale. A flag raised only on a peer's claim does
+// not count; a proven gap does (mintBarred).
+func (s *Service) catchingUp(guildID string) bool {
+	s.mu.RLock()
+	shut := s.outOfSync[guildID] && !s.outOfSyncClaimed[guildID]
+	s.mu.RUnlock()
+	return shut || s.mintBarred(guildID) != nil
 }
 
 // ProfileName returns a peer's learned display name for a fingerprint, or "".
@@ -2290,9 +3154,19 @@ func (s *Service) Contacts() ([]domain.Contact, error) {
 }
 
 // VerifyContact marks a peer as human-verified after an out-of-band fingerprint
-// check.
+// check. It is VerifyFingerprint for the account behind peerID, so it records
+// the devices verified and clears a new-device mark the same way.
 func (s *Service) VerifyContact(peerID string) error {
-	return s.store.SetVerified(peerID)
+	contacts, err := s.store.Contacts()
+	if err != nil {
+		return err
+	}
+	for _, c := range contacts {
+		if c.PeerID == peerID && c.Fingerprint != "" {
+			return s.VerifyFingerprint(c.Fingerprint)
+		}
+	}
+	return fmt.Errorf("app: unknown contact %s", peerID)
 }
 
 // VerifyFingerprint marks a fingerprint (a member's stable identity) as
@@ -2309,10 +3183,16 @@ func (s *Service) VerifyFingerprint(fingerprint string) error {
 	if fingerprint == "" {
 		return fmt.Errorf("app: no fingerprint given")
 	}
-	if err := s.store.SetVerifiedByFingerprint(fingerprint); err == nil {
-		return nil
+	err := s.store.SetVerifiedByFingerprint(fingerprint)
+	if err != nil {
+		err = s.store.ImportVerifiedFingerprint(fingerprint)
 	}
-	return s.store.ImportVerifiedFingerprint(fingerprint)
+	if err == nil {
+		// What was verified includes the devices they have now: a mark for
+		// a new one since (NewDeviceSinceVerified) starts over from here.
+		s.snapshotVerifiedDevices(fingerprint)
+	}
+	return err
 }
 
 // ImportVerifiedFingerprints seeds verifications carried over from another
@@ -2334,19 +3214,47 @@ func (s *Service) VerifiedFingerprints() map[string]bool {
 }
 
 // Close shuts everything down.
+//
+// It returns once no self-erase of this session is in flight, and none
+// starts after it (see eraseGate). Closing again does nothing, so a Close
+// after the session's erase writes nothing into the erased directory.
+//
+// Its waits share one bound, closeEraseWait, counted from the call: the wait
+// for a beat's flush in flight (closeBeatWait, inside closeSession) and the
+// wait for an erase in flight both fall within it.
 func (s *Service) Close() error {
+	deadline := time.Now().Add(closeEraseWait)
+	s.closeSession()
+	s.erase.shutAfterErase(deadline)
+	return nil
+}
+
+// closeSession stops the session and closes what it holds, once.
+func (s *Service) closeSession() {
+	s.closeOnce.Do(s.closeNow)
+}
+
+func (s *Service) closeNow() {
 	// Stop the loops and topic readers before pulling the store and host out
 	// from under them.
 	if s.cancel != nil {
 		s.cancel()
 	}
+	s.stopBeats()
+	s.waitBeats()
+	s.stopOfferGaps()
+	s.stopGreetRetries()
+	s.closeLargeFiles()
+	s.stopMediaRelay()
 	if s.offgrid != nil {
 		s.offgrid.Close()
 	}
 	if s.peers != nil {
 		// Flush past the write throttle: everything learned in the last few
-		// seconds of a session is exactly what the next launch wants.
-		_ = s.peers.Save(s.dataDir)
+		// seconds of a session is exactly what the next launch wants. The
+		// last write: a connection callback still running writes nothing after
+		// it, so nothing comes back into a directory being erased.
+		_ = s.peers.Close(s.dataDir)
 	}
 	if s.host != nil {
 		_ = s.host.Close()
@@ -2357,7 +3265,120 @@ func (s *Service) Close() error {
 	if s.store != nil {
 		_ = s.store.Close()
 	}
+	if s.releaseProfile != nil {
+		s.releaseProfile()
+	}
+}
+
+// stopBeats stops the coalescing timers (receipts, hides, read markers) and
+// keeps them from being armed again. A timer left running would fire after
+// Close, into a service whose store and engine are gone.
+func (s *Service) stopBeats() {
+	s.beatGate.Lock()
+	s.beatsStopped.Store(true)
+	s.beatGate.Unlock()
+	for _, b := range []struct {
+		mu *sync.Mutex
+		t  **time.Timer
+	}{{&s.receiptMu, &s.receiptTimer}, {&s.hideMu, &s.hideTimer}, {&s.readMarkMu, &s.readMarkTimer}} {
+		b.mu.Lock()
+		if *b.t != nil {
+			(*b.t).Stop()
+			*b.t = nil
+		}
+		b.mu.Unlock()
+	}
+}
+
+// closeBeatWait bounds how long closing waits for a receipt, hide or
+// read-marker flush in flight. A flush is a few encryptions and a publish,
+// done in milliseconds; this only stops one stalled in the engine from
+// holding Close, or a self-erase, without bound. Kept well inside
+// closeEraseWait, so a Close that also waits for an erase in flight still
+// returns within closeEraseWait. A variable for tests.
+var closeBeatWait = 10 * time.Second
+
+// waitBeats waits for the flushes in flight, at most closeBeatWait. It runs
+// after cancel and stopBeats, so no flush starts during or after it. One
+// still running when it gives up is left: closeNow then closes the host, the
+// engine and the store before it returns, so that flush can send or write
+// nothing from then on, and a self-erase starts only after closeNow returns.
+func (s *Service) waitBeats() {
+	done := make(chan struct{})
+	go func() {
+		s.beatFlights.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(closeBeatWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		log.Printf("concord/app: closing with a receipt, hide or read-marker flush still running; it is left, and can send nothing once the host is closed")
+	}
+}
+
+// beat wraps a coalescing flush for its timer: it runs only before stopBeats,
+// and Close waits for it to return.
+func (s *Service) beat(flush func()) func() {
+	return func() {
+		s.beatGate.Lock()
+		if s.beatsStopped.Load() {
+			s.beatGate.Unlock()
+			return
+		}
+		s.beatFlights.Add(1)
+		s.beatGate.Unlock()
+		defer s.beatFlights.Done()
+		flush()
+	}
+}
+
+// AddDeviceSlot turns on fingerprint unlock for this unlocked session's
+// keystore (identity.AddDeviceSlot). The caller has proven the passphrase.
+func (s *Service) AddDeviceSlot(slotID, u []byte) error {
+	return identity.AddDeviceSlot(keystorePathIn(s.dataDir), s.id, slotID, u)
+}
+
+// RemoveDeviceSlot turns fingerprint unlock off (slotID nil: whatever slot
+// there is).
+func (s *Service) RemoveDeviceSlot(slotID []byte) error {
+	return identity.RemoveDeviceSlot(keystorePathIn(s.dataDir), s.id, slotID)
+}
+
+// VerifyDeviceSecret reports whether u opens the keystore's slot slotID to
+// this session's own keys: the App Lock gate's check.
+func (s *Service) VerifyDeviceSecret(slotID, u []byte) error {
+	id, err := identity.OpenWithDeviceSlot(keystorePathIn(s.dataDir), slotID, u)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(id.PublicKey(), s.id.PublicKey()) {
+		return identity.ErrDeviceSlotMismatch
+	}
 	return nil
+}
+
+// AppLockOff reports whether the user turned App Lock off. It is on by
+// default once fingerprint unlock is on.
+func (s *Service) AppLockOff() bool {
+	v, _ := s.store.GetSetting("applock.off")
+	return v == "1"
+}
+
+// SetAppLockOff records the user's App Lock choice.
+func (s *Service) SetAppLockOff(off bool) error {
+	v := ""
+	if off {
+		v = "1"
+	}
+	return s.store.SetSetting("applock.off", v)
+}
+
+// DeviceSlotID is the id of the keystore's fingerprint slot in dataDir, or
+// nil. It reads nothing secret.
+func DeviceSlotID(dataDir string) []byte {
+	return identity.DeviceSlotID(keystorePathIn(dataDir))
 }
 
 // VerifyPassphrase reports whether passphrase decrypts the keystore in dataDir.
@@ -2388,6 +3409,43 @@ func parseBootstrapPeers(addrs []string) ([]peer.AddrInfo, error) {
 		out = append(out, *pi)
 	}
 	return out, nil
+}
+
+// withBuiltInDoors adds, to each bootstrap peer that is also one of this
+// build's built-in rendezvous nodes (the same peer ID), the build's other
+// addresses for it. A saved list is kept as the user's own and never replaced
+// by a newer build's, so without this an install set up before a node gained a
+// door (tcp/443 for networks that pass only HTTPS, cmd/rendezvous/p2pws.go)
+// would never learn of it. Only a node the user already lists gains
+// addresses, and the transport authenticates its peer ID on every one.
+func withBuiltInDoors(peers []peer.AddrInfo) []peer.AddrInfo {
+	built, err := parseBootstrapPeers(BuiltInRendezvous())
+	if err != nil || len(built) == 0 {
+		return peers
+	}
+	extra := map[peer.ID][]multiaddr.Multiaddr{}
+	for _, b := range built {
+		extra[b.ID] = append(extra[b.ID], b.Addrs...)
+	}
+	out := make([]peer.AddrInfo, len(peers))
+	for i, p := range peers {
+		out[i] = peer.AddrInfo{ID: p.ID, Addrs: append([]multiaddr.Multiaddr(nil), p.Addrs...)}
+		for _, a := range extra[p.ID] {
+			if !multiaddrIn(out[i].Addrs, a) {
+				out[i].Addrs = append(out[i].Addrs, a)
+			}
+		}
+	}
+	return out
+}
+
+func multiaddrIn(list []multiaddr.Multiaddr, a multiaddr.Multiaddr) bool {
+	for _, b := range list {
+		if b.Equal(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // deriveStoreKey derives the 32-byte at-rest message key from the identity seed
@@ -2468,14 +3526,11 @@ func (s *Service) noteStrandedGuilds() {
 // account's signature over the device key verifies; an unverified/garbage cert
 // returns the raw bytes so a forged cert can't silently masquerade as some other
 // account (it just fails to match any real member).
+// usableAccountKey: see identity.UsableAccountKey.
+func usableAccountKey(k []byte) bool { return identity.UsableAccountKey(k) }
+
 func accountKeyOf(cred []byte) []byte {
-	if cert, ok := identity.ParseDeviceCert(cred); ok {
-		if cert.Verify() {
-			return cert.AccountPub
-		}
-		return cred // invalid cert: don't let it resolve to a claimed account
-	}
-	return cred
+	return identity.AccountKeyOf(cred)
 }
 
 // accountFingerprintOf is the safety-number fingerprint of the account behind a
@@ -2517,7 +3572,7 @@ func (s *Service) learnDeviceCert(cred []byte) {
 	// its certificate back to us — a leaf we could not remove from some guild, a
 	// message that was already in flight, its own hello. This is the single place
 	// every one of those paths goes through.
-	if s.deviceIsRevoked(cert.DevicePub) {
+	if s.deviceIsRevoked(cert.DevicePub) || s.certRevoked(cert) {
 		return
 	}
 	key := hex.EncodeToString(cert.DevicePub)
@@ -2526,8 +3581,26 @@ func (s *Service) learnDeviceCert(cred []byte) {
 	if s.deviceAccounts == nil {
 		s.deviceAccounts = map[string]string{}
 	}
-	s.deviceAccounts[key] = fpr
+	// A key keeps the account it was first learnt for. A certificate is the
+	// account's word about a device key, and the key never signs back, so a
+	// second account's certificate for the same key proves nothing about it.
+	if had, ok := s.deviceAccounts[key]; !ok || had == fpr {
+		s.deviceAccounts[key] = fpr
+	}
 	s.deviceMu.Unlock()
+}
+
+// learnLeafDeviceCert is learnDeviceCert for a credential read off a leaf (a
+// roster, a message's sender): it is learnt only when the certificate names
+// the leaf's own signature key. Any committer of a group can seat a leaf whose
+// certificate, signed by its own account, names somebody else's key; without
+// the pairing that re-mapped the victim's peer to the committer's account.
+func (s *Service) learnLeafDeviceCert(cred, leafKey []byte) {
+	cert, ok := identity.ParseDeviceCert(cred)
+	if !ok || len(leafKey) == 0 || !bytes.Equal(cert.DevicePub, leafKey) {
+		return
+	}
+	s.learnDeviceCert(cred)
 }
 
 // relearnDevices rebuilds the device→account map from a guild's MLS roster.
@@ -2545,12 +3618,12 @@ func (s *Service) learnDeviceCert(cred []byte) {
 // The roster is the authority we already trust for membership, and every leaf
 // carries the device cert that states the mapping, so reading it back is enough.
 func (s *Service) relearnDevices(groupID []byte) {
-	creds, err := s.mls.Members(s.ctx, groupID)
+	leaves, err := s.mls.Leaves(s.ctx, groupID)
 	if err != nil {
 		return
 	}
-	for _, c := range creds {
-		s.learnDeviceCert(c)
+	for _, l := range leaves {
+		s.learnLeafDeviceCert(l.Credential, l.Key)
 	}
 }
 

@@ -27,14 +27,29 @@
     dirMode = undefined,
     onCycleDir = undefined,
     compact = false,
+    // The selection toolbar: the six everyday marks only, floating over the
+    // text you selected. Underline, code block, quote and direction stay on
+    // their chords and in the + menu's Formatting bar.
+    selection = false,
+    // Composer-only: the last button opens the advanced composer with the
+    // draft, the way the bar's row of marks used to lead there before it
+    // moved into +. Left undefined the bar ends at the marks.
+    onAdvanced = undefined,
   } = $props();
+
+  const SEL_KINDS = [["bold", "italic", "strike"], ["code", "spoiler", "link"]];
+  const groups = $derived(
+    selection
+      ? SEL_KINDS.map((g) => g.map((k) => FMT_GROUPS.flat().find((b) => b.kind === k)))
+      : FMT_GROUPS,
+  );
 
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
   const MOD_LABEL = isMac ? "⌘" : "Ctrl+";
   const fmtTitle = (b) => (b.keys ? `${b.label} (${MOD_LABEL}${b.keys})` : b.label);
 
   const dirLabel = $derived(
-    dirMode === "rtl" ? "رل" : dirMode === "ltr" ? "LR" : "⇄",
+    dirMode === "rtl" ? "رل" : dirMode === "ltr" ? "LR" : "",
   );
   // What the control actually does. It sets the paragraph's BASE direction,
   // which decides the order of a mixed line — where the trailing English clause
@@ -51,8 +66,8 @@
   );
 </script>
 
-<div class="fmt-bar" class:compact role="toolbar" aria-label={label} use:roving>
-  {#each FMT_GROUPS as group, gi (gi)}
+<div class="fmt-bar" class:compact class:selection role="toolbar" aria-label={label} use:roving>
+  {#each groups as group, gi (gi)}
     {#if gi > 0}<span class="fmt-sep" aria-hidden="true"></span>{/if}
     {#each group as b (b.kind)}
       <button
@@ -86,7 +101,21 @@
       onmousedown={(e) => e.preventDefault()}
       onclick={onCycleDir}
     >
-      {dirLabel}
+      {#if dirLabel}{dirLabel}{:else}<Icon name="bidi" size={14} />{/if}
+    </button>
+  {/if}
+  {#if onAdvanced}
+    <span class="fmt-sep" aria-hidden="true"></span>
+    <button
+      type="button"
+      class="fmtbtn"
+      use:tooltip={{ text: "Advanced composer — headings, colour, embeds, preview" }}
+      aria-label="Advanced composer"
+      {disabled}
+      onmousedown={(e) => e.preventDefault()}
+      onclick={onAdvanced}
+    >
+      <Icon name="docpen" size={15} />
     </button>
   {/if}
 </div>
@@ -102,6 +131,24 @@
     opacity: 0.8;
     transition: opacity var(--dur-standard) ease;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  }
+  /* Floating over the selection: one lifted surface, opaque, shadowed. */
+  .fmt-bar.selection {
+    padding: 3px;
+    gap: 2px;
+    opacity: 1;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-pop);
+  }
+  .fmt-bar.selection .fmtbtn {
+    width: 28px;
+    height: 28px;
+  }
+  .fmt-bar.selection .fmt-sep {
+    margin: 0 2px;
+    background: var(--hairline);
   }
   .fmt-bar.compact {
     padding: 2px 2px 3px;
@@ -145,8 +192,8 @@
     letter-spacing: 0.02em;
   }
   .dirbtn.on {
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent-hover);
+    background: var(--accent-soft);
   }
   .fmt-sep {
     width: 1px;

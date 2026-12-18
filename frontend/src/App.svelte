@@ -1,26 +1,49 @@
 <script>
+  import { insets } from "./lib/kbinset.js";
+  import { own } from "./lib/lookup.js";
+  import { platform, selfUpdateAllowed } from "./lib/installsource.js";
+  import CallHero from "./CallHero.svelte";
+  import { lingeringOwnDevice } from "./lib/callflow.js";
+  import { setNotifyMode } from "./lib/notifprivacy.js";
+  import { cycleRegion } from "./lib/regions.js";
   // App.svelte is the shell: login gate, the four-column layout, voice
   // lifecycle, global shortcuts, and modal routing. All shared state and the
   // backend event wiring live in lib/state.svelte.js.
   import { onMount, untrack } from "svelte";
-  import { precacheCosmetics } from "./lib/cosmetics.svelte.js";
+  import { watchMoments, refreshMoments } from "./lib/momentsunseen.svelte.js";
   import { precacheEmoji } from "./lib/emojifull.svelte.js";
-  import { api, leaveVoiceOnUnload } from "./lib/api.js";
+  import { api, leaveVoiceOnUnload, on as onCoreEvent, pageLeavesCalls, seatID } from "./lib/api.js";
+  import { callIce, noServersWarning } from "./lib/callice.js";
+  import { holdSeat, standDownMessage } from "./lib/voiceseat.js";
   import { createVisibilityReporter } from "./lib/visibility.js";
+  import { windowTitle } from "./lib/readstate.js";
+  import { flushOutbox } from "./lib/outbox.svelte.js";
   import { VoiceMesh } from "./lib/voice.js";
+  import { throttled } from "./lib/calllog.js";
+  import { followDevices } from "./lib/audiodevices.js";
+  import {
+    peekBeforeJoin,
+    peekCallEnded,
+    peekLimited,
+    peekSourceChanged,
+    peekSpeaking,
+    syncPeekState,
+  } from "./lib/peekroom.js";
   import { requestPermission, asksLazily } from "./lib/notify.js";
   import { installShortcuts } from "./lib/shortcuts.js";
   import { playVoiceJoin, playVoiceLeave, playRing } from "./lib/sounds.js";
+  import { answerVerdict, noteUnanswered, ringCool, ringQuiet } from "./lib/shellring.js";
   import { startCallClock, stopCallClock, holdCallClock } from "./lib/calltimer.svelte.js";
   import {
     S,
+    backPanel,
     activeGuild,
     activeChannel,
     guildUnread,
-    accentForeground,
     onLogin,
     refreshGuilds,
     refreshRightPanel,
+    catchUpAfterGap,
     applyAppearance,
     flash,
     humanError,
@@ -28,15 +51,23 @@
     setVideoStream,
     clearVideoStreams,
     incomingCall,
+    connectedPeers,
+    notePeerStatus,
+    declineCall,
+    acceptingCall,
+    joinedDMCall,
+    meetRoster,
+    leavingDMCall,
     isDMChannel,
+    voiceMembersFor,
     jumpToChannel,
+    returnToInbox,
     openCallStage,
+    memberByFpr,
     closeCallStage,
     toggleCallStageChat,
     channelShort,
     checkForUpdate,
-    dismissUpdate,
-    setChannelTopic,
     nudge,
     selectChannel,
     closePost,
@@ -49,39 +80,67 @@
     nameFor,
     forgetLock,
     clearCallState,
+    callEvent,
+    heldOnOtherPage,
+    callOnOtherPage,
+    callOnOwnDevice,
+    loadOwnDeviceNames,
+    refreshParticipants,
+    noteBoot,
+    refreshSeats,
     publishVoiceState,
     toggleMicMute,
     toggleDeafen,
     setPref,
-    dismissNotifyAsk,
+    refreshChannelSeers,
+    signOut,
+    pinvWaitTick,
   } from "./lib/state.svelte.js";
+  import { inviteCodeIn, peekInvite } from "./lib/invitetext.js";
+  import { shortFp } from "./lib/restoreprofile.js";
+  import { keepsCallsInBackground, backAtRoot, LEFT_CALL_NOTE } from "./lib/callbg.js";
+  import { acct, flushOnHide } from "./lib/pagestore.js";
 
   import { guildAccent } from "./lib/guildaccent.js";
-  import { bioEnrolled, unlockWithBiometric } from "./lib/biometric.js";
-  import { initDeepLinks, consumePendingChannel } from "./lib/deeplink.js";
+  import { bioMessage, unlockWithBiometric } from "./lib/biometric.js";
+  import { onRaiseGate } from "./lib/gateraise.js";
+  import { fingerprintUsed } from "./lib/passnudge.js";
+  import PassNudge from "./PassNudge.svelte";
+  import { initDeepLinks, consumePendingChannel, openJoinCode, openContactCode } from "./lib/deeplink.js";
   import { closeSearch } from "./lib/search.js";
   import { armGuildSetup } from "./lib/setup.js";
-  import { templateById, slugChannelName } from "./lib/guildtemplates.js";
+  import { scaffoldTemplate } from "./lib/guildtemplates.js";
   import { popLayer, navDepth, syncLayer } from "./lib/navstack.svelte.js";
   import { haptic, hapticNotify } from "./lib/touch.js";
   import Icon from "./Icon.svelte";
+  import GuildSwitcher from "./GuildSwitcher.svelte";
+  import { GSW } from "./lib/guildswitch.svelte.js";
+  import { tooltip } from "./lib/tooltip.js";
   import Login from "./Login.svelte";
   import MobileShell from "./MobileShell.svelte";
   import GuildRail from "./GuildRail.svelte";
   import ChannelList from "./ChannelList.svelte";
+  import PeekViewer from "./PeekViewer.svelte";
   import ChatHeader from "./ChatHeader.svelte";
   import MessageList from "./MessageList.svelte";
+  import DashboardView from "./DashboardView.svelte";
+  import { gridShown } from "./lib/dashview.svelte.js";
+  import { showsComposer } from "./lib/dashboard.js";
   import Composer from "./Composer.svelte";
-  import MemberPanel from "./MemberPanel.svelte";
+  import TransfersStrip from "./TransfersStrip.svelte";
+  import Inspector from "./Inspector.svelte";
+  import { dmMedia } from "./lib/inspector.svelte.js";
   import Welcome from "./Welcome.svelte";
+  import EmptyState from "./EmptyState.svelte";
+  import { PERM, has } from "./lib/perms.js";
   import ProfilePopover from "./ProfilePopover.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import Toasts from "./Toasts.svelte";
   import { micReason, canCarryACall, noCallReason } from "./lib/devices.js";
+  import { media, mediaReady } from "./lib/mediasupport.svelte.js";
   import FxOverlay from "./FxOverlay.svelte";
   import { validFx } from "./lib/themefx.js";
   import JoinVeil from "./JoinVeil.svelte";
-  import SetupCard from "./SetupCard.svelte";
   import PostHeader from "./PostHeader.svelte";
   import EventNudges from "./EventNudges.svelte";
   import { pointOf, rectOf } from "./lib/place.js";
@@ -106,6 +165,9 @@
   // wanted without waiting. They are all opened by a click, and a click is an
   // eternity next to reading a file that is already on the device, so they are
   // fetched then instead.
+  // The local call log, at most 20 events a second (lib/calllog.js).
+  const callLogSend = throttled((kind, fields) => api.logCallEvent(kind, fields));
+
   const MODAL_LOADERS = {
     create: () => import("./modals/ModalCreate.svelte"),
     channel: () => import("./modals/ModalCreateChannel.svelte"),
@@ -131,27 +193,44 @@
     when: () => import("./modals/ModalWhen.svelte"),
     scheduled: () => import("./modals/ModalScheduled.svelte"),
     poll: () => import("./modals/ModalPoll.svelte"),
+    newPanel: () => import("./modals/ModalNewPanel.svelte"),
     doodle: () => import("./modals/ModalDoodle.svelte"),
     soundboard: () => import("./modals/ModalSoundboard.svelte"),
     game: () => import("./modals/ModalGame.svelte"),
     compose: () => import("./modals/ModalCompose.svelte"),
     disappear: () => import("./modals/ModalDisappear.svelte"),
+    bridge: () => import("./modals/ModalBridge.svelte"),
     backup: () => import("./modals/ModalBackup.svelte"),
     retention: () => import("./modals/ModalRetention.svelte"),
+    door: () => import("./modals/ModalDoor.svelte"),
+    bots: () => import("./modals/ModalBots.svelte"),
     stats: () => import("./modals/ModalStats.svelte"),
     chronicle: () => import("./modals/ModalChronicle.svelte"),
     chronicleImport: () => import("./modals/ModalChronicleImport.svelte"),
+    people: () => import("./modals/ModalPeople.svelte"),
+    chronLink: () => import("./modals/ModalChronLink.svelte"),
+    personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
+    inviteUsed: () => import("./modals/ModalInviteUsed.svelte"),
+    nameAsk: () => import("./modals/ModalNameAsk.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
     requests: () => import("./modals/ModalRequests.svelte"),
+    contactLink: () => import("./modals/ModalContactLink.svelte"),
+    contactOpen: () => import("./modals/ModalContactOpen.svelte"),
     events: () => import("./modals/ModalEvents.svelte"),
     myCalendar: () => import("./modals/ModalMyCalendar.svelte"),
     storyCompose: () => import("./modals/ModalStoryCompose.svelte"),
     storyViewer: () => import("./StoryViewer.svelte"),
     newDM: () => import("./modals/ModalNewDM.svelte"),
     renameGroup: () => import("./modals/ModalRenameGroup.svelte"),
+    groupPhoto: () => import("./modals/ModalGroupPhoto.svelte"),
+    groupMembers: () => import("./modals/ModalGroupMembers.svelte"),
     renameChannel: () => import("./modals/ModalRenameChannel.svelte"),
-    channelTopic: () => import("./modals/ModalChannelTopic.svelte"),
+    // One channel editor (General, Access), whichever door it is opened by.
+    channelTopic: () => import("./modals/ModalChannelSettings.svelte"),
+    channelSettings: () => import("./modals/ModalChannelSettings.svelte"),
+    guildChannels: () => import("./modals/ModalGuildChannels.svelte"),
     channelLinks: () => import("./modals/ModalChannelLinks.svelte"),
+    channelAccess: () => import("./modals/ModalChannelSettings.svelte"),
     publish: () => import("./modals/ModalPublish.svelte"),
     meeting: () => import("./modals/ModalMeeting.svelte"),
     meetingReady: () => import("./modals/ModalMeetingReady.svelte"),
@@ -160,6 +239,7 @@
     rename: () => import("./modals/ModalCreate.svelte"),
     profile: () => import("./modals/ModalProfile.svelte"),
     settings: () => import("./modals/ModalSettings.svelte"),
+    account: () => import("./modals/ModalAccount.svelte"),
     notifications: () => import("./modals/ModalNotifications.svelte"),
     inbox: () => import("./modals/ModalInbox.svelte"),
     privacy: () => import("./modals/ModalPrivacy.svelte"),
@@ -168,12 +248,16 @@
     offgrid: () => import("./modals/ModalOffGrid.svelte"),
     reach: () => import("./modals/ModalReach.svelte"),
     linkDevice: () => import("./modals/ModalLinkDevice.svelte"),
+    agents: () => import("./modals/ModalAgents.svelte"),
+    addAgent: () => import("./modals/ModalAddAgent.svelte"),
     appearance: () => import("./modals/ModalAppearance.svelte"),
     devices: () => import("./modals/ModalDevices.svelte"),
     join: () => import("./modals/ModalJoin.svelte"),
     guildInvite: () => import("./modals/ModalGuildInvite.svelte"),
     invite: () => import("./modals/ModalInvite.svelte"),
     confirm: () => import("./modals/ConfirmDialog.svelte"),
+    verify: () => import("./modals/ModalVerify.svelte"),
+    update: () => import("./modals/ModalUpdate.svelte"),
   };
 
   // The component for whatever S.modal names, or null while it is arriving.
@@ -196,7 +280,7 @@
     const key = inSettings(kind) ? "settings" : inGuildHub(kind) ? "guild" : "";
     if (!key || railFamilyPreloaded.has(key)) return;
     railFamilyPreloaded.add(key);
-    const items = key === "settings" ? SETTINGS_ITEMS : GUILD_ITEMS;
+    const items = key === "settings" ? [{ kind: "settings" }, ...SETTINGS_ITEMS] : GUILD_ITEMS;
     for (const it of items) {
       if (it.kind !== kind) MODAL_LOADERS[it.kind]?.();
     }
@@ -205,6 +289,19 @@
   // moment the surface is wanted, so the {#if}s below can render it the tick
   // it lands. warmIslands() in onMount fetches them all after boot anyway;
   // these cover a surface opened in the first seconds.
+  // Who may read the open channel, asked again whenever the channel, its rule
+  // or the guild's roster changes.
+  $effect(() => {
+    void [S.activeChannelId, activeChannel()?.restricted, activeChannel()?.access, S.members.length];
+    refreshChannelSeers();
+  });
+  // The one platform switch, readable from CSS: the settings kit keys its
+  // phone sizes on :root[data-phone], never on (pointer: fine), so a touch
+  // laptop or a phone with a mouse gets one layout, not a mixture
+  // (docs/SETTINGS-DESIGN.md, principle 1).
+  $effect(() => {
+    document.documentElement.toggleAttribute("data-phone", !!S.isMobile);
+  });
   $effect(() => {
     if (S.callStage) voiceStage.want((err) => islandFailed(err, () => (S.callStage = false)));
   });
@@ -269,6 +366,8 @@
   import { startEventRadar, markCalendarSeen, markAllCalendarsSeen } from "./lib/radar.svelte.js";
   import { startEphemeralSweep } from "./lib/ephemeral.svelte.js";
   import { parseShare, fileSrc, skippedNote } from "./lib/sharein.js";
+  import { backStep, makeTrail, installWebBack } from "./lib/webback.js";
+  import { reducedMotion } from "./lib/motion.js";
 
   let composer = $state(null);
 
@@ -280,6 +379,8 @@
   const activeChannelObj = $derived(
     activeGuild()?.channels.find((c) => c.id === S.activeChannelId) || null,
   );
+  // A dashboard channel showing its grid (lib/dashview.svelte.js).
+  const dashObj = $derived(gridShown(activeChannelObj) ? activeChannelObj : null);
 
   // A post (or a thread started from a message) is a channel parented to
   // another one. Opening it used to REPLACE the board with a plain chat: the
@@ -287,6 +388,9 @@
   // slides in over the board, which stays mounted behind it as the thing the
   // channel actually is.
   const postObj = $derived(activeChannelObj?.parent ? activeChannelObj : null);
+  // The search results are covering the conversation column (SearchPanel draws
+  // whenever any of these is set).
+  const searchCovers = $derived(!!searchTakeover.C && (S.searchResults !== null || S.searchLoading || !!S.searchHint));
   // The face to leave behind the panel. Only a FORUM has one: a thread started
   // from a message in a text channel has a parent that is itself a feed, and
   // there is exactly one MessageList — so that case gets the panel's chrome
@@ -299,80 +403,177 @@
     return p?.type === "forum" ? p : null;
   });
 
-  // Resizable side columns. The persisted pref only overrides the stylesheet
-  // when it differs from the wide-desktop default: an untouched pref leaves the
-  // CSS var unset, so the sub-900px media query can still pick its narrower
-  // base widths. Once you drag, your width wins at every desktop size (clamped).
-  const COL_MIN = 160;
-  const COL_MAX = 360;
-  const COL_DEFAULTS = { colChannels: 220, colMembers: 260 };
-  // Live width during a drag, px (0 = not dragging). Persisting happens once,
-  // on pointerup, so a drag doesn't hammer localStorage on every pointermove.
-  let liveCols = $state({ colChannels: 0, colMembers: 0 });
+  // ---- the shell's grid (§2.1–2.2) ----
+  //
+  // Two arrangements of the same navigation, chosen by one device-local pref:
+  // `navModel` "sidebar" (the default — one sidebar with a shortcut strip under
+  // the place header) or "rail" (the classic slim guild rail beside the list).
+  // Nothing outside the shell's own files knows which is on screen.
+  const railModel = $derived(S.prefs.navModel === "rail");
+  const sidebarHidden = $derived(S.prefs.sidebarHidden === true);
 
-  function clampCol(w) {
-    return Math.min(COL_MAX, Math.max(COL_MIN, Math.round(w)));
-  }
-  function colVar(key) {
-    if (liveCols[key]) return liveCols[key];
-    const v = Number(S.prefs[key]);
-    // Untouched (or garbage) pref → no override; stylesheet defaults decide.
-    if (!v || v === COL_DEFAULTS[key]) return 0;
-    return clampCol(v);
-  }
-  // Per-guild accent: the active guild's banner hue becomes --accent for the
-  // whole view, and every derived token (hover/soft/glow are color-mix'd from
-  // it) follows — each guild reads as a PLACE. Precedence: a user's explicit
-  // accent preset always wins, then the guild, then pack/profile (the root
-  // values this stamp overrides). "Use guild colors" in Appearance opts out.
-  const guildAccentVars = $derived.by(() => {
-    if (S.prefs.accent || S.prefs.guildAccents === false) return "";
-    const g = activeGuild();
-    if (!g || g.kind === "dm") return "";
-    const c = guildAccent(g.banner);
-    return c ? `--accent:${c};--accent-fg:${accentForeground(c)}` : "";
+  // Widths. The sidebar is 280 by default (264 in the 769–1150 band, where the
+  // conversation must keep ≥ 556 at 820), dragged within 240–360 (240–320 in
+  // the band); the classic arrangement's list is narrower, the rail beside it
+  // taking 64. The inspector is 320, dragged within 280–420. A drag persists
+  // once, on release (colChannels / colMembers).
+  const RAIL_W = 64;
+  // Put away, the sidebar's column is 0: the conversation takes the whole
+  // width, and the way back is the header's toggle, Ctrl/Cmd+B, or the grip on
+  // the left edge (.sb-edge).
+  const HIDDEN_W = 0;
+  // A drag of the sidebar's edge that ends narrower than this puts it away.
+  const SB_SNAP = 140;
+  const sbMin = 240;
+  const sbMax = $derived(S.narrow ? 320 : 360);
+  const sbDefault = $derived(railModel ? (S.narrow ? 240 : 264) : S.narrow ? 264 : 280);
+  const INSP_MIN = 280;
+  const INSP_MAX = 420;
+  const INSP_DEFAULT = 320;
+  let liveCols = $state({ colChannels: 0, colMembers: 0 });
+  // A column drag is live: the grid's width transition is off while it is, or
+  // the column would trail the pointer.
+  let colDragging = $state(false);
+  // The sidebar dragged narrower than SB_SNAP: let go here and it is put away.
+  let sbWillHide = $state(false);
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(v)));
+  // A width you dragged on a wide window is kept, clamped to what the band
+  // allows; an untouched one follows the band's default.
+  const sidebarW = $derived(
+    liveCols.colChannels || (Number(S.prefs.sidebarW) ? clamp(S.prefs.sidebarW, sbMin, sbMax) : sbDefault),
+  );
+  // What the list inside is laid out at. Never under the minimum: dragged past
+  // it toward put-away, or folding away, the list keeps its shape and is
+  // clipped by its column instead of reflowing into a sliver.
+  const sidebarContentW = $derived(Math.max(sbMin, sidebarW));
+  const modLabel = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl+";
+  const inspectorW = $derived(
+    liveCols.colMembers || (Number(S.prefs.inspectorW) ? clamp(S.prefs.inspectorW, INSP_MIN, INSP_MAX) : INSP_DEFAULT),
+  );
+  const leftW = $derived((railModel ? RAIL_W : 0) + (sidebarHidden ? HIDDEN_W : sidebarW));
+
+  // Docking (§2.2): the inspector sits beside the conversation only when the
+  // conversation keeps 640px with it there. Measured on the app's own box, so
+  // the app's zoom and a dragged sidebar both count — a media query sees
+  // neither. The answer is the shell's contract with the inspector:
+  // data-inspector="docked" | "overlay" on .app.
+  let appW = $state(0);
+  let appEl = $state(null);
+  $effect(() => {
+    if (!appEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([e]) => (appW = e.contentRect.width));
+    ro.observe(appEl);
+    return () => ro.disconnect();
   });
+  const docked = $derived(appW > 0 && appW - leftW - inspectorW >= 640);
+
+  // Open or closed is remembered per device AND per context: closing the
+  // overlay on a laptop must not hide the docked panel on the desk monitor.
+  // `memberPanel` (what Ctrl+U and the header toggle flip) is the live value;
+  // crossing between docked and overlay files it under the context being left
+  // and takes up the one being entered. The overlay starts closed.
+  let lastDocked = null;
+  $effect(() => {
+    if (!appW) return;
+    const d = docked;
+    const open = !!S.prefs.memberPanel;
+    untrack(() => {
+      const key = d ? "inspectorDockedOpen" : "inspectorOverlayOpen";
+      if (d !== lastDocked) {
+        lastDocked = d;
+        // A docked panel follows what the toggle last said (the pref predates
+        // contexts); an overlay you never opened stays shut.
+        const want = d ? (S.prefs[key] ?? open) !== false : S.prefs[key] === true;
+        if (want !== open) setPref("memberPanel", want);
+        return;
+      }
+      if (S.prefs[key] !== open) setPref(key, open);
+    });
+  });
+  // In a DM the inspector is the conversation's Media tab, opened from the
+  // header's Media button (lib/inspector.svelte.js dmMedia), not the guild
+  // inspector's pref.
+  const inspectorShown = $derived(
+    hasChannel && !S.callStage && (isDM ? dmMedia.open : !!S.prefs.memberPanel),
+  );
+  function closeInspector() {
+    if (isDM) dmMedia.open = false;
+    else setPref("memberPanel", false);
+  }
+  // The overlay is a layer: Escape and Back close it, like any other. Not on a
+  // phone: MobileShell draws no inspector there (its right page is a layer of
+  // its own), yet appW stays 0 so `docked` is false and the pref is on by
+  // default. The phantom layer took the first Back, flipped the pref, and the
+  // conversation stayed where it was.
+  syncLayer("panel", () => !S.isMobile && inspectorShown && !docked, closeInspector);
+  // …and so does a press on the empty feed (never a link, a reaction, a picture
+  // or the composer: those are things you meant to press).
+  function overlayOutside(e) {
+    if (docked || !inspectorShown) return;
+    const t = e.target;
+    // Empty background only: the feed's own box or its spacers, never a row.
+    if (t?.classList?.contains("feed") || t?.classList?.contains("vs") || t?.classList?.contains("feedwrap"))
+      closeInspector();
+  }
 
   const gridStyle = $derived(
     [
-      colVar("colChannels") ? `--col-channels:${colVar("colChannels")}px` : "",
-      colVar("colMembers") ? `--col-members:${colVar("colMembers")}px` : "",
-      guildAccentVars,
-    ]
-      .filter(Boolean)
-      .join(";"),
+      `--rail-w:${railModel ? RAIL_W : 0}px`,
+      `--sb-w:${sidebarHidden ? HIDDEN_W : sidebarW}px`,
+      `--insp-w:${inspectorW}px`,
+      `grid-template-columns:${[
+        railModel ? "var(--rail-w)" : "",
+        "var(--sb-w)",
+        "minmax(0, 1fr)",
+        inspectorShown && docked ? "var(--insp-w)" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}`,
+    ].join(";"),
   );
 
-  // dir: +1 when dragging right widens the column (channel list, handle on its
-  // right edge), -1 when dragging left widens it (member panel, handle on its
-  // left edge). Start width is measured from the rendered column — the handle's
-  // previous sibling in the grid — so the clamp applies on top of whichever
-  // base (220/260, or 190/200 under 900px) is currently in effect.
+  // dir: +1 when dragging right widens the column (the sidebar, handle on its
+  // right edge), -1 when dragging left widens it (the inspector). Layout
+  // pixels throughout (lib/place.js): at 125% the column used to grow 1.25px
+  // per pixel of travel.
   function startColDrag(e, key, dir) {
     if (e.button !== 0) return;
-    e.preventDefault(); // don't start a text selection under the drag
+    e.preventDefault();
     const handle = e.currentTarget;
-    // Layout pixels: the width this writes is a CSS length, and a rect and a
-    // pointer are both visual — at 125% the column grew 1.25px per pixel of
-    // travel and started from a width a quarter too wide. See lib/place.js.
-    const startW = handle.previousElementSibling
-      ? rectOf(handle.previousElementSibling).w
-      : COL_DEFAULTS[key];
+    const startW = key === "colChannels" ? sidebarW : inspectorW;
+    const [lo, hi] = key === "colChannels" ? [sbMin, sbMax] : [INSP_MIN, INSP_MAX];
     const startX = pointOf(e).x;
     handle.setPointerCapture(e.pointerId);
+    colDragging = true;
+    const sb = key === "colChannels";
     const move = (ev) => {
-      liveCols[key] = clampCol(startW + dir * (pointOf(ev).x - startX));
+      const raw = startW + dir * (pointOf(ev).x - startX);
+      // The sidebar follows the pointer below its minimum, down to nothing,
+      // so a drag toward the edge reads as putting it away; past SB_SNAP it
+      // will be.
+      liveCols[key] = sb && raw < lo ? Math.max(1, Math.round(raw)) : clamp(raw, lo, hi);
+      if (sb) sbWillHide = raw < SB_SNAP;
     };
-    const up = () => {
+    const up = (ev) => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
-      if (liveCols[key]) setPref(key, liveCols[key]);
-      liveCols[key] = 0; // pref carries the width from here on
+      colDragging = false;
+      if (sb && sbWillHide && ev?.type === "pointerup") {
+        // Put away, and the width it had before the drag is kept for coming back.
+        setPref("sidebarHidden", true);
+      } else if (liveCols[key]) {
+        setPref(sb ? "sidebarW" : "inspectorW", clamp(liveCols[key], lo, hi));
+      }
+      sbWillHide = false;
+      liveCols[key] = 0;
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
+  }
+  function resetCol(key) {
+    setPref(key === "colChannels" ? "sidebarW" : "inspectorW", 0);
   }
 
   // Voice: joining does not open the tiles. The full call is a layer you open
@@ -391,14 +592,42 @@
   // The dock is the call when the stage is not: you joined, you are still
   // reading #general, and the picture lives in a window you can put back.
   const callElsewhere = $derived(!!S.voice && !S.callStage && S.voice.channelId !== S.activeChannelId);
+  // When the floating call window is up. Away from the call's own room it
+  // always is — another channel, guild, DM or Settings, sidebar shown or not —
+  // because that is where the call stops being visible: the sidebar bar alone
+  // could not show a peer's shared screen, and the people who asked for the
+  // window back were looking for exactly that. With the sidebar hidden it also
+  // covers the call's own conversation, where nothing else carries the call.
+  // The sidebar bar folds to one line while this is up (one call surface).
+  //
+  // On a phone the call's own conversation counts too: nothing else there
+  // carries the call (the sidebar dock is a desktop thing), so putting the
+  // stage away to read the chat left mute and hang-up two taps deep in ⋯.
+  const callFloats = $derived(
+    !!S.voice && !S.callStage && (S.isMobile || callElsewhere || sidebarHidden),
+  );
   const call = $derived(incomingCall());
+
+  // Which guilds hold moments you have not watched (lib/momentsunseen): read
+  // once the core is unlocked, then kept current from its "story" events.
+  $effect(() => {
+    if (!S.ready) return;
+    return untrack(() => watchMoments(() => S.guilds.filter((g) => g.kind !== "dm").map((g) => g.id)));
+  });
+  // A guild joined since, or one whose event was missed, is caught on opening.
+  $effect(() => {
+    const id = S.activeGuildId;
+    if (S.ready && id) untrack(() => refreshMoments(id));
+  });
   const ringingChannel = $derived(call?.channelId || "");
   // Friendly label for the floating call window: DM name, or "Guild · #ch".
   const callLabel = $derived.by(() => {
     if (!S.voice) return "";
     for (const gg of S.guilds) {
       const c = gg.channels.find((x) => x.id === S.voice.channelId);
-      if (c) return gg.kind === "dm" ? gg.name : `${gg.name} · ${c.name}`;
+      // The room first: where space runs out it is the guild's name that
+      // truncates, not the room you are in ("Lantern Makers · Quiet cor…").
+      if (c) return gg.kind === "dm" ? gg.name : `${c.name} · ${gg.name}`;
     }
     return "";
   });
@@ -417,7 +646,7 @@
         const seen = localStorage.getItem("concord.seenVersion") || "";
         if (seen === v) return;
         localStorage.setItem("concord.seenVersion", v);
-        if (seen && !S.modal) S.modal = { kind: "whatsNew", version: v };
+        if (seen && !S.modal) S.modal = { kind: "whatsNew", version: v, seen };
       })
       .catch(() => {});
   });
@@ -469,23 +698,138 @@
     };
   });
 
+  // A session that just unlocked sends what was written while the core was
+  // gone ("Messages will send when you're back" — lib/outbox.svelte.js).
+  $effect(() => {
+    if (S.ready) untrack(flushOutbox);
+  });
+
   // Window title carries the unread signal to the taskbar/dock: "(3) #general
-  // — Concord" while minimized or behind another window. Mentions only — raw
-  // unread counts would make the title flicker on every chatty channel.
+  // — Concord" while minimized or behind another window. Things aimed at you
+  // only (mentions, and every DM message) — raw unread counts would make the
+  // title flicker on every chatty channel. See lib/readstate.js.
   $effect(() => {
     const ch = activeChannel();
-    let mentions = 0;
-    for (const g of S.guilds) mentions += guildUnread(g).mentions;
-    const where = ch?.name ? `${isDMChannel(ch.id) ? "" : "#"}${ch.name} — ` : "";
-    document.title = `${mentions ? `(${mentions}) ` : ""}${where}Concord`;
+    let n = 0;
+    for (const g of S.guilds) n += guildUnread(g).attention;
+    document.title = windowTitle({ attention: n, channelName: ch?.name || "", guild: ch ? activeGuild() : null });
   });
 
   // Ring while a DM call is incoming; stops when accepted, declined, or ended.
+  // In the phone's shell, a page out of sight leaves the ringtone to the
+  // native ring (NativeRing.java), which rings with the page asleep or gone;
+  // and a ring that ends here is one the native side must not ring again.
+  // A DM that rang twice unanswered within two minutes rings silently for
+  // five (lib/shellring.js): the card shows, the ringtone does not.
+  const cool = ringCool();
   $effect(() => {
-    if (!ringingChannel) return;
-    playRing();
-    const id = setInterval(playRing, 2400);
-    return () => clearInterval(id);
+    const ch = ringingChannel;
+    if (!ch) return;
+    const core = typeof window !== "undefined" ? window.Capacitor?.Plugins?.ConcordCore : null;
+    const quiet = ringQuiet(cool, ch, Date.now());
+    const ring = () => {
+      if (quiet || (core && document.hidden)) return;
+      playRing();
+    };
+    ring();
+    const id = setInterval(ring, 2400);
+    return () => {
+      clearInterval(id);
+      if (untrack(() => S.voice?.channelId !== ch && S.joiningVoice !== ch)) noteUnanswered(cool, ch, Date.now());
+      core?.settleRing?.({ channelId: ch }).catch(() => {});
+    };
+  });
+
+  // The native ring's Answer: join once the app is up and unlocked (a cold
+  // start from the lock screen is neither yet). Its Decline: the page's call
+  // machine hears it too, so it stops ringing here.
+  // Only a call still ringing here is joined, and an answer that reaches the
+  // page more than 45 s after the tap is dropped (lib/shellring.js): a late
+  // one must not put the microphone into a room that has emptied. Until the
+  // page has heard the ring (a cold start) it asks again each second.
+  let shellAnswer = $state(null);
+  $effect(() => {
+    const ans = shellAnswer;
+    if (!ans || !S.ready || appLocked) return;
+    const v = answerVerdict({ phase: S.calls?.[ans.ch]?.phase, at: ans.at, now: Date.now() });
+    if (v === "wait") {
+      const t = setTimeout(() => {
+        if (shellAnswer === ans) shellAnswer = { ...ans };
+      }, 1000);
+      return () => clearTimeout(t);
+    }
+    shellAnswer = null;
+    if (v === "join") untrack(() => acceptCall(ans.ch));
+    else flash("That call had already ended", "info");
+  });
+
+  // This page is still here: a beat every three seconds while it holds a call,
+  // from a worker's timer, and the answer says whether it still does
+  // (lib/voiceseat.js, internal/bridge/voicelife.go). A page that stops —
+  // frozen in a phone's background, discarded — loses the call after about
+  // fifteen seconds instead of holding it for nobody. Not on the native
+  // shell, which joins as no page in particular.
+  $effect(() => {
+    const ch = S.voice?.channelId;
+    if (!ch) return;
+    // The phone's shell holds no seat and is never timed out (its page sleeps
+    // while the call service carries the call), but it still says how many
+    // connections it has.
+    if (!seatID()) {
+      const id = setInterval(() => api.voiceBeat(connectedPeers()).catch(() => {}), 3000);
+      return () => clearInterval(id);
+    }
+    return holdSeat(ch, { beat: () => api.voiceBeat(connectedPeers()), lost: seatLost });
+  });
+  // Another page took the call: this one stands down at once. Asked of the
+  // core first, because the event stream and the join's answer race: a seat
+  // event sent just before this page's own join can land just after it.
+  $effect(() => {
+    const ch = S.voice?.channelId;
+    if (!ch || !heldOnOtherPage(ch)) return;
+    return holdSeat(ch, { beat: () => api.voiceBeat(connectedPeers()), lost: seatLost, tick: () => () => {} });
+  });
+  // The call another page of this node holds, if this one holds none.
+  const otherPageCall = $derived(S.voice ? "" : callOnOtherPage());
+  // A DM whose call is going on without us: we left it, or it started while
+  // we were away. A room lasts while anyone is in it, so this is a call to go
+  // back to, said in the conversation itself, with no ring.
+  const dmRejoin = $derived.by(() => {
+    const ch = S.activeChannelId;
+    if (!ch || !isDMChannel(ch) || S.voice?.channelId === ch || call?.channelId === ch) return null;
+    const self = S.identity?.fingerprint;
+    const fprs = [...new Set((voiceMembersFor(ch) || []).filter((m) => !m.self && m.fingerprint !== self).map((m) => m.fingerprint))];
+    if (!fprs.length) return null;
+    const names = fprs.slice(0, 3).map((f) => nameFor(f));
+    return { ch, who: names.join(", "), many: fprs.length > 1 };
+  });
+  // The call another DEVICE of this account is in, if this page is in none:
+  // "In call on <device> · Switch here".
+  const ownDeviceCall = $derived(S.voice ? null : callOnOwnDevice());
+  // The card can be put away for the call it is about ("Not now"): a phone
+  // would otherwise wear it over its navigation for as long as the desktop
+  // is in the call. A different call brings it back.
+  let ownCardHidden = $state("");
+  const ownDeviceWhere = $derived.by(() => {
+    for (const gg of S.guilds) {
+      const c = gg.channels?.find((x) => x.id === ownDeviceCall?.channelId);
+      if (c) return gg.kind === "dm" ? gg.name : `${c.name} · ${gg.name}`;
+    }
+    return "";
+  });
+  // Another device of ours took this page's call: hand it over.
+  $effect(() => {
+    const t = S.callTaken;
+    if (!t) return;
+    S.callTaken = null;
+    if (S.voice?.channelId === t.channelId) callMovedAway(t.channelId, t.by);
+  });
+  const otherPageWhere = $derived.by(() => {
+    for (const gg of S.guilds) {
+      const c = gg.channels?.find((x) => x.id === otherPageCall);
+      if (c) return gg.kind === "dm" ? gg.name : `${c.name} · ${gg.name}`;
+    }
+    return "";
   });
 
   // Admitted into a locked call → join for real (admitted=true skips the knock).
@@ -554,13 +898,77 @@
     openCal = cur;
   });
 
+  // While this page holds a call that a reload would end, the sealed store
+  // holds a note of it, freshened every half minute; leaving on purpose
+  // clears it. The note is read once, after the next unlock (below).
+  let notedCall = "";
+  $effect(() => {
+    const ch = S.ready && pageLeavesCalls() ? S.voice?.channelId || "" : "";
+    return untrack(() => {
+      if (ch) {
+        const note = () => acct.setItem("concord.leftCall", JSON.stringify({ channelId: ch, at: Date.now() }));
+        note();
+        notedCall = ch;
+        const t = setInterval(note, 30000);
+        return () => clearInterval(t);
+      }
+      if (notedCall) {
+        acct.removeItem("concord.leftCall");
+        notedCall = "";
+      }
+    });
+  });
+
+  // After a reload mid-call: the call we were in, offered back once.
+  let rejoin = $state("");
+  let rejoinChecked = false;
+  $effect(() => {
+    if (!S.ready || rejoinChecked) return;
+    rejoinChecked = true;
+    let left = null;
+    try {
+      left = JSON.parse(acct.getItem("concord.leftCall") || "null");
+      acct.removeItem("concord.leftCall");
+    } catch {
+      left = null;
+    }
+    // Two minutes: past that it is not "a second ago", and the call has moved on.
+    if (left?.channelId && Date.now() - left.at < 120000) {
+      rejoin = left.channelId;
+      // Back where the call is: a reload used to land on the first channel,
+      // with the call it had just left out of sight in another conversation.
+      jumpToChannel(left.channelId).catch(() => {});
+    }
+  });
+  const rejoinWhere = $derived.by(() => {
+    for (const gg of S.guilds) {
+      const c = gg.channels?.find((x) => x.id === rejoin);
+      // The room first: where space runs out it is the guild's name that
+      // truncates, not the room you are in ("Lantern Makers · Quiet cor…").
+      if (c) return gg.kind === "dm" ? gg.name : `${c.name} · ${gg.name}`;
+    }
+    return "";
+  });
+
+  // Is somebody still in the call we reloaded out of? Then it is the same
+  // call to go back into, not a new one to place.
+  const rejoinLive = $derived(!!rejoin && voiceMembersFor(rejoin).some((m) => !m.self));
+
   async function acceptCall(channelId) {
+    acceptingCall(channelId);
     await jumpToChannel(channelId); // open the DM so the call box is in view
     await joinVoice(channelId);
   }
-  function declineCall(channelId) {
-    S.dismissedCalls = [...S.dismissedCalls, channelId];
-  }
+
+  // A DM call ended by itself — declined, rang out, or the other side hung
+  // up. The machine (lib/callflow.js) decided; leaving is App's to do because
+  // App owns the mesh.
+  $effect(() => {
+    const ch = S.callEnd;
+    if (!ch) return;
+    S.callEnd = "";
+    if (S.voice?.channelId === ch) leaveVoice();
+  });
 
   // Skip the login screen if the backend is already unlocked (e.g. after a
   // browser refresh — the Go process stays running and holds the session).
@@ -582,8 +990,17 @@
   registerMeetingJoiner((channelId) => joinVoice(channelId));
 
   onMount(async () => {
-    // Skip the self-update check on mobile — the app stores own updates there.
+    // Login asks for the gate when the core refuses its unlock with
+    // "app-locked": a session is open behind it (lib/gateraise.js).
+    onRaiseGate(window, () => {
+      appLocked = true;
+      tryBioGate();
+    });
+    noteBoot(); // which run of the core this page started on (lib/state.svelte.js)
+    // Skip the self-update check where a store owns updates (iOS, a Play
+    // install); a sideloaded Android copy updates itself (ModalUpdate).
     if (!window.Capacitor) checkForUpdate(); // fire-and-forget; works on the login screen too
+    else if (platform() === "android") selfUpdateAllowed().then((ok) => ok && checkForUpdate());
     initDeepLinks(); // concord:// links (QR scanned with the OS camera)
     // Hardware back and the resume/pause hooks must exist from the FIRST frame:
     // the login and device-linking screens are where a stray back press used to
@@ -601,20 +1018,18 @@
     window.Capacitor?.Plugins?.ConcordCore?.appReady?.().catch(() => {});
     watchSystemBars();
     watchVisibility();
-    // Fetch the cosmetic tables once there is something on screen. They are
-    // lazy so that a boot never waits for a quarter of a megabyte of path data
-    // (lib/cosmetics.svelte.js), but a guild that uses decorations wants them
-    // by the time its member list is scrolled — so ask for them in the first
-    // idle moment rather than on the first avatar that needs one. On a phone
-    // that means requestIdleCallback; a desktop window has the headroom to just
-    // do it after the frame.
-    // The full emoji table rides the same idle moment, for the same reason:
-    // typing a colon or opening the picker must not be the first time anyone
-    // asks for 35KB of Unicode.
+    // Fetch the full emoji table once there is something on screen, in the
+    // first idle moment: typing a colon or opening the picker must not be the
+    // first time anyone asks for 35KB of Unicode. On a phone that means
+    // requestIdleCallback; a desktop window has the headroom to just do it
+    // after the frame.
+    // The dialogs people open most ride it too: the first Settings of a
+    // session otherwise waited on a chunk fetch (about 100 ms on a desktop,
+    // more on a phone) before its first frame.
     const warm = () => {
-      precacheCosmetics();
       precacheEmoji();
       warmIslands();
+      for (const k of ["settings", "guildSettings", "profile", "confirm"]) MODAL_LOADERS[k]?.().catch(() => {});
     };
     if (window.Capacitor && "requestIdleCallback" in window)
       requestIdleCallback(warm, { timeout: 4000 });
@@ -622,7 +1037,21 @@
     // Closing or reloading the tab while in a call: tell the node to leave, so
     // it stops announcing us to a room we're no longer in. "pagehide" is the
     // one that also fires when a mobile browser backgrounds the page.
-    addEventListener("pagehide", () => leaveVoiceOnUnload(S.voice?.channelId || ""));
+    //
+    // A reload is a leave too, and it used to be a silent one: the page came
+    // back on #general with nothing to say you were in a call a second ago.
+    // The note is the account's (which call), so it lives in the sealed store,
+    // not the tab's storage. It is written while the call is up (the effect
+    // below), so a reload does not have to win a race to the core with it;
+    // pagehide only freshens it. The two-minute window above is the line
+    // between "offer to put you back" and "you closed it".
+    addEventListener("pagehide", () => {
+      const ch = S.voice?.channelId || "";
+      if (!ch || !pageLeavesCalls()) return;
+      leaveVoiceOnUnload(ch);
+      acct.setItem("concord.leftCall", JSON.stringify({ channelId: ch, at: Date.now() }));
+      flushOnHide();
+    });
     // Settle exactly once, whatever happens: session restored, no session, or
     // a core that never answers. The deadline is the safety net — a wedged
     // probe must not trap someone behind a splash forever, and the login
@@ -644,14 +1073,31 @@
       // straight lie about what went wrong. Say it instead, in the one place a
       // failure this early can be said.
       if (await api.session()) {
+        // An account created in a window that went away before its recovery
+        // phrase was saved: the core is unlocked, so this used to walk straight
+        // into the app and the step was skipped for good. Login holds the door
+        // again until the words are saved.
+        if (S.prefs.backupGate) {
+          resumeBackup = true;
+          return;
+        }
         try {
           await start();
         } catch (err) {
           flash(err);
         }
       }
-    } catch {
-      /* not unlocked yet — show the login screen */
+    } catch (err) {
+      // Not unlocked yet: the login screen. Unless the App Lock gate refused
+      // the question, which it does only over an open session: a page the
+      // phone reloaded behind the gate (its renderer was killed) shows the
+      // gate, and goes into the app when it opens. It used to fall through to
+      // the login screen, which then took the gate's refusal of HasIdentity
+      // for "no account" and offered to create one.
+      if (err?.code === "app-locked") {
+        appLocked = true;
+        tryBioGate();
+      }
     } finally {
       clearTimeout(deadline);
       settle();
@@ -663,14 +1109,27 @@
   // prefers-reduced-motion.
   // True until the session probe answers — see clearBootMark below.
   let booting = $state(true);
+  let resumeBackup = $state(false);
   let flyIn = $state(false);
   function playFlyIn() {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (reducedMotion()) return;
     flyIn = true;
     setTimeout(() => (flyIn = false), 1500);
   }
 
+  let starting = false;
   async function start(fromLogin = false) {
+    // Once: the unlock screen's own submit and its watch for an unlock made
+    // elsewhere (Login.svelte) can both arrive.
+    if (starting || S.ready) return;
+    starting = true;
+    try {
+      await startInner(fromLogin);
+    } finally {
+      starting = false;
+    }
+  }
+  async function startInner(fromLogin) {
     if (fromLogin) playFlyIn();
     await onLogin();
     // Desktop and the browser ask now, as they always have — a dismissed
@@ -684,12 +1143,11 @@
     registerPushToken();
     applyStayConnected();
     // App lock: the Go core (and its unlocked session) stays alive in the
-    // background, so reopening the app skips the passphrase. With the pref on,
-    // gate re-entry behind the device biometric instead of walking straight in.
-    if (shouldAppLock()) {
-      appLocked = true;
-      tryBioGate();
-    }
+    // background, so reopening the app skips the passphrase. The gate is the
+    // core's (it closes when the phone leaves the app); this page only shows
+    // it, and the fingerprint opens it natively.
+    syncGate();
+    refreshAppLock();
     // A notification tapped while the app was cold parked its channel here; the
     // guild list only exists now, so this is the first moment it can be opened.
     const pending = consumePendingChannel();
@@ -764,19 +1222,98 @@
   }
 
   // ---- app lock (biometric re-entry gate) ----
+  // appLocked mirrors the core's gate. Behind it the core answers this page
+  // nothing but SessionState, sign-out and a call's controls, and sends it no
+  // events, so what arrived meanwhile is fetched when it opens.
   let appLocked = $state(false);
-  const shouldAppLock = () => S.isMobile && S.prefs.appLock === true && bioEnrolled();
+  let gateNote = $state("");
+  let gateTrying = false;
+  // null until the core has said: pushing a guess to the phone would turn off
+  // the app-switcher privacy of an app whose App Lock is on.
+  let appLockOn = $state(null);
   async function tryBioGate() {
-    const pass = await unlockWithBiometric(); // retrieval is biometric-gated
-    if (pass) appLocked = false;
+    if (gateTrying) return;
+    gateTrying = true;
+    try {
+      const code = await unlockWithBiometric();
+      if (code === "ok") {
+        gateNote = "";
+        fingerprintUsed();
+        openGate();
+      } else {
+        gateNote = bioMessage(code);
+      }
+    } finally {
+      gateTrying = false;
+    }
   }
-  // FLAG_SECURE follows the App Lock pref. The gate itself is a WebView repaint,
-  // which lands AFTER the OS has already snapshotted the app for the recents
-  // carousel — so without this the last open conversation, decrypted, sat in the
-  // task switcher of an app whose whole premise is that it doesn't.
+  function openGate() {
+    if (!appLocked) return;
+    appLocked = false;
+    // Locked before this page ever started (it loaded behind the gate): there
+    // is nothing to catch up, the whole start is still to do, if there is a
+    // session to start (a cover raised over the login screen has none).
+    if (!S.ready) {
+      api
+        .session()
+        .then((open) => {
+          if (open) start().catch(flash);
+        })
+        .catch(() => {});
+      return;
+    }
+    catchUpAfterGap();
+    // Asked behind the gate, App Lock's state was refused; ask again now.
+    refreshAppLock();
+  }
+  async function syncGate() {
+    if (!S.isMobile && !window.Capacitor) return;
+    try {
+      const st = await api.sessionState();
+      if (st?.gated) {
+        appLocked = true;
+        tryBioGate();
+      } else openGate();
+    } catch {
+      /* the stream's own recovery covers a core that is away */
+    }
+  }
+  async function refreshAppLock() {
+    if (!S.isMobile) return;
+    try {
+      appLockOn = !!(await api.appLock())?.on;
+    } catch {
+      /* behind the gate or locked: keep what we had */
+    }
+  }
+  // The recents snapshot follows the App Lock pref (withheld while it is on;
+  // screenshots stay allowed, see MainActivity.applySecureFlag). The gate itself
+  // is a WebView repaint, which lands AFTER the OS has already snapshotted the
+  // app for the recents carousel — so without this the last open conversation,
+  // decrypted, sat in the task switcher of an app whose whole premise is that
+  // it doesn't.
   $effect(() => {
-    const on = S.prefs.appLock === true;
+    const on = appLockOn;
+    if (on === null) return;
     window.Capacitor?.Plugins?.ConcordCore?.setSecure?.({ secure: on }).catch(() => {});
+  });
+
+  // ---- what notifications show (lib/notifprivacy.js) ----
+  // JS doors read the module copy; the Android side keeps its own persisted
+  // copy because it posts DM notifications while no JavaScript is running.
+  $effect(() => {
+    const mode = setNotifyMode(S.prefs.notifyShows);
+    window.Capacitor?.Plugins?.ConcordCore?.setNotifyPrivacy?.({ mode }).catch(() => {});
+  });
+
+  // ---- the call notification follows the call ----
+  // Its Mute reads Unmute while muted, whichever control did it, and turning
+  // "Keep calls going in the background" off mid-call applies to this call.
+  $effect(() => {
+    if (!S.voice) return;
+    const muted = S.muted;
+    const background = keepsCallsInBackground(S.prefs);
+    window.Capacitor?.Plugins?.ConcordCore?.updateCallService?.({ muted, background }).catch(() => {});
   });
 
   // ---- keep the screen awake during a call ----
@@ -902,6 +1439,9 @@
   });
 
   let exitArmed = $state(0);
+  // A call ended because Concord left the screen (background calls off): said
+  // once, on the way back in.
+  let leftCallNote = false;
   let exitTimer;
   // How many presses this app still has an answer for: one per open layer, one
   // per place left to walk out of, and one for the "press back again" ask. The
@@ -924,7 +1464,12 @@
     // Double-tap to leave. A single press dropping the user on the launcher
     // mid-conversation is the thing that made back feel dangerous.
     if (Date.now() < exitArmed) {
-      App.exitApp();
+      // Leaving finishes the activity and the call's WebView with it: a call
+      // kept in the background steps aside to the home screen instead.
+      if (backAtRoot({ inCall: !!S.voice, background: keepsCallsInBackground(S.prefs) }) === "minimize" && App.minimizeApp) {
+        exitArmed = 0;
+        App.minimizeApp();
+      } else App.exitApp();
       return;
     }
     exitArmed = Date.now() + 2000;
@@ -939,6 +1484,8 @@
   function handleBack(App, canGoBack) {
     // Something is covering the screen: take the top one away.
     if (popLayer()) return;
+    // Sent here by the Inbox: back is the Inbox, where it was left.
+    if (returnToInbox()) return;
     // A forum post is a channel nested under its board; going "back" from one
     // means the board, exactly as ChatHeader's breadcrumb does on desktop.
     // Same fold the card, the breadcrumb and Escape perform, so back out of a
@@ -956,6 +1503,39 @@
     if (canGoBack) return; // let the WebView handle a real history entry
     confirmExit(App);
   }
+
+  // The web build's Back button walks the same steps (lib/webback.js), and on
+  // a desktop-sized window one more: back to the conversation you came from.
+  const trail = makeTrail();
+  let walkingBack = false;
+  $effect(() => {
+    const id = S.activeChannelId;
+    if (walkingBack) {
+      walkingBack = false;
+      return;
+    }
+    trail.visit(id);
+  });
+  function webBackStep() {
+    if (popLayer()) return true;
+    if (returnToInbox()) return true;
+    const step = backStep({
+      inPost: !!activeChannelObj?.parent,
+      phoneChat: S.isMobile && !!S.activeChannelId && !S.drawerOpen,
+      prevChannel: !S.isMobile && trail.previous(),
+    });
+    if (step === "closePost") closePost();
+    else if (step === "toList") S.drawerOpen = true;
+    else if (step === "prevChannel") {
+      walkingBack = true;
+      jumpToChannel(trail.pop()).catch(() => (walkingBack = false));
+    }
+    return !!step;
+  }
+  $effect(() => {
+    if (!S.ready || typeof window === "undefined" || window.Capacitor || window.go) return;
+    return installWebBack(webBackStep);
+  });
 
   // On Capacitor, hook the OS: hardware back walks the stack above, and resuming
   // from the background triggers a fast reconnect + resync (the libp2p sockets
@@ -979,16 +1559,57 @@
     else App.addListener("backButton", ({ canGoBack }) => handleBack(App, canGoBack));
     App.addListener("resume", () => {
       nudge();
-      if (appLocked) tryBioGate();
+      if (leftCallNote) {
+        leftCallNote = false;
+        flash(LEFT_CALL_NOTE);
+      }
+      // The core closed its gate when the phone left the app; the event may
+      // not have reached a page the phone had frozen. A gate already up (the
+      // shell's cover, or a page loaded behind it) is checked too: it comes
+      // down only on the core's word.
+      if (S.ready || appLocked) syncGate();
     });
-    // Lock the moment the app leaves the foreground, so the next open (and
-    // the OS app-switcher, once the WebView repaints) meets the gate.
-    App.addListener("pause", () => {
-      if (S.ready && shouldAppLock()) appLocked = true;
+    // The shell, the moment Concord leaves the screen with App Lock on: cover
+    // now, before the core's gate has closed (it may be busy, or stuck, under
+    // its lock). No fingerprint prompt from the background; resume asks.
+    core?.addListener?.("gateCover", () => {
+      appLocked = true;
+    });
+    // The gate moving, from the core. Settings changing App Lock, from the
+    // privacy modal.
+    onCoreEvent("applock", (e) => {
+      if (e?.gated) appLocked = true;
+      else openGate();
+    });
+    window.addEventListener("concord:applock", (e) => {
+      appLockOn = !!e?.detail?.on;
     });
     // The ongoing-call notification's "Hang up" action, relayed by the native
     // call service. Same teardown as any in-app leave.
-    cap?.Plugins?.ConcordCore?.addListener?.("hangup", () => leaveVoice());
+    // "left": Concord left the screen with background calls off (the shell
+    // has already stopped the mic service); said on the way back in.
+    cap?.Plugins?.ConcordCore?.addListener?.("hangup", (e) => {
+      if (e?.reason === "left" && S.voice) leftCallNote = true;
+      leaveVoice();
+    });
+    // The notification's Mute, and its tap, which opens the call.
+    cap?.Plugins?.ConcordCore?.addListener?.("callmute", () => S.voice && toggleMicMute());
+    cap?.Plugins?.ConcordCore?.addListener?.("opencall", () => S.voice && openCallStage());
+    cap?.Plugins?.ConcordCore?.addListener?.("answercall", (e) => {
+      if (typeof e?.channelId === "string" && e.channelId) shellAnswer = { ch: e.channelId, at: Number(e.at) };
+    });
+    cap?.Plugins?.ConcordCore?.addListener?.("declinedcall", (e) => {
+      const ch = e?.channelId;
+      if (typeof ch === "string" && S.calls?.[ch]?.phase === "incoming") declineCall(ch);
+    });
+    // A fresh page holds no call. A mic service still up from the page before
+    // it (a reload, a renderer that died) announces a call nobody is on.
+    // The core may still be in that call's room (the page joins with no
+    // client id on the phone, so nothing reaps it): it leaves too.
+    if (!S.voice) {
+      cap?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
+      cap?.Plugins?.ConcordCore?.leaveAllVoice?.().catch(() => {});
+    }
     // Text, pictures and videos shared from another app (the OS share
     // sheet). The native side retains the event across a cold start, so this
     // listener catches both warm and cold shares once it's attached in onMount.
@@ -1011,7 +1632,7 @@
     if (!r || typeof r.top !== "number") return;
     const st = document.documentElement.style;
     const px = (n) => `${Math.max(0, Math.round(n))}px`;
-    // The same per-document log the push writes (Settings → Connection →
+    // The same per-document log the push writes (Settings › Connection →
     // Stats reads it), tagged, so a phone we cannot hold can still say which
     // of the two paths answered and what it said.
     try {
@@ -1022,11 +1643,14 @@
       /* diagnostics only */
     }
     if (r.attached !== false) {
-      st.setProperty("--sa-top", px(r.top));
-      st.setProperty("--sa-bottom", px(r.bottom || 0));
-      st.setProperty("--sa-left", px(r.left || 0));
-      st.setProperty("--sa-right", px(r.right || 0));
-      st.setProperty("--kb", px(r.kb || 0));
+      // Through the one writer (lib/kbinset.js), like the push.
+      insets.set({
+        "--sa-top": px(r.top),
+        "--sa-bottom": px(r.bottom || 0),
+        "--sa-left": px(r.left || 0),
+        "--sa-right": px(r.right || 0),
+        "--kb": px(r.kb || 0),
+      });
     }
     if (r.floor > 0) {
       st.setProperty("--sa-bars-top", px(r.floor));
@@ -1166,17 +1790,35 @@
   // ---- voice lifecycle (owns the mesh; state lives in S) ----
 
   let joining = false;
-  // Missed-call detection: did anyone else ever show up during this call, and
-  // did we enter it by accepting someone's ring (vs. initiating)? The caller's
-  // client is the source of truth for the "Missed call" line.
-  let voiceHadPeer = false;
-  let voiceWasAccept = false;
   // "Hide my IP" is a promise we can only keep when the rendezvous is running
   // TURN. Say so once per session if they asked for it and we cannot — not on
   // every join, and never as if the mesh itself were down.
   let hidIpNotice = false;
-  async function joinVoice(channelId = S.activeChannelId, admitted = false) {
+  // take: move a call another page of this node holds to this one ("Take it
+  // here" on the card that says it is in a call on another device).
+  async function joinVoice(channelId = S.activeChannelId, admitted = false, take = false) {
     if (!channelId || joining) return; // re-entrancy guard: no orphan meshes
+    // One of our other devices is in this call: joining here moves it here.
+    const handOff = !!callOnOwnDevice(channelId);
+    // Before anything else — before leaving the call we are in, before knocking
+    // on a locked one: is there a peer connection to be had at all? On the
+    // Linux desktop build the answer can be no — WebKitGTK exposes no
+    // RTCPeerConnection when the system's GStreamer WebRTC elements are absent
+    // — and joining then produces a call in which nobody can hear anybody and
+    // nothing says why. This is the one failure that is NOT worth entering the
+    // room for: a mic-less join still lets you listen, and this one does not.
+    // The same holds for an engine with no audio sink to play the room
+    // through: it would crash on the first peer's audio element.
+    if (!(await mediaReady()) && media.inline !== false) {
+      flash("Concord isn't responding — trying to reconnect", "error");
+      return;
+    }
+    if (!canCarryACall()) {
+      hapticNotify("ERROR");
+      flash(noCallReason(), "error");
+      S.joiningVoice = "";
+      return;
+    }
     if (S.voice) {
       const inThisRoom = S.voice.channelId === channelId;
       await leaveVoice();
@@ -1184,11 +1826,25 @@
       // for the disconnect button). Clicking a different one switches rooms.
       if (inThisRoom) return;
     }
+    // Another window of this same node is already in a call. Joining from here
+    // too made the two windows take the node's one connection from each other
+    // every few seconds, and closing either pulled the node out under the
+    // other. One window holds the call; this one says where it is.
+    const heldElsewhere = take ? "" : await api.voiceHeldElsewhere().catch(() => "");
+    if (heldElsewhere) {
+      flash(
+        heldElsewhere === channelId
+          ? "You're already in this call in another window"
+          : "You're in a call in another window — leave it there first",
+        "info",
+      );
+      return;
+    }
     // A lock on an EMPTY call can only be stale — the one person who could
     // admit us would have to be inside. Rather than knock at a door with nobody
     // behind it, drop the lock and walk in. (forgetLock also covers the roster
     // going empty; this is the last-line check at the moment it matters.)
-    if (!Object.keys(S.voiceRosters[channelId] || {}).length) forgetLock(channelId);
+    if (!Object.keys(own(S.voiceRosters, channelId) || {}).length) forgetLock(channelId);
     // Locked call: don't barge in — knock and wait to be admitted (unless we're
     // arriving BECAUSE we were just admitted). Someone already in the call
     // approves, which flips admittedJoin and re-calls us with admitted=true.
@@ -1207,14 +1863,18 @@
       return;
     }
     joining = true;
-    voiceHadPeer = false;
-    voiceWasAccept = incomingCall()?.channelId === channelId;
+    // A peek at this room ends before the join: nothing of it is reused, and
+    // the microphone travels only on the mesh (lib/peekroom.js).
+    peekBeforeJoin(channelId);
     // Kill the incoming-call ring the instant we commit to joining — otherwise
     // it keeps brringing through the mic prompt + mesh setup (seconds) until
     // S.voice is finally set, which is the "we're both on the call but it's
-    // still ringing" cringe. incomingCall() skips S.joiningVoice. (Set AFTER
-    // voiceWasAccept, which itself calls incomingCall.)
+    // still ringing" cringe. incomingCall() skips S.joiningVoice.
     S.joiningVoice = channelId;
+    // A one-to-one call on a phone opens on its call screen: the person being
+    // called (or the one who called), large, with the controls under them —
+    // not a banner over the conversation. A room is still joined in place.
+    if (S.isMobile && isDMChannel(channelId)) openCallStage();
 
     // IP privacy. Fetch ICE config (STUN + optional TURN) up front. We
     // force-relay — hiding our IP from the call's peers — when either:
@@ -1238,11 +1898,19 @@
     const kind =
       S.guilds.find((g) => g.channels?.some((c) => c.id === channelId))?.kind ??
       S.guilds.find((g) => g.id === S.activeGuildId)?.kind;
-    let iceServers;
+    const noThirdParty = S.prefs.noThirdPartyIce !== false;
+    let iceServers = callIce(null, { noThirdParty });
     let forceRelay = false;
+    let peerRelayOnly = false;
+    let iceStatus = "unreachable"; // the core itself not answering reads the same
     try {
       const cfg = await api.callIceServers();
-      iceServers = cfg?.iceServers;
+      iceServers = callIce(cfg?.iceServers, { noThirdParty });
+      iceStatus = cfg?.status || (cfg?.iceServers?.length ? "ok" : "not-offered");
+      // The browser suite's relay-only mode, set in the core's environment by
+      // the e2e harness alone (internal/app/ice.go): no server but the member
+      // relay, no candidate that is not relayed.
+      peerRelayOnly = cfg?.peerRelayOnly === true;
       const wantRelay = kind === "meeting" || S.prefs.hideCallIp === true;
       forceRelay = wantRelay && cfg?.relayAvailable === true;
       if (S.prefs.hideCallIp === true && !cfg?.relayAvailable && !hidIpNotice) {
@@ -1253,14 +1921,42 @@
         );
       }
     } catch {
-      // stay on defaults (plain STUN, no relay)
+      // stay on the default (no relay, and no server at all unless the user allowed the public one)
+    }
+    if (peerRelayOnly) {
+      iceServers = [];
+      forceRelay = true;
+    }
+    // No STUN server and no relay: said now, as an error, and kept for the
+    // call's own "couldn't connect" line (VoicePanel), so nobody watches
+    // "connecting" without knowing it has nothing to connect through.
+    S.callNoServers = peerRelayOnly ? "" : noServersWarning(iceServers, iceStatus);
+    if (S.callNoServers) {
+      flash(S.callNoServers, "error");
+      callLogSend("error", { call: channelId, reason: `ice-none-${iceStatus}` });
     }
 
+    callLogSend("call.start", { call: channelId, policy: forceRelay ? "relay" : "all" });
     const mesh = new VoiceMesh({
       selfPeerId: S.identity.peerId,
       channelId,
       iceServers,
+      // The same servers asked for again while the call is up: the
+      // rendezvous relay's credentials must begin within five minutes, and a
+      // call outlives that (lib/voice.js, ICE_REFRESH_MS).
+      refreshIce: peerRelayOnly
+        ? null
+        : async () => {
+            const cfg = await api.callIceServers();
+            return cfg?.status === "ok" ? callIce(cfg.iceServers, { noThirdParty }) : null;
+          },
       forceRelay,
+      // A member's own desktop relay for each connection, when one serves:
+      // what connects a phone behind carrier NAT (internal/mediarelay). Not a
+      // third-party server: it is one of the two people in the call.
+      relayFor: (peerId) => api.callRelayFor(channelId, peerId),
+      // The local call log (internal/calllog): kinds and timings, never addresses.
+      callLog: callLogSend,
       // This device's chosen hardware + audio knobs (Voice & Video settings).
       devices: {
         mic: S.prefs.micId,
@@ -1281,16 +1977,32 @@
       },
       relay: api.relaySignal,
       onRoster: (ids) => {
-        S.voiceParticipants = ids;
-        if (ids.length > 0) voiceHadPeer = true;
+        S.voiceMeshIds = ids;
+        refreshParticipants();
       },
-      onSpeaking: (keys) => (S.voiceSpeaking = keys),
+      onSpeaking: (keys) => {
+        S.voiceSpeaking = keys;
+        // Whoever peeks at our share sees who is talking: booleans, never
+        // sound (lib/peekroom.js).
+        peekSpeaking(keys);
+      },
+      // Our upload or encoder struggling: peeks give way to the call.
+      onLimited: (limited) => peekLimited(limited),
       // How each connection is really doing, per peer. The stage renders it;
       // without it a deadlocked call and a working one look identical.
-      onPeerStatus: (peerId, st) => (S.voicePeerStatus = { ...S.voicePeerStatus, [peerId]: st }),
+      onPeerStatus: (peerId, st) => {
+        const was = connectedPeers();
+        S.voicePeerStatus = { ...S.voicePeerStatus, [peerId]: st };
+        // A second device of somebody's is shown once it connects.
+        refreshParticipants();
+        // A connection is what answers a DM call (lib/callflow.js), and the
+        // count of them is what this node's heartbeat tells our other devices.
+        notePeerStatus(peerId, st);
+        if (connectedPeers() !== was) api.voiceBeat(connectedPeers()).catch(() => {});
+      },
       onVideo: (key, stream, meta) => setVideoStream(key, stream, meta),
       onWatcher: (peerId) => {
-        const fpr = S.voicePeerFpr[peerId];
+        const fpr = own(S.voicePeerFpr, peerId);
         flash(`${fpr ? nameFor(fpr) : "Someone"} is watching your screen`, "info");
       },
       onVideoState: (kind, on, info) => {
@@ -1304,7 +2016,7 @@
             flash(
               info.audio
                 ? "Sharing your screen, with sound"
-                : "Sharing your screen — no sound: your system didn't offer it. Settings → Voice & Video can capture it from an input instead.",
+                : "Sharing your screen — no sound: your system didn't offer it. Settings › Voice & Video can capture it from an input instead.",
               info.audio ? "success" : "info",
             );
           }
@@ -1313,21 +2025,10 @@
           S.cameraOn = on;
           if (!on) setVideoStream("self:camera", null);
         }
+        // What we share for peeks, and an end to peeks of a source that stopped.
+        peekSourceChanged(kind, on);
       },
     });
-    // Before anything else: is there a peer connection to be had at all? On the
-    // Linux desktop build the answer can be no — WebKitGTK exposes no
-    // RTCPeerConnection when the system's GStreamer WebRTC elements are absent
-    // — and joining then produces a call in which nobody can hear anybody and
-    // nothing says why. This is the one failure that is NOT worth entering the
-    // room for: a mic-less join still lets you listen, and this one does not.
-    if (!canCarryACall()) {
-      hapticNotify("ERROR");
-      flash(noCallReason(), "error");
-      joining = false;
-      S.joiningVoice = "";
-      return;
-    }
     // A microphone is not a condition of entry. mesh.start() no longer throws
     // for a mic it could not open — it records why and comes up listen-only —
     // so the only thing left to do here is say so, once, and let the room have
@@ -1343,41 +2044,128 @@
       flash(micReason(S.micError), "error");
     }
     try {
-      await api.joinVoice(channelId);
+      await api.joinVoice(channelId, take);
     } catch (err) {
       // Presence never broadcast — don't leave a phantom "in call" with a live
       // mesh (open mic, peer connections) that leaveVoice can't fully undo.
       mesh.stop();
       hapticNotify("ERROR");
-      flash(err);
+      // Another page of this node answered first (two pages, one ring); or
+      // "Take it here" on a card whose call has since ended, which the core
+      // refuses rather than placing a new call — the card goes with it.
+      if (err?.code === "call-gone") refreshSeats();
+      flash(
+        err?.code === "held-elsewhere"
+          ? "You're already in this call in another window"
+          : err?.code === "call-gone"
+            ? "That call has ended"
+            : err,
+      );
       joining = false;
       S.joiningVoice = "";
       return;
     }
     S.voice = { mesh, channelId };
     S.joiningVoice = "";
+    // The call follows the hardware: a headset plugged in takes it over (with
+    // an Undo), a picked device that returns is picked again, and "Default"
+    // means the OS default as it is now (lib/audiodevices.js).
+    deviceFollow?.stop();
+    deviceFollow = followDevices(mesh, {
+      prefs: () => ({ mic: S.prefs.micId || "", speaker: S.prefs.speakerId || "" }),
+      notify: (text, undo) => flash(text, "info", { label: "Undo", run: undo }),
+    });
+    syncPeekState();
     // We are inside. Everyone already in the room goes on the admitted set, and
     // the door is not ours to hold for a few seconds yet — see noteCallJoined.
     noteCallJoined(channelId);
-    startCallClock();
+    // Everyone the roster already shows, connected to now rather than at
+    // their next heartbeat.
+    meetRoster(channelId);
+    // A DM call's clock starts when somebody answers, not when we start
+    // ringing them — the machine starts it. Everything else is answered by
+    // walking in.
+    const dmPhase = joinedDMCall(channelId);
+    // Answered into a room the caller had just left: the machine has already
+    // said so and asked for the leave (S.callEnd).
+    if (dmPhase === "gone") return;
+    if (!dmPhase) startCallClock();
     // Android: a microphone-type foreground service for the call's duration —
     // without it, Android 14+ cuts the mic the moment the app leaves the
     // screen, and the room hears you silently drop.
-    window.Capacitor?.Plugins?.ConcordCore?.startCallService?.().catch(() => {});
-    // Rejoining a call clears any prior "declined" suppression for this channel.
-    if (S.dismissedCalls.includes(channelId))
-      S.dismissedCalls = S.dismissedCalls.filter((c) => c !== channelId);
+    window.Capacitor?.Plugins?.ConcordCore?.startCallService?.({ background: keepsCallsInBackground(S.prefs) }).catch(() => {});
     playVoiceJoin();
     publishVoiceState();
     haptic("medium"); // the phone is usually at the ear by now — say it connected
-    flash("Joined voice", "success");
+    if (handOff) takeOverWhenConnected(channelId);
+    // No toast. The call dock (the call strip on a phone) appears in the same
+    // frame saying "Calling…" or "Voice connected", and a toast beside it was
+    // the same news twice. Failures still toast, above.
     joining = false;
+  }
+
+  // A switch checks TAKE_CHECK_MS after its ask whether the other device is
+  // still heard in the room more than TAKE_GRACE_MS after it (heartbeats are
+  // three seconds apart).
+  const TAKE_CHECK_MS = 9000;
+  const TAKE_GRACE_MS = 4000;
+
+  // takeOverWhenConnected asks our other device to leave a call this page has
+  // just joined, once this page is connected to someone in it (or at once in a
+  // room with nobody else, or after ten seconds): the call moves without a
+  // moment where nobody of ours is in it. Until then the others show and hear
+  // only the device they already had (lib/callflow.js oneDevicePerPerson).
+  async function takeOverWhenConnected(ch) {
+    const self = S.identity?.fingerprint;
+    const until = Date.now() + 10000;
+    while (S.voice?.channelId === ch && Date.now() < until) {
+      const room = own(S.voiceRosters, ch) || {};
+      const others = Object.values(room).some((e) => e.fingerprint && e.fingerprint !== self);
+      if (!others || connectedPeers() > 0) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (S.voice?.channelId !== ch) return;
+    const askedAt = Date.now();
+    const asked = await api.takeCall(ch).then(
+      () => true,
+      () => false,
+    );
+    // The other device should be gone within a heartbeat or two. Still heard
+    // well after the ask, it did not take it: its clock is too far off ours
+    // for the request to count, or the request never reached it. Say so,
+    // rather than leaving the person in the call twice without knowing.
+    await new Promise((r) => setTimeout(r, TAKE_CHECK_MS));
+    if (S.voice?.channelId !== ch) return;
+    const pid = lingeringOwnDevice(own(S.voiceRosters, ch) || {}, self, S.identity?.peerId, askedAt, TAKE_GRACE_MS);
+    if (!asked || pid) {
+      if (pid && own(S.ownDeviceNames, pid) === undefined) await loadOwnDeviceNames(true);
+      const name = (pid && own(S.ownDeviceNames, pid)) || "your other device";
+      flash(`Couldn't move the call from ${name} — hang up there`, "error");
+    }
+  }
+
+  // callMovedAway: another device of this account took this page's call. The
+  // call is not over, so nothing is recorded and nothing chimes; the goodbye
+  // says "moved", which the others read as the person stepping across, not out.
+  async function callMovedAway(ch, by) {
+    if (S.voice?.channelId !== ch) return;
+    closeCallStage();
+    window.Capacitor?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
+    window.Capacitor?.Plugins?.CallAudio?.reset?.().catch(() => {});
+    dropMesh(ch);
+    await api.leaveVoice(ch, "moved").catch(() => {});
+    if (by && own(S.ownDeviceNames, by) === undefined) await loadOwnDeviceNames(true);
+    const name = own(S.ownDeviceNames, by);
+    flash(name ? `Your call moved to ${name}` : "Your call moved to your other device", "info");
   }
 
   async function leaveVoice() {
     if (!S.voice) return;
     closeCallStage();
     const ch = S.voice.channelId;
+    // Before anything is torn down: what this hang-up means for a DM call
+    // (a missed-call line if it never connected, our "Call ended" record).
+    leavingDMCall(ch);
     // The call is over — release the microphone foreground service first so
     // the ongoing-call notification never outlives the call it announces.
     window.Capacitor?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
@@ -1390,15 +2178,25 @@
     window.Capacitor?.Plugins?.CallAudio?.reset?.().catch(() => {});
     // If we locked the call, unlock it as we leave, and clear knock bookkeeping.
     if (isCallLocked(ch)) api.signalCall(ch, "unlock").catch(() => {});
+    dropMesh(ch);
+    playVoiceLeave();
+    haptic("medium");
+    await api.leaveVoice(ch);
+  }
+
+  // dropMesh takes the call off this page: the mesh, the microphone and every
+  // piece of call state. What it means for the room is the caller's business.
+  let deviceFollow = null;
+  function dropMesh(ch) {
+    deviceFollow?.stop();
+    deviceFollow = null;
     clearCallState(ch);
+    peekCallEnded();
     S.voice.mesh.stop();
     S.voice = null;
     stopCallClock();
-    // Suppress the incoming-call ring for this channel: the others may still be
-    // in the room, and without this you'd immediately re-ring yourself for the
-    // call you just left. (Auto-cleared when the room's roster empties.)
-    if (ch && !S.dismissedCalls.includes(ch)) S.dismissedCalls = [...S.dismissedCalls, ch];
     S.voiceParticipants = [];
+    S.voiceMeshIds = [];
     S.voiceStates = {};
     S.voiceSpeaking = [];
     S.voicePeerFpr = {};
@@ -1412,15 +2210,62 @@
     S.sharing = false;
     S.cameraOn = false;
     clearVideoStreams();
-    playVoiceLeave();
-    haptic("medium");
-    await api.leaveVoice(ch);
-    // A DM ring we initiated where the other side never showed → leave a quiet
-    // "Missed call" line in the conversation (both sides render it; it never
-    // pings or counts as unread — any non-"" kind is exempt).
-    if (!voiceHadPeer && !voiceWasAccept && isDMChannel(ch)) {
-      api.sendCallNotice(ch, "call-missed", "Missed call").catch(() => {});
+  }
+
+  // standDown: this page no longer holds its call. Another page of this node
+  // took it ("Take it here"), or this page was frozen long enough that the
+  // core gave the call up. Not leaveVoice: there is no goodbye to send — the
+  // node is in the call for the other page, or has already left — and the
+  // call's record belongs to whichever page ends it.
+  function standDown(ch) {
+    if (S.voice?.channelId !== ch) return;
+    closeCallStage();
+    dropMesh(ch);
+    callEvent(ch, { type: "reset" });
+    // Which it was, from the core's table: the beat's answer can land before
+    // the seat event that says another page took the call.
+    api
+      .voiceSeats()
+      .then((v) => v?.seats)
+      .catch(() => S.voiceSeats)
+      .then((seats) => flash(standDownMessage(seats, ch, seatID()), "info"));
+  }
+
+  // seatLost: the core says this page does not hold its call. If another page
+  // of this node has it, this one stands down. If nobody has it, the node left
+  // the room without us (it was restarted, or this page was quiet too long)
+  // and the page, which still has the call on screen, takes the node back in.
+  let retaking = "";
+  async function seatLost(ch) {
+    if (S.voice?.channelId !== ch || retaking === ch) return;
+    retaking = ch;
+    try {
+      const seats = await api
+        .voiceSeats()
+        .then((v) => v?.seats)
+        .catch(() => S.voiceSeats);
+      if (S.voice?.channelId !== ch) return;
+      const holder = seats?.[ch];
+      if (holder && holder !== seatID()) return standDown(ch);
+      if (holder === seatID()) return;
+      await api.joinVoice(ch);
+    } catch (e) {
+      if (e?.code === "held-elsewhere") standDown(ch);
+    } finally {
+      retaking = "";
     }
+  }
+
+  // Move the call another device of this account is in to this one.
+  async function switchCallHere(ch) {
+    await jumpToChannel(ch);
+    await joinVoice(ch);
+  }
+
+  // Take the call another page of this node holds.
+  async function takeCallHere(ch) {
+    await jumpToChannel(ch);
+    await joinVoice(ch, false, true);
   }
 
   async function toggleScreenShare() {
@@ -1465,46 +2310,19 @@
         flash(err);
       }
     }
-    const made = await scaffoldTemplate(g.id, template);
+    const made = await scaffoldTemplate(api, g.id, template, flash);
     await refreshGuilds();
     armGuildSetup(g.id);
+    // The record is in the account store, which nothing watches: say it
+    // changed, or a card already drawn for this guild (the core may have
+    // made it active before this line) stays unarmed until something else
+    // moves, and the first screen after Create offers nothing.
+    S.setupRev++;
     await selectGuild(g.id);
     flash(made ? `${name.trim()} is ready — ${made}` : `${name.trim()} created`, "success");
   }
 
-  // Play a starter layout back through the ORDINARY creation calls: the same
-  // CreateCategory / CreateChannel the sidebar's "+" makes, in order, so a
-  // templated guild is byte-for-byte a hand-built one. Returns a sentence for
-  // the toast, or "" when nothing was scaffolded.
-  async function scaffoldTemplate(guildID, templateID) {
-    const plan = templateById(templateID)?.plan || [];
-    if (!plan.length) return "";
-    let cats = 0;
-    let chans = 0;
-    for (const group of plan) {
-      let categoryID = "";
-      try {
-        // The bridge hands the CategoryView back precisely so the channels can
-        // be placed without a refresh-and-match-by-name round trip.
-        categoryID = (await api.createCategory(guildID, group.category))?.id || "";
-        cats++;
-      } catch (err) {
-        flash(err); // keep going: an uncategorised channel beats no channel
-      }
-      for (const ch of group.channels) {
-        try {
-          const name = ch.type === "voice" ? ch.name : slugChannelName(ch.name);
-          await api.createChannel(guildID, name, ch.type, categoryID);
-          chans++;
-        } catch (err) {
-          flash(err);
-        }
-      }
-    }
-    return `${chans} channel${chans === 1 ? "" : "s"} in ${cats} categor${cats === 1 ? "y" : "ies"}`;
-  }
-
-  async function createChannel({ name, type, category, topic }) {
+  async function createChannel({ name, type, view, category, topic }) {
     if (!name?.trim() || !S.activeGuildId) return;
     let made;
     try {
@@ -1519,6 +2337,14 @@
     if (topic?.trim() && made?.id) {
       try {
         await api.setChannelMeta(S.activeGuildId, made.id, type || "", category || "", 0, topic.trim());
+      } catch (err) {
+        flash(err);
+      }
+    }
+    // The layout too: a dashboard is a text channel with a view.
+    if (view && made?.id) {
+      try {
+        await api.setChannelView(S.activeGuildId, made.id, view);
       } catch (err) {
         flash(err);
       }
@@ -1561,17 +2387,17 @@
   // door JoinVeil already draws for an event join: it names the destination
   // for the beat the channel takes to open, so the first frame of a guild you
   // have never seen is not indistinguishable from a failed join.
-  async function joinGuild(code) {
+  async function joinGuild(code, name = "") {
     if (!code?.trim()) return;
-    // The veil goes up BEFORE the request, not after: it exists to cover the
-    // wait, and a veil raised once the join has already landed covers nothing.
-    // The dialog stays mounted underneath so a refusal still has somewhere to
-    // print itself.
-    S.joinVeil = { title: "" };
+    // The wait itself belongs to the Join dialog, which knocks and says whose
+    // door it is. A veil raised before the request drew "Joining “”…" over
+    // the dialog, translucent, for as long as the inviter took to answer —
+    // and on a refusal it had to be torn down again before the dialog could
+    // say why. The veil covers only the hop into the guild once it is ours.
     const dwell = new Promise((r) => setTimeout(r, 400));
     try {
       const [g] = await Promise.all([api.joinViaInvite(code.trim()), dwell]);
-      S.joinVeil = { title: g?.name || "your new guild" };
+      S.joinVeil = { title: g?.name || name || "your new guild" };
       S.modal = null;
       await refreshGuilds();
       if (g?.id && S.guilds.some((x) => x.id === g.id)) await selectGuild(g.id);
@@ -1580,15 +2406,79 @@
         if (S.joinVeil?.leaving) S.joinVeil = null;
       }, 260);
       flash(`You're in ${g?.name || "the guild"}`, "success");
+      // A personal invite let them in and linked nothing yet: ask now
+      // (PERSONAL-INVITES 2.5). An ordinary invite has no pending entry.
+      try {
+        const pending = (await api.personalInvites()).find((v) => v.state === "pending" && v.guild === g?.id);
+        if (pending) S.modal = { kind: "personalInvite", guild: pending.guild, invite: pending };
+      } catch {
+        /* unanswered, it waits in the channel list's nudge row */
+      }
     } catch (err) {
-      S.joinVeil = null; // drop the veil before the dialog says why
-      // humanError, not the raw string: a refusal here is usually the transport
-      // failing to reach the owner, and that arrives as six hundred characters
-      // of multiaddrs under "That code didn't open the door" — on the screen a
-      // brand-new user meets first.
+      S.joinVeil = null;
+      // A personal invite has two answers of its own (PERSONAL-INVITES 2.10,
+      // 4.6): its host turned it away, which gets a sheet that leads with
+      // what to press on Discord; or its host is away, and Concord keeps
+      // trying by itself, which the channel list's nudge then shows.
+      // The core names the case in a field (bridge CodePersonalInvite).
+      const reason = err?.code === "personal-invite" ? err.detail?.reason || "" : "";
+      if (reason) {
+        const guildName = peekInvite(inviteCodeIn(code) || code.trim())?.name || "";
+        if (reason === "waiting") {
+          S.modal = null;
+          flash(`${guildName || "The guild"}'s host is not reachable right now. Concord will finish joining as soon as it is.`, "info");
+          pinvWaitTick.n++;
+          return;
+        }
+        S.modal = { kind: "inviteUsed", reason, guildName };
+        return;
+      }
+      // humanError first (it folds a transport failure's six hundred characters
+      // of multiaddrs into one line); the dialog then turns that into a cause
+      // and a next step (lib/joinerror.js), never the raw string.
       S.modal = { ...S.modal, error: humanError(err) };
     }
   }
+
+  // A personal invite from a link that arrived while a dialog was open, or
+  // before the session was up, opens once nothing else is (lib/deeplink.js).
+  $effect(() => {
+    if (!S.ready || S.modal || !S.pendingJoinCode) return;
+    const code = S.pendingJoinCode;
+    S.pendingJoinCode = "";
+    openJoinCode(code);
+  });
+  // The same for a contact link.
+  $effect(() => {
+    if (!S.ready || S.modal || !S.pendingContactCode) return;
+    const code = S.pendingContactCode;
+    S.pendingContactCode = "";
+    openContactCode(code);
+  });
+
+  // An account made from an invite asked no name, since the persona brings
+  // one at the consent. If none came (the invite failed, the person answered
+  // No, or never pressed Join), ask for one now: no account stays nameless.
+  $effect(() => {
+    void S.guilds.length;
+    void pinvWaitTick.n;
+    if (!S.ready || !S.nameAfterInvite || S.modal || S.pendingJoinCode) return;
+    let stopped = false;
+    (async () => {
+      const list = await api.personalInvites().catch(() => null);
+      if (stopped || !list || list.some((v) => v.state === "pending" || v.state === "waiting")) return;
+      const me = await api.identity().catch(() => null);
+      if (stopped || !me) return;
+      if (me.displayName && me.displayName !== shortFp(me.fingerprint)) {
+        S.nameAfterInvite = false;
+        return;
+      }
+      if (!S.modal) S.modal = { kind: "nameAsk" };
+    })();
+    return () => {
+      stopped = true;
+    };
+  });
 
   async function saveProfile(p) {
     await api.setProfile(
@@ -1598,9 +2488,11 @@
     );
     S.identity = await api.identity();
     S.displayName = S.identity.displayName || "";
-    applyAppearance(); // new profile color, unless an accent preset overrides it
+    applyAppearance(); // the accent may be set to follow the profile colour
     await refreshRightPanel();
-    S.modal = null;
+    // Stays on the pane: Settings is a rail, and closing the whole dialog on
+    // Save sent someone who meant to go on to Appearance back to the app, and
+    // reopened them on Account.
     flash("Profile updated", "success");
   }
 
@@ -1613,7 +2505,6 @@
   // sticky "don't ask again" that the notification bar gets would be the wrong
   // shape here, because the thing being asked for has not been done and the
   // consequence of never doing it is losing the account.
-  let backupNudgeHidden = $state(false);
 
   // Every fenced code block the markdown renderer emits carries a Copy button.
   // The blocks arrive as {@html}, in the feed, the archive, forum posts and the
@@ -1658,67 +2549,9 @@
   </div>
 {/if}
 
-<!-- Notification rationale. Raised by offerNotifications() the first time a
-     message arrives that the OS grant would have surfaced, so the sentence can
-     point at something that just happened rather than at a hypothetical. The
-     Enable button is what opens the system dialog — on Android there are only
-     ever two of those, and this is how one gets spent on somebody who wants it. -->
-<!-- …and not while a dialog is open. These pills are fixed at z-index 205 and
-     the modal overlay is 100, so on a phone — where a dialog presents as a
-     bottom sheet that can reach the top of the screen — the pill landed on the
-     sheet's drag handle, its back arrow and its ✕, and its own Enable button
-     took the taps aimed at them. An offer that can wait is not worth a dialog
-     you cannot close. The condition is reactive: it comes back on its own the
-     moment the sheet does. -->
-{#if S.notifyAsk && !S.update && !ringingChannel && !S.offline && !S.modal}
-  <div class="update-banner notif-ask">
-    <span class="ub-text">
-      <strong>You just missed a message.</strong> Turn on notifications and Concord can tell you next time.
-    </span>
-    <button
-      class="ub-dl"
-      onclick={() => {
-        requestPermission();
-        dismissNotifyAsk(true);
-      }}
-    >
-      Enable
-    </button>
-    <button class="ub-close" onclick={() => dismissNotifyAsk(true)} aria-label="Not now">×</button>
-  </div>
-{/if}
-
-<!-- The signup screen holds the door and asks for the recovery phrase back, but
-     a page reload walks straight past it — and an account created on one device
-     with its phrase written down nowhere is one dead disk away from being gone
-     for good. There is no server holding a copy and no reset link, so nobody
-     else can put this right later. It keeps coming back until the words have
-     been verified, or simply looked at again in Settings; "Later" quiets it for
-     this session only, which is the whole point of it. -->
-{#if S.ready && S.prefs.backupPending && !backupNudgeHidden && !S.update && !S.notifyAsk && !ringingChannel && !S.offline && !S.modal}
-  <div class="update-banner backup-nudge">
-    <span class="ub-text">
-      <strong>Write down your recovery phrase.</strong> It is the only way back into this account, and
-      right now it exists on this device and nowhere else.
-    </span>
-    <button class="ub-dl" onclick={() => (S.modal = { kind: "settings" })}>Show me</button>
-    <button class="ub-close" onclick={() => (backupNudgeHidden = true)} aria-label="Later">×</button>
-  </div>
-{/if}
-
-{#if S.update && !ringingChannel && !S.offline && !S.modal}
-  <div class="update-banner">
-    <span class="ub-text">
-      <strong>Update available</strong> — Concord {S.update.latest} is out (you have {S.update.current}).
-    </span>
-    <!-- Fully in-app: opens Settings → Software update AND kicks the install
-         off immediately. No external links — the app updates itself. -->
-    <button class="ub-dl" onclick={() => (S.modal = { kind: "settings", startUpdate: true })}>
-      Update now
-    </button>
-    <button class="ub-close" onclick={dismissUpdate} aria-label="Dismiss">×</button>
-  </div>
-{/if}
+<!-- The notification offer, the update offer and the recovery-phrase reminder
+     are nudges now: one at a time, in the sidebar's nudge row (ChannelList),
+     never floating over the conversation or a dialog. -->
 
 {#if S.ready}
   <!-- Live backdrop for animated theme packs; inert/hidden otherwise (CSS gates
@@ -1738,8 +2571,10 @@
 {#if booting}
   <!-- Nothing: index.html's boot splash still owns the screen until the
        session probe says whether this is a login or a restored session. -->
+{:else if appLocked && !S.ready}
+  <!-- Loaded behind the App Lock gate: the gate below is the whole screen. -->
 {:else if !S.ready}
-  <Login onLogin={() => start(true)} />
+  <Login onLogin={() => start(true)} {resumeBackup} />
 {:else if S.isMobile}
   <MobileShell
     bind:composer
@@ -1751,32 +2586,67 @@
     onToggleCamera={toggleCamera}
   />
 {:else}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="app"
-    class:no-panel={isDM || !hasChannel || S.callStage}
+    class:rail-model={railModel}
+    class:sb-hidden={sidebarHidden}
+    class:col-dragging={colDragging}
     class:offline-shift={S.offline}
+    data-inspector={docked ? "docked" : "overlay"}
+    data-nav-model={railModel ? "rail" : "sidebar"}
     style={gridStyle}
+    bind:this={appEl}
+    onpointerdown={overlayOutside}
   >
-    <GuildRail />
-    <ChannelList
-      onJoinVoice={joinVoice}
-      onLeaveVoice={leaveVoice}
-      onToggleMute={toggleMicMute}
-      onToggleDeafen={toggleDeafen}
-      onToggleShare={toggleScreenShare}
-      onToggleCamera={toggleCamera}
-    />
-    <!-- Overlaps the channel list's right edge (explicit grid placement, so it
-         takes no track of its own). Must come right after ChannelList: the drag
-         measures its previous sibling. Double-click resets to the default. -->
+    {#if railModel}<GuildRail layout="rail" />{/if}
+    <!-- The sidebar stays mounted when it is put away (its call bar, its
+         scroll and its open categories are all still there when it comes
+         back); only its column closes, from its width to 0, and the list
+         inside keeps its own width and slides under the conversation's edge
+         instead of reflowing. Closed, it is inert: nothing in it takes focus. -->
     <div
-      class="col-rz rz-channels"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize channel list"
-      onpointerdown={(e) => startColDrag(e, "colChannels", 1)}
-      ondblclick={() => setPref("colChannels", COL_DEFAULTS.colChannels)}
-    ></div>
+      class="sb-slot"
+      class:closed={sidebarHidden}
+      class:will-hide={sbWillHide}
+      inert={sidebarHidden}
+      style="--sb-content-w:{sidebarContentW}px"
+    >
+      <ChannelList
+        strip={!railModel}
+        callFloating={callFloats && !S.isMobile}
+        onJoinVoice={joinVoice}
+        onLeaveVoice={leaveVoice}
+        onToggleMute={toggleMicMute}
+        onToggleDeafen={toggleDeafen}
+        onToggleShare={toggleScreenShare}
+        onToggleCamera={toggleCamera}
+      />
+    </div>
+    {#if sidebarHidden}
+      <!-- The way back on the edge itself: a grip on the conversation's left
+           edge that grows into a tab under the pointer. -->
+      <button
+        class="sb-edge"
+        aria-label="Show sidebar"
+        use:tooltip={{ text: `Show sidebar  ${modLabel}B`, side: "right" }}
+        onclick={() => setPref("sidebarHidden", false)}
+      >
+        <span class="sb-edge-tab" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+      </button>
+    {:else}
+      <!-- The sidebar's resize handle: out of the grid flow (absolute), so it
+           never takes a track. Double-click resets to the default; dragged
+           under SB_SNAP it puts the sidebar away. -->
+      <div
+        class="col-rz rz-channels"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onpointerdown={(e) => startColDrag(e, "colChannels", 1)}
+        ondblclick={() => resetCol("colChannels")}
+      ></div>
+    {/if}
 
     <main class="chat" class:staging={S.callStage} class:with-chat={S.callStage && S.callStageChat}>
       {#if S.callStage && voiceStage.C}
@@ -1804,14 +2674,7 @@
             </button>
           </div>
         {:else if !S.callStage}
-          <ChatHeader
-            onJoinVoice={joinVoice}
-            onLeaveVoice={leaveVoice}
-            onToggleMute={toggleMicMute}
-            onToggleDeafen={toggleDeafen}
-            onToggleShare={toggleScreenShare}
-            onToggleCamera={toggleCamera}
-          />
+          <ChatHeader onJoinVoice={joinVoice} onLeaveVoice={leaveVoice} />
         {/if}
         <!-- Search results TAKE the pane, for every channel type. They used to
              be mounted inside MessageList, which a forum channel never renders —
@@ -1825,6 +2688,15 @@
              the feed keeps its scroll position because it is still mounted and
              still laid out — merely behind. -->
         <div class="pane-body">
+          <!-- The covered view is a stacking context of its own, under the
+               results. Without it every layer the view draws for itself — a
+               forum board's sticky toolbar, a post's panel over its board —
+               competed with the results panel number for number, and the
+               toolbar won: the filters and the first results were painted
+               underneath it, visible and out of reach. Inert for the same
+               reason as the feed below it used to be: Tab must not walk into
+               a page nobody can see. -->
+          <div class="pane-view" inert={searchCovers}>
           {#if boardObj && forumBoard.C}
             {@const ForumView = forumBoard.C}
             <ForumView forum={boardObj} />
@@ -1835,6 +2707,10 @@
                  its scroll position and its state because it is still mounted,
                  which is the whole reason the post is a layer over it rather
                  than a navigation away from it. -->
+            <!-- Inert while the search results cover it (on .pane-view): still
+                 mounted (see above), but Tab used to walk from the search box
+                 into the hidden feed, popping a message toolbar over the
+                 results and putting Enter on a message nobody could see. -->
             <div
               class="feedwrap"
               class:aspanel={!!postObj}
@@ -1844,38 +2720,83 @@
             >
               {#if postObj}
                 <PostHeader channel={postObj} />
-              {:else}
-                <!-- Above the feed, not inside it: the checklist has to survive
-                     the first message being sent, and anything mounted inside
-                     MessageList lives or dies with the empty state. -->
-                <SetupCard />
               {/if}
-              <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
-              <Composer bind:this={composer} />
+              {#if dashObj}
+                <!-- A dashboard channel draws its panels' grid in place of the
+                     feed, until this device asks for the timeline (header
+                     toggle). A dashboard takes panels only (the core
+                     refuses messages there), so neither view has a
+                     composer (lib/dashboard.js showsComposer). -->
+                <DashboardView channel={dashObj} />
+              {:else}
+                <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+              {/if}
+              <TransfersStrip />
+              {#if dmRejoin}
+                <div class="call-rejoin" role="region" aria-label="Call in this conversation">
+                  <span class="cr-dot" aria-hidden="true"></span>
+                  <span class="cr-text">{dmRejoin.who} {dmRejoin.many ? "are" : "is"} in the call</span>
+                  <button class="ring-btn accept" onclick={() => joinVoice(dmRejoin.ch)}>Join call</button>
+                </div>
+              {/if}
+              {#if showsComposer(activeChannelObj)}
+                <Composer bind:this={composer} />
+              {:else if !dashObj}
+                <p class="dash-readonly" data-testid="dash-readonly">Panels only. Messages are off in a dashboard channel.</p>
+              {/if}
             </div>
           {/if}
+          </div>
           {#if searchTakeover.C}
             {@const SearchPanel = searchTakeover.C}
             <SearchPanel />
           {/if}
         </div>
         </div>
+      {:else if !S.callStage && activeGuild() && activeGuild().kind !== "dm" && !(activeGuild().channels || []).length}
+        <!-- A guild with nothing in it yet (or whose channels were all deleted).
+             The first-run welcome — "Create a guild", "Join…" — is the wrong
+             page for someone standing inside one. -->
+        {@const cg = activeGuild()}
+        <div class="no-channels">
+          <EmptyState
+            icon="hash"
+            headline="No channels yet"
+            sub={cg.isOwner || has(cg.myPerms || 0, PERM.MANAGE_CHANNELS)
+              ? "Make the first one and people have somewhere to talk."
+              : "Nothing to read here yet — someone with Manage channels can add one."}
+          >
+            {#snippet actions()}
+              {#if !cg.evicted && (cg.isOwner || has(cg.myPerms || 0, PERM.MANAGE_CHANNELS))}
+                <button class="primary" onclick={() => (S.modal = { kind: "channel" })}>Create a channel</button>
+              {/if}
+            {/snippet}
+          </EmptyState>
+        </div>
       {:else if !S.callStage}
         <Welcome />
       {/if}
     </main>
 
-    {#if !isDM && hasChannel && S.prefs.memberPanel && !S.callStage}
-      <MemberPanel />
-      <!-- Inner (left) edge of the member panel; dragging left widens it. -->
-      <div
-        class="col-rz rz-members"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize member panel"
-        onpointerdown={(e) => startColDrag(e, "colMembers", -1)}
-        ondblclick={() => setPref("colMembers", COL_DEFAULTS.colMembers)}
-      ></div>
+    <!-- The inspector's slot (§2.2). Docked: a grid column beside the
+         conversation, with its resize handle. Overlay: over the right of the
+         conversation, starting BELOW the header so the header and its toggle
+         stay usable. Whether it docks is decided here, by width; the panel
+         only reads data-inspector on .app. -->
+    {#if inspectorShown}
+      <div class="insp-slot" class:overlay={!docked}>
+        <Inspector {docked} onClose={closeInspector} />
+      </div>
+      {#if docked}
+        <div
+          class="col-rz rz-members"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize inspector"
+          onpointerdown={(e) => startColDrag(e, "colMembers", -1)}
+          ondblclick={() => resetCol("colMembers")}
+        ></div>
+      {/if}
     {/if}
   </div>{/if}
 {#if S.ready}
@@ -1885,6 +2806,15 @@
     <QuickSwitcher />
   {/if}
 
+  <!-- The end of the tab order. Past the inspector's last control Tab used to
+       run off the document and leave focus on <body>, where the next key did
+       nothing visible; it now wraps to the sidebar's current row, the same
+       landing as F6 (lib/regions.js). A real control, so the hop is named. -->
+  {#if !S.isMobile && !S.modal}
+    <button type="button" class="sr-only" onfocus={() => cycleRegion(1)}>Back to the sidebar</button>
+  {/if}
+
+  {#if GSW.open}<GuildSwitcher />{/if}
   <ProfilePopover />
   <ContextMenu />
 
@@ -1900,7 +2830,7 @@
   <!-- …and mute, wherever a dialog has covered every other way to reach it. -->
   {#if S.voice && S.modal && callMiniControls.C}
     {@const CallMiniControls = callMiniControls.C}
-    <CallMiniControls onToggleMute={toggleMicMute} onLeave={leaveVoice} />
+    <CallMiniControls label={callLabel} onToggleMute={toggleMicMute} onLeave={leaveVoice} />
   {/if}
 
   {#if S.knocking}
@@ -1920,8 +2850,9 @@
     </div>
   {/if}
 
-  <!-- Ongoing call while the stage is put away: a draggable pinned window.
-       Mounted for the whole call and merely hidden while the tiles are up —
+  <!-- Ongoing call while the stage is put away: a draggable pinned window,
+       shown whenever the call's room is not on screen (callFloats). Mounted
+       for the whole call and merely hidden while the tiles are up —
        remounting it threw away wherever it had been parked, which is the same
        reason the component already hides rather than unmounts behind the phone
        drawers. -->
@@ -1929,7 +2860,7 @@
     {@const FloatingCall = parkedCall.C}
     <FloatingCall
       label={callLabel}
-      away={!!callElsewhere}
+      away={callFloats}
       onLeave={leaveVoice}
       onToggleMute={toggleMicMute}
       onToggleDeafen={toggleDeafen}
@@ -1939,17 +2870,114 @@
     />
   {/if}
 
-  <!-- Someone is ringing you in a DM. -->
-  {#if call}
+  <!-- A peek at a voice room, grown into a window (Watch). Not a call. -->
+  {#if S.peek?.mode === "view" && !S.isMobile}
+    <PeekViewer onJoin={(id) => joinVoice(id)} />
+  {/if}
+
+  <!-- Someone is ringing you in a DM. On a phone, the whole screen: who it
+       is, large, and two buttons a thumb cannot miss. -->
+  {#if call && S.isMobile}
+    {@const cm = call.callerFpr ? memberByFpr(call.callerFpr) : null}
+    {@const busy = !!S.voice && S.voice.channelId !== call.channelId}
+    <div class="ring-card ring-full" role="dialog" aria-modal="true" aria-label="Incoming call from {call.caller}">
+      <CallHero
+        fingerprint={call.callerFpr || ""}
+        name={call.caller}
+        image={cm?.avatar || ""}
+        emoji={cm?.emoji || ""}
+        color={cm?.color || ""}
+        status={call.group ? `Group call · ${call.name}` : "Incoming call"}
+        sub={busy ? `Answering leaves ${callLabel || "your current call"}` : ""}
+      />
+      <div class="rf-actions">
+        <div class="rf-act">
+          <button class="rf-btn decline" aria-label="Decline" onclick={() => { haptic("medium"); declineCall(call.channelId); }}>
+            <span class="rf-hang"><Icon name="phone" size={28} /></span>
+          </button>
+          <span class="rf-lbl" aria-hidden="true">Decline</span>
+        </div>
+        <div class="rf-act">
+          <button
+            class="rf-btn accept"
+            aria-label={busy ? `Leave ${callLabel || "your call"} and answer` : "Answer"}
+            onclick={() => { haptic("medium"); acceptCall(call.channelId); }}
+          >
+            <Icon name="phone" size={28} />
+          </button>
+          <span class="rf-lbl" aria-hidden="true">{busy ? "Leave and answer" : "Answer"}</span>
+        </div>
+      </div>
+    </div>
+  {:else if call}
     <div class="ring-card">
       <span class="ring-pulse"></span>
       <div class="ring-info">
-        <strong>{call.name}</strong>
-        <span class="muted">is calling you…</span>
+        <strong>{call.caller}</strong>
+        <span class="muted">is calling you{call.group ? ` · ${call.name}` : ""}…</span>
+        {#if S.voice && S.voice.channelId !== call.channelId}
+          <!-- Answering moves you: say so before the click, not after it. -->
+          <span class="ring-note">Answering leaves {callLabel || "your current call"}</span>
+        {/if}
       </div>
       <div class="ring-actions">
         <button class="ring-btn decline" onclick={() => declineCall(call.channelId)}>Decline</button>
-        <button class="ring-btn accept" onclick={() => acceptCall(call.channelId)}>Join</button>
+        <!-- "Answer", the word for picking up a ring; "Join" is what you do to
+             a channel. In the accent, the one primary colour, not a green. -->
+        <button class="ring-btn accept" onclick={() => acceptCall(call.channelId)}>Answer</button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Another page of this node has the call (a second tab or window on
+       the same core): its media is there, not here. One tap brings it here. -->
+  {#if otherPageCall && !call}
+    <div class="ring-card invite" role="status">
+      <div class="ring-info">
+        <strong>In a call on another device</strong>
+        {#if otherPageWhere}<span class="muted">{otherPageWhere}</span>{/if}
+      </div>
+      <div class="ring-actions">
+        <button class="ring-btn accept" onclick={() => takeCallHere(otherPageCall)}>Take it here</button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Another device of this account has the call: one tap moves it here,
+       and that device drops out once this one is connected. -->
+  {#if ownDeviceCall && !call && !otherPageCall && ownCardHidden !== ownDeviceCall.channelId}
+    <div class="ring-card invite own-device-call" role="status">
+      <div class="ring-info">
+        <strong>In call on {ownDeviceCall.name || "your other device"}</strong>
+        {#if ownDeviceWhere}<span class="muted">{ownDeviceWhere}</span>{/if}
+      </div>
+      <div class="ring-actions">
+        <button class="ring-btn decline" onclick={() => (ownCardHidden = ownDeviceCall.channelId)}>Not now</button>
+        <button class="ring-btn accept" onclick={() => switchCallHere(ownDeviceCall.channelId)}>Switch here</button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- We reloaded out of a call: say so, once, and offer the way back. -->
+  {#if rejoin && rejoinWhere && !S.voice && !call && !S.callInvite && !otherPageCall && !ownDeviceCall}
+    <div class="ring-card invite" role="status">
+      <span class="ring-pulse"></span>
+      <div class="ring-info">
+        <strong>You left {rejoinWhere}</strong>
+        <span class="muted">when the page reloaded</span>
+      </div>
+      <div class="ring-actions">
+        <button class="ring-btn decline" onclick={() => (rejoin = "")}>Dismiss</button>
+        <button
+          class="ring-btn accept"
+          onclick={() => {
+            const ch = rejoin;
+            rejoin = "";
+            acceptCall(ch);
+          }}
+        >
+          {isDMChannel(rejoin) && !rejoinLive ? "Call again" : "Rejoin"}
+        </button>
       </div>
     </div>
   {/if}
@@ -2020,39 +3048,12 @@
     </div>
   {/if}
 
-  <!-- App lock: fully opaque (privacy in the app switcher), above everything. -->
-  {#if appLocked}
-    <div class="lock-gate" role="dialog" aria-label="Locked">
-      <div class="lock-inner">
-        <span class="lock-badge"><Icon name="lock" size={26} /></span>
-        <h2>Concord is locked</h2>
-        <p class="muted">Unlock with your fingerprint or face.</p>
-        <button class="lock-btn" onclick={tryBioGate}>Unlock</button>
-        <!-- Honest label: this path signs the device out and reloads. It used to
-             read "Use passphrase instead", which sounds like a second door into
-             the same room. -->
-        <button
-          class="lock-alt"
-          onclick={async () => {
-            await api.logout();
-            location.reload();
-          }}
-        >
-          Sign out and use my passphrase
-        </button>
-      </div>
-      <!-- The gate is opaque and above the call dock, so backgrounding the app
-           mid-call left no way to mute or hang up until biometrics succeeded.
-           These two controls reveal nothing the gate is protecting. -->
-      {#if S.voice}
-        <div class="lock-call">
-          <span class="lc-label">In a call{callLabel ? ` · ${callLabel}` : ""}</span>
-          <button class="lc-btn" onclick={toggleMicMute}>{S.muted ? "Unmute" : "Mute"}</button>
-          <button class="lc-btn danger" onclick={leaveVoice}>Leave</button>
-        </div>
-      {/if}
-    </div>
+  <!-- The passphrase card, for someone who mostly unlocks by fingerprint:
+       rare, skippable, never on the lock screen or behind the gate. -->
+  {#if S.ready && S.isMobile && !appLocked}
+    <PassNudge />
   {/if}
+
 
   <!-- Modals. One component variable for all of them: ModalView is whichever
        dialog the current S.modal.kind has been loaded for (see MODAL_LOADERS),
@@ -2096,7 +3097,7 @@
            from a picture. They are mutually exclusive — see ModalMeme. -->
       <ModalView src={S.modal.src || ""} edit={S.modal.edit || null} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "forward"}
-      <ModalView message={S.modal.message} onClose={() => (S.modal = null)} />
+      <ModalView message={S.modal.message} items={S.modal.items || null} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "report"}
       <ModalView message={S.modal.message} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "bans"}
@@ -2124,7 +3125,7 @@
     {:else if modalLoadedKind === "shortcuts"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "whatsNew"}
-      <ModalView version={S.modal.version} onClose={() => (S.modal = null)} />
+      <ModalView version={S.modal.version} seen={S.modal.seen} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "saved"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "when"}
@@ -2133,18 +3134,27 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "poll"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "newPanel"}
+      <ModalView channelId={S.modal.channelId} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "compose"}
       <ModalView
         initial={S.modal.initial || ""}
         editId={S.modal.editId || ""}
+        editChannelId={S.modal.editChannelId || ""}
         onSent={S.modal.onSent}
         onClose={() => (S.modal = null)}
       />
     {:else if modalLoadedKind === "disappear"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "bridge"}
+      <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "backup"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "retention"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "door"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "bots"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "stats"}
       <ModalView onClose={() => (S.modal = null)} />
@@ -2152,10 +3162,24 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "chronicleImport"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "people"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "chronLink"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "personalInvite"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "inviteUsed"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "nameAsk"}
+      <ModalView />
     {:else if modalLoadedKind === "blocked"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "requests"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "contactLink"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "contactOpen"}
+      <ModalView code={S.modal.code} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "events"}
       <!-- onJoinVoice: a voice-channel-located event's Join enters the call
            through the same lifecycle a sidebar click uses (knock included). -->
@@ -2175,12 +3199,16 @@
       />
     {:else if modalLoadedKind === "newDM"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "groupMembers"}
+      <ModalView guildId={S.modal.guildId} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "renameGroup"}
       <ModalView
         guildId={S.modal.guildId}
         current={S.modal.current}
         onClose={() => (S.modal = null)}
       />
+    {:else if modalLoadedKind === "groupPhoto"}
+      <ModalView guildId={S.modal.guildId} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "renameChannel"}
       <ModalView
         guildId={S.modal.guildId}
@@ -2188,15 +3216,18 @@
         current={S.modal.current}
         onClose={() => (S.modal = null)}
       />
-    {:else if modalLoadedKind === "channelTopic"}
-      <ModalView
-        channel={S.modal.channel}
-        onSubmit={(t) => {
-          setChannelTopic(S.modal.channel, t.trim());
-          S.modal = null;
-        }}
-        onClose={() => (S.modal = null)}
-      />
+    {:else if modalLoadedKind === "channelTopic" || modalLoadedKind === "channelSettings" || modalLoadedKind === "channelAccess"}
+      <!-- Keyed and guarded: while the next dialog's chunk loads, this branch
+           is still drawn with the next S.modal, which carries no channel. -->
+      {#if S.modal.channel}{#key S.modal.channel.id}
+        <ModalView
+          channel={S.modal.channel}
+          tab={modalLoadedKind === "channelAccess" ? "access" : S.modal.tab || "general"}
+          onClose={() => (S.modal = null)}
+        />
+      {/key}{/if}
+    {:else if modalLoadedKind === "guildChannels"}
+      <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "channelLinks"}
       <ModalView channel={S.modal.channel} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "publish"}
@@ -2207,6 +3238,7 @@
         guestLink={S.modal.guestLink || ""}
         guildId={S.modal.guildId || ""}
         expires={S.modal.expires || 0}
+        reopened={!!S.modal.reopened}
         onClose={() => (S.modal = null)}
       />
     {:else if modalLoadedKind === "meetingReady"}
@@ -2222,11 +3254,13 @@
         onClose={() => (S.modal = null)}
         title="Rename guild"
         hint="Renames the guild for everyone."
-        placeholder={activeGuild()?.name || "New name"}
+        placeholder="Guild name"
+        initial={activeGuild()?.name || ""}
+        confirmLabel="Rename"
       />
     {:else if modalLoadedKind === "profile"}
       <ModalView identity={S.identity} onSubmit={saveProfile} onClose={() => (S.modal = null)} />
-    {:else if modalLoadedKind === "settings"}
+    {:else if modalLoadedKind === "settings" || modalLoadedKind === "account"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "notifications"}
       <ModalView onClose={() => (S.modal = null)} />
@@ -2245,16 +3279,24 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "linkDevice"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "agents"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "addAgent"}
+      <ModalView onClose={backPanel} />
     {:else if modalLoadedKind === "appearance"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "devices"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "join"}
-      <ModalView error={S.modal.error} onSubmit={joinGuild} onClose={() => (S.modal = null)} />
+      <ModalView error={S.modal.error} initial={S.modal.code || ""} onSubmit={joinGuild} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "guildInvite"}
       <ModalView invite={S.modal.invite} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "invite"}
-      <ModalView code={S.modal.code} onCopy={copy} onClose={() => (S.modal = null)} />
+      <ModalView code={S.modal.code} guildId={S.modal.guildId} onCopy={copy} onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "update"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "verify"}
+      <ModalView fingerprint={S.modal.fingerprint} name={S.modal.name} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "confirm"}
       <ModalView
         title={S.modal.title}
@@ -2277,7 +3319,57 @@
   {/if}
 {/if}
 
+<!-- App lock: fully opaque (privacy in the app switcher), above everything.
+     Outside the S.ready block: a page loaded behind the gate shows it before
+     the app has started (App's onMount). -->
+{#if appLocked}
+  <div class="lock-gate" role="dialog" aria-label="Locked">
+    <div class="lock-glow" aria-hidden="true"></div>
+    <div class="lock-inner">
+      <div class="lock-head">
+        <span class="lock-badge" aria-hidden="true"><Icon name="lock" size={28} /></span>
+        <h2>Concord is locked</h2>
+        <p class="muted">Unlock with your fingerprint.</p>
+        {#if gateNote}<p class="gate-note" role="status">{gateNote}</p>{/if}
+      </div>
+      <div class="lock-actions">
+      <button class="primary lock-btn" onclick={tryBioGate}>Unlock</button>
+      <!-- Honest label: this path signs the device out and reloads. It used to
+           read "Use passphrase instead", which sounds like a second door into
+           the same room. -->
+      <button
+        class="lock-alt"
+        onclick={async () => {
+          await signOut();
+          location.reload();
+        }}
+      >
+        Sign out and use my passphrase
+      </button>
+      </div>
+    </div>
+    <!-- The gate is opaque and above the call dock, so backgrounding the app
+         mid-call left no way to mute or hang up until biometrics succeeded.
+         These two controls reveal nothing the gate is protecting. -->
+    {#if S.voice}
+      <div class="lock-call">
+        <span class="lc-label">In a call{callLabel ? ` · ${callLabel}` : ""}</span>
+        <button class="lc-btn" onclick={toggleMicMute}>{S.muted ? "Unmute" : "Mute"}</button>
+        <button class="lc-btn danger" onclick={leaveVoice}>Leave</button>
+      </div>
+    {/if}
+  </div>
+{/if}
+
 <style>
+  /* An empty state in a feed is bottom-anchored and left-aligned (§5.15). */
+  .no-channels {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: var(--sp-6) var(--sp-edge);
+  }
   /* Shown only when a dialog's code takes longer than a frame or two to arrive
      — a cold first open, or a slow disk. Deliberately not a full backdrop: the
      dialog is about to draw its own, and two of them fading over each other
@@ -2303,10 +3395,8 @@
       transform: rotate(360deg);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .mw-spin {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .mw-spin {
+    animation: none;
   }
 
   /* Concorde fly-in: overlay fades from the login backdrop to nothing while
@@ -2539,55 +3629,100 @@
       transform: translateY(-4px) rotate(3deg);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .restart-curtain,
-    .rc-jet {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .restart-curtain,
+  :global(:root[data-motion="reduced"]) .rc-jet {
+    animation: none;
   }
 
+  /* The App Lock gate: opaque (the app switcher shows nothing behind it),
+     in the login screen's language: the aurora as a light over the top, a
+     lit badge, the heading, and the one action. On a phone the action sits
+     at the bottom in thumb reach, above the call controls when a call is on. */
   .lock-gate {
     position: fixed;
     inset: 0;
     z-index: 500;
     display: grid;
     place-items: center;
-    background: var(--bg-2);
+    isolation: isolate;
+    overflow: hidden;
+    background: var(--bg-0);
+    color: var(--text);
+  }
+  .lock-glow {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image: var(--aurora);
+    opacity: 0.6;
+    -webkit-mask-image: radial-gradient(75% 60% at 50% 0%, #000, transparent);
+    mask-image: radial-gradient(75% 60% at 50% 0%, #000, transparent);
+    pointer-events: none;
   }
   .lock-inner {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-6);
+    width: min(360px, 100%);
     text-align: center;
     padding: var(--sp-5);
+  }
+  .lock-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .lock-badge {
     display: grid;
     place-items: center;
-    width: 64px;
-    height: 64px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--accent-hover);
-    margin-bottom: var(--sp-1);
+    width: 72px;
+    height: 72px;
+    margin-bottom: var(--sp-3);
+    border-radius: 22px;
+    background: linear-gradient(150deg, var(--aurora-1), var(--aurora-2) 60%, var(--aurora-3));
+    color: #fff;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, #fff 18%, transparent),
+      0 18px 40px -16px color-mix(in srgb, var(--aurora-2) 70%, transparent);
   }
   .lock-gate h2 {
     margin: 0;
-    font-size: 20px;
+    font-family: var(--display-font);
+    font-size: 26px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
   }
   .lock-gate p {
-    margin: 0 0 8px;
-    font-size: 14px;
+    margin: 0;
+    font-size: var(--fs-ui);
+    line-height: 1.5;
+  }
+  .gate-note {
+    margin-top: var(--sp-2) !important;
+    max-width: 32ch;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--warn, var(--accent)) 12%, transparent);
+    color: var(--text);
+  }
+  .lock-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
+    width: 100%;
   }
   .lock-btn {
-    min-width: 200px;
+    width: 100%;
     min-height: 48px;
-    font-size: 16px;
+    font-size: var(--fs-body);
     font-weight: 600;
-    border-radius: var(--radius-md);
+    border-radius: 999px;
   }
   .lock-alt {
+    min-height: var(--tap-min);
     background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-ui);
@@ -2596,6 +3731,21 @@
   .lock-alt:hover {
     background: transparent;
     color: var(--text);
+  }
+  @media (max-width: 768px) {
+    .lock-gate {
+      place-items: stretch;
+    }
+    .lock-inner {
+      width: 100%;
+      box-sizing: border-box;
+      justify-content: space-between;
+      padding: calc(var(--safe-top) + 22vh) 24px calc(var(--safe-bottom) + 16px);
+    }
+    /* A call keeps its controls at the very bottom; the action sits above. */
+    .lock-gate:has(.lock-call) .lock-inner {
+      padding-bottom: calc(var(--safe-bottom) + 96px);
+    }
   }
   .lock-call {
     position: absolute;
@@ -2633,16 +3783,11 @@
     background: var(--danger);
     color: var(--danger-fg);
   }
+  /* The shell (§2.1). The columns are written by the script (gridStyle): the
+     classic rail if chosen, the sidebar, the conversation, and the inspector
+     only when it docks. */
   .app {
     display: grid;
-    /* Side-column widths come from the vars only once the user has dragged a
-       resize handle (script sets them from S.prefs); the --cw/--mw fallbacks
-       here are the untouched defaults, and the 900px tier below narrows them.
-       The intermediate vars exist so the resize HANDLES (absolute, below) can
-       track the same widths without repeating the fallback logic. */
-    --cw: var(--col-channels, 220px);
-    --mw: var(--col-members, 260px);
-    grid-template-columns: 64px var(--cw) 1fr var(--mw);
     height: 100%;
     /* Sit above the animated theme backdrop (.theme-bg, z-index 0). */
     position: relative;
@@ -2652,9 +3797,6 @@
     grid-template-rows: 100%;
     overflow: hidden;
   }
-  .app.no-panel {
-    grid-template-columns: 64px var(--cw) 1fr;
-  }
   /* Room for the offline bar. Shifting the whole shell rather than overlaying
      it is the entire point: the header underneath stays usable. */
   .app.offline-shift {
@@ -2662,12 +3804,145 @@
     margin-top: var(--ob-total);
     height: calc(100% - var(--ob-total));
   }
-  /* Column resize handles: thin strips overlapping each side column's inner
-     edge. Absolutely positioned OUT of the grid flow on purpose — as grid
-     children they perturbed auto-placement and rehomed every later sibling
-     (the chat column collapsed into a 32px strip; caught by the live smoke
-     test). Desktop-only — coarse pointers can't hit a 5px strip, and phones
-     get MobileShell anyway. */
+  /* The sidebar's column opens and closes in 150ms. This IS a layout
+     transition, the one deliberate exception to tokens.test rule 6b: the
+     conversation has to widen with the column, or it jumps a sidebar's width
+     in one frame, and no transform can widen a column of text. It runs once,
+     on an explicit toggle; it is off while a column is dragged (it would
+     trail the pointer) and under reduced motion, where it simply changes.
+     The list itself only slides and fades (transform and opacity). */
+  .app {
+    transition: grid-template-columns var(--dur-standard) var(--ease-out);
+  }
+  .app.col-dragging,
+  :global(:root[data-motion="reduced"]) .app {
+    transition: none;
+  }
+  .sb-slot {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+  .sb-slot > :global(.cols) {
+    flex: none;
+    width: var(--sb-content-w);
+    transition:
+      opacity var(--dur-standard) var(--ease-out),
+      transform var(--dur-move) var(--ease-out);
+  }
+  /* Folding away it drifts a little left and fades, so it reads as tucked
+     under the conversation rather than cropped. */
+  .sb-slot.closed > :global(.cols) {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+  .sb-slot.will-hide > :global(.cols) {
+    opacity: 0.4;
+  }
+  :global(:root[data-motion="reduced"]) .sb-slot > :global(.cols) {
+    transition: opacity var(--dur-quick) linear;
+    transform: none;
+  }
+  /* Put away: a grip on the conversation's left edge, below the header. A
+     3x36 rounded line at rest; under the pointer (or focus) it grows into a
+     tab holding a chevron. The hit area is the whole 14px strip. */
+  .sb-edge {
+    position: absolute;
+    left: var(--rail-w);
+    top: var(--header-h);
+    bottom: 0;
+    width: 14px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    animation: sb-edge-in var(--dur-standard) var(--ease-out) both;
+    animation-delay: var(--dur-quick);
+  }
+  @keyframes sb-edge-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .sb-edge-tab {
+    display: grid;
+    place-items: center;
+    width: 4px;
+    height: 36px;
+    margin-left: 3px;
+    border-radius: 999px;
+    background: var(--border-strong);
+    color: transparent;
+    opacity: 0.55;
+    transition:
+      width var(--dur-quick) var(--ease-out),
+      height var(--dur-quick) var(--ease-out),
+      margin var(--dur-quick) var(--ease-out),
+      background var(--dur-quick) ease,
+      color var(--dur-quick) ease,
+      opacity var(--dur-quick) ease;
+  }
+  .sb-edge:hover .sb-edge-tab,
+  .sb-edge:focus-visible .sb-edge-tab {
+    width: 20px;
+    height: 48px;
+    margin-left: 0;
+    border-radius: 0 12px 12px 0;
+    background: var(--bg-3);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      var(--shadow-rest);
+    color: var(--accent-hover);
+    opacity: 1;
+  }
+  .sb-edge:focus-visible {
+    outline: none;
+  }
+  .sb-edge:focus-visible .sb-edge-tab {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  :global(:root[data-motion="reduced"]) .sb-edge,
+  :global(:root[data-motion="reduced"]) .sb-edge-tab {
+    animation: none;
+    transition: none;
+  }
+
+  /* The inspector's slot. Docked it is a grid column; as an overlay it sits
+     over the conversation's right edge, below the header, on the lifted
+     surface — it is floating, so it is the one that casts the shadow. */
+  .insp-slot {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .insp-slot > :global(*) {
+    flex: 1;
+    min-height: 0;
+  }
+  /* The overlay's place: over the conversation's right edge, below the header
+     and ABOVE the composer (the panel paints its own lifted surface). It used
+     to run to the bottom of the window, which in a desktop window too narrow
+     to dock it put the panel over the composer's send row and the right half
+     of the input. --composer-h is the composer's live height (Composer.svelte
+     publishes it, and removes it where there is no composer, such as a forum
+     board), so the panel ends where the composer begins as the draft grows. */
+  .insp-slot.overlay {
+    position: absolute;
+    top: var(--header-h);
+    right: 0;
+    bottom: var(--composer-h, 0px);
+    width: min(var(--insp-w), calc(100% - var(--rail-w) - var(--sb-w)));
+    z-index: var(--z-raised);
+  }
+  /* Column resize handles: thin strips over each side column's inner edge.
+     Absolute, OUT of the grid flow: as grid children they rehomed every later
+     sibling. Pointer-only — a finger cannot hit a 5px strip. */
   .col-rz {
     display: none;
     position: absolute;
@@ -2677,42 +3952,26 @@
     z-index: 5;
     cursor: col-resize;
     touch-action: none; /* a drag resizes; it must never scroll */
-    background: var(--accent);
+    background: var(--border-strong);
     opacity: 0; /* invisible until hovered; the cursor is the affordance */
     transition: opacity var(--dur-quick) ease;
   }
   .rz-channels {
-    left: calc(64px + var(--cw) - 5px);
+    left: calc(var(--rail-w) + var(--sb-w) - 3px);
   }
   .rz-members {
-    right: var(--mw);
+    right: calc(var(--insp-w) - 3px);
   }
   @media (pointer: fine) {
     .col-rz {
       display: block;
     }
     .col-rz:hover {
-      opacity: 0.5;
+      opacity: 0.6;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .col-rz {
-      transition: none;
-    }
-  }
-  /* Narrow desktop (a window parked beside something else). Not a phone tier —
-     below 768px S.isMobile is true and MobileShell renders instead of .app —
-     just a density step for the columns.
-     The member panel used to be display:none'd here while ChatHeader still
-     offered its toggle, so the control silently did nothing for a whole band of
-     window widths. It keeps its column, narrower; the toggle decides. */
-  @media (max-width: 900px) {
-    .app {
-      /* Only the fallbacks narrow — a user-dragged width still wins, and the
-         handles keep tracking via the same intermediate vars. */
-      --cw: var(--col-channels, 190px);
-      --mw: var(--col-members, 200px);
-    }
+  :global(:root[data-motion="reduced"]) .col-rz {
+    transition: none;
   }
   .chat {
     display: flex;
@@ -2810,6 +4069,17 @@
     min-width: 0;
     overflow-y: auto;
   }
+  /* Everything the search results cover, in one stacking context below them
+     (see the markup). Positioned, so a post's panel still covers exactly this
+     box. */
+  .pane-view {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
   /* The feed's own column. In the ordinary case it is simply the pane. */
   .feedwrap {
     display: flex;
@@ -2825,8 +4095,8 @@
     inset: 0;
     /* Above everything the board paints, including its own sticky toolbar and
        floating controls — a panel that a search field shows through is not a
-       panel. The pane isolates so this number stays local. */
-    z-index: 60;
+       panel. .pane-view isolates so this stays local. */
+    z-index: var(--z-raised);
     background: var(--bg-1);
     animation: post-in 0.34s var(--ease-spring) both;
   }
@@ -2868,11 +4138,9 @@
       transform: translateX(26px);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .feedwrap.aspanel,
-    .feedwrap.aspanel.folding {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .feedwrap.aspanel,
+  :global(:root[data-motion="reduced"]) .feedwrap.aspanel.folding {
+    animation: none;
   }
   /* Update-available banner: a floating top-center pill (doesn't cover the rail). */
   .update-banner {
@@ -2892,11 +4160,17 @@
     z-index: 205;
     font-size: var(--fs-ui);
   }
-  /* Amber rather than accent: this is the one banner that is a warning about
-     something the reader has to go and do, not an offer. Same colour the feed
-     uses for a mention, for the same reason — attention without alarm. */
+  /* The recovery-phrase nudge floats where the update pill does until the
+     sidebar has a nudge row to hold it. Its look is Nudge's own; the warn
+     tone tints the icon, because the consequence of ignoring this one is
+     losing the account. */
   .backup-nudge {
-    border-color: var(--warn);
+    position: fixed;
+    top: calc(12px + max(var(--safe-top), var(--sa-top, 0px)));
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(640px, calc(100 * var(--vw) - 24px));
+    z-index: 205;
   }
   .ub-text {
     overflow: hidden;
@@ -2948,10 +4222,8 @@
       transform: rotate(360deg);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .ob-spin {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .ob-spin {
+    animation: none;
   }
   .ub-dl {
     flex-shrink: 0;
@@ -2969,7 +4241,7 @@
     flex-shrink: 0;
     color: var(--text-muted);
     text-decoration: none;
-    font-size: 12px;
+    font-size: var(--fs-small);
   }
   .ub-alt:hover {
     color: var(--text);
@@ -3082,20 +4354,46 @@
   .kw-cancel:hover {
     background: var(--bg-input);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .knock-wait {
-      animation: none;
-    }
-    .kw-ring {
-      /* Still-waiting must read without motion: one static soft halo. */
-      animation: none;
-      opacity: 0.3;
-      transform: none;
-    }
+  :global(:root[data-motion="reduced"]) .knock-wait {
+    animation: none;
+  }
+  :global(:root[data-motion="reduced"]) .kw-ring {
+    /* Still-waiting must read without motion: one static soft halo. */
+    animation: none;
+    opacity: 0.3;
+    transform: none;
+  }
+  /* Below the header, so it never sits on the header's own controls. */
+  /* The call going on in this DM without us: a strip above the composer. */
+  .call-rejoin {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: 0 var(--sp-3) var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    background: var(--bg-1);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-lg);
+  }
+  .cr-dot {
+    width: var(--sp-2);
+    height: var(--sp-2);
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+  .cr-text {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-ui);
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .ring-card {
     position: fixed;
-    top: 20px;
+    top: calc(var(--header-h) + var(--sp-3));
     left: 50%;
     transform: translateX(-50%);
     display: flex;
@@ -3107,6 +4405,68 @@
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-pop);
     z-index: 210;
+  }
+  /* The phone's incoming call: the whole screen, over everything. */
+  .ring-card.ring-full {
+    inset: 0;
+    top: 0;
+    left: 0;
+    transform: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: var(--safe-top, 0px) 0 calc(var(--safe-bottom, 0px) + var(--sp-7)) 0;
+    border: none;
+    border-radius: 0;
+    background: var(--bg-0, var(--bg-1)); /* the caller's own glow is CallHero's */
+    overflow: hidden;
+    box-shadow: none;
+    /* Over the toasts too: a call taking the whole screen is the one thing
+       on it. */
+    z-index: calc(var(--z-toast) + 1);
+  }
+  .rf-actions {
+    display: flex;
+    justify-content: space-around;
+    padding: 0 var(--sp-6);
+  }
+  .rf-act {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .rf-btn {
+    display: grid;
+    place-items: center;
+    width: 72px;
+    height: 72px;
+    border: none;
+    border-radius: 50%;
+    color: #fff;
+    box-shadow: var(--shadow-pop);
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-quick) ease;
+  }
+  .rf-btn:active {
+    transform: scale(0.94);
+  }
+  .rf-btn.decline {
+    background: color-mix(in srgb, var(--danger) 30%, #d42a1e);
+  }
+  .rf-btn.accept {
+    background: var(--presence-on);
+  }
+  .rf-hang {
+    display: grid;
+    rotate: 135deg;
+  }
+  .rf-lbl {
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
+  }
+  :global(:root[data-motion="reduced"]) .rf-btn:active {
+    transform: none;
   }
   .ring-pulse {
     width: 14px;
@@ -3125,10 +4485,8 @@
       box-shadow: 0 0 0 12px transparent;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .ring-pulse {
-      animation: none;
-    }
+  :global(:root[data-motion="reduced"]) .ring-pulse {
+    animation: none;
   }
   .ring-info {
     display: flex;
@@ -3138,6 +4496,10 @@
        min-content — one word per line. */
     flex: 1;
     min-width: 0;
+  }
+  .ring-note {
+    font-size: var(--fs-small);
+    color: var(--warn-text);
   }
   .ring-actions {
     display: flex;
@@ -3158,11 +4520,11 @@
     transform: scale(0.96);
   }
   .ring-btn.accept {
-    background: var(--ok);
-    color: var(--ok-fg);
+    background: var(--accent);
+    color: var(--accent-fg);
   }
   .ring-btn.accept:hover {
-    background: color-mix(in srgb, var(--ok) 86%, #fff);
+    background: var(--accent-hover);
   }
   .ring-btn.decline {
     background: transparent;
@@ -3174,14 +4536,12 @@
     border-color: var(--danger);
     color: var(--danger-text);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .ring-btn:active {
-      transform: none;
-    }
+  :global(:root[data-motion="reduced"]) .ring-btn:active {
+    transform: none;
   }
   /* Touch: a full-width banner rather than a centred card that has to squeeze
      name, status line and both buttons into whatever the text doesn't claim. */
-  @media (pointer: coarse), (max-width: 768px) {
+  @media (max-width: 768px) {
     /* The update banner's × sat ~6px from "Update now", both about 22px tall —
        so dismissing it regularly started a 200MB download instead. Give them
        real targets and put a gap between them, and let the sentence wrap rather
@@ -3267,5 +4627,14 @@
       flex: 1;
       min-height: 44px;
     }
+  }
+  /* A dashboard's timeline: read only, said once in place of the composer. */
+  .dash-readonly {
+    margin: 0;
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    text-align: center;
   }
 </style>
