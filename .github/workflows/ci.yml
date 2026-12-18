@@ -177,7 +177,10 @@ jobs:
         with: { node-version: "22" }
       - run: cd frontend && npm ci && npm run build
       - name: Full suite (race detector, serialised)
-        run: go test -race -p 1 -timeout 30m ./...
+        # The timeout is per package: internal/app alone, its network tests
+        # and its archive-scale ones under the race detector, needs most of
+        # half an hour on a shared runner.
+        run: go test -race -p 1 -timeout 45m ./...
 
   # The browser end-to-end suite: real peers, a local rendezvous and headless
   # Chromium. Nightly and on demand like the integration job, and for the same
