@@ -172,9 +172,11 @@ func startAgentWith(t *testing.T, c agentConfig, rt agentRuntime, before ...doma
 	return h
 }
 
+// Twenty seconds: the agent answers in milliseconds here, but under -race
+// on a busy CI runner five were once not enough (TestAgentAnswersItsRoles).
 func (h *agentHarness) until(what string, ok func() bool) {
 	h.t.Helper()
-	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			h.t.Fatalf("timed out waiting for %s", what)
 		}
