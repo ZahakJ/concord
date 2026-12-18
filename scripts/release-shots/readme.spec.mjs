@@ -3,9 +3,11 @@
 //
 //   RELEASE_SHOTS_RAW=.dev/readme-shots node scripts/e2e/run.mjs scripts/release-shots/readme.spec.mjs
 //
-// and encode .dev/readme-shots/readme/*.png into docs/media/readme/.
+// and encode .dev/readme-shots/readme/*.png into docs/media/readme/ as webp
+// (guild-phone-* becomes phone-*), each under about 150 KB.
 import { test } from "../e2e/harness.mjs";
 import { makeKit, speakingMic } from "./kit.mjs";
+import { writeExport } from "./scenes.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -119,7 +121,7 @@ scene("guild", async (k) => {
   for (const theme of k.THEMES) {
     for (const phone of [false, true]) {
       await readAll(maya, g, h);
-      const m = await k.open(maya, { theme, viewport: phone ? { width: 430, height: 932 } : { width: 1280, height: 800 }, mobile: phone, quiet: [g.id, h.id] });
+      const m = await k.open(maya, { theme, viewport: phone ? { width: 430, height: 932 } : { width: 1100, height: 720 }, mobile: phone, quiet: [g.id, h.id] });
       if (phone) {
         await m.openChannel("location", "Ridge Road");
         await m.page.getByText("See you at the van").first().waitFor({ timeout: 60000 });
@@ -130,6 +132,12 @@ scene("guild", async (k) => {
       await m.page.evaluate(() => document.activeElement?.blur());
       const vp = m.page.viewportSize();
       await k.capture(m, "guild", { x: 0, y: 0, width: vp.width, height: vp.height }, { phone, settle: 1500 });
+      if (phone) {
+        // The guild's channel list, one step back from the conversation.
+        await m.back();
+        await m.page.locator(".channel", { hasText: "Writers room" }).first().waitFor();
+        await k.capture(m, "guildlist", { x: 0, y: 0, width: vp.width, height: vp.height }, { phone, settle: 1200 });
+      }
       await m.close();
     }
   }
@@ -154,6 +162,310 @@ scene("call", async (k) => {
     await m.page.getByRole("button", { name: "Return" }).first().click();
     await k.sleep(40000);
     await k.capture(m, "call", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 1500 });
+    await m.close();
+  }
+});
+
+// A shared screen worth looking at: the crew's dawn shot over the lake, drawn
+// on a canvas and handed out by getDisplayMedia, with the soft microphone.
+function shareAndSoftMic() {
+  const md = navigator.mediaDevices;
+  const orig = md.getUserMedia.bind(md);
+  md.getUserMedia = async (c) => {
+    const s = await orig(c);
+    if (c && c.audio) {
+      const ac = new AudioContext();
+      const o = ac.createOscillator();
+      const g = ac.createGain();
+      g.gain.value = 0.002;
+      const d = ac.createMediaStreamDestination();
+      o.connect(g).connect(d);
+      o.start();
+      for (const t of s.getAudioTracks()) {
+        s.removeTrack(t);
+        t.stop();
+      }
+      s.addTrack(d.stream.getAudioTracks()[0]);
+    }
+    return s;
+  };
+  md.getDisplayMedia = async () => {
+    const c = document.createElement("canvas");
+    c.width = 1280;
+    c.height = 720;
+    const x = c.getContext("2d");
+    const w = c.width, h = c.height;
+    const draw = (t) => {
+      const sky = x.createLinearGradient(0, 0, 0, h * 0.7);
+      sky.addColorStop(0, "#2c3e78");
+      sky.addColorStop(0.55, "#d9826b");
+      sky.addColorStop(1, "#f4c27a");
+      x.fillStyle = sky;
+      x.fillRect(0, 0, w, h);
+      x.fillStyle = "rgba(255,236,190,.95)";
+      x.beginPath();
+      x.arc(w * 0.66, h * 0.55 - (t % 20000) / 2000, h * 0.07, 0, Math.PI * 2);
+      x.fill();
+      const ridge = (base, amp, seed, color) => {
+        x.fillStyle = color;
+        x.beginPath();
+        x.moveTo(0, h);
+        for (let i = 0; i <= 80; i++) x.lineTo((i / 80) * w, base + Math.sin(i * 0.37 + seed) * amp + Math.sin(i * 0.11 + seed * 2) * amp * 1.6);
+        x.lineTo(w, h);
+        x.fill();
+      };
+      ridge(h * 0.6, h * 0.025, 1, "#7a4f6d");
+      ridge(h * 0.68, h * 0.03, 2.4, "#4b3558");
+      ridge(h * 0.78, h * 0.035, 4.1, "#2a2140");
+      const lake = x.createLinearGradient(0, h * 0.84, 0, h);
+      lake.addColorStop(0, "#c7866f");
+      lake.addColorStop(1, "#1d1830");
+      x.fillStyle = lake;
+      x.fillRect(0, h * 0.86, w, h * 0.14);
+      requestAnimationFrame(draw);
+    };
+    requestAnimationFrame(draw);
+    draw(0);
+    return c.captureStream(25);
+  };
+}
+
+// A picture for a forum post: a flat landscape in the given colours.
+function photo(top, mid, low, sun) {
+  const body = `<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${mid}"/></linearGradient></defs>
+<rect width="640" height="400" fill="url(#s)"/><circle cx="430" cy="210" r="34" fill="${sun}"/>
+<path d="M0 260 Q80 220 160 250 T320 240 T480 236 T640 250 V400 H0z" fill="${low}" opacity=".7"/>
+<path d="M0 300 Q120 270 220 296 T430 290 T640 300 V400 H0z" fill="${low}"/>`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "concord-photo-"));
+  try {
+    const svg = path.join(dir, "p.svg");
+    const out = path.join(dir, "p.jpg");
+    fs.writeFileSync(svg, `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">${body}</svg>`);
+    execFileSync("magick", [svg, "-quality", "88", out]);
+    return `data:image/jpeg;base64,${fs.readFileSync(out).toString("base64")}`;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// In a call with a shared screen, reading another channel: the call shrinks
+// into its floating window.
+scene("float", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya, tomas, , jonas] = people;
+  const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+  const j = await jonas.open({ viewport: "laptop", watchMedia: true, init: shareAndSoftMic });
+  for (const a of [t, j]) {
+    await a.openChannel("general", "Ridge Road");
+    await a.page.locator(".channel", { hasText: "Writers room" }).first().click();
+  }
+  await j.page.getByRole("button", { name: "Share screen" }).first().click();
+  for (const theme of k.THEMES) {
+    await readAll(maya, g, h);
+    const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, watchMedia: true, init: shareAndSoftMic, quiet: [g.id, h.id] });
+    await m.openChannel("mixing", "Ridge Road");
+    await m.page.locator(".channel", { hasText: "Writers room" }).first().click();
+    await m.waitForMedia("audio");
+    await readAll(maya, g, h);
+    const dock = m.page.locator(".dock");
+    await dock.waitFor({ timeout: 30000 });
+    await k.waitFor(async () => (await dock.locator("video").first().evaluate((v) => v.videoWidth).catch(() => 0)) > 0, { timeout: 60000, message: "the share in the window" });
+    await m.page.getByText("Friday works").first().waitFor({ timeout: 30000 });
+    await dock.getByRole("button", { name: /^Expand / }).click();
+    await k.sleep(800);
+    const latest = m.page.getByRole("button", { name: /Jump to latest/ });
+    if (await latest.isVisible().catch(() => false)) await latest.click();
+    await m.page.getByText("Friday works").first().evaluate((el) => {
+      for (let n = el.parentElement; n; n = n.parentElement) {
+        if (n.scrollHeight > n.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(n).overflowY)) {
+          n.scrollTop = n.scrollHeight;
+          break;
+        }
+      }
+    });
+    await k.waitFor(async () => !(await latest.isVisible().catch(() => false)), { timeout: 10000, message: "the feed at its foot" });
+    // A test world has no rendezvous, so a warning about call servers that
+    // a real guild never shows sits in the corner: not part of the scene.
+    await m.page.addStyleTag({ content: ".toasts{display:none!important}" });
+    await m.page.evaluate(() => document.activeElement?.blur());
+    await k.capture(m, "float", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 3000 });
+    await m.close();
+  }
+});
+
+// An instant meeting, with the guest link that opens in any browser.
+scene("meeting", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya] = people;
+  const port = Number(/\/tcp\/(\d+)\//.exec(k.world.bootstrap)[1]);
+  maya.env.CONCORD_GUEST_BASE = `http://127.0.0.1:${port + 1}`;
+  await maya.restart();
+  for (const theme of k.THEMES) {
+    await readAll(maya, g, h);
+    const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, init: softMic, quiet: [g.id, h.id] });
+    await m.openChannel("mixing", "Ridge Road");
+    await readAll(maya, g, h);
+    await m.page.locator('nav[aria-label="Guilds"]').getByRole("button", { name: "Add a guild" }).click();
+    await m.page.getByRole("menuitem", { name: /Instant meeting/ }).click();
+    const ready = m.page.getByRole("button", { name: "Start the meeting", exact: true });
+    const live = m.page.getByRole("dialog", { name: /Your meeting is live/ });
+    await k.waitFor(async () => (await ready.isVisible()) || (await live.isVisible()), { timeout: 30000, message: "a meeting dialog" });
+    if (await ready.isVisible()) await ready.click();
+    await live.waitFor({ timeout: 30000 });
+    // The link points at this machine's test gateway; show it on the
+    // address a guild's rendezvous would have.
+    await live.locator("code.link").evaluate((el) => {
+      el.textContent = el.textContent.replace(/^https?:\/\/[^/]+/, "https://meet.ridgeroad.film");
+    });
+    // So does a test world's missing media relay, which a guild's rendezvous
+    // provides.
+    await live.evaluate((d) => {
+      for (const el of d.querySelectorAll(".warn-line")) if (/No media relay/.test(el.textContent || "")) el.remove();
+    });
+    await m.page.evaluate(() => document.activeElement?.blur());
+    await k.capture(m, "meeting", live, { pad: 0, settle: 900 });
+    await m.closeModals();
+    await m.close();
+  }
+});
+
+// A chat archive from elsewhere, imported: the old conversation, with its
+// people, replies and reactions.
+scene("import", async (k) => {
+  const [maya] = await k.cast(["maya"]);
+  const g = await k.world.guild({ name: "Night Owls", members: [maya] });
+  const dir = path.join(k.world.dir, "export");
+  writeExport(dir);
+  const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+  await k.waitFor(async () => {
+    const s = await maya.rpc("ChronicleImportStatus", job);
+    if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+    return !s.running && s.phase !== "scanning";
+  }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+  await maya.rpc("SetGuildProfile", g.id, "Night Owls", guildIcon(MOON), "", "");
+  // Said here after the move: the archive above, the first live line below.
+  await maya.send(g.channel("general"), "Welcome to the new home, everyone. Our old chat moved with us: everything above this is from before.");
+  for (const theme of k.THEMES) {
+    const m = await k.open(maya, { theme, viewport: { width: 1100, height: 760 }, quiet: [g.id] });
+    await m.openChannel("general", "Night Owls");
+    await m.page.locator(".msg.arc .arc-reply").first().waitFor({ timeout: 60000 });
+    await m.page.getByText("Welcome to the new home").first().waitFor({ timeout: 30000 });
+    await m.page.getByRole("button", { name: "Close the inspector" }).click().catch(() => {});
+    await m.page.evaluate(() => document.activeElement?.blur());
+    await k.capture(m, "import", { x: 0, y: 0, width: 1100, height: 760 }, { settle: 1200 });
+    await m.close();
+  }
+});
+
+// A forum channel in the Gallery layout.
+scene("forum", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya, tomas, lina, jonas, priya] = people;
+  const f = await maya.rpc("CreateChannel", g.id, "stills", "forum", "");
+  const replies = new Map();
+  const posts = [
+    [maya, "Foley wishlist", "Footsteps on wet planks, a rope creak, distant gulls.", ""],
+    [jonas, "Dawn on the jetty", "First light from the ridge path, shot east as planned.", photo("#2c3e78", "#f2a66b", "#2a2140", "#ffe7b0")],
+    [lina, "Colour pass: reel two", "Warmer greens in the forest scenes. Thoughts?", photo("#3b6b5a", "#cfe0b4", "#1f3b2f", "#fff4c8")],
+    [priya, "Festival poster drafts", "Three options. Vote with a reaction.", photo("#5b2a4a", "#f08a6c", "#2d1628", "#ffd9a0")],
+    [tomas, "Location: the boathouse", "Free on the 14th. Power on site, no parking.", photo("#1e4a6e", "#9cc8de", "#16324a", "#f6f1d8")],
+    [jonas, "Night sky timelapse", "Four hours compressed to twenty seconds.", photo("#0d1330", "#2b3a7a", "#05081a", "#e8ecff")],
+  ];
+  for (const [who, title, text, pic] of posts) {
+    const th = await who.rpc("CreateThread", g.id, f.id, title, text, []);
+    if (pic) await who.rpc("SendAttachment", th.id, pic, 640, 400, "", false, "still.jpg", "", "", "");
+    replies.set(title, th.id);
+  }
+  const say = [
+    ["Dawn on the jetty", [[maya, "That light on the water. Opening shot?"], [lina, "Agreed, it has to be."], [priya, "Printing this one for the poster wall."]]],
+    ["Festival poster drafts", [[tomas, "The second one. Big title, quiet picture."], [jonas, "Second for me too."]]],
+    ["Night sky timelapse", [[lina, "Could we hold the last frame for a beat longer?"]]],
+    ["Colour pass: reel two", [[maya, "Warmer works. Keep the shadows where they are."], [tomas, "Agreed."]]],
+  ];
+  for (const [title, lines] of say) for (const [who, text] of lines) await who.send(replies.get(title), text);
+  await k.sleep(3000);
+  for (const theme of k.THEMES) {
+    const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id, h.id] });
+    await m.openChannel("stills", "Ridge Road").catch(async () => {
+      await m.openGuild("Ridge Road");
+      await m.page.locator(".channel", { hasText: "stills" }).first().click();
+    });
+    await m.page.locator("ul.posts").waitFor();
+    await m.page.getByRole("button", { name: /^Layout: / }).click();
+    await m.page.getByRole("menuitem", { name: /^Gallery/ }).click();
+    await k.waitFor(async () => /\bgallery\b/.test(await m.page.locator("ul.posts").getAttribute("class")), { message: "the gallery layout" });
+    await readAll(maya, g, h);
+    await m.page.getByRole("button", { name: "Close the inspector" }).click().catch(() => {});
+    await m.page.evaluate(() => document.activeElement?.blur());
+    await k.capture(m, "forum", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 2500 });
+    await m.close();
+  }
+});
+
+// Ctrl+K: one box for channels, people, guilds and actions.
+scene("palette", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya] = people;
+  for (const theme of k.THEMES) {
+    await readAll(maya, g, h);
+    const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id, h.id] });
+    await m.openChannel("mixing", "Ridge Road");
+    await readAll(maya, g, h);
+    await m.page.getByText("Friday works").first().waitFor({ timeout: 30000 });
+    await m.page.keyboard.press("Control+k");
+    await m.page.keyboard.type(process.env.README_PALETTE_QUERY || "ri");
+    await m.page.getByRole("option").first().waitFor();
+    await k.capture(m, "palette", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 1200 });
+    await m.close();
+  }
+});
+
+// Settings, Appearance: themes and layouts.
+scene("appearance", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya] = people;
+  for (const theme of k.THEMES) {
+    await readAll(maya, g, h);
+    const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id, h.id] });
+    await m.openChannel("mixing", "Ridge Road");
+    await readAll(maya, g, h);
+    await m.openSettings("Appearance");
+    await k.capture(m, "appearance", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 1500 });
+    await m.close();
+  }
+});
+
+// Your devices: a new device is linked by scanning a code.
+scene("link", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya] = people;
+  for (const theme of k.THEMES) {
+    await readAll(maya, g, h);
+    const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id, h.id] });
+    await m.openChannel("mixing", "Ridge Road");
+    await readAll(maya, g, h);
+    const dlg = await m.openSettings("Your devices");
+    await dlg.getByRole("button", { name: /^Link a new device/ }).click();
+    await dlg.getByRole("button", { name: "Copy code instead" }).waitFor();
+    await m.page.evaluate(() => document.activeElement?.blur());
+    await k.capture(m, "link", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 1500 });
+    await m.close();
+  }
+});
+
+// The same conversation in four of the themes, for a collage.
+scene("themes", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya] = people;
+  for (const [pack, theme] of [["linen", "light"], ["ink", "dark"], ["rose", "dark"], ["nord", "dark"]]) {
+    await readAll(maya, g, h);
+    const m = await k.open(maya, { theme, viewport: { width: 1000, height: 640 }, prefs: { themePack: pack }, quiet: [g.id, h.id] });
+    m.theme = pack;
+    await m.openChannel("mixing", "Ridge Road");
+    await m.page.getByText("Friday works").first().waitFor({ timeout: 30000 });
+    await m.page.getByRole("button", { name: "Close the inspector" }).click().catch(() => {});
+    await m.page.evaluate(() => document.activeElement?.blur());
+    await k.capture(m, "theme", { x: 0, y: 0, width: 1000, height: 640 }, { settle: 1500 });
     await m.close();
   }
 });

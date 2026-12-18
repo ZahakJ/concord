@@ -1713,7 +1713,7 @@ export const SCENES = [
 
 // A small book club's server in DiscordChatExporter's layout: two channels,
 // replies, a pin, an edit, a bot's embed, reactions and portraits.
-function writeExport(dir) {
+export function writeExport(dir) {
   fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
   const guild = { id: "900", name: "Night Owls", iconUrl: "" };
   const face = (who, look) => {

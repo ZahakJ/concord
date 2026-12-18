@@ -1,14 +1,78 @@
-# Concord
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/banner-light.png">
+    <img src="docs/media/banner.png" alt="Concord" width="820">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ZahakJ/concord/actions/workflows/ci.yml"><img src="https://github.com/ZahakJ/concord/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/ZahakJ/concord/releases/latest"><img src="https://img.shields.io/github/v/release/ZahakJ/concord?color=14a394&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-14a394" alt="AGPL-3.0-or-later"></a>
+</p>
 
 Concord is group chat that runs on its members' own devices: guilds with
 channels and forums, direct messages, voice, video and screen sharing.
 Messages are end-to-end encrypted, so only the members of a conversation can
-read them, and there is no account to sign up for.
+read them, and there is no account to sign up for. It runs on Linux, macOS,
+Windows and Android: [download the latest release](https://github.com/ZahakJ/concord/releases/latest),
+or see [Get it](#get-it) for every option.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/guild-dark.webp">
   <img src="docs/media/readme/guild-light.webp" alt="Concord on the desktop: the Ridge Road guild open on #mixing, a conversation of five people with a reply, a mention and reactions, the channel list on the left and the member list on the right" width="100%">
 </picture>
+
+## What it does
+
+### Calls that come with you
+
+Voice, video and screen sharing with the people in your guild. Go back to the chat and the call shrinks into a small window that stays on screen, shared screen and all.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/float-dark.webp"><img src="docs/media/readme/float-light.webp" alt="A small floating call window over a channel conversation, showing Jonas Berg's shared screen and the three people in the call" width="100%"></picture></p>
+
+### Guests join from a link
+
+Start a meeting and send the link. Your guest opens it in a browser and joins the call and the chat, with nothing to install and no account to make.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/meeting-dark.webp"><img src="docs/media/readme/meeting-light.webp" alt="The Your meeting is live dialog, with a guest link to copy and a choice of how long it works" width="80%"></picture></p>
+
+### Bring your community with you
+
+Import the history of a community you already run. Its channels, messages, replies, reactions and pictures arrive in your new guild, under the names of the people who wrote them.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/import-dark.webp"><img src="docs/media/readme/import-light.webp" alt="An imported conversation in the Night Owls guild, with replies, reactions, a pinned message and a bot's card" width="100%"></picture></p>
+
+### Forums for the long conversations
+
+A forum channel gives every topic its own post, laid out as a list, as covers, or as a gallery of pictures.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/forum-dark.webp"><img src="docs/media/readme/forum-light.webp" alt="A forum channel in the Gallery layout: posts shown as picture cards with titles and authors" width="100%"></picture></p>
+
+### Jump anywhere with Ctrl+K
+
+Press Ctrl+K and type a few letters to open any channel, post, person or guild, or to run an action by name.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/palette-dark.webp"><img src="docs/media/readme/palette-light.webp" alt="The Ctrl+K palette with the query ri, matching a guild, a person, a voice channel and a layout action" width="100%"></picture></p>
+
+### Make it yours
+
+Light and dark, and a dozen more themes with their own colours and type.
+
+<p align="center"><img src="docs/media/readme/themes.webp" alt="The same #mixing conversation in four themes: Linen, Ink, Rosé and Nord" width="100%"></p>
+
+### On your phone
+
+The Android app is the same Concord, laid out for one hand, with your guilds, messages and calls.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/phone-dark.webp"><img src="docs/media/readme/phone-light.webp" alt="Concord on a phone: the Ridge Road channel list, and the #location conversation" width="72%"></picture></p>
+
+### Add a device with a QR code
+
+Scan the code from a device you already use, check that both screens show the same six digits, and the new device joins all your guilds.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/link-dark.webp"><img src="docs/media/readme/link-light.webp" alt="Link a new device: a QR code to scan from the other device" width="80%"></picture></p>
 
 ## Why it exists
 
@@ -31,49 +95,17 @@ other, it suits a handful of people at a time.
 
 ## How it works
 
-Each device runs a peer. Peers connect to each other directly over
-Noise-encrypted libp2p connections, and each guild is an MLS group
-([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)): only current members hold
-its keys, and every message is encrypted for them before it leaves the sender.
-Calls are WebRTC, encrypted with DTLS-SRTP and sent directly between
-participants wherever the network allows.
-
-To find each other across the internet, peers can use a *rendezvous*: a small
-always-on node that anyone in the group can run. It introduces peers, relays
-ciphertext when two of them cannot connect directly, and holds sealed messages
-for members who are offline. It sees which identities connect and from which
-addresses, but never the content.
-
-```
-   your devices  ◄══════ end-to-end encrypted ══════►  a friend's devices
-         ╲                                                   ╱
-          ╲          introduction, relayed ciphertext       ╱
-           ╲         and sealed offline mail               ╱
-            └──────────────►  rendezvous  ◄───────────────┘
-               (optional; sees who connects, never what is said)
-```
-
-On the same Wi-Fi or the same Tailscale or WireGuard network, no rendezvous is
-needed; if one person can forward a port, their invite code carries that
-address instead. **Can people reach me?** in the Ctrl+K palette tells you which
-case you are in. [DESIGN.md](docs/DESIGN.md) explains each mechanism in full.
-
-## On the desktop and the phone
-
-A voice room, with the person speaking outlined:
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/call-dark.webp">
-  <img src="docs/media/readme/call-light.webp" alt="A voice call in the Writers room channel: four people in tiles, the one speaking outlined in green, and the call controls below" width="100%">
-</picture>
-
-On a phone the same app runs in a single column:
-
-<p align="center">
-  <img src="docs/media/readme/phone-light.webp" alt="Concord on a phone in the light theme: the #location conversation" width="36%">
-  &nbsp;&nbsp;
-  <img src="docs/media/readme/phone-dark.webp" alt="Concord on a phone in the dark theme: the same conversation" width="36%">
-</p>
+Each device runs a peer, and peers connect to each other directly, encrypted
+end to end. Each guild is an MLS group
+([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)), so only its current
+members hold its keys. To find each other across the internet, peers can use a
+*rendezvous*: a small always-on node that anyone in the group can run. It
+introduces peers, relays ciphertext when two of them cannot connect directly,
+and holds sealed messages for members who are offline; it sees which
+identities connect, never what they say. On the same Wi-Fi, or the same
+Tailscale or WireGuard network, none is needed. **Can people reach me?** in
+the Ctrl+K palette tells you which case you are in, and
+[DESIGN.md](docs/DESIGN.md) explains each mechanism in full.
 
 ## Get it
 
