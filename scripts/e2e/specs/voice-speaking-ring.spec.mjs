@@ -106,9 +106,12 @@ test("the speaking ring is whole in the full call view, and the mic-off badge is
     step(`${tag}: Bashir speaks: his tile's ring, glow and level`);
     const bTile = stage.locator(".stage .tile", { hasText: "Bashir" }).first();
     await waitFor(async () => (await bTile.getAttribute("class")).includes("speaking"), { timeout: 30000, message: "Bashir speaking" });
-    await a.page.waitForTimeout(400); // the ring's fade
-    await shot(a, `${tag} grid speaking`);
     const sel = '.voice-panel.on-stage .stage .tile.speaking';
+    // The ring's opacity is the voice's level (min(1, 4 × level)), which
+    // climbs over a few frames after "speaking" is set; a slow box takes
+    // longer than the 400 ms this once waited.
+    await waitFor(async () => (await a.page.evaluate(ringState, sel))?.opacity === 1, { timeout: 10000, message: "the grid ring to come up" });
+    await shot(a, `${tag} grid speaking`);
     let s = await a.page.evaluate(ringState, sel);
     assertRing(assert, s, `${tag} grid tile`);
     if (!reducedMotion) {
@@ -138,7 +141,7 @@ test("the speaking ring is whole in the full call view, and the mic-off badge is
     const frame = a.page.locator(".focus-frame");
     await frame.waitFor();
     await waitFor(async () => (await frame.getAttribute("class")).includes("speaking"), { timeout: 30000, message: "speaking in the full view" });
-    await a.page.waitForTimeout(400);
+    await waitFor(async () => (await a.page.evaluate(ringState, ".focus-frame.speaking"))?.opacity === 1, { timeout: 10000, message: "the focused ring to come up" });
     await shot(a, `${tag} focused speaking`);
     s = await a.page.evaluate(ringState, ".focus-frame.speaking");
     assertRing(assert, s, `${tag} focused`);
