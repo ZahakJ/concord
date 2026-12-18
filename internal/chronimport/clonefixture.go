@@ -25,16 +25,16 @@ func BuildCloneTestExport(dir string) error {
 		}
 	}
 	pics := map[string][]byte{
-		"assets/guild/icon.png":                      testPNG(600, 600, color.NRGBA{200, 40, 60, 255}),
-		"assets/guild/banner.png":                    testPNG(960, 320, color.NRGBA{30, 90, 200, 255}),
-		"assets/guild/splash.png":                    testPNG(64, 64, color.NRGBA{0, 0, 0, 255}),
-		"assets/emojis/e1.png":                       testPNG(64, 64, color.NRGBA{250, 200, 0, 255}),
-		"assets/emojis/e2.png":                       []byte("this is not a picture"),
-		"assets/stickers/s1.png":                     testPNG(160, 160, color.NRGBA{80, 200, 120, 255}),
-		"assets/stickers/s2.json":                    []byte(`{"v":"5.5.7"}`),
-		"assets/roles/r_admin.png":                   testPNG(32, 32, color.NRGBA{255, 0, 0, 255}),
-		"assets/avatars/u1.png":                      testPNG(128, 128, color.NRGBA{100, 100, 255, 255}),
-		"assets/avatars/u2.png":                      testPNG(128, 128, color.NRGBA{255, 100, 100, 255}),
+		"assets/guild/icon.png":                                testPNG(600, 600, color.NRGBA{200, 40, 60, 255}),
+		"assets/guild/banner.png":                              testPNG(960, 320, color.NRGBA{30, 90, 200, 255}),
+		"assets/guild/splash.png":                              testPNG(64, 64, color.NRGBA{0, 0, 0, 255}),
+		"assets/emojis/e1.png":                                 testPNG(64, 64, color.NRGBA{250, 200, 0, 255}),
+		"assets/emojis/e2.png":                                 []byte("this is not a picture"),
+		"assets/stickers/s1.png":                               testPNG(160, 160, color.NRGBA{80, 200, 120, 255}),
+		"assets/stickers/s2.json":                              []byte(`{"v":"5.5.7"}`),
+		"assets/roles/r_admin.png":                             testPNG(32, 32, color.NRGBA{255, 0, 0, 255}),
+		"assets/avatars/u1.png":                                testPNG(128, 128, color.NRGBA{100, 100, 255, 255}),
+		"assets/avatars/u2.png":                                testPNG(128, 128, color.NRGBA{255, 100, 100, 255}),
 		"assets/attachments/1100000000000000101/a1_beaker.png": testPNG(320, 200, color.NRGBA{240, 120, 20, 255}),
 	}
 	for rel, b := range pics {
