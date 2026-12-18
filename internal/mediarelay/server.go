@@ -731,16 +731,21 @@ func (streamConn) RemoteAddr() net.Addr { return nil }
 
 // tunnelListener hands admitted streams to pion as accepted connections.
 type tunnelListener struct {
-	ch   chan net.Conn
-	done chan struct{}
-	once sync.Once
+	ch    chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+	drain drain
 }
 
 func (l *tunnelListener) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.ch:
+		if cn, ok := c.(*conn); ok {
+			return l.drain.hand(cn), nil
+		}
 		return c, nil
 	case <-l.done:
+		l.drain.wait()
 		return nil, net.ErrClosed
 	}
 }
@@ -757,13 +762,15 @@ func (l *tunnelListener) Addr() net.Addr { return &net.TCPAddr{IP: relayIP, Port
 // webview got over the bridge, a local process gets a 401.
 type loopListener struct {
 	net.Listener
-	c *call
+	c     *call
+	drain drain
 }
 
 func (l *loopListener) Accept() (net.Conn, error) {
 	for {
 		raw, err := l.Listener.Accept()
 		if err != nil {
+			l.drain.wait()
 			return nil, err
 		}
 		if tc, ok := raw.(*net.TCPConn); ok {
@@ -773,6 +780,7 @@ func (l *loopListener) Accept() (net.Conn, error) {
 		select {
 		case <-c.done:
 			_ = raw.Close()
+			l.drain.wait()
 			return nil, net.ErrClosed
 		default:
 		}
@@ -797,8 +805,53 @@ func (l *loopListener) Accept() (net.Conn, error) {
 			c.mu.Unlock()
 		}
 		c.cutIfSilent(cn)
-		return cn, nil
+		return l.drain.hand(cn), nil
 	}
+}
+
+// drainWait bounds how long a closed listener holds back its error for
+// connection loops that have not returned.
+const drainWait = 5 * time.Second
+
+// drain holds a closed listener's Accept error until pion's loops for the
+// connections it accepted have returned. pion closes the listener's
+// allocation manager as soon as Accept fails, while such a loop may still be
+// handling a CreatePermission: the manager's Close then reads a permission's
+// timer before the loop has set it, a data race that can lose as a nil
+// pointer panic. Each loop closes its connection when it returns, so a count
+// of those closes says when the manager can be closed. Accept is called from
+// one goroutine, so Add and Wait never overlap.
+type drain struct{ wg sync.WaitGroup }
+
+func (d *drain) hand(cn *conn) net.Conn {
+	d.wg.Add(1)
+	return &pionConn{conn: cn, d: d}
+}
+
+func (d *drain) wait() {
+	done := make(chan struct{})
+	go func() { d.wg.Wait(); close(done) }()
+	t := time.NewTimer(drainWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	}
+}
+
+// pionConn is a conn as handed to pion: pion's Close, the last thing its
+// loop does, also marks the loop finished. Closing the conn itself (the call
+// ending, a silent connection cut) does not.
+type pionConn struct {
+	*conn
+	d    *drain
+	once sync.Once
+}
+
+func (p *pionConn) Close() error {
+	err := p.conn.Close()
+	p.once.Do(p.d.wg.Done)
+	return err
 }
 
 // ---- helpers --------------------------------------------------------------
