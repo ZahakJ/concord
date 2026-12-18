@@ -12,17 +12,19 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-14a394" alt="AGPL-3.0-or-later"></a>
 </p>
 
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/tour-dark.webp">
+  <img src="docs/media/readme/tour-light.webp" alt="A short tour of Concord on the desktop: in the Ridge Road guild Maya sends a message to #mixing and three people react to it, Ctrl+K jumps to #location, she joins the Writers room call where Jonas Berg is sharing his screen, and going back to the conversation shrinks the call into a small floating window" width="100%">
+</picture>
+</p>
+
 Concord is group chat that runs on its members' own devices: guilds with
 channels and forums, direct messages, voice, video and screen sharing.
 Messages are end-to-end encrypted, so only the members of a conversation can
 read them, and there is no account to sign up for. It runs on Linux, macOS,
 Windows and Android: [download the latest release](https://github.com/ZahakJ/concord/releases/latest),
 or see [Get it](#get-it) for every option.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/guild-dark.webp">
-  <img src="docs/media/readme/guild-light.webp" alt="Concord on the desktop: the Ridge Road guild open on #mixing, a conversation of five people with a reply, a mention and reactions, the channel list on the left and the member list on the right" width="100%">
-</picture>
 
 ## What it does
 
