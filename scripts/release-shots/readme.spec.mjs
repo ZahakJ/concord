@@ -442,6 +442,18 @@ scene("link", async (k) => {
   for (const theme of k.THEMES) {
     await readAll(maya, g, h);
     const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id, h.id] });
+    // A real link code carries the capturing machine's addresses, its
+    // public IPv6 among them, and the README is public. Answer the offer
+    // with a code that holds nothing.
+    const dummy = Buffer.from(Array.from({ length: 196 }, (_, i) => (i * 73 + 41) & 255)).toString("base64url");
+    await m.page.route("**/rpc", async (route) => {
+      let method = "";
+      try {
+        method = JSON.parse(route.request().postData() || "{}").method;
+      } catch {}
+      if (method === "LinkOffer") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: dummy }) });
+      return route.continue();
+    });
     await m.openChannel("mixing", "Ridge Road");
     await readAll(maya, g, h);
     const dlg = await m.openSettings("Your devices");
