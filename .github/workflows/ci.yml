@@ -213,15 +213,13 @@ jobs:
           # The runner's Google Chrome, not Playwright's Chromium: the
           # latter has no H.264 or AAC, so the video specs' clip never played.
           CHROMIUM: /usr/bin/google-chrome
-      # A spec leaves a directory it made unreadable on purpose (the import
-      # picker's escape test); the upload stopped at it and kept nothing.
-      - name: Make what a failure left behind readable
-        if: failure()
-        run: chmod -R u+rwX .dev/e2e || true
       - name: Keep what a failure left behind
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-artifacts
-          path: .dev/e2e/**/artifacts
+          # One level, not **: the import picker's spec leaves a link to /etc
+          # in its run directory, and a deep walk followed it into
+          # /etc/credstore and failed the upload with EACCES.
+          path: .dev/e2e/*/artifacts
           if-no-files-found: ignore

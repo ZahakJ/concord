@@ -64,7 +64,9 @@ test("the setup card: progress ring, steps, template, fold, finish once, then go
 
   step("the last step, watched: All set, then the card leaves for good");
   const code = await alice.rpc("InviteCode", g.id);
-  await bashir.rpc("JoinViaInvite", code);
+  // Retried as the harness's own joins are: one refused dial to the owner
+  // on a busy runner is not what this spec is about.
+  await waitFor(async () => (await bashir.rpc("JoinViaInvite", code), true), { timeout: 90000, interval: 2000, message: "Bashir to join" });
   await card.getByText("All set").waitFor({ timeout: 90000 });
   await app.page.waitForTimeout(500); // the steps fold away and the check settles
   await save(app, shot, "setup card all set desktop dark");

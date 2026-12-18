@@ -17,6 +17,20 @@ import path from "node:path";
 // E2E_TIMEOUT_SCALE so a slow box can be given more room without editing specs.
 export const SCALE = Number(process.env.E2E_TIMEOUT_SCALE || 1) || 1;
 export const scaled = (ms) => Math.round(ms * SCALE);
+
+// A spec's own locator timeouts (`waitFor({ timeout: 45000 })`) get the same
+// room as the default: without this the scale reached only waits that named
+// no time, and a slow runner failed the very waits a spec had judged long.
+function scaleLocatorWaits(page) {
+  if (SCALE === 1) return;
+  const proto = Object.getPrototypeOf(page.locator("body"));
+  if (proto.__concordScaled) return;
+  const waitFor = proto.waitFor;
+  proto.waitFor = function (o) {
+    return waitFor.call(this, o && o.timeout ? { ...o, timeout: scaled(o.timeout) } : o);
+  };
+  proto.__concordScaled = true;
+}
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A dialog that is open: closed drawers stay mounted with aria-hidden="true".
 const OPEN_DIALOG = '[role="dialog"]:not([aria-hidden="true"])';
@@ -534,6 +548,7 @@ export class App {
       }, o.prefs);
     this.page = await this.ctx.newPage();
     this.page.setDefaultTimeout(scaled(20000));
+    scaleLocatorWaits(this.page);
     this.page.on("console", (m) => {
       const line = `[${m.type()}] ${m.text()}`;
       this.console.push(line);
