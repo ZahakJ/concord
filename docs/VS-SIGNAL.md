@@ -42,7 +42,7 @@ and the rest of that package); the upstream interoperability vectors, which
 this tree runs (`third_party/mls-go/interop`,
 `secrettree/secret_tree_interop_test.go`); account signatures in DESIGN §11.2
 and §13. The library and what Concord changed in it:
-[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). There is no audit report
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). There is no audit report
 to cite, and that is the finding.
 
 **Forward secrecy.** Until this release the claim was false for exactly the

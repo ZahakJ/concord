@@ -34,7 +34,7 @@
 </div>
 
 <style>
-  /* 0.63: the full-size empty state is a small STAGE (DESIGN-063.md): the
+  /* 0.63: the full-size empty state is a small STAGE (docs/DESIGN-063.md): the
      mark is lit by the aurora and the lines arrive in a short staggered rise.
      The compact one (panels, popovers) stays chrome: outlined and still. */
   .empty {

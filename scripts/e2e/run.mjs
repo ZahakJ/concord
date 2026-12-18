@@ -119,7 +119,7 @@ try {
       process.exit(2);
     }
     // e2ehooks adds the test-only RPC methods some specs drive (internal/bridge/mirror_e2e.go).
-    bin = go(["-tags", "e2ehooks", "."], path.join(runDir, "concord-web"));
+    bin = go(["-tags", "e2ehooks", "./cmd/concord-app"], path.join(runDir, "concord-web"));
   }
   if (!rdvBin) rdvBin = go(["./cmd/rendezvous"], path.join(runDir, "rendezvous"));
   if (!cliBin) cliBin = go(["./cmd/concord"], path.join(runDir, "concord"));

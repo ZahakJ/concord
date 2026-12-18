@@ -5,6 +5,9 @@
 #   - `make web`  browser-served app (no system dependencies)
 
 GUI_TAGS := wails desktop production webkit2_41
+# The app (web + desktop builds of one package) and its Wails project dir, which
+# also holds the packaging inputs under build/ (icons, versioninfo, installer).
+APP_DIR := cmd/concord-app
 N ?= 2
 
 # Stamped into the binary as internal/version.Version (drives the in-app update check).
@@ -106,20 +109,20 @@ banner:
 	rm -rf "$$tmp"
 	@echo "banner + social preview regenerated under docs/media/"
 
-# Regenerate app-icon assets from build/appicon.svg (needs ImageMagick).
+# Regenerate app-icon assets from $(APP_DIR)/build/appicon.svg (needs ImageMagick).
 # Produces the PNG (Wails/Linux), the multi-size Windows .ico, and macOS .icns.
 icons:
-	magick -background none -density 300 build/appicon.svg -resize 1024x1024 build/appicon.png
-	mkdir -p build/windows build/darwin
-	magick build/appicon.png -define icon:auto-resize=256,128,64,48,32,16 build/windows/icon.ico
-	magick build/appicon.png -resize 512x512 build/darwin/icon.icns
-	@echo "icons regenerated under build/"
+	magick -background none -density 300 $(APP_DIR)/build/appicon.svg -resize 1024x1024 $(APP_DIR)/build/appicon.png
+	mkdir -p $(APP_DIR)/build/windows $(APP_DIR)/build/darwin
+	magick $(APP_DIR)/build/appicon.png -define icon:auto-resize=256,128,64,48,32,16 $(APP_DIR)/build/windows/icon.ico
+	magick $(APP_DIR)/build/appicon.png -resize 512x512 $(APP_DIR)/build/darwin/icon.icns
+	@echo "icons regenerated under $(APP_DIR)/build/"
 
 # Native desktop app: a real branded window (Concorde logo), not a browser.
 # Uses a direct tagged build (verified) rather than the wails CLI so the
 # webkit2gtk-4.1 tag is always applied. Needs cgo + the system WebView.
 gui: frontend
-	go build -tags "$(GUI_TAGS)" -ldflags "$(RDV_X)" -o bin/concord-gui .
+	go build -tags "$(GUI_TAGS)" -ldflags "$(RDV_X)" -o bin/concord-gui ./$(APP_DIR)
 	@echo "built bin/concord-gui — run it to open the desktop app"
 
 # native is an alias for gui, kept distinct from `release` (the zero-dependency
@@ -129,11 +132,11 @@ native: gui
 
 # Hot-reloading dev window (requires the wails CLI on PATH).
 gui-dev:
-	wails dev -tags "wails webkit2_41"
+	cd $(APP_DIR) && wails dev -tags "wails webkit2_41"
 
-# Browser-served app: go run . then open http://127.0.0.1:8787
+# Browser-served app: go run ./$(APP_DIR) then open http://127.0.0.1:8787
 web: frontend
-	go build -ldflags "$(RDV_X)" -o bin/concord-web .
+	go build -ldflags "$(RDV_X)" -o bin/concord-web ./$(APP_DIR)
 	@echo "built bin/concord-web — run it, then open http://127.0.0.1:8787"
 
 # Mobile core: the whole Go backend (identity, MLS, libp2p, store, bridge)
@@ -189,7 +192,7 @@ MOBILE_VERSION_CODE ?=
 # Windows version resource, stamped from the same tag (see the `release` target).
 # WIN_PATCH is empty unless VERSION splits into three dot-separated parts, so an
 # unstamped local build (VERSION=dev) passes no flags and goversioninfo falls
-# back to whatever build/versioninfo.json carries.
+# back to whatever $(APP_DIR)/build/versioninfo.json carries.
 WIN_VERSION := $(patsubst v%,%,$(VERSION))
 WIN_MAJOR   := $(word 1,$(subst ., ,$(WIN_VERSION)))
 WIN_MINOR   := $(word 2,$(subst ., ,$(WIN_VERSION)))
@@ -249,18 +252,20 @@ release: frontend
 	rm -rf dist-release && mkdir -p dist-release
 	# The version is stamped into each filename so downloaded builds are visibly
 	# distinct across releases; the updater matches assets by OS keyword.
-	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-linux-amd64-$(VERSION) .
-	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-linux-arm64-$(VERSION) .
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-macos-arm64-$(VERSION) .
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-macos-intel-$(VERSION) .
+	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-linux-amd64-$(VERSION) ./$(APP_DIR)
+	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-linux-arm64-$(VERSION) ./$(APP_DIR)
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-macos-arm64-$(VERSION) ./$(APP_DIR)
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-macos-intel-$(VERSION) ./$(APP_DIR)
 	# Windows: embed version info + manifest (goversioninfo) and DON'T strip
 	# symbols — both markedly reduce Defender false positives on unsigned exes.
 	# The version is stamped from the tag rather than read out of the JSON: the
 	# committed numbers rot silently otherwise, and once did — v0.55.1 shipped an
 	# exe whose Properties pane read 0.31.0. See WIN_* above for the dev case.
-	go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 $(WIN_STAMP) -o resource_windows_amd64.syso build/versioninfo.json
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-windows-$(VERSION).exe .
-	@rm -f resource_windows_amd64.syso
+	# Run in the package dir: the .syso links only from there, and the paths
+	# inside versioninfo.json are relative to it.
+	cd $(APP_DIR) && go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 $(WIN_STAMP) -o resource_windows_amd64.syso build/versioninfo.json
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-windows-$(VERSION).exe ./$(APP_DIR)
+	@rm -f $(APP_DIR)/resource_windows_amd64.syso
 	@# The e2e suite's test methods (internal/bridge/mirror_e2e.go, build tag
 	@# e2ehooks) can send forged Discord origins. A release never carries them.
 	@if grep -l -a -F E2EForgeMirrored dist-release/*; then \
@@ -311,10 +316,10 @@ dev-clean:
 	rm -rf .dev
 
 test:
-	go test ./internal/... . -count=1
+	go test ./internal/... ./$(APP_DIR) -count=1
 
 race:
-	go test -race ./internal/... . -count=1
+	go test -race ./internal/... ./$(APP_DIR) -count=1
 
 # Two tiers. TEST_PAR is how many tests marked t.Parallel run at once: they
 # wait on the network far more than they compute, so it is above the CPU count.
@@ -337,14 +342,14 @@ test-full: frontend
 	cd frontend && npm test
 	node scripts/e2e/run.mjs $(E2E_ARGS)
 
-# The formal models (formal/README.md): fetches the pinned tamarin-prover and
+# The formal models (docs/formal/README.md): fetches the pinned tamarin-prover and
 # Maude into .formal-tools if they are not on PATH, proves every lemma, and
 # fails if one is not verified.
 formal:
 	scripts/formal.sh
 
 fmt:
-	gofmt -w *.go internal cmd
+	gofmt -w frontend/embed.go internal cmd
 
 clean:
 	rm -rf bin frontend/dist

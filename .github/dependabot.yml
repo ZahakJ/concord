@@ -26,7 +26,7 @@ updates:
     ignore:
       # Vendored under third_party/mls-go and wired in with a `replace`, so a
       # version bump here does nothing except create noise. Updating the fork is
-      # a manual re-vendor — see THIRD-PARTY-NOTICES.md for the local changes
+      # a manual re-vendor — see docs/THIRD-PARTY-NOTICES.md for the local changes
       # that have to be carried forward.
       - dependency-name: github.com/thomas-vilte/mls-go
       # pion/turn 4.1.4 moved to pion/transport/v4 for the Net it takes, but

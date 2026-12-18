@@ -5,9 +5,9 @@ every platform it ships for, including the Android app.*
 
 Concord is a peer-to-peer, end-to-end-encrypted messenger. This document states
 plainly what data exists, where it lives, who can read it, and — just as
-importantly — what Concord does *not* protect. [DESIGN.md](docs/DESIGN.md) covers the same
+importantly — what Concord does *not* protect. [DESIGN.md](DESIGN.md) covers the same
 ground in architectural depth, especially
-[§13 Threat model](docs/DESIGN.md#13-threat-model-what-concord-defends-against).
+[§13 Threat model](DESIGN.md#13-threat-model-what-concord-defends-against).
 
 ## What the developer collects: nothing
 
@@ -16,10 +16,10 @@ no company behind it, no backend of its own, and no account you can be a row in.
 
 - **No analytics, no crash reporting, no advertising, no attribution.** Not
   disabled by default — absent. The Android app's entire third-party dependency
-  list is [`apps/mobile/package.json`](apps/mobile/package.json): Capacitor
+  list is [`apps/mobile/package.json`](../apps/mobile/package.json): Capacitor
   itself, four of its plugins (app lifecycle, haptics, keyboard, push) and a
   biometric one. The web UI's is
-  [`frontend/package.json`](frontend/package.json): an emoji set and two QR-code
+  [`frontend/package.json`](../frontend/package.json): an emoji set and two QR-code
   libraries. Nothing in either reports anything anywhere, and no advertising or
   attribution identifier is read.
 - **The Firebase library ships but does not start.** Push notifications are
@@ -28,7 +28,7 @@ no company behind it, no backend of its own, and no account you can be a row in.
   in the build, so its initialisation is switched off outright and nothing
   registers, reports or wakes. If push is ever configured, the wakes it carries
   are contentless by design (see below) and
-  [docs/PUSH.md](docs/PUSH.md) documents exactly what a node would learn.
+  [docs/PUSH.md](PUSH.md) documents exactly what a node would learn.
 - **No accounts.** There is nothing to sign up for, so there is no email
   address, no phone number and no name held anywhere but on your own device and
   on the devices of the people you talk to.
@@ -77,7 +77,7 @@ reading it.
   Read receipts exist only in direct messages and group DMs.
 - These notices travel inside the encrypted conversation, so no rendezvous or
   relay learns anything new from them. See
-  [`internal/app/receipts.go`](internal/app/receipts.go).
+  [`internal/app/receipts.go`](../internal/app/receipts.go).
 
 ## Local-first storage
 
@@ -156,8 +156,8 @@ point of this section. This list is exhaustive.
   happens until they press it. A build **installed from Google Play does not
   offer it at all** — the store owns updates there, and the app asks the running
   install where it came from to decide. See
-  [`internal/bridge/update.go`](internal/bridge/update.go) and
-  [`frontend/src/lib/installsource.js`](frontend/src/lib/installsource.js).
+  [`internal/bridge/update.go`](../internal/bridge/update.go) and
+  [`frontend/src/lib/installsource.js`](../frontend/src/lib/installsource.js).
 
 It cannot be switched off from the UI today.
 
@@ -175,10 +175,10 @@ servers** is on by default; switching it off brings the public server back for
 that device, and only when your rendezvous has no responder of its own. It then
 learns your IP and that you are starting a call — no media, no identity, no
 group. A browser guest on a meeting link never asks it. See
-[`frontend/src/lib/callice.js`](frontend/src/lib/callice.js),
-[`cmd/rendezvous/turn.go`](cmd/rendezvous/turn.go) and
-[`cmd/rendezvous/stun.go`](cmd/rendezvous/stun.go); DESIGN.md covers it in
-architectural terms ([§9.2](docs/DESIGN.md#92-ip-privacy-the-state-of-it)).
+[`frontend/src/lib/callice.js`](../frontend/src/lib/callice.js),
+[`cmd/rendezvous/turn.go`](../cmd/rendezvous/turn.go) and
+[`cmd/rendezvous/stun.go`](../cmd/rendezvous/stun.go); DESIGN.md covers it in
+architectural terms ([§9.2](DESIGN.md#92-ip-privacy-the-state-of-it)).
 
 ### Two searches that are yours to switch on or off
 
@@ -196,8 +196,8 @@ is not made, not merely not displayed.
   and it is added as you wrote it, and nothing leaves the device. An install
   that already had a game collection when this switch was introduced keeps it
   on, because it had been using the feature; every other install starts closed.
-  See [`internal/app/games.go`](internal/app/games.go) and
-  [`internal/app/offdevice.go`](internal/app/offdevice.go).
+  See [`internal/app/games.go`](../internal/app/games.go) and
+  [`internal/app/offdevice.go`](../internal/app/offdevice.go).
 - **GIF search → your own rendezvous, ON by default.** The GIF picker's search
   tab sends what you type to the rendezvous node *you* configured. That node
   asks a public GIF service on your behalf — Giphy in the node this project
@@ -211,8 +211,8 @@ is not made, not merely not displayed.
   already chosen to route your traffic through, and off is one switch away if
   that trade is not one you want with whoever runs your node. A guild's own GIF
   pack is unaffected either way — it never leaves your machine. See
-  [`internal/app/gifsearch.go`](internal/app/gifsearch.go) and
-  [`cmd/rendezvous/gifsearch.go`](cmd/rendezvous/gifsearch.go).
+  [`internal/app/gifsearch.go`](../internal/app/gifsearch.go) and
+  [`cmd/rendezvous/gifsearch.go`](../cmd/rendezvous/gifsearch.go).
 
 ### Pictures from other sites, and link cards
 
@@ -227,7 +227,7 @@ contacted until you tap it; the tap loads Instagram's player from
 `www.instagram.com`, so Meta sees your IP and, through its own cookies, an
 Instagram login if the app's browser has one. An Instagram link never gets a
 link card, so the sender's device does not contact Meta either. See
-[§12 of DESIGN.md](docs/DESIGN.md#12-assets-why-nothing-is-fetched-at-runtime).
+[§12 of DESIGN.md](DESIGN.md#12-assets-why-nothing-is-fetched-at-runtime).
 
 Link cards are made by the **sender**, never by the people who read them.
 *Privacy & safety → Preview cards for links you send* is **off until you
@@ -246,8 +246,8 @@ on Concord 0.60 sees the card as a titled link, its domain and a captioned
 picture. Nothing is fetched while you type. An Instagram link never gets a
 card, with the switch on or off. The old receive-side *Link
 previews* setting, which fetched every link that scrolled into view, is gone.
-See [`internal/app/linkcard.go`](internal/app/linkcard.go) and
-[`frontend/src/lib/linkcard.js`](frontend/src/lib/linkcard.js).
+See [`internal/app/linkcard.go`](../internal/app/linkcard.go) and
+[`frontend/src/lib/linkcard.js`](../frontend/src/lib/linkcard.js).
 
 ## What a picture or file you send carries
 
@@ -259,15 +259,15 @@ PNG, JPEG, GIF and WebP pictures sent by any route, and to avatars, banners,
 guild icons, forum banners, stories, custom emoji and guild GIFs. A picture in
 another format, HEIC and AVIF among them, is redrawn as a JPEG when the app can
 display it, which leaves its details behind; when it cannot, it is sent as a
-file and cleaned as below. See [`internal/imgmeta/`](internal/imgmeta/imgmeta.go) and
-[`internal/app/imageclean.go`](internal/app/imageclean.go).
+file and cleaned as below. See [`internal/imgmeta/`](../internal/imgmeta/imgmeta.go) and
+[`internal/app/imageclean.go`](../internal/app/imageclean.go).
 
 A photo in a chat is also scaled down to 2048 pixels on its long edge and
 encoded again, with a 480-pixel preview sent beside it, unless you choose
 "Send original" for it. The new copy is made from the pixels and carries only
 the colour profile and the orientation tag; "Send original" sends your
 picture's own pixels, cleaned as above. See
-[`internal/imgscale/`](internal/imgscale/imgscale.go).
+[`internal/imgscale/`](../internal/imgscale/imgscale.go).
 
 MP4 and MOV videos, HEIC, HEIF and AVIF pictures sent as files, and M4A audio
 lose their location, camera make and model, dates and other stored details
@@ -283,8 +283,8 @@ cannot clean safely is held until you choose *Send as it is*, which sends it
 unchanged: one of the formats above that it cannot rewrite with certainty, a
 video in another container (MKV, WebM, AVI, MPEG transport or program stream,
 WMV, FLV), or a TIFF, camera raw, JPEG XL or JPEG 2000 picture. See
-[`internal/bmffmeta/`](internal/bmffmeta/bmffmeta.go) and
-[`internal/app/attach.go`](internal/app/attach.go).
+[`internal/bmffmeta/`](../internal/bmffmeta/bmffmeta.go) and
+[`internal/app/attach.go`](../internal/app/attach.go).
 
 Documents, audio files other than M4A and WebM (MP3, Ogg, WAV, FLAC and the
 like) and any file Concord does not recognise are sent as they are, with
@@ -318,7 +318,7 @@ shorten that on purpose:
   around to it. This is local enforcement and nothing else: two members with
   different uptimes forget at slightly different moments, and a member running a
   modified client need not forget at all. The interface says so beside the
-  switch. See [`internal/app/retention.go`](internal/app/retention.go).
+  switch. See [`internal/app/retention.go`](../internal/app/retention.go).
 - **The offline mailbox.** A deposit waiting at a rendezvous is an encrypted
   blob addressed to an opaque tag; it is drained and deleted when you next
   connect, and nodes expire undrained deposits on their own schedule.
@@ -347,8 +347,8 @@ Smaller erasures, for when the whole device is not what you meant:
   Its notification is withdrawn wherever it is still shown. A device running
   Concord 0.60.x keeps the sealed text of a deleted guild message. A device that
   ran 0.60.5 also keeps, after updating, the text of guild messages deleted while
-  it ran 0.60.5, until its trash is emptied. See [`internal/app/guild.go`](internal/app/guild.go)
-  (`erasesDeletedBodies`) and [`internal/store/store.go`](internal/store/store.go)
+  it ran 0.60.5, until its trash is emptied. See [`internal/app/guild.go`](../internal/app/guild.go)
+  (`erasesDeletedBodies`) and [`internal/store/store.go`](../internal/store/store.go)
   (`markDeleted`).
 - **A deleted message's picture or file**: a device that erases the message's
   text (a delete for everyone, a message that disappears, *Empty trash*) also
@@ -362,8 +362,8 @@ Smaller erasures, for when the whole device is not what you meant:
   whose message text 0.60.5 already erased stays in that device's cache until
   the cache needs the room, without being passed on. Neither can be opened
   without the key, which was in the erased text. See
-  [`internal/app/blobrelease.go`](internal/app/blobrelease.go) and
-  [`internal/store/blobrefs.go`](internal/store/blobrefs.go).
+  [`internal/app/blobrelease.go`](../internal/app/blobrelease.go) and
+  [`internal/store/blobrefs.go`](../internal/store/blobrefs.go).
 - **One message, for you only**: *Delete for me* hides it on your own devices,
   and nobody else is told. The text and any attachment stay on your devices,
   sealed, so that *Undo* can bring them back.
@@ -463,7 +463,7 @@ itself and be named in that release's notes, not slipped in quietly.
 
 A published copy of the same policy, for anyone who would rather not read a
 repository, lives at <https://zahakj.github.io/concord/privacy.html>
-([`docs/privacy.html`](docs/privacy.html)). This file is the authoritative one;
+([`docs/privacy.html`](privacy.html)). This file is the authoritative one;
 the page carries the same text without the per-claim links into the source.
 
 ## Questions and contact
@@ -475,7 +475,7 @@ routes are the repository:
   <https://github.com/ZahakJ/concord> — open an issue.
 - **A security or privacy vulnerability:** use GitHub's private vulnerability
   reporting (the *Security* tab on the repository, then *Report a
-  vulnerability*), which opens a private thread. [SECURITY.md](SECURITY.md) has
+  vulnerability*), which opens a private thread. [SECURITY.md](../.github/SECURITY.md) has
   the scope, the response times, and what is already a documented known gap.
   Please do not post a vulnerability as a public issue.
 

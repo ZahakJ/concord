@@ -31,7 +31,7 @@ trap cleanup EXIT
 
 echo "== build"
 npm --prefix frontend run build >"$TMP/npm-build.log" 2>&1 || { echo "FAIL: frontend build" >&2; exit 1; }
-go build -o "$TMP/concord-web" . || exit 1
+go build -o "$TMP/concord-web" ./cmd/concord-app || exit 1
 go build -o "$TMP/rendezvous" ./cmd/rendezvous || exit 1
 
 PORT="$RDV_P2P" CONCORD_GUEST_PORT="$GATEWAY" "$TMP/rendezvous" >"$TMP/rdv.log" 2>&1 &

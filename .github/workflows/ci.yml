@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
-      # The binary embeds frontend/dist (see main_web.go), and dist is a build
+      # The binary embeds frontend/dist (see frontend/embed.go), and dist is a build
       # artifact rather than a tracked directory, so Go cannot compile at all
       # until the frontend has been built once. This job is separate from the
       # frontend one and starts from a clean checkout, so it has to build it
@@ -100,12 +100,12 @@ jobs:
   # ABI and still runs the libc overlay that only x86 needs (make
   # android-core). A debug build is signed with the SDK's throwaway key, so no
   # secret is involved and a fork's pull request builds the same way.
-  # The formal models under formal/ (formal/README.md). The Go tests named
+  # The formal models under docs/formal/ (docs/formal/README.md). The Go tests named
   # TestModel* tie the code's bytes to the models' terms and run with the
   # rest of the suite; this job runs the proofs themselves. The prover and
   # Maude are pinned by version and hash in scripts/formal.sh, and the job
   # fails if any lemma is not verified, or if a lemma is added or removed
-  # without the lists in formal/ saying so.
+  # without the lists in docs/formal/ saying so.
   formal:
     runs-on: ubuntu-latest
     timeout-minutes: 45

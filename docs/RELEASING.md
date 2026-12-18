@@ -5,7 +5,7 @@ source, running a handful of peers side by side, standing up your own rendezvous
 node, and cutting a signed release.
 
 Day-to-day contribution flow, code style and pull-request expectations live in
-[CONTRIBUTING.md](../CONTRIBUTING.md). How any of this works lives in
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md). How any of this works lives in
 [DESIGN.md](DESIGN.md).
 
 ## Prerequisites
@@ -39,7 +39,7 @@ the UI is embedded in the Go binary, so a bare `go build` without a fresh
 `frontend/dist` silently ships the previous UI.
 
 `make gui` applies the build tags that select the native variant
-(`wails desktop production webkit2_41`). A plain `go build` or `go run .` builds
+(`wails desktop production webkit2_41`). A plain `go build` or `go run ./cmd/concord-app` builds
 the browser variant.
 
 `make release VERSION=vX.Y.Z` cross-compiles the zero-dependency web binaries
@@ -75,7 +75,7 @@ login screen.
 ## Tests
 
 ```sh
-make test    # go test ./internal/... .   (includes a multi-node E2EE integration test)
+make test    # go test ./internal/... ./cmd/concord-app   (includes a multi-node E2EE integration test)
 make race    # the same under the race detector
 ```
 
@@ -89,7 +89,7 @@ the pair was broken for weeks (the gateway forwarded lines without the trailing
 `\n`, and every guest join hung at "Connecting…"). Two guards cover it now:
 
 - `cmd/rendezvous/guest_smoke_test.go` runs in `go test ./...`, the suite CI
-  gates on (`make test` covers only `internal/` and the root package). It drives the
+  gates on (`make test` covers only `internal/` and `cmd/concord-app`). It drives the
   real gateway handler over a real libp2p stream and a real WebSocket, and
   parses the output with a literal Go transcription of the guest page's
   `ws.onmessage` buffer-and-split loop, so the test *is* the other half of the
@@ -343,7 +343,7 @@ release, submit `concord-desktop-windows-vX.Y.Z.exe` to
 <https://www.microsoft.com/en-us/wdsi/filesubmission> as an incorrectly detected
 file, which whitelists that build's hash in Defender. It has to be redone every
 release, because every release is a new hash. The durable fix is code signing,
-deferred on cost. [WINDOWS.md](../WINDOWS.md) has the user-facing bypass and the
+deferred on cost. [WINDOWS.md](WINDOWS.md) has the user-facing bypass and the
 web-binary fallback.
 
 ### Rules that are easy to break once
@@ -354,4 +354,4 @@ web-binary fallback.
   update" to every installed client.
 - **`make release` alone publishes nothing.** It builds the web binaries only.
 - **The rendezvous is deployed separately and rarely** (`fly deploy -c
-  fly.rendezvous.toml`), and its seed never changes.
+  infra/rendezvous/fly.rendezvous.toml`), and its seed never changes.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the formal models under formal/ and fails unless every lemma is
+# Runs the formal models under docs/formal/ and fails unless every lemma is
 # verified. `make formal` and the `formal` CI job both call this.
 #
 # The tools are pinned. If the pinned tamarin-prover is not on PATH, the
@@ -68,7 +68,7 @@ prove() {
 	log=$(mktemp)
 	echo "formal: $theory $*"
 	# The lemmas the theory holds, without proving anything.
-	if ! tam "$@" "$root/formal/$theory" >"$log" 2>&1; then
+	if ! tam "$@" "$root/docs/formal/$theory" >"$log" 2>&1; then
 		tail -n 40 "$log" >&2
 		echo "formal: tamarin-prover cannot load $theory" >&2
 		fail=1
@@ -83,14 +83,14 @@ prove() {
 	fi
 	: >"$log.sum"
 	if [ "$mode" = all ]; then
-		if ! tam "$@" --prove "$root/formal/$theory" >"$log" 2>&1; then
+		if ! tam "$@" --prove "$root/docs/formal/$theory" >"$log" 2>&1; then
 			tail -n 40 "$log" >&2
 			echo "formal: tamarin-prover failed on $theory $*" >&2
 		fi
 		summary "$log" >"$log.sum"
 	else
 		while read -r lemma; do
-			tam "$@" "--prove=$lemma" "$root/formal/$theory" >"$log" 2>&1 || true
+			tam "$@" "--prove=$lemma" "$root/docs/formal/$theory" >"$log" 2>&1 || true
 			summary "$log" | grep "^$lemma " >>"$log.sum" || echo "$lemma: no result (killed or timed out)" >>"$log.sum"
 			tail -n 1 "$log.sum"
 		done <"$want"
@@ -102,9 +102,9 @@ prove() {
 	rm -f "$log" "$log.sum"
 }
 
-prove dm-handshake.spthy "$root/formal/dm-handshake.lemmas" all
-prove dm-handshake.spthy "$root/formal/dm-handshake.pqfix.lemmas" each -DPQFIX
-prove dm-envelope.spthy "$root/formal/dm-envelope.lemmas" all
+prove dm-handshake.spthy "$root/docs/formal/dm-handshake.lemmas" all
+prove dm-handshake.spthy "$root/docs/formal/dm-handshake.pqfix.lemmas" each -DPQFIX
+prove dm-envelope.spthy "$root/docs/formal/dm-envelope.lemmas" all
 
 [ "$fail" = 0 ] || exit 1
 echo "formal: every lemma verified"

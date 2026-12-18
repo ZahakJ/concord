@@ -712,7 +712,7 @@ before slice 3 ships, since slice 3 is where the two-node claim is first made.
 ## 6. Formal models
 
 No model of Concord's protocols is in the tree yet. The plan is three models
-under `formal/`, each run in CI, each with a sanity lemma that proves the
+under `docs/formal/`, each run in CI, each with a sanity lemma that proves the
 protocol can complete so that a property is never true only because nothing
 can happen.
 
@@ -726,7 +726,7 @@ Neither tool sees time or volume. A symbolic model cannot say anything about
 Tier 3, and cannot see an address leak in an implementation detail such as
 identify. Those are covered by the tests of section 5 and by nothing here.
 
-### 6.1 The DM handshake (Tamarin, `formal/dm-handshake.spthy`)
+### 6.1 The DM handshake (Tamarin, `docs/formal/dm-handshake.spthy`)
 
 Models first contact through to the first application message: request card or
 invite, request cell, acceptance, key package, welcome, delivery records, with
@@ -761,7 +761,7 @@ account keys, device mailbox keys and per-epoch state each have a reveal rule.
 - `token_rotation_excludes`: after B rotates the token and omits C, no cell
   that C creates afterwards reaches B's stored state.
 
-### 6.2 The use of MLS in a 1:1 (Tamarin, `formal/dm-mls.spthy`)
+### 6.2 The use of MLS in a 1:1 (Tamarin, `docs/formal/dm-mls.spthy`)
 
 MLS itself is taken as a primitive with its published guarantees. What is
 modelled is what Concord adds around it in a two-account group: who may commit,
@@ -786,7 +786,7 @@ linked devices, the author signature, and ordering on a lane that reorders.
 - `receipt_authentic`: an accepted delivery or read receipt for message m came
   from a device of the other account and names a message this account sent.
 
-### 6.3 Routing (ProVerif, `formal/dm-routing.pv`)
+### 6.3 Routing (ProVerif, `docs/formal/dm-routing.pv`)
 
 Addresses are modelled as private names bound to the channel between a device
 and each party it connects to; connecting to a party is the only way that party

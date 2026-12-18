@@ -3,7 +3,7 @@
   // Media tab (GalleryViewer.svelte) both render it; each hands over the
   // CURRENT item and how to reach its neighbours, and keeps its own sources.
   //
-  // It is a stage (DESIGN-063.md): it opens out of the thumbnail it was
+  // It is a stage (docs/DESIGN-063.md): it opens out of the thumbnail it was
   // started from (a FLIP: the picture is laid out at its fitted size and a
   // transform carries it from the thumbnail's rect to rest), and closes back
   // into it, or fades when that thumbnail is gone. Only two things move: the

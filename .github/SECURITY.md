@@ -2,7 +2,7 @@
 
 Concord is a peer-to-peer, end-to-end-encrypted chat app. What it protects, and
 what it does not, is set out in the
-[threat model](docs/DESIGN.md#13-threat-model-what-concord-defends-against). Read that before reporting.
+[threat model](../docs/DESIGN.md#13-threat-model-what-concord-defends-against). Read that before reporting.
 Several properties people expect are listed there as known gaps, and a report
 that restates one of them tells us nothing new.
 
@@ -24,7 +24,7 @@ Use GitHub's private vulnerability reporting: the *Security* tab on this
 repository, then *Report a vulnerability*. That opens a private thread visible
 to both maintainers, and it is the only channel we watch for this.
 
-Both maintainers named in [MAINTAINERS.md](MAINTAINERS.md) receive these
+Both maintainers named in [MAINTAINERS.md](../docs/MAINTAINERS.md) receive these
 reports. If one is unreachable, the other picks it up; you do not need to chase
 a specific person.
 
@@ -108,7 +108,7 @@ X is something the design says it cannot see. In scope for the node:
 
 These are documented rather than fixed. We know about each one, and a report
 that only describes it again will be closed as known. The
-[threat model](docs/DESIGN.md#13-threat-model-what-concord-defends-against) carries the full detail. The short
+[threat model](../docs/DESIGN.md#13-threat-model-what-concord-defends-against) carries the full detail. The short
 list:
 
 - Governance operations commit to a sequence number that their own signer

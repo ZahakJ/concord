@@ -29,7 +29,7 @@ var (
 	// The bridge process itself is started only by the two binaries' main
 	// packages, before they open any account (S8: the desktop app starts
 	// its own binary as the bridge child).
-	processImporters = []string{"cmd/concord", "."}
+	processImporters = []string{"cmd/concord", "cmd/concord-app"}
 )
 
 func within(rel string, list []string) bool {

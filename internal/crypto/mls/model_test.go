@@ -1,6 +1,6 @@
 package mls
 
-// Conformance with formal/dm-handshake.spthy: the facts about the MLS layer
+// Conformance with docs/formal/dm-handshake.spthy: the facts about the MLS layer
 // that the model takes as given. Two of them (one epoch for the life of a
 // stable conversation; a copied state opens what is sent afterwards) are a
 // WEAKNESS the model reports as an attack trace. A change that removes it
@@ -236,7 +236,7 @@ func TestModelStoredStateHoldsNoEpochRoot(t *testing.T) {
 			}
 			files++
 			if held.Match(b) {
-				t.Errorf("%s holds an encryption_secret: rule Reveal_State in formal/dm-handshake.spthy gives the adversary less than this disk does", path)
+				t.Errorf("%s holds an encryption_secret: rule Reveal_State in docs/formal/dm-handshake.spthy gives the adversary less than this disk does", path)
 			}
 			return nil
 		})
@@ -300,7 +300,7 @@ func TestModelStoredStateOpensWhatComesAfter(t *testing.T) {
 	}
 	m, err := thief.Decrypt(ctx, gid, after)
 	if err != nil {
-		t.Fatalf("a copied state no longer opens a message sent after the copy (%v): the conversation rekeys now; turn attack_post_compromise_recovery in formal/dm-handshake.spthy into a proof", err)
+		t.Fatalf("a copied state no longer opens a message sent after the copy (%v): the conversation rekeys now; turn attack_post_compromise_recovery in docs/formal/dm-handshake.spthy into a proof", err)
 	}
 	if string(m.Plaintext) != "after" {
 		t.Fatalf("opened %q", m.Plaintext)

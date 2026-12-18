@@ -516,7 +516,7 @@
     overscroll-behavior: contain;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
-    /* 0.63: the dialog is the app's top step of elevation (DESIGN-063.md):
+    /* 0.63: the dialog is the app's top step of elevation (docs/DESIGN-063.md):
        the stage radius and the long, soft stage shadow, with a hairline of
        light along the top edge so the surface reads as lifted toward you. */
     border-radius: var(--radius-xl);

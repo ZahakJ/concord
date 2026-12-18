@@ -2,7 +2,7 @@
 
 How to build each Concord binary from a checkout: the browser-served build, the desktop window, the headless client, the rendezvous node, the Android and iOS apps, and the Windows cross-build.
 
-Everything here is driven by the `Makefile`; `make help` prints the common targets. For the day-to-day development loop see [Contributing](../../CONTRIBUTING.md), and for cutting a release see [Releasing](../RELEASING.md).
+Everything here is driven by the `Makefile`; `make help` prints the common targets. For the day-to-day development loop see [Contributing](../../.github/CONTRIBUTING.md), and for cutting a release see [Releasing](../RELEASING.md).
 
 ## Prerequisites
 
@@ -19,9 +19,9 @@ The MLS library is vendored under `third_party/mls-go` and wired in with a `repl
 
 ## Why the frontend is built first
 
-The Svelte UI is compiled into `frontend/dist` and embedded into the Go binary with `//go:embed all:frontend/dist` (in both `main_web.go` and `main_wails.go`). Two things follow:
+The Svelte UI is compiled into `frontend/dist` and embedded into the Go binary by `//go:embed all:dist` in `frontend/embed.go` (package `frontend`, which `cmd/concord-app` imports). Two things follow:
 
-- On a fresh checkout, `frontend/dist` does not exist, and `go build .` fails because the embed pattern matches nothing.
+- On a fresh checkout, `frontend/dist` does not exist, and `go build ./cmd/concord-app` (or `./...`) fails because the embed pattern matches nothing.
 - Once it exists, `go build` embeds whatever is there. A stale `frontend/dist` builds without complaint and ships the previous UI.
 
 So every app target in the `Makefile` depends on the `frontend` target, which runs `npm install` and `npm run build` in `frontend/`. If you run `go build` yourself, run `npm --prefix frontend run build` first. The Capacitor shells copy `frontend/dist` rather than embedding it, but the mobile app targets depend on `frontend` for the same reason.
@@ -82,17 +82,17 @@ they are online (DESIGN §6.3).
 
 ### Cross-compiling, including Windows
 
-`make release` cross-compiles the browser-served build for Linux (amd64, arm64), macOS (arm64, Intel) and Windows (amd64) into `dist-release/`, with `CGO_ENABLED=0`. The Windows binary gets a version resource and manifest from `build/versioninfo.json` through `goversioninfo`, with the version numbers taken from `VERSION`, and keeps its symbols, since both reduce false positives from Windows Defender on an unsigned executable. Do not edit the numbers in `build/versioninfo.json` by hand; they are overridden from the tag.
+`make release` cross-compiles the browser-served build for Linux (amd64, arm64), macOS (arm64, Intel) and Windows (amd64) into `dist-release/`, with `CGO_ENABLED=0`. The Windows binary gets a version resource and manifest from `cmd/concord-app/build/versioninfo.json` through `goversioninfo`, with the version numbers taken from `VERSION`, and keeps its symbols, since both reduce false positives from Windows Defender on an unsigned executable. Do not edit the numbers in `build/versioninfo.json` by hand; they are overridden from the tag.
 
 The Windows desktop window also cross-compiles from Linux, because the Wails WebView2 backend on Windows needs no cgo. `scripts/publish-release.sh` builds it with:
 
 ```sh
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
   -tags "wails desktop production" -ldflags "-s -w -H windowsgui" \
-  -o concord-desktop-windows.exe .
+  -o concord-desktop-windows.exe ./cmd/concord-app
 ```
 
-The macOS `.app` bundle needs a Mac; the `release` workflow in `.github/workflows/release.yml` builds it with `wails build` on a macOS runner when run by hand.
+The macOS `.app` bundle needs a Mac; the `release` workflow in `.github/workflows/release.yml` builds it with `wails build` (run in `cmd/concord-app`, the Wails project directory) on a macOS runner when run by hand.
 
 ## Android
 
@@ -139,6 +139,6 @@ Both need macOS and Xcode. `ios-core` targets iOS 15.0 for device and simulator.
 | `make rendezvous-run` | Runs a local rendezvous with a fixed development seed |
 | `make dev-clean` | Deletes `.dev/` |
 | `make docs` | Rebuilds the documentation site in `docs/manual/` from the Markdown sources |
-| `make icons` | Regenerates the app icons from `build/appicon.svg` (needs ImageMagick) |
+| `make icons` | Regenerates the app icons from `cmd/concord-app/build/appicon.svg` (needs ImageMagick) |
 | `make banner` | Regenerates the README banner and social preview from `docs/media/*.svg` (needs `rsvg-convert` and `woff2_decompress`) |
 | `make release-keygen` | Creates the release signing keypair, once, on the publishing machine (see [Releasing](../RELEASING.md)) |

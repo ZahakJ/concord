@@ -56,7 +56,7 @@ make rendezvous   # the untrusted node -&gt; bin/rendezvous</code></pre>
 the UI is embedded in the Go binary, so a bare <code>go build</code> without a fresh
 <code>frontend/dist</code> silently ships the previous UI.</p>
 <p><code>make gui</code> applies the build tags that select the native variant
-(<code>wails desktop production webkit2_41</code>). A plain <code>go build</code> or <code>go run .</code> builds
+(<code>wails desktop production webkit2_41</code>). A plain <code>go build</code> or <code>go run ./cmd/concord-app</code> builds
 the browser variant.</p>
 <p><code>make release VERSION=vX.Y.Z</code> cross-compiles the zero-dependency web binaries
 into <code>dist-release/</code>. It publishes nothing and builds no desktop app; it is a
@@ -77,7 +77,7 @@ moves the block if 8801 is taken.</p>
 <p>Point peers at the printed address with <code>CONCORD_BOOTSTRAP</code>, or paste it on the
 login screen.</p>
 <h2 id="tests"><a class="anchor" href="#tests" aria-hidden="true">#</a>Tests</h2>
-<pre data-lang="sh"><code class="language-sh">make test    # go test ./internal/... .   (includes a multi-node E2EE integration test)
+<pre data-lang="sh"><code class="language-sh">make test    # go test ./internal/... ./cmd/concord-app   (includes a multi-node E2EE integration test)
 make race    # the same under the race detector</code></pre>
 <p>The Go suite spins up real libp2p hosts and is occasionally timing-flaky under
 load, so re-run a single failure alone before hunting it.</p>
@@ -88,7 +88,7 @@ the pair was broken for weeks (the gateway forwarded lines without the trailing
 <code>\n</code>, and every guest join hung at &quot;Connecting…&quot;). Two guards cover it now:</p>
 <ul>
 <li><code>cmd/rendezvous/guest_smoke_test.go</code> runs in <code>go test ./...</code>, the suite CI
-gates on (<code>make test</code> covers only <code>internal/</code> and the root package). It drives the
+gates on (<code>make test</code> covers only <code>internal/</code> and <code>cmd/concord-app</code>). It drives the
 real gateway handler over a real libp2p stream and a real WebSocket, and
 parses the output with a literal Go transcription of the guest page's
 <code>ws.onmessage</code> buffer-and-split loop, so the test <em>is</em> the other half of the
@@ -292,7 +292,7 @@ release, submit <code>concord-desktop-windows-vX.Y.Z.exe</code> to
 <a href="https://www.microsoft.com/en-us/wdsi/filesubmission" rel="noreferrer">https://www.microsoft.com/en-us/wdsi/filesubmission</a> as an incorrectly detected
 file, which whitelists that build's hash in Defender. It has to be redone every
 release, because every release is a new hash. The durable fix is code signing,
-deferred on cost. <a href="https://github.com/ZahakJ/concord/blob/main/WINDOWS.md" rel="noreferrer">WINDOWS.md</a> has the user-facing bypass and the
+deferred on cost. <a href="https://github.com/ZahakJ/concord/blob/main/docs/WINDOWS.md" rel="noreferrer">WINDOWS.md</a> has the user-facing bypass and the
 web-binary fallback.</p>
 <h3 id="rules-that-are-easy-to-break-once"><a class="anchor" href="#rules-that-are-easy-to-break-once" aria-hidden="true">#</a>Rules that are easy to break once</h3>
 <ul>
@@ -301,7 +301,7 @@ matrix and the web track both key off the tag.</li>
 <li><strong>Tags are <code>vX.Y.Z</code> and nothing else.</strong> Pre-release suffixes read as &quot;no
 update&quot; to every installed client.</li>
 <li><strong><code>make release</code> alone publishes nothing.</strong> It builds the web binaries only.</li>
-<li><strong>The rendezvous is deployed separately and rarely</strong> (<code>fly deploy -c fly.rendezvous.toml</code>), and its seed never changes.</li>
+<li><strong>The rendezvous is deployed separately and rarely</strong> (<code>fly deploy -c infra/rendezvous/fly.rendezvous.toml</code>), and its seed never changes.</li>
 </ul>
     </article>
     <p class="edit"><a href="https://github.com/ZahakJ/concord/edit/main/docs/RELEASING.md" rel="noreferrer">Edit this page on GitHub</a></p>

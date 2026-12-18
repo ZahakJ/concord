@@ -43,7 +43,7 @@ Choose **Report message** from the menu on someone else's message. Nothing you d
 - **Block** *name*: as described above.
 - **Export evidence**: saves a file with the message, its timestamps and the sender's safety number, for you to hand to someone who can act. On platforms where Concord cannot save a file, it is copied to the clipboard instead.
 
-To have a message removed or a member removed for everyone, ask the guild's admins. A problem with Concord itself, rather than with a person, goes to the maintainers through the private reporting route in [SECURITY.md](../../SECURITY.md).
+To have a message removed or a member removed for everyone, ask the guild's admins. A problem with Concord itself, rather than with a person, goes to the maintainers through the private reporting route in [SECURITY.md](../../.github/SECURITY.md).
 
 ## Moderation permissions
 

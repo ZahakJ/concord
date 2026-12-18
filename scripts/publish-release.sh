@@ -100,7 +100,7 @@ if pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
   echo "==> building native Linux desktop app"
   go build -tags "wails desktop production webkit2_41" -trimpath \
     -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$VERSION $RDV_X" \
-    -o "dist-release/concord-desktop-linux-$VERSION" .
+    -o "dist-release/concord-desktop-linux-$VERSION" ./cmd/concord-app
 else
   echo "==> webkit2gtk-4.1 not found; skipping the native Linux desktop build"
 fi
@@ -110,13 +110,15 @@ fi
 # console; the goversioninfo .syso stamps icon + version resource. macOS's
 # .app still needs a Mac (or the manual CI workflow).
 echo "==> cross-building native Windows desktop app"
-go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 \
-  -o resource_windows_amd64.syso build/versioninfo.json
+# goversioninfo runs in the package dir: the .syso links only from there, and
+# the icon and manifest paths in versioninfo.json are relative to it.
+(cd cmd/concord-app && go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 \
+  -o resource_windows_amd64.syso build/versioninfo.json)
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
   -tags "wails desktop production" \
   -ldflags "-s -w -H windowsgui -X github.com/ZahakJ/concord/internal/version.Version=$VERSION $RDV_X" \
-  -o "dist-release/concord-desktop-windows-$VERSION.exe" .
-rm -f resource_windows_amd64.syso
+  -o "dist-release/concord-desktop-windows-$VERSION.exe" ./cmd/concord-app
+rm -f cmd/concord-app/resource_windows_amd64.syso
 
 # Windows one-click INSTALLER (Concord-Setup-*.exe): NSIS compiled under wine
 # (fully user-space; the portable NSIS zip is cached on first use). The name
@@ -136,9 +138,9 @@ if command -v wine >/dev/null; then
     WINEDEBUG=-all wine "$NSIS_DIR/makensis.exe" \
       "/DVERSION=$VERSION" \
       "/DEXE=$(winepath -w "dist-release/concord-desktop-windows-$VERSION.exe")" \
-      "/DICON=$(winepath -w build/windows/icon.ico)" \
+      "/DICON=$(winepath -w cmd/concord-app/build/windows/icon.ico)" \
       "/DOUT=$(winepath -w "dist-release/Concord-Setup-$VERSION.exe")" \
-      "$(winepath -w build/windows/installer.nsi)" >/dev/null
+      "$(winepath -w cmd/concord-app/build/windows/installer.nsi)" >/dev/null
     ls -lh "dist-release/Concord-Setup-$VERSION.exe"
   else
     echo "!!! NSIS unavailable — release will lack the Windows installer" >&2
@@ -211,7 +213,7 @@ fi
 if [[ -n "$RENDEZVOUS" ]]; then
   scripts/release-rendezvous.sh check "$RENDEZVOUS" $(ls -d dist-release/* | grep -vE '\.(md|sig)$|/SHA256SUMS$|/Concord-Setup-')
 fi
-cp WINDOWS.md dist-release/
+cp docs/WINDOWS.md dist-release/
 (cd dist-release && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)
 
 # Sign the manifest. SHA256SUMS covers every asset, so one signature

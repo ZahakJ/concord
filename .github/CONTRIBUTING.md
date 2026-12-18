@@ -4,7 +4,7 @@ Concord is a peer-to-peer, end-to-end-encrypted chat app: a Go core (identity,
 MLS, libp2p, storage) with a Svelte UI that the same core serves either into a
 browser or into a native desktop window.
 
-Before changing anything substantial, read [docs/DESIGN.md](docs/DESIGN.md). It
+Before changing anything substantial, read [docs/DESIGN.md](../docs/DESIGN.md). It
 is long on purpose. It explains why the design is the way it is, and most of the
 questions a newcomer has ("why is there a server at all?", "why can't two people
 commit at once?") are answered there rather than in the code.
@@ -19,20 +19,20 @@ Security issues do not belong in an issue or a pull request. See
   are small, self-contained, and say where the code is.
   [`help wanted`](https://github.com/ZahakJ/concord/labels/help%20wanted) are
   larger but scoped.
-- [§14 of DESIGN.md](docs/DESIGN.md#14-map-of-the-code) maps the tree:
+- [§14 of DESIGN.md](../docs/DESIGN.md#14-map-of-the-code) maps the tree:
   `internal/` is the Go core (identity, MLS, networking, storage, sync),
   `internal/bridge` is the RPC surface the UI calls, `frontend/src` is the
   Svelte UI, `apps/mobile` wraps it for Android and iOS, `cmd/rendezvous` is
   the optional node.
 - A new feature or change of scope starts as a one-page design, not code.
-  [docs/IDEAS.md](docs/IDEAS.md) lists what it must answer and how it is
+  [docs/IDEAS.md](../docs/IDEAS.md) lists what it must answer and how it is
   critiqued; bug fixes skip this.
 - `make peers` gives you two local peers to break things between, which is
   where most bugs live (see [the multi-peer dev loop](#the-multi-peer-dev-loop)).
 
 ## Prerequisites
 
-- Go: the version in [`go.mod`](go.mod) (currently 1.26.3) or newer.
+- Go: the version in [`go.mod`](../go.mod) (currently 1.26.3) or newer.
 - Node 22 or newer. That is what CI uses; older majors are untested.
 - `webkit2gtk-4.1`, for the native desktop build (`make gui`) only. The
   browser-served build needs nothing beyond Go.
@@ -50,7 +50,7 @@ git config core.hooksPath .githooks
 ```
 
 Commit authors here are GitHub noreply addresses. That line turns on two hooks
-in [`.githooks/`](.githooks) which check it, one before the commit is written
+in [`.githooks/`](../.githooks) which check it, one before the commit is written
 and one before it is pushed. Yours is shown on
 <https://github.com/settings/emails> and looks like
 `ID+username@users.noreply.github.com`.
@@ -76,7 +76,7 @@ silently ships the previous UI.
 ## Tests
 
 ```sh
-make test                      # go test ./internal/... .  (includes a multi-node E2EE integration test)
+make test                      # go test ./internal/... ./cmd/concord-app  (includes a multi-node E2EE integration test)
 make race                      # the same under the race detector
 make fmt                       # gofmt the Go tree
 cd frontend && npm run lint    # the no-undef gate: catches references to things that do not exist
@@ -88,10 +88,10 @@ On every pull request (and every push to `main`), CI runs `go build ./...`,
 `go vet ./...`, `go test -race -short ./...`, the three frontend steps, a
 check that the documentation site in `docs/manual/` was rebuilt (`make docs`),
 and a debug build of the Android app. See
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml). It has to be green
+[`.github/workflows/ci.yml`](workflows/ci.yml). It has to be green
 before anything merges. `gofmt` is part of that gate, so run `make fmt` before
-you push rather than discovering it in a red build. `make fmt` covers the root
-package, `internal/` and `cmd/`; CI also checks `mobile/` and `scripts/`, so
+you push rather than discovering it in a red build. `make fmt` covers
+`internal/`, `cmd/` and `frontend/embed.go`; CI also checks `mobile/` and `scripts/`, so
 gofmt those by hand if you touch them.
 
 `-short` is deliberate: it skips the tests that stand up real libp2p nodes and
@@ -230,7 +230,7 @@ A comment that restates the code is worse than no comment: it goes stale, and it
 teaches readers to skip comments. Write down the constraint, the failure that
 forced the shape, the thing the next person will otherwise "simplify" back into
 a bug. Real examples from the tree: why `-skipbindings` is required for the
-Wails build, why the TURN relay block in `fly.rendezvous.toml` is commented out,
+Wails build, why the TURN relay block in `infra/rendezvous/fly.rendezvous.toml` is commented out,
 why the libc fork exists at all, why the governance backdating guard runs on the
 live path but not on sync backfill. Each of those exists because someone lost
 time to it.
@@ -243,7 +243,7 @@ same diff.
 
 Comments, docs, commit messages and UI copy are plain. No marketing. If
 something is a known gap, say so; the threat model in
-[docs/DESIGN.md](docs/DESIGN.md#13-threat-model-what-concord-defends-against) is the tone to match.
+[docs/DESIGN.md](../docs/DESIGN.md#13-threat-model-what-concord-defends-against) is the tone to match.
 
 Commit messages describe the change from the user's side ("A guild survives its
 owner vanishing: name an heir who can take the crown"), not the diff.
@@ -269,11 +269,11 @@ Then:
   to migrate everybody at once, so both versions are live at the same time.
   `scripts/interop.sh` runs that pairing for you.
 - If your change alters what an attacker can do, update the threat model in
-  [docs/DESIGN.md](docs/DESIGN.md#13-threat-model-what-concord-defends-against) in the same pull request.
+  [docs/DESIGN.md](../docs/DESIGN.md#13-threat-model-what-concord-defends-against) in the same pull request.
 - CI green before review, not after.
 
 Who reviews what, and which changes need both maintainers to sign off, is in
-[MAINTAINERS.md](MAINTAINERS.md).
+[MAINTAINERS.md](../docs/MAINTAINERS.md).
 
 ## Sign your commits off
 
@@ -288,7 +288,7 @@ from, not a transfer of anything, and it costs one flag.
 ## Licensing
 
 Concord is licensed under the GNU Affero General Public License v3.0 or later
-(see [LICENSE](LICENSE)). By contributing, you agree that your contribution is
+(see [LICENSE](../LICENSE)). By contributing, you agree that your contribution is
 licensed under AGPL-3.0-or-later.
 
 There is no CLA and no copyright assignment. Contributors keep their own

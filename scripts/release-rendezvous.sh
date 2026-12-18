@@ -138,7 +138,7 @@ print(" ".join(sorted(kinds)))
   if [[ "$code" != 200 || -z "$kinds" ]]; then
     echo "error: $base/turn answered ${code:-nothing} and lists no STUN server and no relay." >&2
     echo "error: every install of this release would start its calls with no call server: local addresses only, no connection across networks." >&2
-    echo "error: turn on the rendezvous's STUN responder or relay (fly.rendezvous.toml) and try again; publish-release.sh --no-call-servers publishes anyway." >&2
+    echo "error: turn on the rendezvous's STUN responder or relay (infra/rendezvous/fly.rendezvous.toml) and try again; publish-release.sh --no-call-servers publishes anyway." >&2
     return 1
   fi
   echo "==> $base/turn offers: $kinds"

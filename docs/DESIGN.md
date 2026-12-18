@@ -12,7 +12,7 @@ describes each mechanism precisely enough that you could argue with it. It is
 written to be read straight through without opening the source; a [map of the
 code](#14-map-of-the-code) is at the end for when you want to. For the short,
 plain-language account of what data exists and who can read it, see
-[PRIVACY.md](../PRIVACY.md).
+[PRIVACY.md](PRIVACY.md).
 
 ---
 
@@ -2672,8 +2672,9 @@ makes "one file, download and run" possible on every platform.
   internal/link/        device-linking offers and HMAC proofs
   internal/app/         the Service: orchestrates everything; the shared API
   internal/bridge/      transport-agnostic bridge; signed self- and peer-update
-  main_web.go           browser-served front end (HTTP + SSE)
-  main_wails.go         native desktop window (Wails)
+  cmd/concord-app/      the app: main_web.go, the browser-served front end
+                        (HTTP + SSE), and main_wails.go, the native desktop
+                        window (Wails)
   frontend/             Svelte UI, and every bundled asset
   cmd/rendezvous/       the untrusted node: DHT, relay, mailbox, guest gateway,
                         GIF proxy, optional TURN
@@ -2689,4 +2690,4 @@ invariants; the guest framing contract (§10); and in-process multi-peer
 integration tests under Go's race detector.
 
 How to build and run all of this is in [RELEASING.md](RELEASING.md) for
-maintainers and [CONTRIBUTING.md](../CONTRIBUTING.md) for the development loop.
+maintainers and [CONTRIBUTING.md](../.github/CONTRIBUTING.md) for the development loop.

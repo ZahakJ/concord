@@ -28,7 +28,7 @@ export CONCORD_API_TOKEN="${CONCORD_API_TOKEN:-$(head -c 32 /dev/urandom | od -A
 
 echo "Building frontend + web server..."
 ( cd frontend && npm install >/dev/null 2>&1 && npm run build >/dev/null 2>&1 )
-go build -o .dev/concord-web .
+go build -o .dev/concord-web ./cmd/concord-app
 
 pids=()
 cleanup() {

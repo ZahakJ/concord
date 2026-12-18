@@ -44,7 +44,7 @@ change showing in a diff.
 To look at one lemma, or at an attack trace, in the browser:
 
 ```
-tamarin-prover interactive formal/ --derivcheck-timeout=0 -c=60
+tamarin-prover interactive docs/formal/ --derivcheck-timeout=0 -c=60
 ```
 
 `-c=60` raises the prover's limit on open chains during precomputation; the

@@ -64,7 +64,7 @@ The standalone `concord-desktop-windows-<version>.exe` does the same thing on it
 
 `concord-windows-<version>.exe` is the single-file build. It installs nothing and opens Concord in your browser.
 
-The Windows files are not code-signed, so SmartScreen or Defender may warn about them. [WINDOWS.md](../../WINDOWS.md) walks through each warning.
+The Windows files are not code-signed, so SmartScreen or Defender may warn about them. [WINDOWS.md](../WINDOWS.md) walks through each warning.
 
 ## Android
 

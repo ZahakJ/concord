@@ -425,7 +425,7 @@ fifth is slices 1 and 4.
 Proving it on the host before advertising, in order. None of this has been
 done; the relay is not deployed.
 
-1. Restore the TCP 3478 service in `fly.rendezvous.toml`, set the secret,
+1. Restore the TCP 3478 service in `infra/rendezvous/fly.rendezvous.toml`, set the secret,
    leave `CONCORD_TURN_ADVERTISE` unset, deploy. The log must say the relay
    carries bytes and is not listed. `GET /turn` must be unchanged.
 2. `scripts/release-rendezvous.sh relay --staged` from two outside networks,
@@ -652,7 +652,7 @@ and 5.
 **1. The data plane, the probe, the staging.** The spike, finished: the
 separate address range, the self-check repeated every ten minutes, the daily
 byte budget, `docs/RENDEZVOUS.md`, the manual and docs/DESIGN.md §9.2 brought
-up to date, the commented block in `fly.rendezvous.toml` restored with its
+up to date, the commented block in `infra/rendezvous/fly.rendezvous.toml` restored with its
 new reasoning. A development switch makes a core ask for the staged relay.
 Then steps 1 to 4 of the proving order.
 Tests: those of the spike; the self-check unlists a relay whose switch is

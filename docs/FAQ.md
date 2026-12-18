@@ -61,7 +61,7 @@ per call.
 
 Ed25519 identities, MLS (RFC 9420) for every guild and direct message, and
 DTLS-SRTP for calls. The vendored MLS library and its local changes are listed
-in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md); what is and is not
+in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); what is and is not
 protected is in [DESIGN.md §13](DESIGN.md#13-threat-model-what-concord-defends-against).
 
 ### Can I bring an existing community's history?
@@ -78,10 +78,10 @@ newline-delimited JSON on stdin and stdout; see [BOTS.md](BOTS.md).
 
 ### Why does Windows warn about the download?
 
-The binaries are not code-signed. [WINDOWS.md](../WINDOWS.md) explains the
+The binaries are not code-signed. [WINDOWS.md](WINDOWS.md) explains the
 warning and the alternatives. Every release is listed in `SHA256SUMS` with an
 Ed25519 signature, and the app verifies that signature before updating itself.
 
 ### How do I report a security problem?
 
-Privately; see [SECURITY.md](../SECURITY.md).
+Privately; see [SECURITY.md](../.github/SECURITY.md).

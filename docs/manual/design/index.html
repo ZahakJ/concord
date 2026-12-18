@@ -47,7 +47,7 @@ describes each mechanism precisely enough that you could argue with it. It is
 written to be read straight through without opening the source; a <a href="#14-map-of-the-code">map of the
 code</a> is at the end for when you want to. For the short,
 plain-language account of what data exists and who can read it, see
-<a href="https://github.com/ZahakJ/concord/blob/main/PRIVACY.md" rel="noreferrer">PRIVACY.md</a>.</p>
+<a href="https://github.com/ZahakJ/concord/blob/main/docs/PRIVACY.md" rel="noreferrer">PRIVACY.md</a>.</p>
 <hr>
 <h2 id="table-of-contents"><a class="anchor" href="#table-of-contents" aria-hidden="true">#</a>Table of contents</h2>
 <ol>
@@ -1079,6 +1079,92 @@ handover would let anyone who folds one in first keep the old owner in place;</l
 the replay rather than in the UI that issues it, so a hand-crafted op folds to
 the same state on every peer.</li>
 </ul>
+<p><strong>Open question: what a kicked member's signature still does.</strong> A kick
+(<code>remove_member</code>) leaves the member's roles in place, and the replay
+of the state-changing ops (<code>role_*</code>, <code>ban</code>/<code>unban</code>, <code>remove_member</code>/<code>readmit</code>,
+<code>mute</code>, <code>slow_mode</code>, <code>retention</code>) asks only whether the
+signer holds the permission (<code>Can</code>), not whether the log has put them out. So a
+kicked holder of manage-members can sign <code>readmit</code> naming themselves, and every
+peer folds it: they are back in, and their other ops count again. The
+audit-only ops that settle state (the channel, category, guild-name, forum and
+post ops) already refuse a removed or banned signer, and so does the meta lane
+(<code>memberHasPerm</code>); the enforcing ops do not. Fixing it changes the fold, and
+builds that fold the same log differently split the guild's state between
+them, which is why it is written down here and not changed in passing. The
+options:</p>
+<ol>
+<li>Refuse a removed or banned signer in every arm the owner does not sign,
+from a point in the log the owner marks with a signed op, so every build
+that knows the mark folds the same way and an older one is told to update.
+The simplest rule; it needs the mark.</li>
+<li>Make a kick or ban strip the target's roles in the replay itself. This
+closes the hole for every arm at once, but a readmitted member comes back
+with no roles, and older builds fold the old way until they update.</li>
+<li>Leave the fold alone and refuse at ingest: a new build does not store or
+relay an op from a signer its state has removed. Cheap, with no mark, but
+ingest order differs between devices, so the fold would depend on arrival,
+which the canonical order exists to rule out.</li>
+<li>Leave the protocol alone and have the kicking client also issue
+<code>role_assign</code> removals for the target's roles. No fold change, but a
+moderator cannot remove a role ranked above their own, so the hole stays
+for those.</li>
+</ol>
+<p>Option 1 was written up and put through the design gate (<code>docs/IDEAS.md</code>);
+it did not survive, and option 4 is what is built.</p>
+<p><strong>Option 1 as proposed.</strong> The owner's device signs one op, <code>kick_rule</code>, bound
+to the guild in <code>Color</code> as <code>door</code> is. From the mark's place in the canonical
+order on, one check at the head of the fold refuses any op whose signer the
+state at that point records as removed or banned, unless the signer is the
+current owner. A readmit or unban from someone entitled to sign it clears the
+tombstone and the person's signatures count again from there; a self-readmit
+is a removed signer's op and is refused; a transfer clears both marks as now;
+a removed heir cannot claim. An older build folds <code>kick_rule</code> to nothing and
+relays it, so it goes on folding a removed signer's ops, and the folds
+converge when it updates, since both hold the same log. The threat is a
+kicked role-holder with a patched client who chooses Seq and Time freely, and
+whose ops sync re-serves.</p>
+<p><strong>Why it was not built.</strong> It stops no attacker that option 4 done in the
+right order does not also stop. The signer picks an op's place in the order,
+and the sync path has no backdating guard, so a kicked moderator places an op
+before the kick, where the rule never looks: a ban of the moderator who kicked
+them (the fold has no rank check, and a ban strips the banner's roles, so the
+kick then folds to nothing), or a role granted to a fresh key that is never
+removed and readmits them later. Against that, the fold change splits
+mixed-build guilds without any attacker: a moderator who grants manage-members
+as they are kicked has the grant applied on older builds and refused on newer
+ones, the grantee's commits fork the epoch, and a kicked heir's claim can make
+two owners. And the mark itself can be backdated by a former owner, who was
+the owner at any point in their own reign.</p>
+<p><strong>What is built (option 4, in order).</strong> A kick now revokes <em>before</em> it kicks.
+<code>KickMember</code> revokes the heir designation if it names the target and the
+kicker is the owner, signs a <code>role_assign</code> removal for each role it may take,
+and only then signs <code>remove_member</code>. Revoked after, there was a stretch of the
+order in which the member was out and still held a role, and a self-readmit
+placed there folded everywhere; revoked first, any op placed after the kick
+meets a signer with nothing to sign with, provided every removal was signed
+(a kick whose removals failed says so and stops). A ban needs none of this, since the
+fold strips a banned member's roles in the ban itself and a banned heir cannot
+claim. A kick by a moderator who lacks manage-roles cannot strip; the owner's
+device signs the removals (and the heir revocation) when it takes the kick in,
+but only for a kick that arrived live from a kicker who outranks the member
+and is not out themselves: the fold has no rank check, so without that a
+patched client's kick of an admin would have the owner's own signature strip
+them. It lands after the kick, so it narrows that case without closing it. All of
+these are ordinary ops every build folds alike.</p>
+<p>What remains open is backdating, and it needs ops that commit to the log's
+head they were signed against (next paragraph). That is the one fold change
+worth paying the mixed-build cost for, and when it comes it should also refuse
+a removed heir's <code>claim_heir</code>, the one case only a fold rule closes.</p>
+<p>Two neighbours of this question bear on the ops that settle channel state on
+catch-up (topic, type, place, links, forum tags and banner, a post's tags and
+marks). An op does not commit to the log's head, and its sequence number is
+the signer's to choose, so a moderator who was demoted can sign one numbered
+before the demotion and have it folded as authorized; for a post's lock that
+silences people. And a build from before these ops changes the fields by frame
+alone, which the next settle on a newer build undoes, so a post an older
+client unlocked is locked again on newer ones. The first wants ops that name
+the head they were signed against; the second goes away once older builds are
+past.</p>
 <p><strong>Then the two halves are joined.</strong> When a commit arrives on the control topic,
 every receiver reads the committer's identity out of the commit's <em>signed public
 framing</em>, no group secrets required, maps the leaf index to an account, and
@@ -1447,35 +1533,56 @@ that cannot read the media, which stays DTLS-SRTP encrypted end to end. The
 trade is moving one piece of metadata from &quot;any stranger with a link&quot; to &quot;the
 one node you already bootstrap through&quot;. Credentials are time-windowed HMACs
 derived from a shared secret, so the secret itself never ships to a client.</p>
-<p>Concord implements this. It is off on the reference deployment, and the reason is
-measured rather than theoretical:</p>
+<p>Concord implements this, and its history is the reason for its shape.</p>
 <blockquote>
-<p>A TURN relay cannot work on fly.io. A TURN server hands each client an
-ephemeral <em>relayed transport address</em> on the relay host and advertises it. When
-two clients both relay, packets must travel to those advertised addresses,
-which means the relay sends to its own public address and needs the platform's
-edge to hairpin them back. Measured against the live deployment: packets
-between two allocations on the same machine are dropped, because fly's edge
-does not hairpin UDP back to the advertised public IP. The relay
-authenticates, allocates, reports success, and carries nothing.</p>
+<p>In July 2026 the relay on the reference deployment (fly.io) authenticated,
+allocated, reported success, and carried nothing. An ordinary TURN server
+hands each client a relayed transport address on the host and advertises it.
+When both ends of a call relay through the same server, each sends to the
+other's relayed address, so the server sends a packet from one of its own
+ports to its own public address and needs the network in front of it to bring
+the packet back. Fly's edge does not. Allocating involves no such packet, so
+every check that stopped at the allocation called the relay healthy.</p>
 </blockquote>
-<p>This failed in the worst possible way before it was understood, and the shape of
-that failure is why the code now behaves as it does. With no relay address
-configured, the old default advertised <code>0.0.0.0</code>; allocation <em>succeeded</em>; clients
-were handed <code>0.0.0.0:port</code> as their relayed address, a place nothing can send
-anything. Because allocation succeeded, the credential endpoint reported a relay
-as available, so the app forced relay-only transport for guest meetings and for
-&quot;hide my IP&quot;. Those calls then had one candidate and it was useless. Chat kept
-working, because chat is libp2p rather than WebRTC, while audio never arrived and
-shared screens stayed black.</p>
-<p>So the relay now <strong>refuses to start</strong> unless it can produce a routable relay
-address, resolving the deployment's own public hostname when it has not been told
-its IP explicitly. The trade is stated in the code, and here:</p>
-<blockquote>
-<p>A dead relay is worse than no relay. No relay means calls connect directly:
-you lose IP privacy, which is a real loss, but a working call beats a private
-one that cannot carry sound.</p>
-</blockquote>
+<p>The relay was switched off, and calls connected directly. Before that it had
+failed once already, worse: with no relay address configured it advertised
+<code>0.0.0.0</code>, allocation succeeded, the app forced relay-only transport for guest
+meetings and &quot;hide my IP&quot;, and those calls had one useless candidate. Chat kept
+working, because chat is libp2p rather than WebRTC; audio never arrived.</p>
+<p>The relay now removes the packet that needs the hairpin
+(<a href="https://github.com/ZahakJ/concord/blob/main/docs/CALL-RELAY.md" rel="noreferrer">CALL-RELAY.md</a>). In a Concord call both ends allocate on the
+same node, because each asks the rendezvous it bootstraps through. So an
+allocation's relayed address is a queue in the relay's own process, the in-memory
+switch the member relay already used (§9.3), and a packet from one allocation to
+another never leaves it. The addresses come from 198.18.0.0/15, which no device
+can reach any other way. The relay binds no relayed socket and has no code path
+that sends to an IP address, so &quot;no open relay&quot; and &quot;no pivot into the operator's
+network&quot; are properties of the program rather than filters that must stay
+complete. A relay on a laptop, behind a NAT, or behind a proxy edge behaves as one
+on a host with a public address.</p>
+<p>Two rules carry the lesson of July. <strong>A dead relay is worse than no relay</strong>: no
+relay means calls connect directly, which loses IP privacy and keeps the call;
+a dead relay that is listed silences every call that needs it. And <strong>no check
+may stop short of carrying bytes</strong>. The node proves its relay to itself at start
+and every ten minutes, two allocations through its own listener with datagrams
+both ways, and <code>/turn</code> lists the relay only while that passes. A new relay is
+staged: it is listed only when the operator sets <code>CONCORD_TURN_ADVERTISE=1</code>,
+after <code>scripts/release-rendezvous.sh relay --staged</code> has carried bytes through
+the real edge from outside. A release with a built-in rendezvous runs the same
+probe against every relay that rendezvous lists, with no way to waive it. The
+reference deployment lists its relay since 2026-12-15, after a staged load
+probe; CALL-RELAY.md, &quot;Listing&quot;, says what was required first and what was
+left to follow. An app asks for its call servers again every three minutes
+while a call is up, since a credential must begin within five.</p>
+<p>A credential names a room, a random token the two ends of one peer connection
+share, and the relay connects only allocations of one room, four at most. It must
+be first used within five minutes of being issued and then lasts the call, up to
+twelve hours. The relay holds each allocation to 512 kbit/s, itself to 8 Mbit/s
+and 64 allocations, each client address to eight connections and four
+allocations, and itself to a daily byte budget (10 GB by default), past which it
+takes no new allocation and leaves <code>/turn</code>. What the operator of a relaying
+rendezvous learns, and what &quot;hide my IP&quot; therefore means, is tabled in
+CALL-RELAY.md: hidden from the people in the call, not from the relay.</p>
 <p>When no media relay is available, calls connect directly. The privacy page
 leaves &quot;hide my IP&quot; as a preference — greying it out locked the switch, and
 left it stuck on if it had already been flipped — and says in plain words that
@@ -1483,10 +1590,6 @@ a connected rendezvous is not a media relay. Creating a meeting, and the guest
 page, warn the same way. Joining a call does not toast &quot;no relay&quot;. If they
 asked to hide their IP and TURN is missing, the app says so once. Nothing
 silently pretends.</p>
-<p><strong>If IP-private calls matter to you</strong>, host the relay on a machine that owns its
-public IP, any small VPS, and point the TURN settings at it. That is the whole
-fix: privacy or connectivity, decided by whether your host will let a relay be a
-relay.</p>
 <p>One more note about outbound contact during a call. Two peers behind NAT need
 each side's external address, and a browser only learns that from a STUN server.
 The rendezvous can be that server (<code>cmd/rendezvous/stun.go</code>: UDP, Binding only,
@@ -2125,7 +2228,7 @@ later removed. Deletion propagation is a tombstone problem, not a signature one.
 <h3 id="defends-against"><a class="anchor" href="#defends-against" aria-hidden="true">#</a>Defends against</h3>
 <div class="table"><table><thead><tr><th>Adversary</th><th>Why they fail</th></tr></thead><tbody><tr><td>Network eavesdropper (Wi-Fi, ISP)</td><td>Every hop is Noise- or DTLS-encrypted; payloads are independently MLS- or SRTP-encrypted. They see ciphertext twice over.</td></tr><tr><td>A malicious or compromised rendezvous / relay</td><td>Never a group member, never an endpoint of the peers' own session. Its worst behaviour toward members is refusal (§6.7); browser guests are the exception below.</td></tr><tr><td>&quot;Hack the server&quot;</td><td>There is no central store to breach, subpoena, or leak.</td></tr><tr><td>Message forgery or tampering</td><td>Every message is MLS-authenticated under the group key and signed by the sender's leaf.</td></tr><tr><td>Forgery by a member relaying your history</td><td>Messages carry their author's own Ed25519 signature over the message and the channel it belongs to, checked against the key the message names — no roster, so it holds years later against an author who has left. A member serving catch-up is a courier, not a witness, and a signature that fails is refused on every lane (§11.2). Unsigned history predating the field is shown as unverified rather than attributed.</td></tr><tr><td>A member without manage-guild injecting an emoji or GIF pack</td><td>Pack records carry the adding admin's signature, bound to the guild; catch-up refuses one whose signature does not verify or whose author does not hold manage-guild in <em>your</em> governance state (§12).</td></tr><tr><td>Impersonation on the network</td><td>A PeerID <em>is</em> a public key; the transport handshake fails against anyone who does not hold the private half.</td></tr><tr><td>Impersonation at first contact</td><td>Out-of-band fingerprint (&quot;safety number&quot;) comparison, plus a local notice when a contact's device set grows.</td></tr><tr><td>Retroactive decryption of recorded traffic after a key leak</td><td>Forward secrecy: past epochs' keys are deleted and cannot be recomputed.</td></tr><tr><td>A removed member reading new messages</td><td>Removal is a rekey, not a flag; their keys become useless (§7.3).</td></tr><tr><td>A member escalating their own privileges</td><td>Governance operations are signed and replayed identically on every peer, under invariants that cap what a role may carry and where it may rank.</td></tr><tr><td>A stranger learning anything by messaging you</td><td>An unaccepted message request discloses nothing: not your profile, not your mailbox key, not that you are online.</td></tr><tr><td>The GIF provider profiling your guild</td><td>No member's browser ever contacts it; it sees one IP and no way to tell members apart (§6.6).</td></tr><tr><td>A font or asset host logging your launches</td><td>Nothing is fetched at runtime (§12).</td></tr></tbody></table></div>
 <h3 id="does-not-defend-against-and-the-known-gaps"><a class="anchor" href="#does-not-defend-against-and-the-known-gaps" aria-hidden="true">#</a>Does not defend against, and the known gaps</h3>
-<div class="table"><table><thead><tr><th>Not protected</th><th>The detail</th></tr></thead><tbody><tr><td><strong>Metadata privacy</strong></td><td>Inherent to peer-to-peer. The rendezvous sees IPs, timing and sizes; peers you connect to learn your IP, as in any P2P system. Onion-routed discovery is future work. See §6.3 for the complete list.</td></tr><tr><td><strong>Anonymity</strong></td><td>Concord authenticates identities; it does not hide them. If you need anonymity, use a network layer built for it.</td></tr><tr><td><strong>A malicious member you invited</strong></td><td>Encryption protects the group's secrets from outsiders. It cannot stop an insider screenshotting, and it is not meant to.</td></tr><tr><td><strong>A stolen device, in full</strong></td><td>Message bodies, attachments and the identity seed are encrypted at rest. Sender keys, timestamps, reactions, profiles, avatars, guild and channel names, the governance log, settings, and the MLS group state directory including leaf private keys, are on disk in the clear. Someone with the disk learns the shape of your social life and can decrypt captured group traffic at the current epoch; message <em>content</em> in your database still needs your passphrase.</td></tr><tr><td><strong><code>peers.json</code> is a plaintext contact list</strong></td><td>Remembering peers so friendships survive the rendezvous means writing peer IDs, addresses and last-seen times beside the encrypted store, readable without the passphrase. Each entry converts directly into the fingerprint the app shows for verification, so a stolen laptop or a config directory swept into a cloud backup yields the social graph, who and where and when, while every message stays sealed. Individually these addresses crossed the wire anyway; the <em>set</em> is what the encrypted store is otherwise careful never to write in the clear. It wants sealing with the same key as everything else, which means loading it after unlock rather than before, which is why it is not done yet.</td></tr><tr><td><strong>Relay privileges are granted but never revoked</strong></td><td>Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them circuit relay access, so until the process restarts they keep it and keep being re-dialled. The call media relay does not depend on that tag alone: it rechecks the roster every 30 seconds (§9.3).</td></tr><tr><td><strong>Unsigned history cannot be told from stripped history</strong></td><td>A message that carries a signature is verified and refused if it fails, so forging one attributed to somebody else is closed. What remains is the absence: every message written before the field existed, and everything a peer on an older build holds, arrives unsigned, and a member serving catch-up could hand over an unsigned message with anyone's name on it. Such a row is stored and displayed as <strong>unverified</strong> rather than attributed, so the claim is qualified rather than believed — but it is kept, because refusing it would delete history instead of protecting anyone. Refusing unsigned messages outright is available only once the field is ubiquitous (§11.2).</td></tr><tr><td><strong>A removed pack entry can come back through sync</strong></td><td>Injection is closed — pack and emoji records prove their author's manage-guild on both lanes (§12) — but the sync payload carries only additions, so a member holding an old copy can re-offer a record its author legitimately signed and later removed. Fixing that is a tombstone, not a signature.</td></tr><tr><td><strong>A removed member watching the roster</strong></td><td>Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6).</td></tr><tr><td><strong>The <code>contacts</code> table grows and is never pruned</strong></td><td>One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all.</td></tr><tr><td><strong>Concurrent membership commits do not merge</strong></td><td>One branch loses and its members recover by re-admission (§7.5).</td></tr><tr><td><strong>A call reveals your IP unless a relay carries it</strong></td><td>And on some hosts a relay cannot work at all (§9.2). Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them.</td></tr><tr><td><strong>Push notifications require trusting the node</strong></td><td>The push bridge holds Apple/Google credentials; wakes are contentless and keyed by opaque tag, but that node stops being commodity infrastructure. Self-hosting without push is fully supported.</td></tr><tr><td><strong>Your passphrase is the at-rest anchor</strong></td><td>Configure convenience auto-unlock and at-rest encryption no longer protects you from someone who compromises that machine.</td></tr><tr><td><strong>A rendezvous that serves a browser guest a modified page</strong></td><td>The guest leg is sealed between the guest page and the host, but the rendezvous serves that page. An altered copy could read what that guest sees and says in the meeting. Booking's seal holds only against a node that reads without rewriting (§10.3).</td></tr><tr><td><strong>Public-scale spam and abuse</strong></td><td>This is a friend-group tool, not a public platform.</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>Not protected</th><th>The detail</th></tr></thead><tbody><tr><td><strong>Metadata privacy</strong></td><td>Inherent to peer-to-peer. The rendezvous sees IPs, timing and sizes; peers you connect to learn your IP, as in any P2P system. Onion-routed discovery is future work. See §6.3 for the complete list.</td></tr><tr><td><strong>Anonymity</strong></td><td>Concord authenticates identities; it does not hide them. If you need anonymity, use a network layer built for it.</td></tr><tr><td><strong>A malicious member you invited</strong></td><td>Encryption protects the group's secrets from outsiders. It cannot stop an insider screenshotting, and it is not meant to.</td></tr><tr><td><strong>A stolen device, in full</strong></td><td>Message bodies, attachments and the identity seed are encrypted at rest. Sender keys, timestamps, reactions, profiles, avatars, guild and channel names, the governance log, settings, and the MLS group state directory including leaf private keys, are on disk in the clear. Someone with the disk learns the shape of your social life and can decrypt captured group traffic at the current epoch; message <em>content</em> in your database still needs your passphrase.</td></tr><tr><td><strong><code>peers.json</code> is a plaintext contact list</strong></td><td>Remembering peers so friendships survive the rendezvous means writing peer IDs, addresses and last-seen times beside the encrypted store, readable without the passphrase. Each entry converts directly into the fingerprint the app shows for verification, so a stolen laptop or a config directory swept into a cloud backup yields the social graph, who and where and when, while every message stays sealed. Individually these addresses crossed the wire anyway; the <em>set</em> is what the encrypted store is otherwise careful never to write in the clear. It wants sealing with the same key as everything else, which means loading it after unlock rather than before, which is why it is not done yet.</td></tr><tr><td><strong>Relay privileges are granted but never revoked</strong></td><td>Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them circuit relay access, so until the process restarts they keep it and keep being re-dialled. The call media relay does not depend on that tag alone: it rechecks the roster every 30 seconds (§9.3).</td></tr><tr><td><strong>Unsigned history cannot be told from stripped history</strong></td><td>A message that carries a signature is verified and refused if it fails, so forging one attributed to somebody else is closed. What remains is the absence: every message written before the field existed, and everything a peer on an older build holds, arrives unsigned, and a member serving catch-up could hand over an unsigned message with anyone's name on it. Such a row is stored and displayed as <strong>unverified</strong> rather than attributed, so the claim is qualified rather than believed — but it is kept, because refusing it would delete history instead of protecting anyone. Refusing unsigned messages outright is available only once the field is ubiquitous (§11.2).</td></tr><tr><td><strong>A removed pack entry can come back through sync</strong></td><td>Injection is closed — pack and emoji records prove their author's manage-guild on both lanes (§12) — but the sync payload carries only additions, so a member holding an old copy can re-offer a record its author legitimately signed and later removed. Fixing that is a tombstone, not a signature.</td></tr><tr><td><strong>A removed member watching the roster</strong></td><td>Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6).</td></tr><tr><td><strong>The <code>contacts</code> table grows and is never pruned</strong></td><td>One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all.</td></tr><tr><td><strong>Concurrent membership commits do not merge</strong></td><td>One branch loses and its members recover by re-admission (§7.5).</td></tr><tr><td><strong>A call reveals your IP unless a relay carries it</strong></td><td>The rendezvous relay (§9.2) hides it from the other party, not from the relay's operator. Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them.</td></tr><tr><td><strong>Push notifications require trusting the node</strong></td><td>The push bridge holds Apple/Google credentials; wakes are contentless and keyed by opaque tag, but that node stops being commodity infrastructure. Self-hosting without push is fully supported.</td></tr><tr><td><strong>Your passphrase is the at-rest anchor</strong></td><td>Configure convenience auto-unlock and at-rest encryption no longer protects you from someone who compromises that machine.</td></tr><tr><td><strong>A rendezvous that serves a browser guest a modified page</strong></td><td>The guest leg is sealed between the guest page and the host, but the rendezvous serves that page. An altered copy could read what that guest sees and says in the meeting. Booking's seal holds only against a node that reads without rewriting (§10.3).</td></tr><tr><td><strong>Public-scale spam and abuse</strong></td><td>This is a friend-group tool, not a public platform.</td></tr></tbody></table></div>
 <h3 id="concord-versus-a-centralized-platform"><a class="anchor" href="#concord-versus-a-centralized-platform" aria-hidden="true">#</a>Concord versus a centralized platform</h3>
 <div class="table"><table><thead><tr><th>Property</th><th>A centralized platform</th><th>Concord</th></tr></thead><tbody><tr><td>Who can read your messages</td><td>The operator (plaintext to them)</td><td>Only group members (MLS end-to-end)</td></tr><tr><td>Central point to hack, subpoena, or ban</td><td>Yes</td><td>None (P2P; one optional untrusted node)</td></tr><tr><td>Forward secrecy / post-compromise security</td><td>No</td><td>Yes (MLS ratchet; PCS on membership change)</td></tr><tr><td>Where history lives</td><td>Their datacenter</td><td>Your devices</td></tr><tr><td>Private full-text search</td><td>Server-side; they see your queries</td><td>Local-only</td></tr><tr><td>Data export</td><td>Limited</td><td>One-click Markdown</td></tr><tr><td>Identity</td><td>A row in their database</td><td>A keypair you own</td></tr><tr><td>Self-hostable infrastructure</td><td>No</td><td>Yes, and untrusted when you do</td></tr><tr><td>Runtime asset fetches</td><td>Many</td><td>None</td></tr><tr><td>Running cost</td><td>Their servers</td><td>Roughly free</td></tr><tr><td>What it costs you</td><td>n/a</td><td>Small rooms; metadata is not hidden</td></tr></tbody></table></div>
 <hr>
@@ -2166,8 +2269,9 @@ makes &quot;one file, download and run&quot; possible on every platform.</p>
   internal/link/        device-linking offers and HMAC proofs
   internal/app/         the Service: orchestrates everything; the shared API
   internal/bridge/      transport-agnostic bridge; signed self- and peer-update
-  main_web.go           browser-served front end (HTTP + SSE)
-  main_wails.go         native desktop window (Wails)
+  cmd/concord-app/      the app: main_web.go, the browser-served front end
+                        (HTTP + SSE), and main_wails.go, the native desktop
+                        window (Wails)
   frontend/             Svelte UI, and every bundled asset
   cmd/rendezvous/       the untrusted node: DHT, relay, mailbox, guest gateway,
                         GIF proxy, optional TURN

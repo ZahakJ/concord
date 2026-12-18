@@ -105,7 +105,7 @@ you are in.
 
 Emoji, fonts, icons and sounds are compiled in. Nothing is fetched from a
 third party unless you switch on a feature that says it will;
-[PRIVACY.md](PRIVACY.md) lists every outbound request the app can make.
+[PRIVACY.md](docs/PRIVACY.md) lists every outbound request the app can make.
 
 ## Building
 
@@ -135,12 +135,12 @@ pages of it too.
 | [BOTS.md](docs/BOTS.md) | Writing a bot |
 | [PUSH.md](docs/PUSH.md) | Optional push wakes |
 | [FAQ.md](docs/FAQ.md) | Common questions |
-| [PRIVACY.md](PRIVACY.md) | What data exists and who can read it |
-| [SECURITY.md](SECURITY.md) | Reporting a vulnerability; known gaps |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Development loop, tests, code style |
+| [PRIVACY.md](docs/PRIVACY.md) | What data exists and who can read it |
+| [SECURITY.md](.github/SECURITY.md) | Reporting a vulnerability; known gaps |
+| [CONTRIBUTING.md](.github/CONTRIBUTING.md) | Development loop, tests, code style |
 | [RELEASING.md](docs/RELEASING.md) | Maintainer runbook |
-| [WINDOWS.md](WINDOWS.md) | SmartScreen and Defender |
-| [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | Bundled assets and licences |
+| [WINDOWS.md](docs/WINDOWS.md) | SmartScreen and Defender |
+| [THIRD-PARTY-NOTICES.md](docs/THIRD-PARTY-NOTICES.md) | Bundled assets and licences |
 
 The optional meme-template pack is not in the repository; see
 [frontend/public/memes/README.md](frontend/public/memes/README.md).

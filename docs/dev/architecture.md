@@ -60,8 +60,8 @@ The same UI and core are packaged four ways.
 
 | Front end | Entry point | How the UI reaches the core |
 |---|---|---|
-| Browser-served build | `main_web.go` (`//go:build !wails`, the default) | A loopback HTTP server on `127.0.0.1:8787` (`CONCORD_WEB_ADDR` overrides it), token on the URL, opens the default browser |
-| Desktop window | `main_wails.go` (`//go:build wails`) | The same `httpapi` server mounted as middleware on the Wails asset server; no token, since no other site can reach the webview |
+| Browser-served build | `cmd/concord-app/main_web.go` (`//go:build !wails`, the default) | A loopback HTTP server on `127.0.0.1:8787` (`CONCORD_WEB_ADDR` overrides it), token on the URL, opens the default browser |
+| Desktop window | `cmd/concord-app/main_wails.go` (`//go:build wails`) | The same `httpapi` server mounted as middleware on the Wails asset server; no token, since no other site can reach the webview |
 | Android and iOS | `mobile/mobile.go` plus `apps/mobile` | The core runs in-process and serves `httpapi` on a loopback port with a bearer token |
 | Headless | `cmd/concord` | No UI: `--status`, `--serve`, and `--bot` (JSON lines on stdin and stdout, see [Bots](../BOTS.md)) drive the `Service` directly |
 
@@ -69,7 +69,7 @@ Every shipped binary, `cmd/rendezvous` included, hands its command line to `inte
 
 ### Browser-served build
 
-A plain `go build .` produces this variant. It embeds `frontend/dist` with `//go:embed all:frontend/dist`, so the binary is self-contained, and it has no system dependencies, which is why it is the one cross-compiled for every OS in a release.
+A plain `go build ./cmd/concord-app` produces this variant. It embeds `frontend/dist` (through package `frontend`, `frontend/embed.go`), so the binary is self-contained, and it has no system dependencies, which is why it is the one cross-compiled for every OS in a release.
 
 ### Wails desktop window
 

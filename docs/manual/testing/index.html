@@ -87,8 +87,8 @@ go build ./... &amp;&amp; go vet ./...
 gofmt -l . | grep -v '^third_party/'
 go test -race -short ./...</code></pre>
 <p><code>npm --prefix frontend</code> runs scripts with the repository root as the working directory, not <code>frontend/</code>.</p>
-<p>The <code>Makefile</code> has two shortcuts for the Go suite. Both run the integration tests, but over <code>./internal/...</code> and the root package only, so they skip <code>cmd/</code> (including the rendezvous guest-framing test and the bot integration test) and <code>mobile/</code>:</p>
-<pre data-lang="sh"><code class="language-sh">make test   # go test ./internal/... . -count=1
+<p>The <code>Makefile</code> has two shortcuts for the Go suite. Both run the integration tests, but over <code>./internal/...</code> and <code>./cmd/concord-app</code> only, so they skip the other <code>cmd/</code> packages (including the rendezvous guest-framing test and the bot integration test) and <code>mobile/</code>:</p>
+<pre data-lang="sh"><code class="language-sh">make test   # go test ./internal/... ./cmd/concord-app -count=1
 make race   # the same under -race</code></pre>
 <p>The integration tests start real libp2p hosts and can fail on timing under load. Re-run a single failure on its own (<code>go test -race -run TestName ./internal/app</code>) before investigating it.</p>
 <h2 id="local-peers"><a class="anchor" href="#local-peers" aria-hidden="true">#</a>Local peers</h2>

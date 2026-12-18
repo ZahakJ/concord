@@ -201,7 +201,7 @@
   --shelf-lift-scale: 1.14;
   --shelf-current-scale: 1.12;
 
-  /* ---- Stages (DESIGN-063.md) ------------------------------------------
+  /* ---- Stages (docs/DESIGN-063.md) ------------------------------------------
      Chrome stays calm; a STAGE is a moment that owns the screen for a few
      seconds — unlocking, first run, what's new, the media viewer, an empty
      conversation. Stages may use the aurora, the hero type and the longer

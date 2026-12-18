@@ -465,7 +465,7 @@ func (t *turnServer) noteNoProxy(from net.Addr) {
 	if last := t.noProxyAt.Load(); now-last < 60 || !t.noProxyAt.CompareAndSwap(last, now) {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "turn: REFUSING CLIENTS: a connection from %s came without the edge's PROXY header. Declare the service with handlers = [\"proxy_proto\"] (version v2), fly.rendezvous.toml.\n", from)
+	fmt.Fprintf(os.Stderr, "turn: REFUSING CLIENTS: a connection from %s came without the edge's PROXY header. Declare the service with handlers = [\"proxy_proto\"] (version v2), infra/rendezvous/fly.rendezvous.toml.\n", from)
 }
 
 // allocated binds an allocation pion has just made to the room quota reserved

@@ -93,7 +93,7 @@ Concord's Windows binaries are not code-signed, so SmartScreen warns about each 
 - On **Windows protected your PC**, click **More info**, then **Run anyway**.
 - If Defender quarantines the file, open **Windows Security → Virus & threat protection → Protection history**, find the Concord item, and choose **Allow** (and **Restore** if it was removed).
 
-[WINDOWS.md](../../WINDOWS.md) has the full steps, including a folder exclusion for repeated blocks. Every release asset is listed in `SHA256SUMS` with an Ed25519 signature, and the app checks that signature before installing an update.
+[WINDOWS.md](../WINDOWS.md) has the full steps, including a folder exclusion for repeated blocks. Every release asset is listed in `SHA256SUMS` with an Ed25519 signature, and the app checks that signature before installing an update.
 
 ### The web build exits at start
 

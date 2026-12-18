@@ -8,7 +8,7 @@ vulnerability reports, and either can cut a release.
 | [@ZahakJ](https://github.com/ZahakJ) | Wrote the tree. Project lead: the tie-break on design, protocol and releases. |
 | [@zyads](https://github.com/zyads) | Maintainer. Review, triage, and a second pair of eyes on protocol and crypto changes. |
 
-Both maintainers can merge. [`.github/CODEOWNERS`](.github/CODEOWNERS) requests
+Both maintainers can merge. [`.github/CODEOWNERS`](../.github/CODEOWNERS) requests
 review from both on every pull request.
 
 ## Areas
@@ -25,7 +25,7 @@ change lands.
 | Networking, discovery, relays | `internal/net`, `internal/mailbox` |
 | Storage | `internal/store` |
 | Frontend | `frontend/` |
-| Rendezvous node and deployment | `cmd/rendezvous`, `infra/`, `fly.rendezvous.toml` |
+| Rendezvous node and deployment | `cmd/rendezvous`, `infra/`, `infra/rendezvous/fly.rendezvous.toml` |
 | Mobile shells and the gomobile core | `mobile/`, `apps/mobile/` |
 | Release tooling | `scripts/publish-release.sh`, `.github/workflows/` |
 
@@ -35,7 +35,7 @@ change lands.
 - Answers issues, and closes the ones that are not going to happen, with a
   reason.
 - Reads private vulnerability reports and drives them to a fix or a documented
-  limitation. See [SECURITY.md](SECURITY.md).
+  limitation. See [SECURITY.md](../.github/SECURITY.md).
 - Cuts releases. They are built on a maintainer's own machine with
   `scripts/publish-release.sh`, not on a CI runner.
 - Keeps the docs true. A design document that has drifted from the code is worse

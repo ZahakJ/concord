@@ -10,7 +10,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"embed"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -24,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ZahakJ/concord/frontend"
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/cli"
@@ -32,8 +32,8 @@ import (
 	"github.com/ZahakJ/concord/internal/pathpick"
 )
 
-//go:embed all:frontend/dist
-var assets embed.FS
+// assets is the built UI (frontend/dist), embedded by package frontend.
+var assets = frontend.Dist
 
 // flavour names this build in --version.
 const flavour = "web"
@@ -120,7 +120,7 @@ func main() {
 	// by trading a one-time launch code (see below), never from the URL.
 	//
 	// CONCORD_API_TOKEN pins it instead, which is how the dev scripts and the
-	// multi-peer test harness drive the same surface (see CONTRIBUTING.md).
+	// multi-peer test harness drive the same surface (see .github/CONTRIBUTING.md).
 	// There is deliberately no "disable auth" switch: an escape hatch that
 	// turns the lock off is the lock nobody notices is off.
 	token := os.Getenv("CONCORD_API_TOKEN")
@@ -338,7 +338,7 @@ func staticAssets() http.Handler {
 	// mime database may not know it either (Windows registry, notably) —
 	// register it so installability checks see the right Content-Type.
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
-	sub, err := fs.Sub(assets, "frontend/dist")
+	sub, err := fs.Sub(assets, "dist")
 	if err != nil {
 		panic(err) // dist is embedded at build time; absence is a build bug
 	}

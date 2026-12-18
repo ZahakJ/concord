@@ -1,6 +1,6 @@
 # Privacy and encryption
 
-What Concord encrypts, who can see what, what a rendezvous node learns, and what stays unprotected, in plain language. The formal policy is [PRIVACY.md](../../PRIVACY.md); the engineering detail is [DESIGN.md](../DESIGN.md), especially [§13 Threat model](../DESIGN.md#13-threat-model-what-concord-defends-against).
+What Concord encrypts, who can see what, what a rendezvous node learns, and what stays unprotected, in plain language. The formal policy is [PRIVACY.md](../PRIVACY.md); the engineering detail is [DESIGN.md](../DESIGN.md), especially [§13 Threat model](../DESIGN.md#13-threat-model-what-concord-defends-against).
 
 ## The short version
 
@@ -78,7 +78,7 @@ Search runs on your device only. It decrypts and scans your own history, and the
 
 ## Connections that are not to your peers
 
-[PRIVACY.md](../../PRIVACY.md#the-outbound-calls-that-are-not-to-your-peers) lists every one. In short:
+[PRIVACY.md](../PRIVACY.md#the-outbound-calls-that-are-not-to-your-peers) lists every one. In short:
 
 | Connection | When | Switch |
 |---|---|---|

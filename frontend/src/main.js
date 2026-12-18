@@ -44,7 +44,7 @@ window.addEventListener(
 
 // The browser build's bearer token (main_web.go). The binary never hands it
 // out directly: the URL it opens (and the one its launch socket hands out, see
-// CONTRIBUTING.md) carries a single-use launch code, ?c=, which this trades
+// .github/CONTRIBUTING.md) carries a single-use launch code, ?c=, which this trades
 // once for the token over POST /launch (lib/launch.js). The token then lives
 // in localStorage so a reload, or a second tab the user opens by hand, still
 // authenticates. localStorage is the right place precisely because the threat

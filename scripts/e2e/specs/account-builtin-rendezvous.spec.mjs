@@ -14,7 +14,7 @@ const AVATAR =
 test("a build with a built-in rendezvous restores with zero typing", async ({ world, assert, waitFor, step, shot }) => {
   step("build a copy with the test rendezvous built in");
   const bin = path.join(world.dir, "concord-web-builtin");
-  execFileSync("go", ["build", "-o", bin, "-ldflags", `-X github.com/ZahakJ/concord/internal/version.Rendezvous=${world.bootstrap}`, "."], {
+  execFileSync("go", ["build", "-o", bin, "-ldflags", `-X github.com/ZahakJ/concord/internal/version.Rendezvous=${world.bootstrap}`, "./cmd/concord-app"], {
     cwd: ROOT,
     stdio: "inherit",
   });

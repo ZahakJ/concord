@@ -1,6 +1,6 @@
 package app
 
-// Conformance with formal/dm-handshake.spthy and formal/dm-envelope.spthy,
+// Conformance with docs/formal/dm-handshake.spthy and docs/formal/dm-envelope.spthy,
 // for the values the app layer
 // builds: the invite code, the mailbox payload, the author signature and the
 // founder group id. See internal/mbxseal/model_test.go for how these tests
@@ -36,19 +36,19 @@ func jsonFields(v any) []string {
 func TestModelInviteCodeFields(t *testing.T) {
 	want := []string{"Bootstrap", "GuildID", "GuildName", "OwnerAddr", "OwnerID"}
 	if got := jsonFields(inviteCode{}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("invite code fields are %v; formal/dm-handshake.spthy models %v", got, want)
+		t.Fatalf("invite code fields are %v; docs/formal/dm-handshake.spthy models %v", got, want)
 	}
 	if got, want := jsonFields(dmInvite{}), []string{"Code", "Guild", "Kind"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("pushed invite fields are %v; the model has %v", got, want)
 	}
 }
 
-// formal/dm-envelope.spthy, rule Seal: pay = <$g, ~c, $q>, the group id, the
+// docs/formal/dm-envelope.spthy, rule Seal: pay = <$g, ~c, $q>, the group id, the
 // MLS ciphertext and the sender's advert.
 func TestModelMailboxPayloadFields(t *testing.T) {
 	want := []string{"CT", "GroupID", "Q"}
 	if got := jsonFields(mbxPayload{}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("mailbox payload fields are %v; formal/dm-envelope.spthy models %v", got, want)
+		t.Fatalf("mailbox payload fields are %v; docs/formal/dm-envelope.spthy models %v", got, want)
 	}
 }
 

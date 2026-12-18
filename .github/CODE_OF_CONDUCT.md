@@ -33,7 +33,7 @@ someone unsafe *here*, that is in scope.
 Open a private report through GitHub's **Report content** on the comment or
 account, and — if you are comfortable doing so — open a GitHub issue saying only
 that you have done it and that you would rather discuss it privately. Both
-maintainers ([MAINTAINERS.md](MAINTAINERS.md)) will see it, and one of us will
+maintainers ([MAINTAINERS.md](../docs/MAINTAINERS.md)) will see it, and one of us will
 find a private channel with you from there.
 
 There is no third party to escalate to. Two maintainers is the whole project, so

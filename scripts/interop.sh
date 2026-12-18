@@ -108,7 +108,7 @@ if [[ -n "${NEW_BIN:-}" ]]; then
 else
   NEW_BIN="$WORK/concord-new"
   note "building HEAD ($(git -C "$REPO" describe --tags --always 2>/dev/null))..."
-  go build -C "$REPO" -tags web -o "$NEW_BIN" . >"$WORK/build-new.log" 2>&1 \
+  go build -C "$REPO" -tags web -o "$NEW_BIN" ./cmd/concord-app >"$WORK/build-new.log" 2>&1 \
     || die "go build of HEAD failed, see $WORK/build-new.log"
 fi
 go build -C "$REPO" -o "$RV_BIN" ./cmd/rendezvous >"$WORK/build-rv.log" 2>&1 \

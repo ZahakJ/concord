@@ -82,10 +82,10 @@ go test -race -short ./...
 
 `npm --prefix frontend` runs scripts with the repository root as the working directory, not `frontend/`.
 
-The `Makefile` has two shortcuts for the Go suite. Both run the integration tests, but over `./internal/...` and the root package only, so they skip `cmd/` (including the rendezvous guest-framing test and the bot integration test) and `mobile/`:
+The `Makefile` has two shortcuts for the Go suite. Both run the integration tests, but over `./internal/...` and `./cmd/concord-app` only, so they skip the other `cmd/` packages (including the rendezvous guest-framing test and the bot integration test) and `mobile/`:
 
 ```sh
-make test   # go test ./internal/... . -count=1
+make test   # go test ./internal/... ./cmd/concord-app -count=1
 make race   # the same under -race
 ```
 
@@ -102,7 +102,7 @@ BASE_PORT=9000 make peers   # a different port block
 make dev-clean      # delete .dev/
 ```
 
-It pins one API token for the whole run and prints each peer's URL with it as `?t=`. Open each URL in a separate browser window. Peers find each other over mDNS within a few seconds; logs are in `.dev/peerN.log`. The script also prints a `curl` command for calling a peer's `/rpc` with that token, and [Contributing](../../CONTRIBUTING.md#the-multi-peer-dev-loop) walks through driving peers from the shell.
+It pins one API token for the whole run and prints each peer's URL with it as `?t=`. Open each URL in a separate browser window. Peers find each other over mDNS within a few seconds; logs are in `.dev/peerN.log`. The script also prints a `curl` command for calling a peer's `/rpc` with that token, and [Contributing](../../.github/CONTRIBUTING.md#the-multi-peer-dev-loop) walks through driving peers from the shell.
 
 To test internet-style discovery, `make rendezvous-run` starts a local rendezvous and prints a multiaddr; point peers at it with `CONCORD_BOOTSTRAP`.
 

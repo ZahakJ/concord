@@ -82,7 +82,9 @@ jobs:
       - name: Build frontend
         run: cd frontend && npm ci && npm run build && node src/lib/keydoor.test.mjs --dist
       # `wails build` emits a raw binary (Linux), a .app bundle (macOS), or an
-      # .exe (Windows) into build/bin/, all carrying the embedded Concorde icon.
+      # .exe (Windows) into cmd/concord-app/build/bin/, all carrying the embedded
+      # Concorde icon. cmd/concord-app is the Wails project dir (wails.json, build/);
+      # wails.json points frontend:dir at ../../frontend.
       #
       # -skipbindings is REQUIRED: Wails v2.12.0's JS-binding *generator*
       # (wailsbindings) deadlocks under Go 1.26, hanging the whole build. We
@@ -102,7 +104,7 @@ jobs:
         shell: pwsh
         run: |
           $v = "${{ github.ref_name }}" -replace '^v',''
-          (Get-Content wails.json -Raw) -replace '"productVersion": "[^"]*"', ('"productVersion": "' + $v + '"') | Set-Content wails.json
+          (Get-Content cmd/concord-app/wails.json -Raw) -replace '"productVersion": "[^"]*"', ('"productVersion": "' + $v + '"') | Set-Content cmd/concord-app/wails.json
           Write-Host "productVersion -> $v"
       # -ldflags stamps internal/version.Version (the tag) into the binary for the update
       # check. Wails still adds -w -s in production; that's fine — the version
@@ -110,6 +112,7 @@ jobs:
       # repository variable CONCORD_RENDEZVOUS (Settings > Variables); unset, the
       # app names no node, which is what a fork gets until it sets its own.
       - name: Build native app
+        working-directory: cmd/concord-app
         run: wails build -tags "wails webkit2_41" -skipbindings -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=${{ github.ref_name }} -X github.com/ZahakJ/concord/internal/version.Rendezvous=${{ vars.CONCORD_RENDEZVOUS }}"
 
       # Name each output per-OS so it's a direct download and doesn't collide
@@ -122,21 +125,21 @@ jobs:
       - name: Package (Linux — bare binary)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          bin=$(find build/bin -maxdepth 1 -type f | head -1)
+          bin=$(find cmd/concord-app/build/bin -maxdepth 1 -type f | head -1)
           echo "packaging $bin"
           cp "$bin" ${{ matrix.out }}-${{ github.ref_name }}
       - name: Package (Windows — bare .exe)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          $exe = Get-ChildItem build/bin -Filter *.exe | Select-Object -First 1
+          $exe = Get-ChildItem cmd/concord-app/build/bin -Filter *.exe | Select-Object -First 1
           Write-Host "packaging $($exe.FullName)"
           Copy-Item $exe.FullName ${{ matrix.out }}-${{ github.ref_name }}.exe
       - name: Package (macOS — zip the .app bundle)
         if: matrix.os == 'macos-latest'
         run: |
-          cd build/bin
-          zip -r -q ../../${{ matrix.out }}-${{ github.ref_name }}.zip *.app
+          cd cmd/concord-app/build/bin
+          zip -r -q ../../../../${{ matrix.out }}-${{ github.ref_name }}.zip *.app
 
       - uses: actions/upload-artifact@v7
         with:
@@ -283,7 +286,7 @@ jobs:
             -not -path '*/concord-android/*' \
             -not -path '*/concord-ios-archive/*' \
             -exec cp {} release-assets/ \;
-          cp WINDOWS.md release-assets/
+          cp docs/WINDOWS.md release-assets/
           echo "Release assets:" && ls -lh release-assets/
       - name: Generate SHA256SUMS
         # Excludes the manifest itself explicitly rather than relying on glob

@@ -1,16 +1,16 @@
 /*
  * Concord: the 1:1 DM handshake, through to application messages.
- * (The mailbox envelope is formal/dm-envelope.spthy.)
+ * (The mailbox envelope is docs/formal/dm-envelope.spthy.)
  *
  * This theory models what the Go code does, not what DESIGN.md says. Each
- * rule names the function it follows. formal/README.md lists what is
+ * rule names the function it follows. docs/formal/README.md lists what is
  * abstracted away and what every lemma means; the TestModel* tests
  * tie the terms below to the bytes the code produces.
  *
  * Tool: tamarin-prover 1.12.0, Maude 3.5.1.
  *
- *   tamarin-prover -c=60 --prove formal/dm-handshake.spthy            the shipped protocol
- *   tamarin-prover -c=60 -DPQFIX --prove formal/dm-handshake.spthy    the proposed repair
+ *   tamarin-prover -c=60 --prove docs/formal/dm-handshake.spthy            the shipped protocol
+ *   tamarin-prover -c=60 -DPQFIX --prove docs/formal/dm-handshake.spthy    the proposed repair
  *
  * (scripts/formal.sh runs both, with the flags they need.)
  *
@@ -347,7 +347,7 @@ rule Reveal_State_Key:
 //
 // Every ciphertext is handed to the adversary. That covers both lanes the
 // code uses: gossipsub, and the mailbox envelope, whose own secrecy is the
-// subject of formal/dm-envelope.spthy and is not relied on here.
+// subject of docs/formal/dm-envelope.spthy and is not relied on here.
 rule Send:
     let pkP  = pk(skP)
         asig = sign(<'msg', ~mid, ch, pkP, h(~m)>, skP)

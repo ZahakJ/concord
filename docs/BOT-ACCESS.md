@@ -794,7 +794,7 @@ key for every honest sender.
 **7. Agents and direct messages** (§9). The allowlist lines, the report,
 the bridge's refusal, the header line on a chat with a declared bot.
 
-**What a later formal model should prove.** Model 3 (`formal/README.md`)
+**What a later formal model should prove.** Model 3 (`docs/formal/README.md`)
 is planned to cover `bot_mark` and agent pairing; this belongs in it. With
 the owner's seed never revealed:
 

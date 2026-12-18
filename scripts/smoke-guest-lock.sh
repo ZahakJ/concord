@@ -54,7 +54,7 @@ trap cleanup EXIT
 
 echo "== build (UI + web binary + rendezvous)"
 npm --prefix frontend run build >"$TMP/npm-build.log" 2>&1 || { echo "FAIL: frontend build (see $TMP/npm-build.log)" >&2; exit 1; }
-go build -o "$TMP/concord-web" . || { echo "FAIL: go build ." >&2; exit 1; }
+go build -o "$TMP/concord-web" ./cmd/concord-app || { echo "FAIL: go build ./cmd/concord-app" >&2; exit 1; }
 go build -o "$TMP/rendezvous" ./cmd/rendezvous || { echo "FAIL: go build ./cmd/rendezvous" >&2; exit 1; }
 
 echo "== start rendezvous (p2p :$RDV_P2P, guest gateway :$GATEWAY)"

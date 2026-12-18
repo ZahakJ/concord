@@ -93,7 +93,7 @@
 <li>On <strong>Windows protected your PC</strong>, click <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
 <li>If Defender quarantines the file, open <strong>Windows Security → Virus &amp; threat protection → Protection history</strong>, find the Concord item, and choose <strong>Allow</strong> (and <strong>Restore</strong> if it was removed).</li>
 </ul>
-<p><a href="https://github.com/ZahakJ/concord/blob/main/WINDOWS.md" rel="noreferrer">WINDOWS.md</a> has the full steps, including a folder exclusion for repeated blocks. Every release asset is listed in <code>SHA256SUMS</code> with an Ed25519 signature, and the app checks that signature before installing an update.</p>
+<p><a href="https://github.com/ZahakJ/concord/blob/main/docs/WINDOWS.md" rel="noreferrer">WINDOWS.md</a> has the full steps, including a folder exclusion for repeated blocks. Every release asset is listed in <code>SHA256SUMS</code> with an Ed25519 signature, and the app checks that signature before installing an update.</p>
 <h3 id="the-web-build-exits-at-start"><a class="anchor" href="#the-web-build-exits-at-start" aria-hidden="true">#</a>The web build exits at start</h3>
 <p>The web build serves its interface on <code>127.0.0.1:8787</code>. If another program, or a second copy of Concord, holds that address, it retries for about five seconds and then exits with an error. Close the other copy, or start this one on a different address with <code>CONCORD_WEB_ADDR=127.0.0.1:8788</code>.</p>
 <h3 id="android-stops-receiving-in-the-background"><a class="anchor" href="#android-stops-receiving-in-the-background" aria-hidden="true">#</a>Android stops receiving in the background</h3>

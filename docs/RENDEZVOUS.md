@@ -152,14 +152,15 @@ hand the address to anyone.
 
 ## Run one on fly.io
 
-`fly.rendezvous.toml` in the repository root is a working deployment on a free
-account. Rename the app first — fly app names are globally unique.
+`infra/rendezvous/fly.rendezvous.toml` is a working deployment on a free
+account. Run the commands below from the repository root: that is the build
+context the image needs. Rename the app first — fly app names are globally unique.
 
 ```sh
-fly launch --no-deploy -c fly.rendezvous.toml
+fly launch --no-deploy -c infra/rendezvous/fly.rendezvous.toml
 fly secrets set CONCORD_RELAY_SEED=$(openssl rand -hex 32)
 fly secrets set CONCORD_PUBLIC_HOST=<your-app>.fly.dev
-fly deploy -c fly.rendezvous.toml
+fly deploy -c infra/rendezvous/fly.rendezvous.toml
 fly logs                      # read the printed /dns/… address
 ```
 
@@ -175,7 +176,7 @@ one inbound TCP port that the edge delivers, and nothing else from the network.
 Turning it on is staged, so that a relay is never listed before it has carried
 bytes from outside:
 
-1. Uncomment the TCP 3478 service at the end of `fly.rendezvous.toml` (it
+1. Uncomment the TCP 3478 service at the end of `infra/rendezvous/fly.rendezvous.toml` (it
    declares the PROXY protocol, which the relay needs behind the edge to
    know each client's address), set `CONCORD_TURN_SECRET` as a secret and
    deploy. Leave `CONCORD_TURN_ADVERTISE` unset. The log says

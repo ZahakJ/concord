@@ -4,7 +4,7 @@ package main
 //
 // Over TCP the relay's socket peer on fly.io is the edge, not the client, so
 // a limit per client address would be one limit for everybody. The service is
-// therefore declared with the PROXY protocol (fly.rendezvous.toml), and the
+// therefore declared with the PROXY protocol (infra/rendezvous/fly.rendezvous.toml), and the
 // edge opens every connection with a binary header naming the client. The
 // header is read only behind fly (behindFly), where the edge writes it; a
 // client's own header then arrives after the edge's, as TURN bytes, and the

@@ -1,6 +1,6 @@
 package mbxseal
 
-// Conformance with formal/dm-envelope.spthy.
+// Conformance with docs/formal/dm-envelope.spthy.
 //
 // Each test here rebuilds, from primitives and without calling the function
 // under test for the step it checks, the term the Tamarin model writes for a
@@ -84,7 +84,7 @@ func TestModelEnvelopeTerm(t *testing.T) {
 	gcm, _ := cipher.NewGCM(blk)
 	want := gcm.Seal(append([]byte(nil), hdr...), nonce, vectorPayload, append([]byte("concord mbox v2\x00"), hdr...))
 	if !bytes.Equal(env, want) {
-		t.Fatal("a version 2 envelope is no longer the term formal/dm-envelope.spthy models")
+		t.Fatal("a version 2 envelope is no longer the term docs/formal/dm-envelope.spthy models")
 	}
 
 	// Model, rule Open: the opener's salt is over ITS OWN two

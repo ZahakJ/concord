@@ -32,7 +32,7 @@ trap cleanup EXIT
 
 echo "== build current binaries"
 npm --prefix frontend run build >"$TMP/npm.log" 2>&1 || { echo "FAIL frontend build" >&2; exit 1; }
-go build -o "$TMP/new-concord-web" . || exit 1
+go build -o "$TMP/new-concord-web" ./cmd/concord-app || exit 1
 go build -o "$TMP/new-rendezvous" ./cmd/rendezvous || exit 1
 
 run_case() { # name rendezvous_bin app_bin

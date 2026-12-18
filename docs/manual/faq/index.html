@@ -80,7 +80,7 @@ per call.</p>
 <h3 id="what-cryptography-does-it-use"><a class="anchor" href="#what-cryptography-does-it-use" aria-hidden="true">#</a>What cryptography does it use?</h3>
 <p>Ed25519 identities, MLS (RFC 9420) for every guild and direct message, and
 DTLS-SRTP for calls. The vendored MLS library and its local changes are listed
-in <a href="https://github.com/ZahakJ/concord/blob/main/THIRD-PARTY-NOTICES.md" rel="noreferrer">THIRD-PARTY-NOTICES.md</a>; what is and is not
+in <a href="https://github.com/ZahakJ/concord/blob/main/docs/THIRD-PARTY-NOTICES.md" rel="noreferrer">THIRD-PARTY-NOTICES.md</a>; what is and is not
 protected is in <a href="../design/#13-threat-model-what-concord-defends-against">DESIGN.md §13</a>.</p>
 <h3 id="can-i-bring-an-existing-communitys-history"><a class="anchor" href="#can-i-bring-an-existing-communitys-history" aria-hidden="true">#</a>Can I bring an existing community's history?</h3>
 <p>Yes. A guild owner can import a chat-history export into a signed, encrypted
@@ -91,11 +91,11 @@ under <strong>Data → Import a chat archive</strong>.</p>
 The headless build (<code>make cli</code>) has a <code>--bot</code> mode that speaks
 newline-delimited JSON on stdin and stdout; see <a href="../bots/">BOTS.md</a>.</p>
 <h3 id="why-does-windows-warn-about-the-download"><a class="anchor" href="#why-does-windows-warn-about-the-download" aria-hidden="true">#</a>Why does Windows warn about the download?</h3>
-<p>The binaries are not code-signed. <a href="https://github.com/ZahakJ/concord/blob/main/WINDOWS.md" rel="noreferrer">WINDOWS.md</a> explains the
+<p>The binaries are not code-signed. <a href="https://github.com/ZahakJ/concord/blob/main/docs/WINDOWS.md" rel="noreferrer">WINDOWS.md</a> explains the
 warning and the alternatives. Every release is listed in <code>SHA256SUMS</code> with an
 Ed25519 signature, and the app verifies that signature before updating itself.</p>
 <h3 id="how-do-i-report-a-security-problem"><a class="anchor" href="#how-do-i-report-a-security-problem" aria-hidden="true">#</a>How do I report a security problem?</h3>
-<p>Privately; see <a href="https://github.com/ZahakJ/concord/blob/main/SECURITY.md" rel="noreferrer">SECURITY.md</a>.</p>
+<p>Privately; see <a href="https://github.com/ZahakJ/concord/blob/main/.github/SECURITY.md" rel="noreferrer">SECURITY.md</a>.</p>
     </article>
     <p class="edit"><a href="https://github.com/ZahakJ/concord/edit/main/docs/FAQ.md" rel="noreferrer">Edit this page on GitHub</a></p>
     <nav class="pager" aria-label="Previous and next"><a class="pager__link pager__link--prev" href="../troubleshooting/"><span class="pager__kicker">Previous</span><span class="pager__title">Troubleshooting</span></a><a class="pager__link pager__link--next" href="../architecture/"><span class="pager__kicker">Next</span><span class="pager__title">Architecture</span></a></nav>

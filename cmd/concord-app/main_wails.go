@@ -15,7 +15,7 @@ package main
 
 import (
 	"context"
-	"embed"
+	_ "embed"
 	"flag"
 	"fmt"
 	"net/http"
@@ -27,6 +27,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/ZahakJ/concord/frontend"
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/cli"
@@ -34,8 +35,8 @@ import (
 	"github.com/ZahakJ/concord/internal/store"
 )
 
-//go:embed all:frontend/dist
-var assets embed.FS
+// assets is the built UI (frontend/dist), embedded by package frontend.
+var assets = frontend.Dist
 
 // appIcon is embedded so the window/taskbar shows the Concorde logo even when
 // building with a direct `go build -tags wails` (which bypasses the Wails CLI's
