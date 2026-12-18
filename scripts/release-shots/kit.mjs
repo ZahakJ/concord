@@ -98,6 +98,20 @@ export function makeKit(t, scene) {
         unlock: false,
         ...rest,
       });
+      // Invite and link codes list the capturing machine's addresses, its
+      // public IPv6 among them, and these pictures ship in every build and
+      // the README. Every shot gets codes that hold nothing.
+      await app.ctx.route("**/rpc", async (route) => {
+        let method = "";
+        try {
+          method = JSON.parse(route.request().postData() || "{}").method;
+        } catch {}
+        if (method === "InviteCode" || method === "LinkOffer") {
+          const code = Buffer.from(Array.from({ length: 190 }, (_, i) => (i * 73 + 41) & 255)).toString("base64url");
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: code }) });
+        }
+        return route.fallback();
+      });
       if (quiet.length) {
         const seen = Object.fromEntries(quiet.flatMap((id) => [[id, true], [`heir:${id}`, true]]));
         await app.ctx.addInitScript((s) => localStorage.setItem("heirNudgeDismissed", s), JSON.stringify(seen));
