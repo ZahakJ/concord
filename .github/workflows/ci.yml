@@ -208,6 +208,11 @@ jobs:
           # The runner's Google Chrome, not Playwright's Chromium: the
           # latter has no H.264 or AAC, so the video specs' clip never played.
           CHROMIUM: /usr/bin/google-chrome
+      # A spec leaves a directory it made unreadable on purpose (the import
+      # picker's escape test); the upload stopped at it and kept nothing.
+      - name: Make what a failure left behind readable
+        if: failure()
+        run: chmod -R u+rwX .dev/e2e || true
       - name: Keep what a failure left behind
         if: failure()
         uses: actions/upload-artifact@v7
