@@ -324,11 +324,14 @@ jobs:
       # with `permissions: contents: write` is enough — no personal access token
       # is involved, so a fork's release works with no secrets configured.
       - name: Publish GitHub Release
-        # Pinned by commit (v3.0.4): this step runs with contents: write.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        # Pinned by commit (v3.0.5): this step runs with contents: write.
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
         with:
           files: release-assets/*
           fail_on_unmatched_files: false
           generate_release_notes: true
+          # Since v3.0.5 a run on an existing release replaces its notes with the
+          # generated ones unless this is set; the script-made release keeps its own.
+          append_body: true
           # Unsigned means draft. See the signing step above for why.
           draft: ${{ steps.sign.outputs.signed != 'true' }}
