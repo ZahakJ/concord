@@ -449,6 +449,9 @@ func (c *fakeCore) MirrorPolicy(string, string) *app.BridgePolicy {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.policy
+	// A copy of the rooms too, as the core's own is decoded fresh: a test
+	// that edits a room under c.mu must not race a runner reading its copy.
+	p.Rooms = append(p.Rooms[:0:0], p.Rooms...)
 	return &p
 }
 
