@@ -36,7 +36,11 @@ func TestReview20ATokenInAStructFieldDoesNotPrint(t *testing.T) {
 // resume: the stream goes on, on the same session.
 func TestReview20AnOversizedDispatchIsSkipped(t *testing.T) {
 	w := newWorld(t)
-	w.f.SetHeartbeat(time.Second)
+	// A long beat: the ACK queues behind the 8 MiB frame, and under the race
+	// detector on a slow runner reading that frame took longer than two
+	// one-second beats, so the heartbeat called the connection a zombie and
+	// resumed. Discord's own interval is about 41 s.
+	w.f.SetHeartbeat(30 * time.Second)
 	s := w.stream(t)
 	waitConnected(t, w)
 	dispatch(w, "1500000000000000001", "before")
