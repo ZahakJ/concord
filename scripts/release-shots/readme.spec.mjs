@@ -4,8 +4,10 @@
 //   RELEASE_SHOTS_RAW=.dev/readme-shots node scripts/e2e/run.mjs scripts/release-shots/readme.spec.mjs
 //
 // and encode .dev/readme-shots/readme/*.png into docs/media/readme/ as webp
-// (guild-phone-* becomes phone-*), each under about 150 KB.
-import { test } from "../e2e/harness.mjs";
+// (guild-phone-* becomes phone-*), each under about 150 KB. The tour at the
+// top is frames, not a still: README_TOUR_THEME=light|dark picks its theme,
+// and tour.mjs turns .dev/readme-shots/readme/tour into tour-<theme>.webp.
+import { sleep, test } from "../e2e/harness.mjs";
 import { makeKit, speakingMic } from "./kit.mjs";
 import { writeExport } from "./scenes.mjs";
 import { execFileSync } from "node:child_process";
@@ -480,4 +482,219 @@ scene("themes", async (k) => {
     await k.capture(m, "theme", { x: 0, y: 0, width: 1000, height: 640 }, { settle: 1500 });
     await m.close();
   }
+});
+
+// The README's opening picture: a short tour of the app, recorded as frames
+// (Chrome's screencast, at twice the pixels) for tour.mjs to cut and encode.
+// A pointer is drawn into the page, since a screencast shows none, and a key
+// cap shows what was pressed.
+function tourOverlay() {
+  const put = () => {
+    if (document.getElementById("tour-pointer")) return;
+    const css = document.createElement("style");
+    css.textContent = `
+#tour-pointer,#tour-keys{position:fixed;margin:0;border:0;padding:0;background:none;overflow:visible;inset:auto;pointer-events:none}
+#tour-pointer{left:0;top:0;width:24px;height:30px;transform:translate(-100px,-100px);z-index:2147483647}
+#tour-pointer svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+#tour-pointer .ring{position:absolute;left:-14px;top:-14px;width:28px;height:28px;border-radius:50%;border:2px solid rgba(255,255,255,.9);opacity:0;transform:scale(.4)}
+#tour-pointer.down .ring{animation:tour-ring .45s ease-out}
+@keyframes tour-ring{0%{opacity:.9;transform:scale(.4)}100%{opacity:0;transform:scale(1.5)}}
+#tour-keys{left:50%;bottom:48px;transform:translateX(-50%);display:flex;gap:6px;opacity:0;transition:opacity .18s ease}
+#tour-keys.on{opacity:1}
+#tour-keys kbd{font:600 15px/1 Inter,system-ui,sans-serif;color:#f4f4f6;background:rgba(28,29,34,.92);border:1px solid rgba(255,255,255,.18);border-bottom-width:3px;border-radius:8px;padding:9px 12px;box-shadow:0 6px 20px rgba(0,0,0,.35)}`;
+    document.head.appendChild(css);
+    const p = document.createElement("div");
+    p.id = "tour-pointer";
+    p.popover = "manual";
+    p.innerHTML = `<span class="ring"></span><svg width="24" height="30" viewBox="0 0 24 30"><path d="M2 2v22l6-5.5 4 9 3.6-1.6-4-8.9H20z" fill="#fff" stroke="#111" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+    const k = document.createElement("div");
+    k.id = "tour-keys";
+    k.popover = "manual";
+    document.body.append(p, k);
+    // Keep both above any dialog: the top layer stacks in order shown.
+    const raise = () => {
+      for (const el of [p, k]) {
+        try {
+          el.hidePopover();
+        } catch {}
+        el.showPopover();
+      }
+    };
+    raise();
+    new MutationObserver(() => {
+      if (document.querySelector("dialog[open]") && document.body.lastElementChild !== k) raise();
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    addEventListener("mousemove", (e) => (p.style.transform = `translate(${e.clientX - 2}px,${e.clientY - 2}px)`), true);
+    addEventListener("mousedown", () => {
+      p.classList.remove("down");
+      void p.offsetWidth;
+      p.classList.add("down");
+    }, true);
+    window.__tourKeys = (keys, ms) => {
+      k.innerHTML = keys.map((x) => `<kbd>${x}</kbd>`).join("");
+      k.classList.add("on");
+      raise();
+      setTimeout(() => k.classList.remove("on"), ms || 1100);
+    };
+    // A test world has no rendezvous: its warnings about call servers and a
+    // media relay are not part of the scene.
+    const hide = document.createElement("style");
+    hide.textContent = ".toasts{display:none!important}";
+    document.head.appendChild(hide);
+    new MutationObserver(() => {
+      for (const el of document.querySelectorAll(".warn-line")) if (/No media relay/.test(el.textContent || "")) el.remove();
+    }).observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.body) put();
+  else addEventListener("DOMContentLoaded", put);
+}
+
+// Frames as fast as Chrome will hand them over, each with the time it was
+// taken, written as they come so a long take does not sit in memory. The
+// page paints at twice the pixels and each frame is scaled to `width`;
+// Chrome's screencast would be quicker, but paints at one.
+async function record(app, dir, { width: out = 1600 } = {}) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const cdp = await app.ctx.newCDPSession(app.page);
+  const { width, height } = app.page.viewportSize();
+  const clip = { x: 0, y: 0, width, height, scale: out / width };
+  const frames = [];
+  const marks = [];
+  let on = true;
+  const loop = (async () => {
+    while (on) {
+      const t0 = Date.now() / 1000;
+      const r = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 95, optimizeForSpeed: true, clip }).catch(() => null);
+      if (!r) continue;
+      const file = `${String(frames.length).padStart(5, "0")}.jpg`;
+      frames.push({ t: t0, file });
+      fs.writeFile(path.join(dir, file), Buffer.from(r.data, "base64"), () => {});
+    }
+  })();
+  return {
+    mark(name) {
+      marks.push({ name, t: Date.now() / 1000 });
+    },
+    async stop() {
+      on = false;
+      await loop;
+      await sleep(500);
+      fs.writeFileSync(path.join(dir, "timeline.json"), JSON.stringify({ slow: this.slow || 1, frames, marks }, null, 1));
+      return frames.length;
+    },
+  };
+}
+
+// The take runs at 1/SLOW speed, page animations and script alike, and
+// tour.mjs plays it back at full speed: a frame grabbed every 50 ms of the
+// take is one every 25 ms of the picture.
+const SLOW = Number(process.env.README_TOUR_SLOW || 2);
+const nap = (ms) => sleep(ms * SLOW);
+
+// Glides the pointer to the middle of `loc` the way a hand would, and clicks.
+async function glide(page, loc, { click = true, ms = 380 } = {}) {
+  const b = await loc.boundingBox();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: Math.round((ms * SLOW) / 30) });
+  if (click) {
+    await nap(140);
+    await page.mouse.down();
+    await nap(70);
+    await page.mouse.up();
+  }
+}
+
+scene("tour", async (k) => {
+  const { people, g, h } = await ridgeRoad(k, ["maya", "tomas", "lina", "jonas", "priya"]);
+  const [maya, tomas, lina, jonas, priya] = people;
+  const mix = g.channel("mixing");
+  const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+  const j = await jonas.open({ viewport: "laptop", watchMedia: true, init: shareAndSoftMic });
+  for (const a of [t, j]) {
+    await a.openChannel("general", "Ridge Road");
+    await a.page.locator(".channel", { hasText: "Writers room" }).first().click();
+  }
+  await j.page.getByRole("button", { name: "Share screen" }).first().click();
+  await readAll(maya, g, h);
+  const theme = process.env.README_TOUR_THEME || "dark";
+  // No hover previews of the room: the pointer crosses it on the way to
+  // joining, and a card for a call you are already in is noise.
+  const m = await k.open(maya, { theme, viewport: { width: 1100, height: 700 }, watchMedia: true, init: shareAndSoftMic, prefs: { peekHover: false }, quiet: [g.id, h.id] });
+  const page = m.page;
+  await m.ctx.addInitScript(tourOverlay);
+  await page.evaluate(tourOverlay);
+  await m.openChannel("mixing", "Ridge Road");
+  await page.getByText("Friday works").first().waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: "Close the inspector" }).click().catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const rest = { x: 150, y: 520 }; // empty sidebar, where hovering shows nothing
+  await page.mouse.move(rest.x, rest.y);
+  const anim = await m.ctx.newCDPSession(page);
+  await anim.send("Animation.enable");
+  await anim.send("Animation.setPlaybackRate", { playbackRate: 1 / SLOW });
+  await sleep(1500);
+
+  const rec = await record(m, path.join(process.env.RELEASE_SHOTS_RAW, "readme", "tour"));
+  rec.slow = SLOW;
+  rec.mark("start");
+  await nap(500);
+  // A conversation going on: Maya answers, and three people react.
+  await glide(page, m.composer(), { ms: 420 });
+  await nap(200);
+  const line = "New thunder is perfect. Locking it in.";
+  await page.keyboard.type(line, { delay: 24 * SLOW });
+  await nap(350);
+  await page.keyboard.press("Enter");
+  const mine = page.getByText("Locking it in.").first();
+  await mine.waitFor();
+  const said = await maya.waitForMessage(mix, line);
+  await Promise.all([tomas, lina, priya].map((p) => p.waitForMessage(mix, line)));
+  await nap(300);
+  await tomas.rpc("ToggleReaction", mix, said.id, "🔥");
+  await nap(450);
+  await lina.rpc("ToggleReaction", mix, said.id, "🔥");
+  await nap(350);
+  await priya.rpc("ToggleReaction", mix, said.id, "🙌");
+  await nap(800);
+  rec.mark("palette");
+  // Ctrl+K, and a few letters to anywhere.
+  await page.evaluate((ms) => window.__tourKeys(["Ctrl", "K"], ms), 1100 * SLOW);
+  await nap(250);
+  await page.keyboard.press("Control+k");
+  await nap(550);
+  await page.keyboard.type("loc", { delay: 130 * SLOW });
+  await nap(700);
+  await page.keyboard.press("Enter");
+  await page.getByText("See you at the van").first().waitFor({ timeout: 10000 });
+  await nap(800);
+  rec.mark("call");
+  // Into the call, where Jonas is sharing his screen: a click joins, a
+  // second on your own name under the room opens the call.
+  const room = page.locator(".channel", { hasText: "Writers room" }).first();
+  await glide(page, room);
+  // Off the row while the join completes, so no tooltip sits up waiting.
+  const rb = await room.boundingBox();
+  await page.mouse.move(rb.x + rb.width * 0.4, rb.y + rb.height * 7, { steps: Math.round((260 * SLOW) / 30) });
+  rec.mark("joined");
+  const me = page.locator(".vc-member", { hasText: "Maya Okafor" }).first();
+  await me.waitFor({ timeout: 15000 });
+  await nap(150);
+  await glide(page, me, { ms: 300 });
+  // The stage is black until the share's first frame is decoded there; the
+  // picture leaves that wait out.
+  rec.mark("cut");
+  await m.waitForMedia("audio");
+  const shown = async () => page.evaluate(() => [...document.querySelectorAll("video")].some((v) => v.videoWidth > 0 && v.getBoundingClientRect().width > 600 && v.currentTime > 0));
+  await k.waitFor(shown, { timeout: 30000, message: "the share on the stage" });
+  await nap(150);
+  rec.mark("uncut");
+  await page.mouse.move(rest.x, rest.y, { steps: Math.round((420 * SLOW) / 30) });
+  await nap(3000);
+  // Back to the conversation: the call shrinks into its window.
+  rec.mark("shrink");
+  await glide(page, page.locator(".channel", { hasText: "location" }).first());
+  await nap(2400);
+  rec.mark("end");
+  k.step(`tour: ${await rec.stop()} frames`);
+  await m.close();
 });
