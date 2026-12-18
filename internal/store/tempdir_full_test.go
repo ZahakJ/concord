@@ -29,6 +29,11 @@ func TestTempDirFullStillSaves(t *testing.T) {
 		if err != nil {
 			t.Skip("no unshare")
 		}
+		// Ubuntu's AppArmor refuses unprivileged user namespaces (GitHub's
+		// runners among them): unshare fails before the script runs.
+		if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
+			t.Skipf("no unprivileged user namespace here: %v %s", err, out)
+		}
 		exe, _ := os.Executable()
 		mnt := t.TempDir()
 		db := t.TempDir()
