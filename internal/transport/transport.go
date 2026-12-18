@@ -1,28 +1,32 @@
-// Package transport lets Concord's end-to-end encrypted traffic leave the
-// internet: Bluetooth LE, an audio modem, QR codes and files, LoRa, satellite.
+// Package transport carries a guild's messages over links that are not the
+// internet. Version one has one such link, a file a person carries on a USB
+// stick; the layer is shaped so a radio can be added behind a build tag
+// without touching what is here. The design and its critique are the
+// "Off-grid links" entry in docs/IDEAS.md.
 //
-// Everything above this package is unchanged. The app still encrypts every
-// channel message with MLS and signs it as its author before it reaches the
-// network; what this package moves is that ciphertext and nothing else. It
-// never sees a key, never sees plaintext, and has no way to ask for either. A
-// link here is just a pipe for opaque bytes, and the security of a message
-// that crossed a LoRa radio is exactly the security of one that crossed
-// gossipsub: MLS decides whether it is genuine, and the author's signature
-// inside it is what survives.
+// What a link carries is the MLS ciphertext gossipsub would have carried,
+// sealed a second time. MLS frames name their group and epoch in the clear,
+// and commits are public messages that list who joins, so the raw frames are
+// not fit to leave on a stick or to broadcast. Every bundle is therefore
+// sealed again under a key exported from the group's current MLS epoch, with
+// its header as associated data (seal.go). Only a member at that epoch can
+// recognise a bundle as its guild's, open it, or forge one; the inner MLS
+// layer still decides whether the message inside is genuine.
 //
 // The pieces:
 //
-//   - Transport (this file) is one physical link, described by its Caps: how
-//     big a frame it carries, how fast, what it costs, whether ciphertext is
-//     even legal on it, and whether it moves frames live or only when a person
-//     carries them.
-//   - Bundle (bundle.go) is the unit that travels: a compact header plus one
-//     ciphertext, fragmented to fit a 200-byte radio frame and reassembled on
-//     the far side.
-//   - Manager (manager.go) owns the links: which are on, which a message goes
-//     out on, deduplication across all of them, relaying for nearby phones,
-//     and the outbox that holds frames for links a person must trigger or pay
-//     for.
+//   - Transport (this file) is one physical link, described by its Caps.
+//   - seal.go is the wire format: the sealed bundle, its day and tag, and the
+//     fragments a bundle is cut into when a link's frames are smaller.
+//   - Keyring (keyring.go) holds the exported keys of the last few epochs of
+//     every guild this device carries.
+//   - Manager (manager.go) owns the links, the outboxes, the deduplication set
+//     (seen.go) and the hand-off to the app, which decides whether MLS accepts
+//     what arrived.
+//
+// Scope is deliberately narrow: channel messages and commits of guilds. Direct
+// conversations, attachments, Welcomes and joins do not travel here, and a
+// device never carries a bundle for a guild it is not in.
 package transport
 
 import (
@@ -34,51 +38,27 @@ import (
 type Mode string
 
 const (
-	// Live links send as soon as they are handed a frame: BLE, a LAN,
-	// a LoRa node. The Manager fans every eligible message out on them.
+	// Live links send as soon as they are handed a frame.
 	Live Mode = "live"
-	// Manual links hold frames in an outbox until the person acts: plays the
-	// audio, shows the QR sequence, writes the file, or approves the charge.
-	// Nothing on a manual link is ever sent behind the user's back.
+	// Manual links hold frames in an outbox until the person acts: saves the
+	// file, shows the codes. Nothing on a manual link leaves behind the
+	// user's back.
 	Manual Mode = "manual"
 )
 
 // Caps is what a link can do, as plainly as the settings page shows it.
 type Caps struct {
 	// MTU is the largest frame Send accepts, in bytes. Bundles larger than
-	// this are fragmented (bundle.go).
+	// this are fragmented (seal.go).
 	MTU int `json:"mtu"`
-	// Bitrate is the sustained useful throughput in bits per second — the
-	// honest number, after framing and duty-cycle, not the PHY rate.
+	// Bitrate is the sustained useful throughput in bits per second, after
+	// framing and duty cycle. Zero for a link a person carries.
 	Bitrate int `json:"bitrate"`
-	// Latency is a typical one-hop delivery time for a single frame.
-	Latency time.Duration `json:"latency"`
-	// CostMicroUSD is what one frame costs the sender, in millionths of a
-	// dollar. Any non-zero cost makes the link Manual regardless of Mode: a
-	// paid frame waits in the outbox until the user approves the total.
-	CostMicroUSD int64 `json:"costMicroUSD"`
-	// Encryption is whether ciphertext may lawfully be sent on this medium.
-	// Amateur (FCC §97.113) and GMRS/FRS (§95.1733) bands forbid it. Concord
-	// only ever has ciphertext to send, so a link with this false is never
-	// selected for anything — the field exists so such a link can be listed
-	// and explained, not used.
-	Encryption bool `json:"encryption"`
-	// Local means the link needs no infrastructure: no internet, no tower, no
-	// satellite. Offline mode uses only Local links.
-	Local bool `json:"local"`
-	// Mode is Live or Manual (see above).
+	// Mode is Live or Manual.
 	Mode Mode `json:"mode"`
-	// Range is a human description of reach, e.g. "~30 m", "2–15 km".
+	// Range is a human description of reach.
 	Range string `json:"range"`
-	// SelfMeshing means the link floods frames across its own mesh already —
-	// a Meshtastic node rebroadcasts, Reticulum routes. The Manager never
-	// relays on such a link: doing it again on top only doubles the airtime
-	// of a channel that has very little.
-	SelfMeshing bool `json:"selfMeshing"`
 }
-
-// Paid reports whether sending on the link costs money.
-func (c Caps) Paid() bool { return c.CostMicroUSD > 0 }
 
 // State is a link's availability, independent of whether the user turned it
 // on.
@@ -86,8 +66,8 @@ type State string
 
 const (
 	Available  State = "available"   // hardware present and usable
-	NoHardware State = "no-hardware" // nothing to talk to (no adapter, no node, no modem)
-	Failed     State = "error"       // hardware present but misbehaving; Detail says how
+	NoHardware State = "no-hardware" // nothing to talk to
+	Failed     State = "error"       // present but misbehaving; Detail says how
 )
 
 // Status is a point-in-time availability report.
@@ -102,23 +82,27 @@ type Deliver func(frame []byte)
 // Transport is one physical link.
 //
 // Implementations must be safe for concurrent use. Start is only called once
-// the user has enabled the link — a transport must not power a radio,
-// advertise, open a microphone, or touch a serial port before that, because
-// enabling a radio is the user's decision, not the app's.
+// the user has enabled the link: a transport must not power a radio,
+// advertise, or open a device before that.
 type Transport interface {
-	// Name is a short, stable identifier: "ble", "audio", "meshtastic".
+	// Name is a short, stable identifier, such as "file".
 	Name() string
-	// Label is what the settings page calls it: "Bluetooth LE".
+	// Label is what the settings page calls it.
 	Label() string
 	Caps() Caps
-	// Probe reports availability without starting anything: it may look for
-	// an adapter or a serial device, but must not transmit.
+	// Probe reports availability without starting or transmitting anything.
 	Probe() Status
-	// Start begins receiving; every arriving frame goes to deliver. It returns
-	// once the link is up; reception continues until ctx ends or Stop.
+	// Start begins receiving; every arriving frame goes to deliver. It
+	// returns once the link is up; reception continues until ctx ends or
+	// Stop.
 	Start(ctx context.Context, deliver Deliver) error
 	Stop() error
-	// Send transmits one frame of at most Caps().MTU bytes. For a Manual link
-	// the Manager calls this only when the user releases the outbox.
+	// Send transmits one frame of at most Caps().MTU bytes. A Manual link is
+	// never asked to.
 	Send(ctx context.Context, frame []byte) error
 }
+
+// liveAirtime is the longest a Live link may spend on one bundle before the
+// Manager leaves it off that link: a minute-long burst for a chat line starves
+// everyone else on the channel.
+const liveAirtime = 60 * time.Second

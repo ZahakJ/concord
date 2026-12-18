@@ -105,8 +105,9 @@ export const SETTINGS_GROUPS = [
       {
         kind: "offgrid",
         title: "Off-grid links",
-        icon: "bolt",
-        sub: "Bluetooth, radio, satellite & files when there's no internet",
+        icon: "drive",
+        hue: "#c9a227",
+        sub: "Carry guild messages on a USB stick when there's no internet",
       },
       {
         kind: "linkDevice",

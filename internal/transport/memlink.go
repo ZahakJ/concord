@@ -7,9 +7,8 @@ import (
 )
 
 // Air is a simulated shared medium: every frame one MemLink sends reaches
-// every other MemLink on the same Air, as on a radio channel. Tests use it,
-// and the hardware simulators (Meshtastic, Iridium) build on it so the stack
-// above them runs the same code against simulated air as against real.
+// every other MemLink on the same Air, as on a radio channel. Tests use it to
+// run the layer as a live link would, with no hardware.
 type Air struct {
 	mu    sync.Mutex
 	links map[*MemLink]bool

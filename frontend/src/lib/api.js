@@ -387,11 +387,6 @@ export const api = {
   // Off-grid links (internal/transport, bridge/offgrid.go).
   offGrid: () => call("OffGrid"),
   setLinkEnabled: (name, on) => call("SetLinkEnabled", name, on),
-  setLinksOffline: (on) => call("SetLinksOffline", on),
-  setLinksRelay: (on) => call("SetLinksRelay", on),
-  flushLink: (name, count, expectCost) => call("FlushLink", name, count, expectCost),
-  peekLink: (name) => call("PeekLink", name),
-  discardLinkQueued: (name, count) => call("DiscardLinkQueued", name, count),
   exportLink: (name) => call("ExportLink", name),
   importLinkPack: (b64) => call("ImportLinkPack", b64),
   // Whether anyone is looking at THIS page; the backend votes across every

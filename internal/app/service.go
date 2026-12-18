@@ -111,8 +111,8 @@ type Service struct {
 	// peers remembers where we reached other peers, so the next launch can dial
 	// them directly instead of depending on the rendezvous being alive.
 	peers *PeerCache
-	// offgrid carries the same ciphertext over Bluetooth, radio, satellite
-	// and files when the internet is not there (offgrid.go).
+	// offgrid carries guild messages and commits, sealed again, over links
+	// that are not the internet (offgrid.go).
 	offgrid *transport.Manager
 
 	// relay is the call media relay (mediarelay.go): its server half on a
@@ -1602,12 +1602,6 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		_ = st.Close()
 		return nil, fmt.Errorf("app: start pubsub: %w", err)
 	}
-	// The non-internet links (offgrid.go). Registered here, attached to the bus
-	// before any guild subscribes so every carried topic is known to them, and
-	// started at the end of Start — only the ones the user switched on.
-	offgrid := newOffGrid(cfg.DataDir)
-	ps.SetAlt(offgrid)
-
 	mlsDir, err := mlsDirIn(cfg.DataDir)
 	if err != nil {
 		_ = host.Close()
@@ -1637,6 +1631,12 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	if cfg.wrapMLS != nil {
 		engine = cfg.wrapMLS(engine)
 	}
+	// The off-grid links (offgrid.go): keyed from the MLS exporter, shown
+	// what this device publishes, and started at the end of Start, only the
+	// ones the user switched on.
+	offgrid := newOffGrid(ctx, cfg.DataDir, engine)
+	engine = offgridEngine{Engine: engine, m: offgrid}
+	ps.SetPublishTee(offgrid.Send)
 
 	s := &Service{
 		releaseProfile:   releaseProfile,
@@ -2152,8 +2152,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		s.startRichPresence()
 	}
 
-	s.offgrid.SetDeliver(func(topic string, ct []byte) { s.ps.DeliverAlt(s.ctx, topic, ct) })
-	s.offgrid.Start(s.ctx)
+	s.startOffGrid()
 
 	return s, nil
 }

@@ -1,4 +1,4 @@
-import { fmtCost, fmtRate, statusLine, usable } from "./offgrid.js";
+import { statusLine, strandedLine, usable } from "./offgrid.js";
 
 let failures = 0;
 const eq = (name, got, want) => {
@@ -8,16 +8,15 @@ const eq = (name, got, want) => {
   }
 };
 
-eq("free", fmtCost(0), "free");
-eq("cents", fmtCost(40000), "4¢");
-eq("dollars", fmtCost(1500000), "$1.50");
-eq("bps", fmtRate(300), "300 bps");
-eq("kbps", fmtRate(1200), "1.2 kbps");
-const ham = { caps: { encryption: false }, status: { state: "available" } };
-eq("ham never usable", usable(ham), false);
-eq("ham explained", statusLine(ham).startsWith("Off limits"), true);
-eq("missing hardware not usable", usable({ caps: { encryption: true }, status: { state: "no-hardware" } }), false);
-eq("enabled stays switchable off", usable({ caps: { encryption: true }, enabled: true, status: { state: "no-hardware" } }), true);
+const file = { caps: { range: "wherever you carry it" }, status: { state: "available" } };
+eq("available usable", usable(file), true);
+eq("reach shown", statusLine(file), "Reach: wherever you carry it");
+eq("queue shown", statusLine({ ...file, enabled: true, queued: 3 }), "3 waiting to be carried");
+eq("error first", statusLine({ ...file, error: "disk full" }), "Problem: disk full");
+eq("missing hardware not usable", usable({ status: { state: "no-hardware" } }), false);
+eq("enabled stays switchable off", usable({ enabled: true, status: { state: "no-hardware" } }), true);
+eq("one behind", strandedLine({ behind: 1 }).startsWith("A member is a commit behind"), true);
+eq("two behind", strandedLine({ behind: 2 }).startsWith("A member is 2 commits behind"), true);
 
 if (failures) process.exit(1);
 console.log("offgrid: ok");

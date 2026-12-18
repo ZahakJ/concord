@@ -1,22 +1,21 @@
 <script>
-  // Settings → Off-grid links: Concord's messages over Bluetooth, radio,
-  // satellite and plain files, for when the internet is not there.
+  // Settings → Off-grid links: a guild's messages carried on a USB stick or
+  // any file when there is no internet.
   //
-  // Every link is off until switched on here — this page is the only thing
-  // that powers a radio or opens a microphone. What crosses any of them is
-  // the same end-to-end ciphertext gossip carries; the link never sees a word.
+  // Every link is off until switched on here. What a file holds is each
+  // message's end-to-end ciphertext sealed again under the guild's current
+  // key, so a lost stick gives its finder nothing to read and nothing to
+  // recognise.
   import RailShell from "./RailShell.svelte";
   import SettingGroup from "./SettingGroup.svelte";
   import SettingRow from "./SettingRow.svelte";
-  import ConfirmDialog from "./ConfirmDialog.svelte";
   import { flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { statusLine, usable, fmtCost } from "../lib/offgrid.js";
+  import { statusLine, strandedLine, usable } from "../lib/offgrid.js";
 
   let { onClose } = $props();
 
-  let view = $state({ links: [], offline: false, relay: true });
-  let paying = $state(null); // link whose paid outbox awaits a yes
+  let view = $state({ links: [], stranded: [] });
   let fileInput = $state();
 
   async function refresh() {
@@ -39,11 +38,6 @@
     await refresh();
   }
 
-  function release(l) {
-    if (l.caps.costMicroUSD) paying = l;
-    else act(() => api.flushLink(l.name, l.queued, 0));
-  }
-
   async function saveFile(l) {
     await act(async () => {
       const b64 = await api.exportLink(l.name);
@@ -52,7 +46,7 @@
       a.href = "data:application/octet-stream;base64," + b64;
       a.download = `concord-${new Date().toISOString().slice(0, 10)}.bundles`;
       a.click();
-      flash("Saved — carry the file to the other device and import it there", "success");
+      flash("Saved. Carry the file to the other device and import it there.", "success");
     });
   }
 
@@ -65,71 +59,40 @@
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     await act(async () => {
       const n = await api.importLinkPack(btoa(bin));
-      flash(`Imported ${n} sealed message${n === 1 ? "" : "s"}`, "success");
+      flash(`Read ${n} sealed message${n === 1 ? "" : "s"}`, "success");
     });
   }
 </script>
 
 <RailShell title="Off-grid links" {onClose}>
   <SettingGroup
-    label="Mode"
-    info="Messages still travel end-to-end encrypted on every link. A phone relaying for you can't read them, and neither can anyone listening to the radio."
+    label="Links"
+    info="Guild channel messages and membership changes only; direct messages, attachments and invitations wait for the internet. A file holds each message sealed twice, under the guild's end-to-end encryption and under a key only members at its current membership hold, so whoever finds a lost stick can neither read it nor tell which guild it is for. Anyone who sees the file can still tell how many messages it holds and on what day they were written."
   >
-    <SettingRow
-      icon="lock"
-      title="Offline mode"
-      sub="Use only local links — no satellite, nothing paid"
-      checked={view.offline}
-      onclick={() => act(() => api.setLinksOffline(!view.offline))}
-    />
-    <SettingRow
-      icon="members"
-      title="Relay for people nearby"
-      sub="Pass on sealed messages a few hops; you can't read them"
-      checked={view.relay}
-      onclick={() => act(() => api.setLinksRelay(!view.relay))}
-    />
-  </SettingGroup>
-
-  <SettingGroup label="Links">
     {#each view.links as l (l.name)}
       <SettingRow
+        icon="drive"
         title={l.label}
         sub={statusLine(l)}
         checked={l.enabled}
         disabled={!usable(l)}
         onclick={() => act(() => api.setLinkEnabled(l.name, !l.enabled))}
       />
-      {#if l.enabled && l.queued > 0}
-        {#if l.name === "file"}
-          <SettingRow icon="download" title="Save {l.queued} queued as a file" onclick={() => saveFile(l)} />
-        {:else}
-          <SettingRow
-            icon="send"
-            title="Send {l.queued} queued"
-            sub={l.caps.costMicroUSD ? `Costs ${fmtCost(l.queuedCostMicroUSD)}` : "Plays or transmits now"}
-            onclick={() => release(l)}
-          />
-        {/if}
-      {/if}
       {#if l.name === "file" && l.enabled}
-        <SettingRow icon="folder" title="Import a file" sub="Messages someone carried to you" onclick={() => fileInput.click()} />
+        {#if l.queued > 0}
+          <SettingRow icon="download" title="Save {l.queued} waiting as a file" onclick={() => saveFile(l)} />
+        {/if}
+        <SettingRow icon="folderOpen" title="Read a file" sub="Messages someone carried to you" onclick={() => fileInput.click()} />
       {/if}
     {/each}
   </SettingGroup>
+
+  {#if view.stranded?.length}
+    <SettingGroup label="Behind" info="A message arrived from a member who has not yet taken the latest change of membership. The change they need goes out again with your next saved file.">
+      {#each view.stranded as s (s.guildId)}
+        <SettingRow icon="alert" title={s.name} sub={strandedLine(s)} />
+      {/each}
+    </SettingGroup>
+  {/if}
   <input type="file" accept=".bundles" hidden bind:this={fileInput} onchange={importFile} />
 </RailShell>
-
-{#if paying}
-  <ConfirmDialog
-    title="Send over {paying.label}?"
-    body={`${paying.queued} frame${paying.queued === 1 ? "" : "s"} will be sent. This is billed by your provider: ${fmtCost(paying.queuedCostMicroUSD)}.`}
-    confirmLabel="Send for {fmtCost(paying.queuedCostMicroUSD)}"
-    onConfirm={() => {
-      const l = paying;
-      paying = null;
-      act(() => api.flushLink(l.name, l.queued, l.queuedCostMicroUSD));
-    }}
-    onClose={() => (paying = null)}
-  />
-{/if}

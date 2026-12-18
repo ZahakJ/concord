@@ -406,6 +406,10 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetMediaRelay` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetMemberNickname` | `call` |
 | `SetMetered` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
+| `OffGrid` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
+| `SetLinkEnabled` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
+| `ExportLink` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
+| `ImportLinkPack` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetNickname` | `nick` |
 | `SetPostLocked` | `call` |
 | `SetPostPinned` | `call` |

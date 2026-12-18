@@ -28,6 +28,7 @@ import (
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/panel"
 	"github.com/ZahakJ/concord/internal/store"
+	"github.com/ZahakJ/concord/internal/transport"
 
 	"github.com/thomas-vilte/mls-go/secrettree"
 )
@@ -702,6 +703,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 // each channel's message/typing/voice topics. Called only from
 // deleteGuildLocal, after the guild has already been dropped from s.guilds.
 func (s *Service) untrackGuildTopics(groupID []byte, chIDs []string) {
+	s.offgrid.Forget(groupID)
 	s.ps.Unsubscribe(domain.ControlTopicID(groupID))
 	s.ps.Unsubscribe(domain.GuildMetaTopicID(groupID))
 	for _, ch := range chIDs {
@@ -2915,83 +2917,16 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 	// apply means WE missed one (epoch gap), so pull the gap via history sync
 	// instead of silently falling out of the ratchet.
 	_ = s.ps.Subscribe(s.ctx, domain.ControlTopicID(groupID), func(_ peer.ID, data []byte) {
-		// Governance gate: apply a membership commit only if its MLS author is
-		// authorized to change membership for this guild (foundationally, the
-		// owner). An unauthorized member cannot kick/add by publishing a commit —
-		// honest peers drop it here. The author is read from the signed commit
-		// framing, so it is unforgeable and independent of who relayed the gossip.
-		sender, err := s.mls.CommitSender(s.ctx, groupID, data)
-		if err != nil {
-			// We can't resolve the author — almost always because this commit is
-			// for an epoch ahead of us (its sender leaf isn't in our member list
-			// yet). That's a gap, not an attack: pull it via history sync, which
-			// re-validates authorization commit-by-commit.
-			go s.syncGuildFromAnyPeer(guildID)
-			return
-		}
-		if !s.authorizedCommitter(guildID, sender) {
-			return // author resolved but not permitted: drop silently, no sync
-		}
-		// Before trying to apply it: is this the commit that removes US? We
-		// cannot apply that one — the key schedule needs the leaf it blanks — so
-		// without asking first, the only thing we would learn is that the guild
-		// stopped making sense, which is indistinguishable from missing an
-		// epoch. Asking is what turns "something is wrong" into "you were
-		// removed", and it is safe to ask once screenCommit has checked the
-		// commit's signature against the sender leaf, a member we just
-		// confirmed holds manage-members.
-		verdict, seats := s.screenCommit(guildID, groupID, data)
-		switch verdict {
-		case commitRemovesThisDevice:
-			s.noteEvicted(guildID, evictedKicked)
-			return
-		case commitRefused:
-			return
-		case commitUnverified:
-			// Not signed at our epoch: most often one we have not reached.
-			// ApplyCommit would refuse it too; history sync re-validates.
-			go s.syncGuildFromAnyPeer(guildID)
-			return
-		}
-		if err := s.mls.ApplyCommit(s.ctx, groupID, data); err == nil {
-			s.recordCommitSeats(guildID, seats)
-			s.logCommit(groupID, data)
-			s.clearDisprovedEviction(guildID, groupID)
-			// A commit is how a leaf appears, and a linked device's leaf carries
-			// the certificate that says which account it belongs to. Reading it
-			// only at startup (see trackGuild above) meant a device that joined
-			// while we were running stayed unplaced for the whole session: its
-			// PeerID resolved to its own device key, so it read as a stranger in
-			// the peer list, was refused the member-only paths in recordPeer, and
-			// only became itself after a restart. The roster is already in hand
-			// here; re-reading it is cheap and commits are rare.
-			s.relearnDevices(groupID)
-			// A new device of a contact is news now, not on the next heal tick.
-			go s.noteDeviceLeaves()
-			// Membership just moved, which is rememberMembers' whole trigger: the
-			// peer we could not place a moment ago may be a member now. Off the
-			// gossip callback's goroutine — it writes contacts and flushes the
-			// peer cache, and nothing here should hold up commit delivery.
-			go s.rememberMembers()
-			s.emitGuildUpdate()
-			// The epoch just advanced. Any message that arrived moments BEFORE
-			// this commit — the two travel different gossip topics, so their
-			// order is luck — is sitting in the stash, readable now. Retrying
-			// here is what makes the send-during-a-membership-change case
-			// deliver in milliseconds instead of waiting for a history sync.
-			s.retryPendingCiphertexts(groupID)
-		} else {
-			go s.syncGuildFromAnyPeer(guildID)
-		}
+		s.receiveCommit(guildID, groupID, data)
 	})
-
-	s.ps.Carry(domain.ControlTopicID(groupID))
+	if g.Kind == "" {
+		s.offgrid.Carry(domain.ControlTopicID(groupID), groupID, transport.KindCommit)
+	}
 
 	// Guild-meta topic: MLS-encrypted metadata updates (e.g. new channels).
 	_ = s.ps.Subscribe(s.ctx, domain.GuildMetaTopicID(groupID), func(_ peer.ID, ct []byte) {
 		s.receiveGuildMeta(guildID, groupID, ct)
 	})
-	s.ps.Carry(domain.GuildMetaTopicID(groupID))
 
 	// Channel topics: decrypt, store, and surface inbound messages.
 	for _, c := range g.Channels {
@@ -2999,7 +2934,9 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 		_ = s.ps.Subscribe(s.ctx, domain.TopicID(groupID, channelID), func(_ peer.ID, ct []byte) {
 			s.receiveCiphertext(groupID, ct)
 		})
-		s.ps.Carry(domain.TopicID(groupID, channelID))
+		if g.Kind == "" {
+			s.offgrid.Carry(domain.TopicID(groupID, channelID), groupID, transport.KindMessage)
+		}
 		// Ephemeral typing signals, attributed to a member ACCOUNT — your own
 		// included — or dropped (see receiveTyping: an unlearned device key
 		// must never surface as an encoded stranger). Skipped entirely while the
@@ -3013,6 +2950,80 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 			s.watchVoice(groupID, channelID)
 		}
 	}
+}
+
+// receiveCommit judges and applies one commit for a guild, from gossip or from
+// an off-grid link, and reports whether MLS applied it.
+func (s *Service) receiveCommit(guildID string, groupID, data []byte) bool {
+	// Governance gate: apply a membership commit only if its MLS author is
+	// authorized to change membership for this guild (foundationally, the
+	// owner). An unauthorized member cannot kick/add by publishing a commit —
+	// honest peers drop it here. The author is read from the signed commit
+	// framing, so it is unforgeable and independent of who relayed the gossip.
+	sender, err := s.mls.CommitSender(s.ctx, groupID, data)
+	if err != nil {
+		// We can't resolve the author — almost always because this commit is
+		// for an epoch ahead of us (its sender leaf isn't in our member list
+		// yet). That's a gap, not an attack: pull it via history sync, which
+		// re-validates authorization commit-by-commit.
+		go s.syncGuildFromAnyPeer(guildID)
+		return false
+	}
+	if !s.authorizedCommitter(guildID, sender) {
+		return false // author resolved but not permitted: drop silently, no sync
+	}
+	// Before trying to apply it: is this the commit that removes US? We
+	// cannot apply that one — the key schedule needs the leaf it blanks — so
+	// without asking first, the only thing we would learn is that the guild
+	// stopped making sense, which is indistinguishable from missing an
+	// epoch. Asking is what turns "something is wrong" into "you were
+	// removed", and it is safe to ask once screenCommit has checked the
+	// commit's signature against the sender leaf, a member we just
+	// confirmed holds manage-members.
+	verdict, seats := s.screenCommit(guildID, groupID, data)
+	switch verdict {
+	case commitRemovesThisDevice:
+		s.noteEvicted(guildID, evictedKicked)
+		return false
+	case commitRefused:
+		return false
+	case commitUnverified:
+		// Not signed at our epoch: most often one we have not reached.
+		// ApplyCommit would refuse it too; history sync re-validates.
+		go s.syncGuildFromAnyPeer(guildID)
+		return false
+	}
+	if err := s.mls.ApplyCommit(s.ctx, groupID, data); err == nil {
+		s.recordCommitSeats(guildID, seats)
+		s.logCommit(groupID, data)
+		s.clearDisprovedEviction(guildID, groupID)
+		// A commit is how a leaf appears, and a linked device's leaf carries
+		// the certificate that says which account it belongs to. Reading it
+		// only at startup (see trackGuild above) meant a device that joined
+		// while we were running stayed unplaced for the whole session: its
+		// PeerID resolved to its own device key, so it read as a stranger in
+		// the peer list, was refused the member-only paths in recordPeer, and
+		// only became itself after a restart. The roster is already in hand
+		// here; re-reading it is cheap and commits are rare.
+		s.relearnDevices(groupID)
+		// A new device of a contact is news now, not on the next heal tick.
+		go s.noteDeviceLeaves()
+		// Membership just moved, which is rememberMembers' whole trigger: the
+		// peer we could not place a moment ago may be a member now. Off the
+		// gossip callback's goroutine — it writes contacts and flushes the
+		// peer cache, and nothing here should hold up commit delivery.
+		go s.rememberMembers()
+		s.emitGuildUpdate()
+		// The epoch just advanced. Any message that arrived moments BEFORE
+		// this commit — the two travel different gossip topics, so their
+		// order is luck — is sitting in the stash, readable now. Retrying
+		// here is what makes the send-during-a-membership-change case
+		// deliver in milliseconds instead of waiting for a history sync.
+		s.retryPendingCiphertexts(groupID)
+		return true
+	}
+	go s.syncGuildFromAnyPeer(guildID)
+	return false
 }
 
 // guildMeta is an MLS-encrypted guild metadata update sent over the guild-meta
@@ -4304,7 +4315,9 @@ func (s *Service) addChannel(guildID string, ch domain.Channel) {
 	_ = s.ps.Subscribe(s.ctx, domain.TopicID(groupID, channelID), func(_ peer.ID, ct []byte) {
 		s.receiveCiphertext(groupID, ct)
 	})
-	s.ps.Carry(domain.TopicID(groupID, channelID))
+	if guildCopy.Kind == "" {
+		s.offgrid.Carry(domain.TopicID(groupID, channelID), groupID, transport.KindMessage)
+	}
 	s.subscribeTyping(guildID, groupID, channelID)
 	if ch.ChannelType() == "voice" {
 		s.watchVoice(groupID, channelID)
@@ -5096,6 +5109,13 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 		// retries pay for it again.
 		return errors.Is(err, secrettree.ErrGenerationTooFar)
 	}
+	s.deliverDecrypted(groupID, msg, lane)
+	return true
+}
+
+// deliverDecrypted is the rest of deliverCiphertextVia once MLS has decrypted
+// the frame.
+func (s *Service) deliverDecrypted(groupID []byte, msg *mls.Message, lane *mbxLane) {
 	var carrier string
 	s.mu.RLock()
 	for id, g := range s.guilds {
@@ -5107,12 +5127,11 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 	s.mu.RUnlock()
 	flagged := s.frameFlagged(carrier, msg)
 	if lane != nil && !s.admitMailbox(carrier, groupID, msg, flagged, lane) {
-		return true // held by require_pq (mailboxpq.go): finished
+		return // held by require_pq (mailboxpq.go): finished
 	}
 	// A sealed frame (a restricted channel, chanlane.go) is opened or held for
 	// its key here; either way the MLS frame is finished.
 	s.deliverInner(carrier, msg.Plaintext, msg.SenderID, msg.SenderKey, flagged)
-	return true
 }
 
 // deliverMessage is the live lane after decryption: m arrived in a frame MLS

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,57 +10,90 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// Settings is what the user chose, persisted next to the rest of the data dir.
-// Every link starts off: turning on a radio is the user's call.
+// Settings is what the user chose, persisted in the data directory. Every
+// link starts off.
 type Settings struct {
 	Enabled map[string]bool `json:"enabled"`
-	// Offline restricts Concord's extra links to Local ones — no satellite, no
-	// paid hop — and stops the others.
-	Offline bool `json:"offline"`
-	// Relay lets this device carry other people's ciphertext a few hops on its
-	// live local links, which is what turns a room of phones into a mesh. It
-	// only ever forwards bytes it cannot read.
-	Relay bool `json:"relay"`
 }
 
 // LinkView is one row of the settings page.
 type LinkView struct {
-	Name    string `json:"name"`
-	Label   string `json:"label"`
-	Caps    Caps   `json:"caps"`
-	Status  Status `json:"status"`
-	Enabled bool   `json:"enabled"`
-	Running bool   `json:"running"`
-	// Queued frames waiting in the outbox of a Manual or paid link, and what
-	// sending all of them would cost.
-	Queued     int    `json:"queued"`
-	QueuedCost int64  `json:"queuedCostMicroUSD"`
-	Sent       int    `json:"sent"`
-	Received   int    `json:"received"`
-	Error      string `json:"error,omitempty"`
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	Caps     Caps   `json:"caps"`
+	Status   Status `json:"status"`
+	Enabled  bool   `json:"enabled"`
+	Running  bool   `json:"running"`
+	Queued   int    `json:"queued"` // bundles waiting in a Manual link's outbox
+	Sent     int    `json:"sent"`
+	Received int    `json:"received"`
+	Error    string `json:"error,omitempty"`
+}
+
+// Stranded says that a bundle sealed under an older epoch of a guild arrived:
+// some member is a commit or more behind and can open nothing newer.
+type Stranded struct {
+	Group  []byte    `json:"-"`
+	Behind uint64    `json:"behind"` // how many commits behind, at least
+	At     time.Time `json:"at"`
+}
+
+// Hooks are the app's half of the hand-off.
+type Hooks struct {
+	// Accept gives one MLS ciphertext that arrived on a link to the app for
+	// topic, a topic this device carries for group, and reports whether MLS
+	// accepted it: decrypted it as a channel message, or applied it as a
+	// commit. Nothing is marked seen or republished unless it did.
+	Accept func(topic string, kind Kind, group []byte, payload []byte) bool
+	// Publish puts an accepted message on gossipsub, so the rest of the guild
+	// gets it through this device once it is back on the internet.
+	Publish func(topic string, payload []byte)
+	// EpochOf reads the epoch an MLS message was framed in.
+	EpochOf func(payload []byte) (uint64, error)
 }
 
 const (
-	outboxCap = 512 // frames held per manual link before the oldest go
-	seenCap   = 8192
-	// liveAirtime is the longest a Live link may spend on one message before
-	// the Manager stops considering it for automatic sends — a 40-second LoRa
-	// burst for a chat line starves everyone else on the channel.
-	liveAirtime = 60 * time.Second
-	// relayPerMinute bounds how much of other people's traffic this device
-	// will put on the air.
-	relayPerMinute = 30
+	outboxCap = 4096 // bundles held per manual link before the oldest go
+	// commitRepeats is how many times a commit goes out. One lost commit
+	// strands a member for the whole partition, and a file can be lost or
+	// left behind, so a commit rides along in the next exports too.
+	commitRepeats = 3
+	// liveRepeatEvery spaces a commit's repeats on a live link.
+	liveRepeatEvery = 2 * time.Minute
+	// heldCommits is how many sealed commits per guild are kept for repeats.
+	heldCommits = 4
 )
+
+type carried struct {
+	group []byte
+	kind  Kind
+}
+
+// sealedBundle is one sealed bundle and what it was sealed for.
+type sealedBundle struct {
+	bundle []byte
+	key    *EpochKey
+	group  []byte
+	day    uint16
+}
+
+// entry is a bundle waiting in a manual link's outbox.
+type entry struct {
+	sealedBundle
+	commit bool
+	left   int // exports this bundle still rides in
+}
 
 type link struct {
 	t        Transport
 	running  bool
-	ctx      context.Context // the link's own lifetime: ends when it is switched off
+	ctx      context.Context
 	cancel   context.CancelFunc
-	outbox   [][]byte
+	outbox   []*entry
 	sent     int
 	received int
 	err      string
@@ -72,50 +106,62 @@ type Manager struct {
 	path     string
 	settings Settings
 	links    map[string]*link
-	topics   map[string]bool
-	tags     map[uint16]map[[8]byte]string // day → tag → topic, rebuilt lazily
-	seen     *seenSet
-	reasm    *Reassembler
-	deliver  func(topic string, payload []byte)
-	relayed  []time.Time
+	topics   map[string]carried                 // topic → its guild and kind
+	refs     map[string]map[[refLen]byte]string // group → topic reference → topic
+	commits  map[string][]sealedBundle          // group → its recent sealed commits
+	stranded map[string]Stranded                // group → newest sign of a stranded member
+	hooks    Hooks
 	now      func() time.Time
+
+	ring  *Keyring
+	seen  *seenSet
+	reasm *Reassembler
+
+	tagMu      sync.Mutex
+	tagDay     uint16
+	tagVersion uint64
+	tagMap     map[[tagLen]byte][]candidate
+
+	// active is whether any link is running. Off, the Manager does nothing:
+	// no exports from MLS, no sealing, no disk.
+	active atomic.Bool
 }
 
-// NewManager loads settings from path (a missing file means everything off)
-// and hands every message that arrives for a carried topic to deliver.
-func NewManager(path string, deliver func(topic string, payload []byte)) *Manager {
+// NewManager loads settings from dir (a missing file means every link off)
+// and asks src for link keys.
+func NewManager(dir string, src Source) *Manager {
 	m := &Manager{
-		ctx:     context.Background(),
-		path:    path,
-		links:   map[string]*link{},
-		topics:  map[string]bool{},
-		tags:    map[uint16]map[[8]byte]string{},
-		seen:    newSeenSet(seenCap),
-		reasm:   NewReassembler(64, 30*time.Minute),
-		deliver: deliver,
-		now:     time.Now,
+		ctx:      context.Background(),
+		links:    map[string]*link{},
+		topics:   map[string]carried{},
+		refs:     map[string]map[[refLen]byte]string{},
+		commits:  map[string][]sealedBundle{},
+		stranded: map[string]Stranded{},
+		now:      time.Now,
+		ring:     NewKeyring(src),
+		reasm:    NewReassembler(64, 30*time.Minute),
+		settings: Settings{Enabled: map[string]bool{}},
 	}
-	m.settings = Settings{Enabled: map[string]bool{}, Relay: true}
-	if path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
+	seenPath := ""
+	if dir != "" {
+		m.path = filepath.Join(dir, "offgrid.json")
+		seenPath = filepath.Join(dir, "offgrid-seen")
+		if raw, err := os.ReadFile(m.path); err == nil {
 			var s Settings
-			if json.Unmarshal(raw, &s) == nil {
-				if s.Enabled == nil {
-					s.Enabled = map[string]bool{}
-				}
+			if json.Unmarshal(raw, &s) == nil && s.Enabled != nil {
 				m.settings = s
 			}
 		}
 	}
+	m.seen = newSeenSet(seenPath, Today(m.now()))
 	return m
 }
 
-// SetDeliver sets where arriving messages for carried topics go. Set it
-// before Start.
-func (m *Manager) SetDeliver(deliver func(topic string, payload []byte)) {
+// SetHooks sets the app's half. Set it before Start.
+func (m *Manager) SetHooks(h Hooks) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.deliver = deliver
+	m.hooks = h
 }
 
 // Register adds a link. It is not started until Start, and then only if the
@@ -147,17 +193,8 @@ func (m *Manager) Close() {
 	}
 }
 
-// Settings returns a copy of the current choices.
-func (m *Manager) Settings() Settings {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s := m.settings
-	s.Enabled = make(map[string]bool, len(m.settings.Enabled))
-	for k, v := range m.settings.Enabled {
-		s.Enabled[k] = v
-	}
-	return s
-}
+// Active reports whether any link is running.
+func (m *Manager) Active() bool { return m.active.Load() }
 
 // SetEnabled turns one link on or off and persists the choice.
 func (m *Manager) SetEnabled(name string, on bool) error {
@@ -173,83 +210,150 @@ func (m *Manager) SetEnabled(name string, on bool) error {
 	return err
 }
 
-// SetOffline switches offline mode, which keeps only Local links running.
-func (m *Manager) SetOffline(on bool) error {
-	m.mu.Lock()
-	m.settings.Offline = on
-	err := m.saveLocked()
-	names := m.sortedNames()
-	m.mu.Unlock()
-	for _, n := range names {
-		m.reconcile(n)
-	}
-	return err
-}
-
-// SetRelay switches whether this device forwards other people's bundles.
-func (m *Manager) SetRelay(on bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.settings.Relay = on
-	return m.saveLocked()
-}
-
-// Carry marks a topic as one whose messages may travel over these links, and
-// whose arrivals here should be delivered. Typing and voice signalling are not
-// carried: they are presence hints with no value a minute later, and they are
-// exactly the chatter that would drown a 200-byte radio.
-func (m *Manager) Carry(topic string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.topics[topic] {
-		m.topics[topic] = true
-		m.tags = map[uint16]map[[8]byte]string{}
-	}
-}
-
-// Drop stops carrying a topic.
-func (m *Manager) Drop(topic string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.topics[topic] {
-		delete(m.topics, topic)
-		m.tags = map[uint16]map[[8]byte]string{}
-	}
-}
-
-// Carries reports whether a topic is carried.
-func (m *Manager) Carries(topic string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.topics[topic]
-}
-
-// Observe records a payload as seen and reports whether it was new. The
-// gossipsub path calls it for every message it delivers, so a copy that also
-// comes in over Bluetooth a second later is recognised and dropped.
-func (m *Manager) Observe(payload []byte) bool {
-	return m.seen.add(ID(payload))
-}
-
-// Send offers one ciphertext for a carried topic to every eligible link.
-// Live free links transmit now; Manual and paid links queue it for the user.
-// It never blocks on a slow radio: transmission happens in the background.
-func (m *Manager) Send(topic string, payload []byte) {
-	m.seen.add(ID(payload)) // our own copy echoing back is not news
-	m.mu.Lock()
-	if !m.topics[topic] {
-		m.mu.Unlock()
+// Carry marks topic as one whose messages travel over the links, for group,
+// carrying kind. Only guild channel topics (KindMessage) and a guild's
+// control topic (KindCommit) are carried.
+func (m *Manager) Carry(topic string, group []byte, kind Kind) {
+	if !kind.valid() {
 		return
 	}
-	day := Today(m.now())
-	b := Bundle{Hops: DefaultHops, Day: day, Tag: TopicTag(topic, day), Payload: payload}
+	g := string(group)
+	m.mu.Lock()
+	m.topics[topic] = carried{group: append([]byte(nil), group...), kind: kind}
+	if m.refs[g] == nil {
+		m.refs[g] = map[[refLen]byte]string{}
+	}
+	m.refs[g][TopicRef(topic)] = topic
 	m.mu.Unlock()
-	m.dispatch(b, "")
+	if m.active.Load() {
+		m.capture(group)
+	}
 }
 
-// dispatch routes a bundle to links; skip names the link a relayed bundle
-// came in on when that link is point-to-point (unused for broadcast media).
-func (m *Manager) dispatch(b Bundle, skip string) {
+// Forget stops carrying everything of a group: the guild was left.
+func (m *Manager) Forget(group []byte) {
+	g := string(group)
+	m.mu.Lock()
+	for t, c := range m.topics {
+		if string(c.group) == g {
+			delete(m.topics, t)
+		}
+	}
+	delete(m.refs, g)
+	delete(m.commits, g)
+	delete(m.stranded, g)
+	for _, l := range m.links {
+		keep := l.outbox[:0]
+		for _, e := range l.outbox {
+			if !bytes.Equal(e.group, group) {
+				keep = append(keep, e)
+			}
+		}
+		clear(l.outbox[len(keep):])
+		l.outbox = keep
+	}
+	m.mu.Unlock()
+	m.ring.Forget(group)
+}
+
+// Capture files group's current epoch key if the group is carried and a link
+// is running. The app calls it on both sides of every commit, so the key of
+// the epoch a commit was made in is still held when the commit is sealed.
+func (m *Manager) Capture(group []byte) {
+	if !m.active.Load() {
+		return
+	}
+	m.mu.Lock()
+	_, ok := m.refs[string(group)]
+	m.mu.Unlock()
+	if ok {
+		m.capture(group)
+	}
+}
+
+func (m *Manager) capture(group []byte) *EpochKey {
+	k, err := m.ring.Capture(group)
+	if err != nil {
+		log.Printf("transport: export link key: %v", err)
+		return nil
+	}
+	return k
+}
+
+func (m *Manager) captureAll() {
+	m.mu.Lock()
+	groups := make([][]byte, 0, len(m.refs))
+	for g := range m.refs {
+		groups = append(groups, []byte(g))
+	}
+	m.mu.Unlock()
+	for _, g := range groups {
+		m.capture(g)
+	}
+}
+
+// Send is shown every payload this device publishes (PubSub.SetPublishTee).
+// A payload for a carried topic is sealed under the epoch it was framed in
+// and offered to every running link. What this device already took from a
+// link, and is now republishing, is not sent back out.
+func (m *Manager) Send(topic string, payload []byte) {
+	if !m.active.Load() {
+		return
+	}
+	m.mu.Lock()
+	c, ok := m.topics[topic]
+	epochOf := m.hooks.EpochOf
+	m.mu.Unlock()
+	if !ok || len(payload) == 0 {
+		return
+	}
+	id := ID(payload)
+	if m.seen.has(id) {
+		return
+	}
+	key := m.capture(c.group)
+	if key == nil {
+		return
+	}
+	if epochOf != nil {
+		e, err := epochOf(payload)
+		if err != nil {
+			return
+		}
+		// A commit is framed in the epoch it ends; the members it is for are
+		// still there, so it is sealed under that epoch's key.
+		if key = m.ring.Key(c.group, e); key == nil {
+			log.Printf("transport: no link key for epoch %d; this one goes by the internet only", e)
+			return
+		}
+	}
+	today := Today(m.now())
+	bundle, err := Seal(key, today, c.kind, TopicRef(topic), payload)
+	if err != nil {
+		return
+	}
+	m.seen.mark(id, today, today)
+	sb := sealedBundle{bundle: bundle, key: key, group: c.group, day: today}
+	if c.kind == KindCommit {
+		m.hold(sb)
+	}
+	m.dispatch(sb, c.kind == KindCommit)
+}
+
+func (m *Manager) hold(sb sealedBundle) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g := string(sb.group)
+	hs := append(m.commits[g], sb)
+	if len(hs) > heldCommits {
+		hs = hs[len(hs)-heldCommits:]
+	}
+	m.commits[g] = hs
+}
+
+// dispatch puts a sealed bundle on every running link: a manual link's
+// outbox, or the air now for a live one, with a commit's repeats scheduled.
+func (m *Manager) dispatch(sb sealedBundle, commit bool) {
 	m.mu.Lock()
 	type job struct {
 		name   string
@@ -258,48 +362,63 @@ func (m *Manager) dispatch(b Bundle, skip string) {
 	var jobs []job
 	for _, name := range m.sortedNames() {
 		l := m.links[name]
-		if name == skip || !l.running {
+		if !l.running {
 			continue
 		}
 		caps := l.t.Caps()
-		if !m.eligibleLocked(caps, len(b.Payload)) {
-			continue
-		}
-		frames, err := Frames(b, caps.MTU)
-		if err != nil {
-			continue
-		}
-		if caps.Mode == Manual || caps.Paid() {
-			l.outbox = append(l.outbox, frames...)
+		if caps.Mode == Manual {
+			left := 1
+			if commit {
+				left = commitRepeats
+			}
+			l.outbox = append(l.outbox, &entry{sealedBundle: sb, commit: commit, left: left})
 			if over := len(l.outbox) - outboxCap; over > 0 {
+				clear(l.outbox[:over])
 				l.outbox = l.outbox[over:]
 			}
 			continue
 		}
-		jobs = append(jobs, job{name, frames})
+		if !eligible(caps, len(sb.bundle)) {
+			continue
+		}
+		if frames, err := Fragment(sb.key, sb.bundle, caps.MTU); err == nil {
+			jobs = append(jobs, job{name, frames})
+		}
 	}
 	m.mu.Unlock()
 	for _, j := range jobs {
 		go func() { _, _ = m.transmit(j.name, j.frames) }()
+		if commit {
+			m.repeatLive(j.name, j.frames, commitRepeats-1)
+		}
 	}
 }
 
-// eligibleLocked is the auto-pick: a link carries a message only if ciphertext
-// is lawful on it, offline mode permits it, and it can move the message in a
-// reasonable time. Cost does not exclude a link here — it moves it to the
-// outbox, where the user sees the price before anything is spent.
-func (m *Manager) eligibleLocked(c Caps, n int) bool {
-	if !c.Encryption {
-		return false
+// repeatLive sends a commit's frames again on a live link, while it runs.
+func (m *Manager) repeatLive(name string, frames [][]byte, n int) {
+	if n <= 0 {
+		return
 	}
-	if m.settings.Offline && !c.Local {
-		return false
-	}
+	time.AfterFunc(liveRepeatEvery, func() {
+		m.mu.Lock()
+		l := m.links[name]
+		running := l != nil && l.running
+		m.mu.Unlock()
+		if !running {
+			return
+		}
+		_, _ = m.transmit(name, frames)
+		m.repeatLive(name, frames, n-1)
+	})
+}
+
+// eligible says whether a live link can move a bundle in reasonable time.
+func eligible(c Caps, n int) bool {
 	frames := FrameCount(n, c.MTU)
 	if frames == 0 {
 		return false
 	}
-	if c.Mode == Live && !c.Paid() && c.Bitrate > 0 {
+	if c.Bitrate > 0 {
 		airtime := time.Duration(frames*c.MTU*8) * time.Second / time.Duration(c.Bitrate)
 		if airtime > liveAirtime {
 			return false
@@ -308,9 +427,7 @@ func (m *Manager) eligibleLocked(c Caps, n int) bool {
 	return true
 }
 
-// transmit sends frames on a link under that link's lifetime, so switching
-// the link off stops a long flush (a minute of audio, a satellite session)
-// instead of letting it run on.
+// transmit sends frames on a link under that link's lifetime.
 func (m *Manager) transmit(name string, frames [][]byte) (int, error) {
 	m.mu.Lock()
 	l := m.links[name]
@@ -327,7 +444,6 @@ func (m *Manager) transmit(name string, frames [][]byte) (int, error) {
 			m.mu.Lock()
 			l.err = err.Error()
 			m.mu.Unlock()
-			log.Printf("transport: %s send: %v", name, err)
 			return i, err
 		}
 		m.mu.Lock()
@@ -338,188 +454,218 @@ func (m *Manager) transmit(name string, frames [][]byte) (int, error) {
 	return len(frames), nil
 }
 
-// Flush releases the first count frames of a Manual or paid link's outbox:
-// the user pressed send having seen what those frames cost. It sends exactly
-// that many, never what queued up while the dialog was open. It returns what
-// was spent.
-func (m *Manager) Flush(name string, count int) (frames int, cost int64, err error) {
-	m.mu.Lock()
-	l := m.links[name]
-	if l == nil {
-		m.mu.Unlock()
-		return 0, 0, fmt.Errorf("transport: no link %q", name)
-	}
-	if !l.running {
-		m.mu.Unlock()
-		return 0, 0, fmt.Errorf("transport: %s is not running", name)
-	}
-	count = min(max(count, 0), len(l.outbox))
-	out := l.outbox[:count:count]
-	l.outbox = append([][]byte(nil), l.outbox[count:]...)
-	per := l.t.Caps().CostMicroUSD
-	m.mu.Unlock()
-	n, err := m.transmit(name, out)
-	if err != nil {
-		// What did not go stays queued, ahead of anything that arrived since.
-		m.mu.Lock()
-		l.outbox = append(append([][]byte(nil), out[n:]...), l.outbox...)
-		m.mu.Unlock()
-	}
-	return n, per * int64(n), err
-}
-
-// QueuedCost is what sending the first count frames of a link's outbox would
-// cost, and how many frames that actually is.
-func (m *Manager) QueuedCost(name string, count int) (frames int, cost int64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	l := m.links[name]
-	if l == nil {
-		return 0, 0
-	}
-	frames = min(max(count, 0), len(l.outbox))
-	return frames, l.t.Caps().CostMicroUSD * int64(frames)
-}
-
-// Caps returns one link's capabilities without probing anything.
-func (m *Manager) Caps(name string) (Caps, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	l := m.links[name]
-	if l == nil {
-		return Caps{}, false
-	}
-	return l.t.Caps(), true
-}
-
-// Export drains a Manual link's outbox for a person to carry: the frames for a
-// QR sequence or a file. Nothing is lost if the export is never used — the
-// same messages still sync over the internet whenever that comes back.
+// Export takes a manual link's outbox as frames for a person to carry. A
+// commit stays queued for its next exports too, until it has gone out
+// commitRepeats times or aged out of the window.
 func (m *Manager) Export(name string) ([][]byte, error) {
-	out, err := m.Peek(name)
-	if err != nil {
-		return nil, err
-	}
-	m.Discard(name, len(out))
-	return out, nil
-}
-
-// Peek copies a Manual link's outbox without draining it — for a QR sequence
-// that may be closed before every code was shown. Discard drains it once the
-// person is done.
-func (m *Manager) Peek(name string) ([][]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l := m.links[name]
 	if l == nil {
 		return nil, fmt.Errorf("transport: no link %q", name)
 	}
-	return append([][]byte(nil), l.outbox...), nil
-}
-
-// Discard drops the first n frames of a link's outbox, counting them as sent:
-// the person carried them away by hand.
-func (m *Manager) Discard(name string, n int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	l := m.links[name]
-	if l == nil {
-		return
+	if !l.running {
+		return nil, fmt.Errorf("transport: %s is off", name)
 	}
-	n = min(max(n, 0), len(l.outbox))
-	l.outbox = append([][]byte(nil), l.outbox[n:]...)
-	l.sent += n
+	mtu := l.t.Caps().MTU
+	today := Today(m.now())
+	var out [][]byte
+	keep := l.outbox[:0]
+	for _, e := range l.outbox {
+		if !fresh(e.day, today) {
+			continue
+		}
+		frames, err := Fragment(e.key, e.bundle, mtu)
+		if err != nil {
+			continue
+		}
+		out = append(out, frames...)
+		e.left--
+		if e.commit && e.left > 0 {
+			keep = append(keep, e)
+		}
+	}
+	clear(l.outbox[len(keep):])
+	l.outbox = keep
+	l.sent += len(out)
+	return out, nil
 }
 
-// Receive feeds one frame that arrived on a link (or was imported from a QR
-// code or file) into the stack: reassembly, freshness, dedupe, delivery, and
-// relay.
+// Receive feeds one frame that arrived on a link, or was read from a file,
+// into the stack: recognise, verify, reassemble, open, deduplicate, hand to
+// MLS, and only then mark and republish.
 func (m *Manager) Receive(name string, frame []byte) {
-	whole, err := m.reasm.Add(frame)
-	if err != nil || whole == nil {
+	if !m.active.Load() {
 		return
 	}
-	b, err := Unmarshal(whole)
-	if err != nil {
+	day, tag, ok := header(frame)
+	if !ok {
+		return
+	}
+	today := Today(m.now())
+	if !fresh(day, today) {
+		return
+	}
+	cands := m.candidates(day, tag)
+	if len(cands) == 0 {
+		return // not a guild of ours, or an epoch this device does not hold
+	}
+	bundle := frame
+	if frame[0] == kindFragment {
+		// Only a fragment that verifies under one of our keys reaches
+		// reassembly, and its set lives under that key.
+		var key *EpochKey
+		for _, c := range cands {
+			if c.key.verifyFragment(frame) {
+				key = c.key
+				break
+			}
+		}
+		if key == nil {
+			return
+		}
+		whole, err := m.reasm.Add(key, frame)
+		if err != nil || whole == nil {
+			return
+		}
+		bundle = whole
+	}
+	var s Sealed
+	var found *candidate
+	for i := range cands {
+		var err error
+		if s, err = Open(cands[i].key, bundle); err == nil {
+			found = &cands[i]
+			break
+		}
+	}
+	// The header the bundle was sealed with is the one it arrived under: a
+	// fragment set that claims another day or tag is not this bundle's.
+	if found == nil || s.Day != day || !bytes.Equal(bundle[3:11], tag[:]) {
 		return
 	}
 	m.mu.Lock()
 	if l := m.links[name]; l != nil {
 		l.received++
 	}
-	today := Today(m.now())
+	topic, known := m.refs[found.group][s.Ref]
+	c := m.topics[topic]
+	hooks := m.hooks
 	m.mu.Unlock()
-	if !b.Fresh(today) || !m.seen.add(ID(b.Payload)) {
+	group := []byte(found.group)
+	if !known || c.kind != s.Kind || !bytes.Equal(c.group, group) {
+		return
+	}
+	id := ID(s.Payload)
+	if m.seen.has(id) || hooks.Accept == nil {
+		return
+	}
+	// A new channel message sealed under an epoch this device has moved past
+	// means its sender had not taken the commit that moved it when it wrote.
+	// Commits are left out: their repeats are sealed under old epochs by
+	// design.
+	if newest := m.ring.Newest(group); s.Kind == KindMessage && newest != nil && found.key.Epoch < newest.Epoch {
+		m.noteStranded(group, found.key.Epoch, newest.Epoch)
+	}
+	if !hooks.Accept(topic, s.Kind, group, s.Payload) {
+		return
+	}
+	if !m.seen.mark(id, s.Day, today) {
+		return // a concurrent copy got there first
+	}
+	if s.Kind == KindCommit {
+		m.hold(sealedBundle{bundle: bundle, key: found.key, group: group, day: s.Day})
+		m.capture(group) // the epoch this commit opened
+	}
+	if hooks.Publish != nil {
+		hooks.Publish(topic, s.Payload)
+	}
+}
+
+// candidates is every key whose tag on day is tag.
+func (m *Manager) candidates(day uint16, tag [tagLen]byte) []candidate {
+	m.tagMu.Lock()
+	defer m.tagMu.Unlock()
+	if m.tagMap == nil || m.tagDay != day || m.tagVersion != m.ring.currentVersion() {
+		m.tagMap, m.tagVersion = m.ring.tagsFor(day)
+		m.tagDay = day
+	}
+	return append([]candidate(nil), m.tagMap[tag]...)
+}
+
+// noteStranded records that a member of group is still at epoch from while
+// this device is at now, and queues again the commits that member needs: the
+// ones sealed at its epoch or later, which it can open in turn.
+func (m *Manager) noteStranded(group []byte, from, now uint64) {
+	g := string(group)
+	m.mu.Lock()
+	m.stranded[g] = Stranded{Group: append([]byte(nil), group...), Behind: now - from, At: m.now()}
+	var again []sealedBundle
+	for _, h := range m.commits[g] {
+		if h.key.Epoch >= from {
+			again = append(again, h)
+		}
+	}
+	m.mu.Unlock()
+	for _, h := range again {
+		m.requeue(h)
+	}
+}
+
+// requeue puts a held commit back on every running link once, unless a
+// manual outbox already holds it.
+func (m *Manager) requeue(h sealedBundle) {
+	if !fresh(h.day, Today(m.now())) {
 		return
 	}
 	m.mu.Lock()
-	topic, ok := m.lookupLocked(b.Day, b.Tag)
-	relay := m.settings.Relay && b.Hops > 0 && m.relayAllowedLocked()
-	deliver := m.deliver
-	m.mu.Unlock()
-	if ok && deliver != nil {
-		deliver(topic, b.Payload)
-	}
-	if relay {
-		// A neighbour cannot buy a bundle more reach than its author could.
-		b.Hops = min(b.Hops, DefaultHops) - 1
-		m.dispatchRelay(b)
-	}
-}
-
-// dispatchRelay forwards on live, free, local links only: a stranger's
-// ciphertext never lands in this user's paid satellite outbox or their QR
-// export. Links that mesh on their own are left to do it.
-func (m *Manager) dispatchRelay(b Bundle) {
-	m.mu.Lock()
 	type job struct {
-		name   string
-		frames [][]byte
+		name string
+		mtu  int
 	}
-	var jobs []job
+	var live []job
 	for _, name := range m.sortedNames() {
 		l := m.links[name]
-		c := l.t.Caps()
-		if !l.running || c.Mode != Live || c.Paid() || !c.Local || c.SelfMeshing || !m.eligibleLocked(c, len(b.Payload)) {
+		if !l.running {
 			continue
 		}
-		if frames, err := Frames(b, c.MTU); err == nil {
-			jobs = append(jobs, job{name, frames})
+		caps := l.t.Caps()
+		if caps.Mode == Manual {
+			queued := false
+			for _, e := range l.outbox {
+				queued = queued || bytes.Equal(e.bundle, h.bundle)
+			}
+			if !queued {
+				l.outbox = append(l.outbox, &entry{sealedBundle: h, commit: true, left: 1})
+			}
+			continue
 		}
+		live = append(live, job{name, caps.MTU})
 	}
 	m.mu.Unlock()
-	for _, j := range jobs {
-		go func() { _, _ = m.transmit(j.name, j.frames) }()
+	for _, j := range live {
+		if frames, err := Fragment(h.key, h.bundle, j.mtu); err == nil {
+			go func() { _, _ = m.transmit(j.name, frames) }()
+		}
 	}
 }
 
-func (m *Manager) relayAllowedLocked() bool {
-	now := m.now()
-	keep := m.relayed[:0]
-	for _, t := range m.relayed {
-		if now.Sub(t) < time.Minute {
-			keep = append(keep, t)
+// Stranded lists the guilds in which a member was seen a commit or more
+// behind within the last MaxAgeDays.
+func (m *Manager) Stranded() []Stranded {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cutoff := m.now().Add(-MaxAgeDays * 24 * time.Hour)
+	var out []Stranded
+	for g, s := range m.stranded {
+		if s.At.Before(cutoff) {
+			delete(m.stranded, g)
+			continue
 		}
+		out = append(out, s)
 	}
-	m.relayed = keep
-	if len(m.relayed) >= relayPerMinute {
-		return false
-	}
-	m.relayed = append(m.relayed, now)
-	return true
-}
-
-func (m *Manager) lookupLocked(day uint16, tag [8]byte) (string, bool) {
-	byTag, ok := m.tags[day]
-	if !ok {
-		byTag = make(map[[8]byte]string, len(m.topics))
-		for t := range m.topics {
-			byTag[TopicTag(t, day)] = t
-		}
-		m.tags[day] = byTag
-	}
-	t, ok := byTag[tag]
-	return t, ok
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Group, out[j].Group) < 0 })
+	return out
 }
 
 // Links describes every registered link for the settings page.
@@ -533,18 +679,16 @@ func (m *Manager) Links() []LinkView {
 	snaps := make([]snap, 0, len(names))
 	for _, n := range names {
 		l := m.links[n]
-		c := l.t.Caps()
 		snaps = append(snaps, snap{l, LinkView{
-			Name: n, Label: l.t.Label(), Caps: c,
+			Name: n, Label: l.t.Label(), Caps: l.t.Caps(),
 			Enabled: m.settings.Enabled[n], Running: l.running,
-			Queued: len(l.outbox), QueuedCost: c.CostMicroUSD * int64(len(l.outbox)),
-			Sent: l.sent, Received: l.received, Error: l.err,
+			Queued: len(l.outbox), Sent: l.sent, Received: l.received, Error: l.err,
 		}})
 	}
 	m.mu.Unlock()
 	out := make([]LinkView, len(snaps))
 	for i, s := range snaps {
-		s.v.Status = s.l.t.Probe() // may touch sysfs or a serial port; not under the lock
+		s.v.Status = s.l.t.Probe() // may touch a device; not under the lock
 		out[i] = s.v
 	}
 	return out
@@ -558,7 +702,7 @@ func (m *Manager) reconcile(name string) {
 		m.mu.Unlock()
 		return
 	}
-	want := m.settings.Enabled[name] && (!m.settings.Offline || l.t.Caps().Local)
+	want := m.settings.Enabled[name]
 	running := l.running
 	ctx := m.ctx
 	m.mu.Unlock()
@@ -574,6 +718,9 @@ func (m *Manager) reconcile(name string) {
 			l.running, l.ctx, l.cancel, l.err = true, lctx, cancel, ""
 		}
 		m.mu.Unlock()
+		if err == nil && !m.active.Swap(true) {
+			m.captureAll()
+		}
 	case !want && running:
 		m.stop(name)
 	}
@@ -587,8 +734,14 @@ func (m *Manager) stop(name string) {
 		return
 	}
 	l.running = false
+	l.outbox = nil
 	cancel := l.cancel
 	l.cancel, l.ctx = nil, nil
+	anyRunning := false
+	for _, o := range m.links {
+		anyRunning = anyRunning || o.running
+	}
+	m.active.Store(anyRunning)
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -618,33 +771,4 @@ func (m *Manager) saveLocked() error {
 		return err
 	}
 	return os.Rename(tmp, m.path)
-}
-
-// seenSet is a bounded FIFO set of payload IDs.
-type seenSet struct {
-	mu   sync.Mutex
-	set  map[[16]byte]struct{}
-	ring [][16]byte
-	next int
-}
-
-func newSeenSet(n int) *seenSet {
-	return &seenSet{set: make(map[[16]byte]struct{}, n), ring: make([][16]byte, n)}
-}
-
-// add records id and reports whether it was new.
-func (s *seenSet) add(id [16]byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.set[id]; ok {
-		return false
-	}
-	old := s.ring[s.next]
-	if old != ([16]byte{}) {
-		delete(s.set, old)
-	}
-	s.ring[s.next] = id
-	s.next = (s.next + 1) % len(s.ring)
-	s.set[id] = struct{}{}
-	return true
 }

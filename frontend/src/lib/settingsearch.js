@@ -99,6 +99,7 @@ export const SETTINGS_INDEX = [
   { kind: "connection", title: "Fixed port", keys: "port firewall nat" },
   { kind: "connection", title: "Use public DHT nodes", keys: "dht discovery fallback" },
   { kind: "connection", title: "Stats & diagnostics", keys: "stats peers network storage health" },
+  { kind: "offgrid", title: "Read a file", keys: "off-grid offline usb stick import bundles carried no internet blackout" },
 
   // ---- Your devices ----
   { kind: "linkDevice", title: "Link a new device", keys: "add phone laptop qr pair" },
