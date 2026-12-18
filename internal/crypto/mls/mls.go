@@ -177,6 +177,12 @@ type Engine interface {
 	// commit backfill).
 	Epoch(ctx context.Context, gid GroupID) (uint64, error)
 
+	// Export derives length bytes from the current epoch's exporter secret
+	// (RFC 9420 §8.5) under label, and names the epoch they belong to. Every
+	// member at that epoch derives the same bytes; a member at any other
+	// epoch, and anyone outside the group, cannot.
+	Export(ctx context.Context, gid GroupID, label string, length int) (epoch uint64, secret []byte, err error)
+
 	// PQ reports whether a recording of the group's traffic is closed to a
 	// quantum computer, as far as this device knows (pq.go).
 	PQ(ctx context.Context, gid GroupID) (PQState, error)
@@ -899,6 +905,46 @@ func (e *mlsEngine) Epoch(ctx context.Context, gid GroupID) (uint64, error) {
 		return 0, fmt.Errorf("mls: epoch: %w", err)
 	}
 	return epoch, nil
+}
+
+func (e *mlsEngine) Export(ctx context.Context, gid GroupID, label string, length int) (uint64, []byte, error) {
+	// The epoch is read on both sides of the export: a commit applied in
+	// between would otherwise pair one epoch's number with the next one's
+	// secret, and the caller would seal under a key it then files wrongly.
+	for range 3 {
+		before, err := e.c.Epoch(ctx, gid)
+		if err != nil {
+			return 0, nil, fmt.Errorf("mls: export: %w", err)
+		}
+		secret, err := e.c.Export(ctx, gid, label, nil, length)
+		if err != nil {
+			return 0, nil, fmt.Errorf("mls: export: %w", err)
+		}
+		after, err := e.c.Epoch(ctx, gid)
+		if err != nil {
+			return 0, nil, fmt.Errorf("mls: export: %w", err)
+		}
+		if before == after {
+			return after, secret, nil
+		}
+	}
+	return 0, nil, fmt.Errorf("mls: export: the epoch kept moving")
+}
+
+// MessageEpoch reads the epoch an MLS message was framed in. Both framings
+// carry it in the clear, so it needs no group state.
+func MessageEpoch(msg []byte) (uint64, error) {
+	m, err := framing.UnmarshalMLSMessage(msg)
+	if err != nil {
+		return 0, fmt.Errorf("mls: parse message: %w", err)
+	}
+	if pub, ok := m.AsPublic(); ok {
+		return pub.Content.Epoch, nil
+	}
+	if priv, ok := m.AsPrivate(); ok {
+		return priv.Epoch, nil
+	}
+	return 0, fmt.Errorf("mls: not a group message")
 }
 
 func (e *mlsEngine) Close() error { return e.c.Close() }
