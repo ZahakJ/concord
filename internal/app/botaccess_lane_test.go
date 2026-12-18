@@ -389,10 +389,13 @@ func TestBotAccessHistoryFrom(t *testing.T) {
 	waitUntil(t, 10*time.Second, func() bool {
 		return bot.botHistoryFrom(guildID, ch, bF) == 0 && owner.botHistoryFrom(guildID, ch, bF) == 0
 	}, "the new grant never folded")
-	mustSync(t, bot, guildID, owner)
-	if !holds(t, bot, ch, "before the grant") {
-		t.Fatal("granted with all history, the bot did not get it")
-	}
+	// The fold shows before the bot has dropped its later-only copy and its
+	// marks (refetchEarlierGrants); a sync that lands in between still asks
+	// from the old mark. The next one asks again from the start.
+	waitUntil(t, 20*time.Second, func() bool {
+		mustSync(t, bot, guildID, owner)
+		return holds(t, bot, ch, "before the grant")
+	}, "granted with all history, the bot did not get it")
 	// Withdrawn: the honest bot drops the channel's rows and keys.
 	setBotAccessRaw(t, owner, guildID, denyBots(grantChans(bF, granted)))
 	waitUntil(t, 20*time.Second, func() bool { return !holds(t, bot, ch, "before the grant") && !holds(t, bot, ch, "after the grant") }, "the bot kept the withdrawn channel's rows")
