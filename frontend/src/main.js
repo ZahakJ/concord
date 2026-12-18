@@ -30,7 +30,14 @@ window.addEventListener(
   "error",
   (e) => {
     const t = e.target;
-    if (t instanceof HTMLImageElement && t.classList.contains("emoji") && t.alt) t.replaceWith(t.alt);
+    if (!(t instanceof HTMLImageElement) || !t.classList.contains("emoji")) return;
+    // A missing animation goes back to the still that loaded (anemoji.js),
+    // not to the character.
+    if (t.dataset.playing === "1" && t.dataset.still) {
+      delete t.dataset.anim;
+      delete t.dataset.playing;
+      t.setAttribute("src", t.dataset.still);
+    } else if (t.alt) t.replaceWith(t.alt);
   },
   true,
 );

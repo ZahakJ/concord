@@ -1169,7 +1169,12 @@ export class VoiceMesh {
       peer.lastPacketAt = now;
     }
     if (!peer.lastPacketAt) peer.lastPacketAt = now;
-    peer.media = now - peer.lastPacketAt < MEDIA_SILENCE_MS;
+    // A browser guest who joined listen-only answers our audio recvonly: no
+    // packets will ever come, and that is not a fault to show.
+    const expectsAudio = !peer.pc.getTransceivers || peer.pc.getTransceivers().some(
+      (t) => t.receiver?.track?.kind === "audio" && /recv/.test(t.currentDirection || ""),
+    );
+    peer.media = !expectsAudio || now - peer.lastPacketAt < MEDIA_SILENCE_MS;
     this._emitStatus(peerId, peer);
   }
 

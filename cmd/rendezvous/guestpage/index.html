@@ -217,7 +217,7 @@
       .micfail .mf-t { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
       .micfail .mf-b { margin: 0; color: var(--muted); }
       .micfail .mf-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-      .micfail .mf-note { margin-top: 8px; font-size: 12px; min-height: 0; }
+      .micfail .mf-note { margin-top: 8px; font-size: 12px; min-height: 0; overflow-wrap: anywhere; user-select: text; }
       .micfail .mf-note:empty { display: none; }
 
       /* ---------------- call stage ---------------- */
@@ -501,6 +501,7 @@
           <button class="ctl" id="camBtn" title="Turn your camera on"><span class="ico">📷</span><span class="t">Camera</span></button>
           <button class="ctl" id="shareBtn" title="Share your screen"><span class="ico">🖥️</span><span class="t">Share</span></button>
           <button class="ctl danger" id="hangBtn" title="Leave the call"><span class="ico">📴</span><span class="t">Leave</span></button>
+          <button class="pill go" id="hearBtn" style="display:none">Tap to hear the meeting</button>
           <span class="callstat">
             <span class="lvl" id="micLvlSmall" title="Your microphone level"><i></i></span>
             <span id="callStat">connecting…</span>
@@ -947,6 +948,7 @@
       }
 
       function endComposer() {
+        hideMicFail();
         $("msg").disabled = true;
         $("send").disabled = true;
         $("msg").placeholder = "This meeting is over.";
@@ -1579,25 +1581,46 @@
       // hears the meeting and sends nothing. The host's offer carries its own
       // audio, so our answer simply comes back recvonly on that line.
       let listenOnly = false;
+      const meetingOpen = () => !!sess && !$("over").classList.contains("on");
+      let primedAudio = null; // an <audio> blessed by the join tap, used for the host's voice
+      function primeAudio() {
+        if (!primedAudio) {
+          primedAudio = document.createElement("audio");
+          primedAudio.autoplay = true;
+          document.body.appendChild(primedAudio);
+        }
+        primedAudio.play?.().catch(() => {});
+        try { audioCtx(); } catch { /* metering is best effort */ }
+      }
       async function joinCall(opts) {
-        if (inCall) return;
+        if (inCall || !meetingOpen()) return;
         const listen = opts?.listenOnly === true;
         $("callBtn").disabled = true;
         hideMicFail();
+        // Inside the tap, before any await: WebKit lets a page play sound
+        // later only if it started playback during a gesture or is capturing,
+        // and a listen-only guest captures nothing.
+        primeAudio();
         if (!listen) {
           try {
             rawMic = await openMic();
           } catch (err) {
             $("callBtn").disabled = false;
-            showMicFail(err);
+            if (meetingOpen()) showMicFail(err);
             return;
           }
         }
-        listenOnly = listen;
         // Fresh call servers for this call: a relay credential must be first
         // used within minutes of being issued (cmd/rendezvous/turn.go), and a
         // guest may sit on this page far longer than that before joining.
         await loadIce();
+        // The meeting may have ended while the browser asked for the mic.
+        if (inCall || !meetingOpen()) {
+          rawMic?.getTracks().forEach((t) => t.stop());
+          rawMic = null;
+          return;
+        }
+        listenOnly = listen;
         inCall = true;
         buildChain();
         applyMicLive();
@@ -1772,15 +1795,23 @@
           if (!voiceStreamId && remoteKinds.get(stream.id) !== "screen") voiceStreamId = stream.id;
           let a = remoteAudio.get(stream.id);
           if (!a) {
-            const el = document.createElement("audio");
-            el.autoplay = true;
-            document.body.appendChild(el);
+            let el = primedAudio;
+            primedAudio = null;
+            if (!el) {
+              el = document.createElement("audio");
+              el.autoplay = true;
+              document.body.appendChild(el);
+            }
             a = { el, share: false, gain: 1, state: "on" };
             remoteAudio.set(stream.id, a);
             applySink(el);
           }
           a.el.srcObject = stream;
-          a.el.play?.().catch(() => {});
+          a.el.play?.().catch((err) => {
+            // Still blocked (a browser stricter than the tap allowed for):
+            // one more tap plays it, rather than a silent call.
+            if (err?.name === "NotAllowedError" && inCall) $("hearBtn").style.display = "";
+          });
           if (isShareStream(stream.id)) hifiTracks.add(e.track);
           else {
             // The host's voice: it gets a presence tile and drives the speaking
@@ -1894,6 +1925,7 @@
         rawMic = null;
         listenOnly = false;
         setMicBtnListenOnly(false);
+        $("hearBtn").style.display = "none";
         for (const key of [...tiles.keys()]) removeTile(key);
         for (const a of remoteAudio.values()) { a.el.srcObject = null; a.el.remove(); }
         remoteAudio.clear();
@@ -2008,6 +2040,11 @@
       $("micRetry").onclick = () => joinCall();
       $("micFailClose").onclick = hideMicFail;
       $("copyLink").onclick = copyLink;
+      $("hearBtn").onclick = () => {
+        $("hearBtn").style.display = "none";
+        try { audioCtx(); } catch {}
+        for (const a of remoteAudio.values()) a.el.play?.().catch(() => {});
+      };
       $("hangBtn").onclick = leaveCall;
       $("micBtn").onclick = () => {
         if (!inCall) return;

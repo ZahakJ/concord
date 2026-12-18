@@ -127,6 +127,11 @@ test("a guest with a blocked microphone is told how to allow it, and can join li
   assert.equal(await g.page.locator("#micBtn .t").innerText(), "Listening");
   await shot({ screenshot: (f) => g.page.screenshot({ path: f }) }, "guest listen-only phone");
 
+  step("Alice's call view does not flag the silent guest as a fault");
+  await a.page.locator(".voice-bar").getByRole("button", { name: "Open the call" }).click();
+  await a.page.waitForTimeout(7000); // past the host's 5 s silence verdict
+  assert.equal(await a.page.getByText("Can't hear them").count(), 0, "no \"Can't hear them\" for a listen-only guest");
+
   step("leaving restores the call button");
   await g.page.click("#hangBtn");
   await g.page.locator("#callBtn").waitFor({ state: "visible" });
