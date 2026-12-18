@@ -115,6 +115,8 @@ test("a server export with guild.json imports as the server", async ({ world, as
   await app.page.locator(".chan-list, nav").getByText("help", { exact: true }).first().click();
   await shot(app, "forum board with the imported post");
   await app.page.getByRole("button", { name: "Open post: Crash on start" }).click();
-  await app.page.getByText("It crashes when I open it").waitFor({ timeout: 30000 });
+  // The post's body, not the board's excerpt of it, which can still be on
+  // screen beside or behind the opened post.
+  await app.page.getByRole("log", { name: "Messages" }).getByText("It crashes when I open it").waitFor({ timeout: 30000 });
   await shot(app, "forum post from the archive");
 });

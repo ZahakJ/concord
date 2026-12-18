@@ -6,7 +6,7 @@
 // drawn in the same window. An effect that pushes work back onto the main
 // thread — a per-frame layout, a canvas redraw that got too big, a style
 // recalc on every speck — fails here before anybody hears the fan.
-import { test } from "../harness.mjs";
+import { test, SCALE } from "../harness.mjs";
 import { THEME_FX } from "../../../frontend/src/lib/themefx.js";
 
 const FX = (process.env.FX_ONLY || THEME_FX.filter((f) => f.id && f.id !== "seasonal").map((f) => f.id).join(",")).split(",");
@@ -51,7 +51,10 @@ async function measureOnce(app, throttle) {
 for (const vp of ["desktop", "phone"]) {
   test(`ambient effects stay within ${BUDGET[vp]} ms a frame (${vp})`, async ({ world, assert, log }) => {
     const [alice] = await world.peers(1);
-    const throttle = vp === "phone" ? 4 : 1;
+    // A mid phone is a quarter of a desktop. A box run with
+    // E2E_TIMEOUT_SCALE (CI's shared runners) is already that much slower,
+    // so it is throttled that much less to stand for the same phone.
+    const throttle = vp === "phone" ? Math.max(1, 4 / SCALE) : 1;
     const base = await (async () => {
       const app = await alice.open({ viewport: vp });
       const r = await measure(app, throttle);

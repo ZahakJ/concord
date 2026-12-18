@@ -145,7 +145,10 @@ test("the core loop works from the keyboard alone", async ({ world, assert, step
     const f = await focused(page);
     return f.tag !== "BODY" && f;
   }, { message: "focus is not dropped on the page body" });
-  assert.equal(after.label, before.label, "focus returns to where it was before Settings opened");
+  // The same element: a message row by its id, since its text can change
+  // under focus (the saved edit is redrawn while Settings is open).
+  const where = (f) => `${f.tag} ${f.row || f.label}`;
+  assert.equal(where(after), where(before), "focus returns to where it was before Settings opened");
 });
 
 // The channel list and the member list are one Tab stop each. Their rows used

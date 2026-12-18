@@ -205,6 +205,9 @@ jobs:
         run: make e2e
         env:
           E2E_TIMEOUT_SCALE: "2"
+          # The runner's Google Chrome, not Playwright's Chromium: the
+          # latter has no H.264 or AAC, so the video specs' clip never played.
+          CHROMIUM: /usr/bin/google-chrome
       - name: Keep what a failure left behind
         if: failure()
         uses: actions/upload-artifact@v7

@@ -127,7 +127,8 @@ test("dashboard widgets: configured, pushed, drawn live, stale dims; shots", asy
   assert.match(await tile("svc").innerText(), /push gateway/, "the table was not drawn");
   assert.equal(await tile("svc").locator(".dot.d-bad").count(), 1, "a bad cell is not a dot");
   assert.equal(await tile("rpsw").locator("path.line").count(), 1, "the series has no line");
-  assert.match(await tile("work").innerText(), /Data widgets/, "the list was not drawn");
+  // The list's items arrive as their own records, after the panel itself.
+  await waitFor(async () => /Data widgets/.test(await tile("work").innerText()), { message: "the list was not drawn" });
   assert.equal(await page.locator("script[src*='chart'], link[href*='chart']").count(), 0, "a charting library was loaded");
 
   step("a push updates the tile in place");
