@@ -510,33 +510,58 @@
   // identity and roles. Items snapshot nothing: the card is held open while
   // the menu is up (see the window pointerdown guard), so handlers can keep
   // reading `mem` live exactly as the old inline buttons did.
-  const hasOverflow = $derived(
-    !!mem && (canNick || canMakeAdmin || canMute || canModerate || !mem.isSelf),
-  );
-  function openOverflow(e) {
-    openContextMenu(
-      e,
-      [
-        canNick && {
-          label: mem.isSelf
-            ? mem.username
-              ? "Change guild nickname"
-              : "Set guild nickname"
-            : mem.username
-              ? "Change their nickname"
-              : "Give them a nickname",
-          icon: "edit",
-          onClick: startEditNick,
+  //
+  // The ⋯ is drawn only when the list has something in it. It used to be drawn
+  // for anyone but you while the list held only what nickname and moderation
+  // rights allowed — none, in a DM — so the tap opened an empty menu.
+  function overflowItems() {
+    if (!mem) return [];
+    const g = activeGuild();
+    // Not inside the one conversation it would open.
+    const inTheirDM = g?.kind === "dm" && g.dmPeer === mem.fingerprint;
+    return [
+      canNick && {
+        label: mem.isSelf
+          ? mem.username
+            ? "Change guild nickname"
+            : "Set guild nickname"
+          : mem.username
+            ? "Change their nickname"
+            : "Give them a nickname",
+        icon: "edit",
+        onClick: startEditNick,
+      },
+      { sep: true },
+      !mem.isSelf &&
+        !inTheirDM && {
+          label: "Message",
+          icon: "send",
+          onClick: () => {
+            const fpr = mem.fingerprint;
+            closeProfilePopover();
+            startDM(fpr).catch((err) => flash(err));
+          },
         },
-        { sep: true },
-        // The card's ⋯ and the member list's right-click render the SAME list
-        // now. `closeCard` is the only thing that differs: a dialog opening
-        // behind a popover that is still up is how the mute picker ended up
-        // under the card it was launched from.
-        ...moderationItems(mem, { close: closeCard }),
-      ],
-      { title: mem.name || "Member" },
-    );
+      // The member list's label, so one action has one name.
+      !mem.isSelf && {
+        label: "Copy user ID",
+        icon: "copy",
+        onClick: () => {
+          navigator.clipboard?.writeText(mem.fingerprint);
+          flash("Copied user ID", "success");
+        },
+      },
+      { sep: true },
+      // The card's ⋯ and the member list's right-click render the SAME list
+      // now. `closeCard` is the only thing that differs: a dialog opening
+      // behind a popover that is still up is how the mute picker ended up
+      // under the card it was launched from.
+      ...moderationItems(mem, { close: closeCard }),
+    ].filter(Boolean);
+  }
+  const hasOverflow = $derived(overflowItems().some((it) => !it.sep));
+  function openOverflow(e) {
+    openContextMenu(e, overflowItems(), { title: mem.name || "Member" });
   }
 
   // Copy the full fingerprint; the button flips to "Copied" briefly.

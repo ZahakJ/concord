@@ -207,7 +207,20 @@ async function applyAdmin(mem, adminRole, grant) {
 // two surfaces provably identical rather than identical by inspection.
 export function moderationItems(mem, { close } = {}) {
   const g = activeGuild();
-  if (!mem || !g || g.kind === "dm") return [];
+  if (!mem) return [];
+  const go = (fn) => () => {
+    close?.();
+    fn();
+  };
+  // Block is yours, not the guild's: it needs no rights and belongs wherever
+  // the person is, a DM included. Leaving it out there emptied the card's ⋯.
+  const blocked = isBlocked(mem.fingerprint);
+  const block = !mem.isSelf && {
+    label: blocked ? "Unblock" : "Block",
+    icon: blocked ? "eye" : "eyeOff",
+    onClick: go(() => (blocked ? unblockUser(mem.fingerprint, mem.name) : blockUser(mem.fingerprint, mem.name))),
+  };
+  if (!g || g.kind === "dm") return [block].filter(Boolean);
   const myPerms = g.myPerms || 0;
   // Equal or senior roles are out of reach (the core refuses too). A member
   // view from a build without the flag reads as reachable, as before.
@@ -217,12 +230,7 @@ export function moderationItems(mem, { close } = {}) {
   const adminRole = adminRoleOf(S.roles);
   const isAdmin = !!adminRole && !!mem.roleIds?.includes(adminRole.id);
   const muted = isMemberMuted(mem);
-  const blocked = isBlocked(mem.fingerprint);
   const canMarkBot = !mem.isSelf && !mem.isOwner && !!g.channelAccess && !!g.isOwner;
-  const go = (fn) => () => {
-    close?.();
-    fn();
-  };
 
   return [
     canMakeAdmin && {
@@ -254,11 +262,7 @@ export function moderationItems(mem, { close } = {}) {
       danger: true,
       onClick: go(() => confirmBan(mem)),
     },
-    !mem.isSelf && {
-      label: blocked ? "Unblock" : "Block",
-      icon: blocked ? "eye" : "eyeOff",
-      onClick: go(() => (blocked ? unblockUser(mem.fingerprint, mem.name) : blockUser(mem.fingerprint, mem.name))),
-    },
+    block,
   ].filter(Boolean);
 }
 
