@@ -61,12 +61,15 @@ func TestDMDoorSiblingRefusesDirectDialer(t *testing.T) {
 func joinPast(t *testing.T, s *Service, code string) error {
 	t.Helper()
 	var err error
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+	// The door holds a newcomer until the owner's device has synced once, at
+	// most doorHoldMax after it started; on a slow machine that sync can take
+	// the whole of it, so wait out the hold, not a guess shorter than it.
+	for end := time.Now().Add(doorHoldMax + 15*time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
 		if _, err = s.JoinViaInvite(code); err == nil || !strings.Contains(err.Error(), "catching up") {
 			return err
 		}
 	}
-	t.Logf("still catching up after 30s: %v", err)
+	t.Logf("still catching up after the hold: %v", err)
 	return err
 }
 

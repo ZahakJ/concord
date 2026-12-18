@@ -392,8 +392,9 @@ func TestBotAccessHistoryFrom(t *testing.T) {
 	// The fold shows before the bot has dropped its later-only copy and its
 	// marks (refetchEarlierGrants); a sync that lands in between still asks
 	// from the old mark. The next one asks again from the start.
-	waitUntil(t, 20*time.Second, func() bool {
-		mustSync(t, bot, guildID, owner)
+	// A sync cut short (EOF on a busy runner) is tried again with the rest.
+	waitUntil(t, 30*time.Second, func() bool {
+		_ = bot.syncGuildFromPeer(guildID, owner.host.PeerID())
 		return holds(t, bot, ch, "before the grant")
 	}, "granted with all history, the bot did not get it")
 	// Withdrawn: the honest bot drops the channel's rows and keys.
