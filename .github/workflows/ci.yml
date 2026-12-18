@@ -83,11 +83,13 @@ jobs:
       # worth running, but not as the gate on a pull request: under the race
       # detector on a shared runner they miss their deadlines often enough that
       # a red build would stop meaning anything, and a gate people learn to
-      # ignore is worse than no gate. This leaves 130 tests covering the pure
-      # logic, in under a minute, deterministically. The full suite runs in the
-      # integration job below.
+      # ignore is worse than no gate. What is left covers the logic,
+      # deterministically. The full suite runs in the integration job below.
+      # The timeout is per package: internal/app, some 1,300 tests on SQLite
+      # under the race detector, takes close to 20 minutes on a shared runner
+      # by itself, so 20 was a coin toss.
       - name: Tests (race detector)
-        run: go test -race -short -timeout 20m ./...
+        run: go test -race -short -timeout 35m ./...
       - name: Patched gossipsub keeps gated topics to their peers (third_party/go-libp2p-pubsub/PATCHES.md)
         run: cd third_party/go-libp2p-pubsub && go test -race -count=3 -run TestConcord .
       - name: imgmeta on 32-bit
