@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/base64"
+	"fmt"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/transport"
@@ -58,6 +59,9 @@ func (b *Bridge) ImportLinkPack(packB64 string) (int, error) {
 	raw, err := base64.StdEncoding.DecodeString(packB64)
 	if err != nil {
 		return 0, err
+	}
+	if !svc.OffGrid().Running("file") {
+		return 0, fmt.Errorf("switch on the file link to read a file")
 	}
 	frames, err := transport.DecodePack(raw)
 	if err != nil {

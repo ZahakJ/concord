@@ -158,3 +158,45 @@ func TestPackRoundTrip(t *testing.T) {
 		t.Fatal("a pack of the unsealed format was read")
 	}
 }
+
+// A recorded fragment of a finished set, replayed, opens nothing, and a flood
+// of one-fragment sets crowds out each other before a bundle nearly whole.
+func TestReplayedFragmentsCannotCrowdOutABundle(t *testing.T) {
+	k := testKey(t, 1)
+	mk := func() [][]byte {
+		b, _ := Seal(k, 20000, KindMessage, TopicRef("c"), make([]byte, 600))
+		f, _ := Fragment(k, b, 200)
+		return f
+	}
+	r := NewReassembler(4, 60e9)
+	old := mk()
+	for _, f := range old {
+		_, _ = r.Add(k, f)
+	}
+	if w, _ := r.Add(k, old[0]); w != nil || len(r.sets) != 0 {
+		t.Fatal("a replayed fragment of a finished set opened a new one")
+	}
+	real := mk()
+	for _, f := range real[:len(real)-1] {
+		_, _ = r.Add(k, f)
+	}
+	for range 20 { // recorded first fragments of other sets
+		_, _ = r.Add(k, mk()[0])
+	}
+	w, _ := r.Add(k, real[len(real)-1])
+	if w == nil {
+		t.Fatal("a flood of one-fragment sets evicted a bundle one fragment from whole")
+	}
+}
+
+func TestSameEpochNewSecretReplacesTheKey(t *testing.T) {
+	secret := make([]byte, ExportLen)
+	r := NewKeyring(func([]byte) (uint64, []byte, error) { return 5, secret, nil })
+	a, _ := r.Capture([]byte("g"))
+	secret = append([]byte(nil), secret...)
+	secret[0] = 1
+	b, _ := r.Capture([]byte("g"))
+	if a == b || r.Newest([]byte("g")) != b || r.Key([]byte("g"), 5) != b {
+		t.Fatal("a group made again at the same epoch number kept sealing under the old key")
+	}
+}

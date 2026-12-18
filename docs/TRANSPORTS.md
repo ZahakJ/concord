@@ -49,7 +49,12 @@ radio link fragments.
 On the receiving side a bundle is handed to MLS, and only if MLS accepts it is
 it marked as seen and republished to gossipsub, so a member who reads a file
 and is online passes it on to the rest of the guild. The seen set is kept on
-disk for ten days, three more than a bundle's window.
+disk for ten days, three more than a bundle's window; while a link is on it
+also takes what MLS accepted from gossip, so a message that arrives both ways
+is shown once and is not mistaken for news from a member left behind. A
+bundle MLS refused is not tried again for ten minutes, and a guild's commits
+go out again at most once every two minutes however many stranded bundles
+arrive.
 
 ## What it costs
 

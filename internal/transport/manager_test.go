@@ -189,6 +189,14 @@ func TestOnlyWhatMLSAcceptedIsMarkedAndRepublished(t *testing.T) {
 		t.Fatalf("refused copy: accepted %d, republished %d", acc, pub)
 	}
 	refusing = false
+	for _, fr := range frames { // read again at once: remembered as refused
+		b.m.Receive("file", fr)
+	}
+	if acc, _ := b.counts(); acc != 0 {
+		t.Fatal("a copy MLS just refused went back to MLS at once")
+	}
+	later := time.Now().Add(refusedFor + time.Minute)
+	b.m.now = func() time.Time { return later }
 	for _, fr := range frames {
 		b.m.Receive("file", fr)
 	}
@@ -403,5 +411,56 @@ func TestFragmentedBundleOverALiveLink(t *testing.T) {
 			t.Fatal("fragmented bundle never arrived whole")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A message this device already took from gossip, carried in on a file after
+// the guild moved on, is not a stranded member; and however often a stranded
+// member's old-epoch bundles arrive, the commits go out again once per
+// interval.
+func TestStrandedIsNotFooledByGossipCopiesAndIsRateLimited(t *testing.T) {
+	f := newFakeMLS()
+	f.advance(grp)
+	a := newMember(t, f, t.TempDir())
+	k1 := a.m.ring.Key([]byte(grp), 1)
+	gossiped := payload(1, "heard over the internet")
+	a.m.Accepted(gossiped)
+	a.m.Capture([]byte(grp))
+	a.m.Send(ctlKind, payload(1, "commit 1->2"))
+	f.advance(grp)
+	a.m.Capture([]byte(grp))
+	_, _ = a.m.Export("file")
+	_, _ = a.m.Export("file")
+	_, _ = a.m.Export("file")
+
+	b1, _ := Seal(k1, Today(time.Now()), KindMessage, TopicRef(chTopic), gossiped)
+	a.m.Receive("file", b1)
+	if len(a.m.Stranded()) != 0 {
+		t.Fatal("a gossip copy carried late read as a stranded member")
+	}
+	queued := 0
+	for i := range 5 {
+		b, _ := Seal(k1, Today(time.Now()), KindMessage, TopicRef(chTopic), payload(1, string(rune('a'+i))))
+		a.m.Receive("file", b)
+		frames, _ := a.m.Export("file")
+		queued += len(frames)
+	}
+	if len(a.m.Stranded()) != 1 {
+		t.Fatal("stranded member not noticed")
+	}
+	if queued != 1 {
+		t.Fatalf("five old-epoch bundles sent the commit out %d times, want once per interval", queued)
+	}
+}
+
+func TestOversizedBundleIsRefusedUnopened(t *testing.T) {
+	f := newFakeMLS()
+	f.advance(grp)
+	a := newMember(t, f, t.TempDir())
+	k := a.m.ring.Newest([]byte(grp))
+	big, _ := Seal(k, Today(time.Now()), KindMessage, TopicRef(chTopic), payload(1, string(make([]byte, maxBundleBytes))))
+	a.m.Receive("file", big)
+	if acc, _ := a.counts(); acc != 0 {
+		t.Fatal("an oversized bundle was opened and taken")
 	}
 }

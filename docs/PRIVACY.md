@@ -458,9 +458,9 @@ other open communication tool.
   written since the guild's last membership change; the messages inside stay
   under the guild's end-to-end encryption, which a stolen device also holds
   (see the `mls/` directory above). The device also keeps, beside the
-  database and in the clear, a list of fingerprints of the messages it took
-  from files and the day of each, for ten days, so the same file read twice
-  shows each message once. Direct messages, attachments and invitations never
+  database and in the clear, a list of fingerprints of the guild messages it
+  sent or received while a link was on, and the day of each, for ten days, so
+  a message that arrives both ways is shown once. Direct messages, attachments and invitations never
   go into such a file.
 - **Verification matters.** First-contact impersonation is defeated by
   comparing key fingerprints ("safety numbers") out of band — actually do it.

@@ -99,6 +99,7 @@ func fresh(day, today uint16) bool {
 // EpochKey is one guild epoch's link keys, derived from its exporter secret.
 type EpochKey struct {
 	Epoch   uint64
+	sum     [32]byte // SHA-256 of the exported secret, to tell two groups' epoch N apart
 	tagKey  []byte
 	fragKey []byte
 	aead    cipher.AEAD
@@ -127,6 +128,7 @@ func NewEpochKey(epoch uint64, secret []byte) (*EpochKey, error) {
 	}
 	return &EpochKey{
 		Epoch:   epoch,
+		sum:     sha256.Sum256(secret),
 		tagKey:  derive("concord offgrid tag"),
 		fragKey: derive("concord offgrid fragment"),
 		aead:    aead,
@@ -298,6 +300,12 @@ type Reassembler struct {
 	ttl   time.Duration
 	max   int
 	now   func() time.Time
+	// done remembers sets that finished or were dropped, so a recorded
+	// fragment of one, replayed, does not open a new set that would crowd
+	// out a real one.
+	done     map[setKey]struct{}
+	doneRing []setKey
+	doneNext int
 }
 
 type setKey struct {
@@ -315,11 +323,13 @@ type partial struct {
 const (
 	maxBundleBytes = 1 << 20 // a commit is kilobytes; a chat line far less
 	maxPendingSize = 8 << 20
+	doneCap        = 1024
 )
 
 // NewReassembler holds at most max unfinished sets, each for at most ttl.
 func NewReassembler(max int, ttl time.Duration) *Reassembler {
-	return &Reassembler{sets: map[setKey]*partial{}, ttl: ttl, max: max, now: time.Now}
+	return &Reassembler{sets: map[setKey]*partial{}, ttl: ttl, max: max, now: time.Now,
+		done: map[setKey]struct{}{}, doneRing: make([]setKey, doneCap)}
 }
 
 // Add takes one fragment already verified under k and returns the sealed
@@ -344,16 +354,26 @@ func (r *Reassembler) Add(k *EpochKey, f []byte) ([]byte, error) {
 		}
 	}
 	sk := setKey{k, set}
+	if _, finished := r.done[sk]; finished {
+		return nil, nil
+	}
 	p := r.sets[sk]
 	if p == nil {
-		for len(r.sets) >= r.max || (len(r.sets) > 0 && r.bytes+len(body) > maxPendingSize) {
-			r.evictOldest()
+		for len(r.sets) >= r.max {
+			r.evictLeastComplete(sk)
 		}
 		p = &partial{parts: make([][]byte, count), first: now}
 		r.sets[sk] = p
 	}
 	if len(p.parts) != count {
 		return nil, ErrMalformed
+	}
+	// The byte bound holds on every part, not only when a set opens.
+	for p.parts[idx] == nil && r.bytes+len(body) > maxPendingSize && len(r.sets) > 1 {
+		r.evictLeastComplete(sk)
+	}
+	if p.parts[idx] == nil && r.bytes+len(body) > maxPendingSize {
+		return nil, ErrTooLarge
 	}
 	if p.parts[idx] == nil {
 		p.parts[idx] = append([]byte(nil), body...)
@@ -377,15 +397,33 @@ func (r *Reassembler) drop(sk setKey) {
 		r.bytes -= p.size
 		delete(r.sets, sk)
 	}
+	if _, ok := r.done[sk]; !ok {
+		if old := r.doneRing[r.doneNext]; old.key != nil {
+			delete(r.done, old)
+		}
+		r.doneRing[r.doneNext] = sk
+		r.doneNext = (r.doneNext + 1) % len(r.doneRing)
+		r.done[sk] = struct{}{}
+	}
 }
 
-func (r *Reassembler) evictOldest() {
-	var oldest setKey
-	var at time.Time
+// evictLeastComplete drops the set furthest from finishing, the newest of
+// those on a tie, never keep: a flood of one-fragment sets goes before a real
+// bundle that is nearly whole.
+func (r *Reassembler) evictLeastComplete(keep setKey) {
+	var victim setKey
+	var vp *partial
 	for sk, p := range r.sets {
-		if at.IsZero() || p.first.Before(at) {
-			oldest, at = sk, p.first
+		if sk == keep {
+			continue
+		}
+		if vp == nil || p.have*len(vp.parts) < vp.have*len(p.parts) ||
+			(p.have*len(vp.parts) == vp.have*len(p.parts) && p.first.After(vp.first)) {
+			victim, vp = sk, p
 		}
 	}
-	r.drop(oldest)
+	if vp == nil {
+		return
+	}
+	r.drop(victim)
 }

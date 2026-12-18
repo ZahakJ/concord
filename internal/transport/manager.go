@@ -110,12 +110,17 @@ type Manager struct {
 	refs     map[string]map[[refLen]byte]string // group → topic reference → topic
 	commits  map[string][]sealedBundle          // group → its recent sealed commits
 	stranded map[string]Stranded                // group → newest sign of a stranded member
+	requeued map[string]time.Time               // group → when its commits last went out again
 	hooks    Hooks
 	now      func() time.Time
 
 	ring  *Keyring
 	seen  *seenSet
 	reasm *Reassembler
+	// refused remembers, in memory and for refusedFor, ids MLS refused when
+	// they came off a link, so a replayed bundle costs one lookup instead of
+	// another trip through MLS and the commit gate.
+	refused *idRing
 
 	tagMu      sync.Mutex
 	tagDay     uint16
@@ -137,6 +142,8 @@ func NewManager(dir string, src Source) *Manager {
 		refs:     map[string]map[[refLen]byte]string{},
 		commits:  map[string][]sealedBundle{},
 		stranded: map[string]Stranded{},
+		requeued: map[string]time.Time{},
+		refused:  newIDRing(refusedCap),
 		now:      time.Now,
 		ring:     NewKeyring(src),
 		reasm:    NewReassembler(64, 30*time.Minute),
@@ -293,6 +300,9 @@ func (m *Manager) captureAll() {
 }
 
 // Send is shown every payload this device publishes (PubSub.SetPublishTee).
+// It runs inside Publish: with a link on, a carried topic's send pays for
+// one MLS export and one append to the seen file before it goes to gossip.
+// With every link off it returns at once.
 // A payload for a carried topic is sealed under the epoch it was framed in
 // and offered to every running link. What this device already took from a
 // link, and is now republishing, is not sent back out.
@@ -304,8 +314,8 @@ func (m *Manager) Send(topic string, payload []byte) {
 	c, ok := m.topics[topic]
 	epochOf := m.hooks.EpochOf
 	m.mu.Unlock()
-	if !ok || len(payload) == 0 {
-		return
+	if !ok || len(payload) == 0 || len(payload) > maxBundleBytes-headerLen-innerHead-16 {
+		return // too big for any receiver to reassemble: internet only
 	}
 	id := ID(payload)
 	if m.seen.has(id) {
@@ -506,6 +516,11 @@ func (m *Manager) Receive(name string, frame []byte) {
 	if !fresh(day, today) {
 		return
 	}
+	// A whole bundle is never larger than reassembly would build; a bigger
+	// frame is refused before any key is tried on it.
+	if frame[0] == kindBundle && len(frame) > maxBundleBytes {
+		return
+	}
 	cands := m.candidates(day, tag)
 	if len(cands) == 0 {
 		return // not a guild of ours, or an epoch this device does not hold
@@ -557,22 +572,29 @@ func (m *Manager) Receive(name string, frame []byte) {
 		return
 	}
 	id := ID(s.Payload)
-	if m.seen.has(id) || hooks.Accept == nil {
+	if m.seen.has(id) || m.refused.has(id, m.now()) || hooks.Accept == nil {
 		return
 	}
-	// A new channel message sealed under an epoch this device has moved past
-	// means its sender had not taken the commit that moved it when it wrote.
-	// Commits are left out: their repeats are sealed under old epochs by
-	// design.
+	// A channel message this device has not seen by any path, sealed under
+	// an epoch it has moved past and framed in that same epoch, means its
+	// sender had not taken the commit that moved it when it wrote. MLS cannot
+	// say more (it does not read a past epoch's messages), so this is judged
+	// before it, and what it can cost is bounded: the id is remembered once
+	// refused, and a guild's commits go out again at most once per
+	// liveRepeatEvery. Commits are left out: their repeats are sealed under
+	// old epochs by design.
 	if newest := m.ring.Newest(group); s.Kind == KindMessage && newest != nil && found.key.Epoch < newest.Epoch {
-		m.noteStranded(group, found.key.Epoch, newest.Epoch)
+		if e, err := hooks.epochOf(s.Payload); err == nil && e == found.key.Epoch {
+			m.noteStranded(group, found.key.Epoch, newest.Epoch)
+		}
 	}
 	if !hooks.Accept(topic, s.Kind, group, s.Payload) {
+		m.refused.add(id, m.now())
 		return
 	}
-	if !m.seen.mark(id, s.Day, today) {
-		return // a concurrent copy got there first
-	}
+	// The app may have marked it already on the way through MLS
+	// (Accepted); either way it is taken now.
+	m.seen.mark(id, s.Day, today)
 	if s.Kind == KindCommit {
 		m.hold(sealedBundle{bundle: bundle, key: found.key, group: group, day: s.Day})
 		m.capture(group) // the epoch this commit opened
@@ -600,6 +622,11 @@ func (m *Manager) noteStranded(group []byte, from, now uint64) {
 	g := string(group)
 	m.mu.Lock()
 	m.stranded[g] = Stranded{Group: append([]byte(nil), group...), Behind: now - from, At: m.now()}
+	if last, ok := m.requeued[g]; ok && m.now().Sub(last) < liveRepeatEvery {
+		m.mu.Unlock()
+		return
+	}
+	m.requeued[g] = m.now()
 	var again []sealedBundle
 	for _, h := range m.commits[g] {
 		if h.key.Epoch >= from {
@@ -648,6 +675,31 @@ func (m *Manager) requeue(h sealedBundle) {
 			go func() { _, _ = m.transmit(j.name, frames) }()
 		}
 	}
+}
+
+// Accepted records that MLS accepted payload from gossip, so a copy of it
+// that later comes off a link is known before it costs anything. Nothing
+// while every link is off.
+func (m *Manager) Accepted(payload []byte) {
+	if !m.active.Load() {
+		return
+	}
+	today := Today(m.now())
+	m.seen.mark(ID(payload), today, today)
+}
+
+// Seen reports whether payload was already taken, from a link or from
+// gossip. Always false while every link is off.
+func (m *Manager) Seen(payload []byte) bool {
+	return m.active.Load() && m.seen.has(ID(payload))
+}
+
+// Running reports whether the named link is on.
+func (m *Manager) Running(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.links[name]
+	return l != nil && l.running
 }
 
 // Stranded lists the guilds in which a member was seen a commit or more
@@ -771,4 +823,57 @@ func (m *Manager) saveLocked() error {
 		return err
 	}
 	return os.Rename(tmp, m.path)
+}
+
+// epochOf is EpochOf, or a refusal when the app gave none.
+func (h Hooks) epochOf(p []byte) (uint64, error) {
+	if h.EpochOf == nil {
+		return 0, ErrMalformed
+	}
+	return h.EpochOf(p)
+}
+
+const (
+	refusedCap = 4096
+	// refusedFor is how long a refused id is not tried again. A refusal can
+	// be transient (a commit whose author's rights have not synced yet), so
+	// it is not forever; a replay still costs one trip through MLS per id
+	// per refusedFor at most.
+	refusedFor = 10 * time.Minute
+)
+
+// idRing is a bounded in-memory set of ids with the time each was added,
+// oldest out first.
+type idRing struct {
+	mu   sync.Mutex
+	set  map[[16]byte]time.Time
+	ring [][16]byte
+	next int
+}
+
+func newIDRing(n int) *idRing {
+	return &idRing{set: make(map[[16]byte]time.Time, n), ring: make([][16]byte, n)}
+}
+
+// has reports whether id was added within the last refusedFor.
+func (r *idRing) has(id [16]byte, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at, ok := r.set[id]
+	return ok && now.Sub(at) < refusedFor
+}
+
+func (r *idRing) add(id [16]byte, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.set[id]; ok {
+		r.set[id] = now
+		return
+	}
+	if old := r.ring[r.next]; old != ([16]byte{}) {
+		delete(r.set, old)
+	}
+	r.ring[r.next] = id
+	r.next = (r.next + 1) % len(r.ring)
+	r.set[id] = now
 }

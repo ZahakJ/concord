@@ -3020,6 +3020,7 @@ func (s *Service) receiveCommit(guildID string, groupID, data []byte) bool {
 		// here is what makes the send-during-a-membership-change case
 		// deliver in milliseconds instead of waiting for a history sync.
 		s.retryPendingCiphertexts(groupID)
+		s.offgrid.Accepted(data)
 		return true
 	}
 	go s.syncGuildFromAnyPeer(guildID)
@@ -5070,6 +5071,12 @@ func (s *Service) receiveCiphertext(groupID, ct []byte) {
 // come in a mailbox envelope (lane non-nil), whose downgrade check must run
 // after decryption, now or on a retry from the stash.
 func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) {
+	// A copy already taken, here or off a link, is dropped before MLS: its
+	// generation is spent, and failing it would stash it and start a
+	// recovery for a message that is already in. Only while a link is on.
+	if s.offgrid.Seen(ct) {
+		return
+	}
 	if s.deliverCiphertextVia(groupID, ct, lane) {
 		return
 	}
@@ -5109,6 +5116,7 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 		// retries pay for it again.
 		return errors.Is(err, secrettree.ErrGenerationTooFar)
 	}
+	s.offgrid.Accepted(ct)
 	s.deliverDecrypted(groupID, msg, lane)
 	return true
 }

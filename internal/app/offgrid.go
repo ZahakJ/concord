@@ -66,6 +66,14 @@ func (s *Service) acceptOffGrid(topic string, kind transport.Kind, groupID, payl
 		if topic != domain.ControlTopicID(groupID) {
 			return false
 		}
+		// A commit for an epoch this device has passed is a repeat or a
+		// replay: refused before the commit gate, which would otherwise
+		// start a sync for it.
+		e, err := mls.MessageEpoch(payload)
+		cur, cerr := s.mls.Epoch(s.ctx, groupID)
+		if err != nil || cerr != nil || e < cur {
+			return false
+		}
 		return s.receiveCommit(guildID, groupID, payload)
 	case transport.KindMessage:
 		msg, err := s.mls.Decrypt(s.ctx, groupID, payload)
@@ -129,6 +137,13 @@ func (e offgridEngine) AddMembers(ctx context.Context, gid mls.GroupID, kps [][]
 func (e offgridEngine) Remove(ctx context.Context, gid mls.GroupID, member []byte) ([]byte, error) {
 	e.m.Capture(gid)
 	commit, err := e.Engine.Remove(ctx, gid, member)
+	e.m.Capture(gid)
+	return commit, err
+}
+
+func (e offgridEngine) RemoveLeaf(ctx context.Context, gid mls.GroupID, index uint32, expectedKey []byte) ([]byte, error) {
+	e.m.Capture(gid)
+	commit, err := e.Engine.RemoveLeaf(ctx, gid, index, expectedKey)
 	e.m.Capture(gid)
 	return commit, err
 }
