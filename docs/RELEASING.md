@@ -234,8 +234,8 @@ desktop build takes the same value from the `CONCORD_RENDEZVOUS` repository
 variable. The source itself names no node. The script prints the built-in rendezvous before building and again at
 the end; `none` means the release names no node.
 
-The site's download buttons name the version, because asset names carry it;
-`stamp-site.sh` rewrites them, and the publish script refuses a tag the site
+The site's download buttons and the README's download links name the version,
+because asset names carry it; `stamp-site.sh` rewrites both, and the publish script refuses a tag the site
 was not stamped for.
 
 The tag has to be plain semver `vX.Y.Z`. The update check recognises no other
