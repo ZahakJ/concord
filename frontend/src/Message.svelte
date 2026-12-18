@@ -2026,9 +2026,10 @@
               use:longpress={{ handler: whoReacted(emoji, fprs) }}
             >
               <span class="remoji" class:bounce={bounced === emoji}>
-                {#if cimg}<img class="cemoji" src={cimg} alt={emoji} />
+                {#if cimg}<img class="cemoji" src={cimg} alt={emoji} draggable="false" />
                 {:else if animFor(emoji)}<img
                     class="remoji-img"
+                    draggable="false"
                     src="/twemoji/{twemojiCode(emoji)}.svg"
                     data-anim={animFor(emoji)}
                     alt={emoji}
@@ -3783,6 +3784,27 @@
     height: 20px;
     width: auto;
     vertical-align: -3px;
+  }
+  /* A held finger on a pill asks who reacted. The picture inside must not
+     answer instead: iOS raises its own image preview on a long-pressed <img>
+     and Android its Save / Copy callout, either one in place of the sheet. So
+     the pill owns the press, and an emoji picture anywhere in a row offers no
+     system callout or drag. On a pointer the picture keeps its events: the
+     animated ones play on hover (anemoji.js). */
+  .reaction img {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  @media (pointer: coarse) {
+    .reaction img {
+      pointer-events: none;
+    }
+  }
+  .reaction img,
+  .body :global(img.emoji),
+  .body :global(img.cemoji) {
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
   }
   /* ---- sealed timestamp ------------------------------------------------
      A seal is the author saying "the time matters here", so it sits INLINE at
