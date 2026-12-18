@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 )
 
@@ -98,50 +97,59 @@ func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound
 		return false, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Each statement is prepared once for the whole loop: a table carries
-	// thousands of bindings, and parsing the same SQL for each of them was
+	// What is already held is read once, and the edition is checked against
+	// it in memory: a table carries thousands of bindings, nearly all of them
+	// held since the edition before, and two lookups for each of them were
 	// most of the cost of a publish.
+	type kv struct{ kind, v string }
+	slotOf, pidOf := map[kv]string{}, map[kv]string{}
 	if b.Chronicle != "" && len(b.Bindings) > 0 {
-		bySlot, err := tx.Prepare(`SELECT slot FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND pid = ?`)
+		rows, err := tx.Query(`SELECT kind, pid, slot FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ?`,
+			r.GuildID, b.Signer, b.Chronicle)
 		if err != nil {
 			return false, "", err
 		}
-		defer bySlot.Close()
-		byPid, err := tx.Prepare(`SELECT pid FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND slot = ?`)
-		if err != nil {
-			return false, "", err
-		}
-		defer byPid.Close()
-		for _, x := range b.Bindings {
-			var slot string
-			e := bySlot.QueryRow(r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid).Scan(&slot)
-			if e == nil && slot != x.Slot {
-				return false, BoundPidMoved, nil
-			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				return false, "", e
+		for rows.Next() {
+			var kind, pid, slot string
+			if err := rows.Scan(&kind, &pid, &slot); err != nil {
+				rows.Close()
+				return false, "", err
 			}
-			var pid string
-			e = byPid.QueryRow(r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Slot).Scan(&pid)
-			if e == nil && pid != x.Pid {
+			slotOf[kv{kind, pid}] = slot
+			pidOf[kv{kind, slot}] = pid
+		}
+		if err := rows.Close(); err != nil {
+			return false, "", err
+		}
+		for _, x := range b.Bindings {
+			if slot, ok := slotOf[kv{x.Kind, x.Pid}]; ok && slot != x.Slot {
+				return false, BoundPidMoved, nil
+			}
+			if pid, ok := pidOf[kv{x.Kind, x.Slot}]; ok && pid != x.Pid {
 				return false, BoundSlotTaken, nil
-			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				return false, "", e
 			}
 		}
 	}
+	held := map[string]string{}
 	if len(b.Commits) > 0 {
-		commitOf, err := tx.Prepare(`SELECT c FROM link_commits2 WHERE guild_id = ? AND signer = ? AND pid = ?`)
+		rows, err := tx.Query(`SELECT pid, c FROM link_commits2 WHERE guild_id = ? AND signer = ?`, r.GuildID, b.Signer)
 		if err != nil {
 			return false, "", err
 		}
-		defer commitOf.Close()
+		for rows.Next() {
+			var pid, c string
+			if err := rows.Scan(&pid, &c); err != nil {
+				rows.Close()
+				return false, "", err
+			}
+			held[pid] = c
+		}
+		if err := rows.Close(); err != nil {
+			return false, "", err
+		}
 		for _, c := range b.Commits {
-			var held string
-			e := commitOf.QueryRow(r.GuildID, b.Signer, c.Pid).Scan(&held)
-			if e == nil && held != c.C {
+			if h, ok := held[c.Pid]; ok && h != c.C {
 				return false, BoundCommitDiff, nil
-			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				return false, "", e
 			}
 		}
 	}
@@ -166,6 +174,9 @@ func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound
 		}
 		defer bind.Close()
 		for _, x := range b.Bindings {
+			if _, ok := slotOf[kv{x.Kind, x.Pid}]; ok {
+				continue // held already, with this slot (checked above)
+			}
 			if _, err := bind.Exec(r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid, x.Slot); err != nil {
 				return false, "", err
 			}
@@ -178,7 +189,7 @@ func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound
 		}
 		defer commit.Close()
 		for _, c := range b.Commits {
-			if c.C == "" {
+			if _, ok := held[c.Pid]; ok || c.C == "" {
 				continue
 			}
 			if _, err := commit.Exec(r.GuildID, b.Signer, c.Pid, c.C); err != nil {
