@@ -201,6 +201,24 @@
         flex: none;
       }
       .over.on { display: block; }
+      /* The microphone wouldn't open. Not an ending, so not red: say why in
+         plain words and offer the ways forward (listen-only, try again, or
+         open the link in a real browser). */
+      .micfail {
+        display: none;
+        padding: 12px 14px;
+        background: var(--bg-2);
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+        line-height: 1.45;
+        flex: none;
+      }
+      .micfail.on { display: block; }
+      .micfail .mf-t { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+      .micfail .mf-b { margin: 0; color: var(--muted); }
+      .micfail .mf-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      .micfail .mf-note { margin-top: 8px; font-size: 12px; min-height: 0; }
+      .micfail .mf-note:empty { display: none; }
 
       /* ---------------- call stage ---------------- */
       .stage {
@@ -461,6 +479,17 @@
       </div>
       <div class="notice">You're a guest — the host can read what you send here.</div>
       <div class="over" id="over"></div>
+      <div class="micfail" id="micFail" role="alert">
+        <div class="mf-t" id="micFailTitle"></div>
+        <p class="mf-b" id="micFailBody"></p>
+        <div class="mf-row">
+          <button class="pill go" id="copyLink">Copy link</button>
+          <button class="pill go" id="listenBtn">Join listen-only</button>
+          <button class="pill" id="micRetry">Try again</button>
+          <button class="pill" id="micFailClose">Not now</button>
+        </div>
+        <p class="mf-b mf-note" id="copyNote"></p>
+      </div>
 
       <!-- Call stage: hidden until you join. Media is peer-to-peer with the
            host's app (DTLS-SRTP); it never touches this server. -->
@@ -1545,16 +1574,26 @@
       // Joining is a VOICE call: we ask for the microphone and nothing else,
       // exactly like every other call app. The camera is opt-in — its own
       // button, its own permission prompt, whenever you feel like it (or never).
-      async function joinCall() {
+      //
+      // listenOnly joins without asking for the microphone at all: the guest
+      // hears the meeting and sends nothing. The host's offer carries its own
+      // audio, so our answer simply comes back recvonly on that line.
+      let listenOnly = false;
+      async function joinCall(opts) {
         if (inCall) return;
+        const listen = opts?.listenOnly === true;
         $("callBtn").disabled = true;
-        try {
-          rawMic = await openMic();
-        } catch {
-          $("callBtn").disabled = false;
-          addMsg("", "Couldn't use your microphone — allow mic access and try again.", true);
-          return;
+        hideMicFail();
+        if (!listen) {
+          try {
+            rawMic = await openMic();
+          } catch (err) {
+            $("callBtn").disabled = false;
+            showMicFail(err);
+            return;
+          }
         }
+        listenOnly = listen;
         // Fresh call servers for this call: a relay credential must be first
         // used within minutes of being issued (cmd/rendezvous/turn.go), and a
         // guest may sit on this page far longer than that before joining.
@@ -1567,7 +1606,13 @@
         $("stage").classList.add("on");
         $("callBtn").style.display = "none";
         setStat("connecting…");
-        upsertTile("self:voice", { kind: "voice", self: true, label: `${myName} (you)`, ph: "🎤" });
+        upsertTile("self:voice", {
+          kind: "voice",
+          self: true,
+          label: listenOnly ? `${myName} (you, listening)` : `${myName} (you)`,
+          ph: listenOnly ? "🔈" : "🎤",
+        });
+        setMicBtnListenOnly(listenOnly);
         // Honesty about IP privacy: with a relay we're IP-private (relayOnly).
         // Without one (a host on a relay-less deployment) the call is direct and
         // the host's app sees your IP — say so plainly rather than
@@ -1624,6 +1669,98 @@
         // Tell the app we're here; it opens the connection and offers.
         send({ type: "call", action: "join" });
         setStat("waiting for the host…");
+      }
+
+      // ---------------------------------------------------------------------
+      // When the microphone won't open. The browser's error name is the only
+      // reason we get, so it decides the words; whatever the reason, the guest
+      // can still join listen-only rather than hitting a dead end.
+      // ---------------------------------------------------------------------
+      // Apps that open links in their own embedded browser. Several of them
+      // (Instagram, Facebook, WhatsApp on iOS among them) never grant a page
+      // the microphone, so asking again there is pointless.
+      const IN_APP_UA = /\bInstagram\b|FBAN\/|FBAV\/|FB_IAB|FBIOS|\bWhatsApp\/|\bDiscord\/|MicroMessenger\/|Snapchat|musical_ly|BytedanceWebview|LinkedInApp|\bTwitter\b|\bLine\//;
+      const inAppBrowser = () => IN_APP_UA.test(navigator.userAgent || "");
+      const noMicApi = () => typeof navigator.mediaDevices?.getUserMedia !== "function";
+
+      function allowMicSteps() {
+        const ua = navigator.userAgent || "";
+        const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+        if (ios && /CriOS/.test(ua)) return "In Chrome, tap the icon to the left of the address, then allow Microphone. If it stays blocked, open the Settings app, find Chrome, and turn on Microphone.";
+        if (ios) return "In Safari, tap the aA button in the address bar, choose Website Settings, and set Microphone to Allow. If it stays blocked, open the Settings app, find Safari, and set Microphone to Ask or Allow.";
+        if (/Firefox\//.test(ua)) return "In Firefox, click the crossed-out microphone in the address bar and clear the block, then try again.";
+        if (/Safari\//.test(ua) && !/Chrome|Chromium|Edg\//.test(ua)) return "In Safari, open Safari > Settings for This Website and set Microphone to Allow.";
+        if (/Android/.test(ua)) return "Tap the icon to the left of the address, open Permissions, and allow Microphone. If it stays blocked, allow the microphone for your browser in the phone's app settings.";
+        return "Click the icon to the left of the address, and set Microphone to Allow. If it is already allowed, your computer's privacy settings may be blocking the browser from the microphone.";
+      }
+
+      function showMicFail(err) {
+        const name = err?.name || "";
+        const browserProblem = noMicApi() || inAppBrowser();
+        let title, body;
+        if (browserProblem) {
+          title = "This browser can't use your microphone";
+          body = "You seem to have opened the link inside another app, whose built-in browser doesn't allow calls. Open this link in Safari or Chrome to talk. You can still listen here.";
+        } else if (name === "NotAllowedError" || name === "SecurityError") {
+          title = "Microphone access is blocked";
+          body = `${allowMicSteps()} Then tap Try again, or join listen-only to hear the meeting without speaking.`;
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          title = "No microphone found";
+          body = "This device doesn't seem to have a microphone. Connect one and tap Try again, or join listen-only to hear the meeting without speaking.";
+        } else if (name === "NotReadableError" || name === "AbortError") {
+          title = "Your microphone didn't start";
+          body = "Another app may be using it. Close that app and tap Try again, or join listen-only to hear the meeting without speaking.";
+        } else {
+          title = "Your microphone couldn't be opened";
+          body = "Tap Try again, or join listen-only to hear the meeting without speaking.";
+        }
+        $("micFailTitle").textContent = title;
+        $("micFailBody").textContent = body;
+        $("copyLink").style.display = browserProblem ? "" : "none";
+        // In a webview, copying the link out is the way forward; listening is
+        // the fallback, so it drops to a plain button beside it.
+        $("listenBtn").classList.toggle("go", !browserProblem);
+        $("micRetry").style.display = noMicApi() ? "none" : "";
+        $("copyNote").textContent = "";
+        $("micFail").classList.add("on");
+        if (name) console.warn("microphone:", name, err?.message || "");
+      }
+      function hideMicFail() {
+        $("micFail").classList.remove("on");
+      }
+
+      // The whole address, #fragment included: the fragment holds the key, and
+      // without it the link opens nothing.
+      async function copyLink() {
+        const url = location.href;
+        let ok = false;
+        try {
+          await navigator.clipboard.writeText(url);
+          ok = true;
+        } catch {
+          // Embedded browsers often lack the async clipboard; the old way works.
+          const ta = document.createElement("textarea");
+          ta.value = url;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { ok = document.execCommand("copy"); } catch { ok = false; }
+          ta.remove();
+        }
+        $("copyNote").textContent = ok
+          ? "Link copied. Open Safari or Chrome and paste it into the address bar."
+          : `Copy this link and open it in Safari or Chrome: ${url}`;
+      }
+
+      // Listen-only: the mic button can't mute what isn't there, so it says so.
+      function setMicBtnListenOnly(on) {
+        const b = $("micBtn");
+        b.disabled = on;
+        b.title = on ? "You joined listen-only" : "Mute / unmute";
+        b.querySelector(".t").textContent = on ? "Listening" : muted ? "Unmute" : "Mute";
+        $("micLvlSmall").style.display = on ? "none" : "";
       }
 
       function onRemoteTrack(e) {
@@ -1755,6 +1892,8 @@
         teardownChain();
         rawMic?.getTracks().forEach((t) => t.stop());
         rawMic = null;
+        listenOnly = false;
+        setMicBtnListenOnly(false);
         for (const key of [...tiles.keys()]) removeTile(key);
         for (const a of remoteAudio.values()) { a.el.srcObject = null; a.el.remove(); }
         remoteAudio.clear();
@@ -1864,7 +2003,11 @@
       // Controls
       // ---------------------------------------------------------------------
       loadIce();
-      $("callBtn").onclick = joinCall;
+      $("callBtn").onclick = () => joinCall();
+      $("listenBtn").onclick = () => joinCall({ listenOnly: true });
+      $("micRetry").onclick = () => joinCall();
+      $("micFailClose").onclick = hideMicFail;
+      $("copyLink").onclick = copyLink;
       $("hangBtn").onclick = leaveCall;
       $("micBtn").onclick = () => {
         if (!inCall) return;
