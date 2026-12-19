@@ -1732,6 +1732,46 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.27 --------------------------------------------------------------
+  {
+    version: "0.69.27",
+    name: "phone-large-file",
+    async run(k) {
+      // Maya, on her phone, sends the morning's photos to Field site: a file
+      // of 312 MB, far past the old 25 MB line.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Field site", members: [maya, tomas] });
+      const mk = (name, mib) => {
+        const f = path.join(k.world.dir, name);
+        const fd = fs.openSync(f, "w");
+        const piece = Buffer.alloc(4 * 1024 * 1024, 7);
+        for (let i = 0; i < mib / 4; i++) fs.writeSync(fd, piece);
+        fs.closeSync(fd);
+        return f;
+      };
+      const first = mk("ridge-photos.zip", 312);
+      await tomas.send(g.channels["general"], "Can you send the photos from this morning? The light on the ridge was unreal.");
+      await maya.waitForMessage(g.channels["general"], (m) => m.content.includes("light on the ridge"));
+      const s = await maya.open({ viewport: "phone", quiet: [g.id] });
+      await s.openChannel("general", "Field site");
+      await s.attach(first);
+      await k.waitFor(async () => {
+        if ((await s.page.locator(".lf").count()) > 0) return true;
+        const send = s.page.locator('button.sendbtn[aria-label="Send"]:not([disabled])').last();
+        if (await send.count()) await send.click().catch(() => {});
+        return false;
+      }, { timeout: 180000, interval: 2000, message: "the photos to be posted" });
+      await s.close();
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: "phone", quiet: [g.id] });
+        await m.openChannel("general", "Field site");
+        await m.page.locator(".lf").first().waitFor();
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "phone-large-file", { x: 0, y: 0, width: 390, height: 844 }, { settle: 1200 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
