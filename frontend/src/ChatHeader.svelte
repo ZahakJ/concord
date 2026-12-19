@@ -472,6 +472,12 @@
       <!-- In a call somewhere else: the sidebar's call line and the floating
            window say which and take you back. A "Start a call" here would
            mean leaving that one, so it waits. -->
+    {:else if ch && g?.kind === "dm" && g?.dmLeft}
+      <!-- They left: a call here would ring nobody. Shown, not hidden, so the
+           header does not change shape; the strip under the feed says why. -->
+      <button class="ghost iconbtn" aria-label="Start a call" disabled>
+        <Icon name="speaker" /><span class="n">Start a call</span>
+      </button>
     {:else if ch && !isNotesLike(g) && !g?.evicted && (g?.kind === "dm" || g?.kind === "meeting" || ch.type === "voice")}
       <!-- A guild text channel shows no call button: a speaker glyph there
            read as "join voice" and started a call in the text channel
@@ -559,7 +565,7 @@
           <button class="menu-item" onclick={() => openCallStage()}>
             <Icon name="speaker" size={14} /> Open {callLabel || "the call"}
           </button>
-        {:else if packed && ch && !isNotesLike(g) && !g?.evicted}
+        {:else if packed && ch && !isNotesLike(g) && !g?.evicted && !g?.dmLeft}
           <button class="menu-item" onclick={() => onJoinVoice()}>
             <Icon name="speaker" size={14} /> Start a call
           </button>

@@ -412,7 +412,10 @@ type GuildView struct {
 	// single face for a peer DM, several for a group DM (rendered as a collage).
 	DMFaces []DMFace `json:"dmFaces,omitempty"`
 	DMNamed bool     `json:"dmNamed,omitempty"` // group DM has a user-set custom name
-	DMNotes bool     `json:"dmNotes,omitempty"` // the self-notes DM (stored name, immune to a peer named "Notes")
+	// DMLeft: a 1:1 whose other person is no longer in its group (they left
+	// for good). DMPeer still names them; nothing sent here reaches them.
+	DMLeft  bool `json:"dmLeft,omitempty"`
+	DMNotes bool `json:"dmNotes,omitempty"` // the self-notes DM (stored name, immune to a peer named "Notes")
 	// DMNotesCopy is another Notes group of this account, not the one it uses
 	// as Notes: shown under its own name and never as a conversation with a
 	// person. DMNotesCopyEmpty says it holds nothing, so it is not listed.
@@ -4736,6 +4739,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	// A peer DM shows the OTHER member (name + avatar handled UI-side via the
 	// fingerprint); a self-DM stays "Notes".
 	dmPeer, dmPeerPresence, dmPeerAvatar, dmPeerOnline, dmMembers := "", "", "", false, 0
+	dmLeft := false
 	var dmFaces []DMFace
 	if g.Kind == "dm" {
 		// One face per other member (joined + pending), for the bubble.
@@ -4748,7 +4752,9 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 			return DMFace{Name: dn, Avatar: prof.Avatar, Color: prof.Color, Emoji: prof.Emoji, Pending: isPending}, dn
 		}
 		var intended, names []string
+		readable := false
 		if accounts, ok := svc.GuildMemberAccounts(g.ID); ok {
+			readable = true
 			self := svc.Fingerprint()
 			joined := map[string]bool{}
 			var others []string
@@ -4797,6 +4803,10 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 				fc, dn := face(p, true)
 				dmFaces, intended, names = []DMFace{fc}, []string{p}, []string{dn}
 				dmMembers = 2
+				// …and when the group could be read, nobody but us is in it:
+				// they left. Sending there reaches nobody and a call rings
+				// nobody, so the UI says so instead of looking live.
+				dmLeft = readable
 			}
 		}
 		// A genuine 2-person DM (one other, nobody pending) shows that member's
@@ -4817,10 +4827,14 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 				// placeholder instead of a raw fingerprint stub.
 				name = "New conversation"
 			}
-			seen, on := seenAs(prof, vc.isOnline(dmPeer), false)
-			dmPeerPresence = seen.Presence
 			dmPeerAvatar = prof.Avatar
-			dmPeerOnline = on
+			// Someone who left is not here to be online in it: a green dot
+			// on a conversation nobody else is in made it look live.
+			if !dmLeft {
+				seen, on := seenAs(prof, vc.isOnline(dmPeer), false)
+				dmPeerPresence = seen.Presence
+				dmPeerOnline = on
+			}
 		} else if len(intended) > 1 {
 			if isCustomDMName(g.Name) {
 				name = g.Name // user renamed the group; keep it
@@ -4849,6 +4863,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		Heir:             svc.GuildHeir(g.ID),
 		DMPeerPresence:   dmPeerPresence, DMPeerOnline: dmPeerOnline,
 		DMPeerAvatar: dmPeerAvatar, DMMembers: dmMembers, DMFaces: dmFaces,
+		DMLeft:           dmLeft,
 		DMNamed:          g.Kind == "dm" && isCustomDMName(g.Name),
 		DMNotes:          nv.notes,
 		DMNotesCopy:      nv.copy,
@@ -5167,6 +5182,19 @@ func (b *Bridge) StartDM(fingerprint string) (GuildView, error) {
 		return GuildView{}, err
 	}
 	g, err := svc.StartDM(fingerprint)
+	if err != nil {
+		return GuildView{}, err
+	}
+	return guildView(svc, g), nil
+}
+
+// StartDMAfterLeave opens a fresh 1:1 with someone who left the old one.
+func (b *Bridge) StartDMAfterLeave(fingerprint string) (GuildView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return GuildView{}, err
+	}
+	g, err := svc.StartDMAfterLeave(fingerprint)
 	if err != nil {
 		return GuildView{}, err
 	}
@@ -5746,6 +5774,10 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.MailboxRequirePQ()
 	case "StartDM":
 		return b.StartDM(argStr(args, 0))
+	case "StartDMAfterLeave":
+		// The "Message <name>" of a DM they left: a fresh conversation rather
+		// than the old one. Not offered to bots (see Service.StartDMAfterLeave).
+		return b.StartDMAfterLeave(argStr(args, 0))
 	case "InviteCode":
 		return b.InviteCode(argStr(args, 0))
 	case "JoinViaInvite":

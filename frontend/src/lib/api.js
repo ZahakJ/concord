@@ -456,7 +456,8 @@ export const api = {
   // Whether guests see the last 30 messages on arrival (off by default).
   setGuestLinkHistory: (guildID, on) => call("SetGuestLinkHistory", guildID, !!on),
   guestLinkHistory: (guildID) => call("GuestLinkHistory", guildID),
-  startDM: (fingerprint) => call("StartDM", fingerprint),
+  startDM: (fingerprint, afterLeave = false) =>
+    afterLeave ? call("StartDMAfterLeave", fingerprint) : call("StartDM", fingerprint),
   createChannel: (guildID, name, type = "", category = "") =>
     call("CreateChannel", guildID, name, type, category),
   createCategory: (guildID, name) => call("CreateCategory", guildID, name),

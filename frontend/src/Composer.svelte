@@ -69,7 +69,7 @@
   import { stageLarge } from "./lib/transfers.svelte.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { cachedAttachment } from "./lib/attachments.js";
-  import { voiceMembersFor } from "./lib/state.svelte.js";
+  import { voiceMembersFor, startDM } from "./lib/state.svelte.js";
   import {
     recentStrip,
     recentRequest,
@@ -217,6 +217,22 @@
   // place a restriction cannot be enforced, so what is here has to be the
   // explanation of a rule kept elsewhere, never the rule.
   const evicted = $derived(activeGuild()?.evicted || "");
+  // A 1:1 the other person left (GuildView.dmLeft): nothing typed here would
+  // reach them, so the strip says so and offers to message them again in a
+  // fresh conversation (they cannot be invited back into this one).
+  const leftDM = $derived(activeGuild()?.kind === "dm" && activeGuild()?.dmLeft ? activeGuild() : null);
+  let reinviting = $state(false);
+  async function messageAgain() {
+    if (!leftDM?.dmPeer || reinviting) return;
+    reinviting = true;
+    try {
+      await startDM(leftDM.dmPeer, "", { afterLeave: true });
+    } catch (err) {
+      flash(err);
+    } finally {
+      reinviting = false;
+    }
+  }
   const canPostHere = $derived.by(() => {
     if (ch?.type !== "announcement") return true;
     const g = activeGuild();
@@ -298,6 +314,7 @@
   const lockedNote = $derived.by(() => {
     if (evicted === "banned") return "You were banned from this guild.";
     if (evicted) return "You're no longer a member of this guild.";
+    if (leftDM) return `${leftDM.name} left this conversation`;
     if (closedPost)
       return ch.lockedName ? `This post is closed — ${ch.lockedName} closed it.` : "This post is closed.";
     if (muted) return mutedNote(myMutedUntil, mutedNow);
@@ -2543,10 +2560,12 @@
          replaces is the same height, so the feed does not jump when you walk
          into one. -->
     <div class="locked-strip" role="status">
-      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : ch?.readOnly || mirrorNote ? "eye" : "megaphone"} size={14} />
+      <Icon name={evicted || leftDM ? "door" : closedPost ? "lock" : muted ? "micOff" : ch?.readOnly || mirrorNote ? "eye" : "megaphone"} size={14} />
       <span>{lockedNote}</span>
       {#if closedPost && canReopen}
         <button class="primary reopen" onclick={reopenPost}>Reopen</button>
+      {:else if leftDM && !evicted && leftDM.dmPeer}
+        <button class="primary reopen" onclick={messageAgain} disabled={reinviting}>Message {leftDM.name}</button>
       {/if}
     </div>
   {:else}

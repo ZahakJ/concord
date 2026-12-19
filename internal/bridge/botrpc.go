@@ -61,6 +61,7 @@ const (
 // humanOnly are the methods a bot may not call, with the reason.
 var humanOnly = map[string]string{
 	"SetBotAccess":         whyBots,
+	"StartDMAfterLeave":    whyContact,
 	"BotInviteCode":        whyBots,
 	"DiscordHostStatus":    whyDiscord,
 	"DiscordHostBegin":     whyDiscord,

@@ -427,6 +427,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetVoicePeekState` | human only: calls and voice need a media stack the headless binary does not have |
 | `SignalCall` | human only: calls and voice need a media stack the headless binary does not have |
 | `StartDM` | `dm` |
+| `StartDMAfterLeave` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
 | `StartMeeting` | `call` |
 | `StopTyping` | `typing` |
 | `StrandedData` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |

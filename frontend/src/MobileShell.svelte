@@ -483,6 +483,7 @@
         }) && { label: "New panel", icon: "list", onClick: () => (S.modal = { kind: "newPanel", channelId: chan.id }) },
         S.voice && !S.callStage && { label: "Open the call", icon: "screen", onClick: () => openCallStage() },
         !isNotesLike(g) &&
+          !(dm && g.dmLeft && !inCall) &&
           (inCall
             ? { label: dm ? "End call" : "Leave the call", icon: "door", onClick: () => onLeaveVoice() }
             : { label: dm ? "Start a call" : "Join voice", icon: dm ? "phone" : "speaker", onClick: () => onJoinVoice() }),

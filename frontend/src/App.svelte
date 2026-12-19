@@ -1798,6 +1798,12 @@
   // here" on the card that says it is in a call on another device).
   async function joinVoice(channelId = S.activeChannelId, admitted = false, take = false) {
     if (!channelId || joining) return; // re-entrancy guard: no orphan meshes
+    // A 1:1 the other person left: the call would ring nobody.
+    const left = S.guilds.find((x) => x.kind === "dm" && x.dmLeft && x.channels?.some((c) => c.id === channelId));
+    if (left) {
+      flash(`${left.name} left this conversation`, "info");
+      return;
+    }
     // One of our other devices is in this call: joining here moves it here.
     const handOff = !!callOnOwnDevice(channelId);
     // Before anything else — before leaving the call we are in, before knocking

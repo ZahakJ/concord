@@ -1108,6 +1108,23 @@ func shortFpr(f string) string {
 // peer is reachable and kept pending otherwise — it is (re)delivered when they
 // next connect, so starting a DM with someone offline just works.
 func (s *Service) StartDM(fingerprint string) (domain.Guild, error) {
+	return s.startDM(fingerprint, false)
+}
+
+// StartDMAfterLeave is StartDM for a person who left the 1:1 with us: it
+// opens a fresh conversation instead of re-inviting them into the old one.
+// That re-invite cannot work, because a node refuses a pushed invite to a
+// group it left (the leave tombstone in handleDMInvite), so the conversation
+// stayed a group of one however often it was re-extended. Only a person's
+// explicit "Message <name>" comes here: the automated callers of StartDM
+// (invite notes, bots) keep reusing the old conversation, so a leave still
+// keeps them from reaching the leaver without someone deciding to. The old
+// conversation stays listed, with its history, marked as left.
+func (s *Service) StartDMAfterLeave(fingerprint string) (domain.Guild, error) {
+	return s.startDM(fingerprint, true)
+}
+
+func (s *Service) startDM(fingerprint string, afterLeave bool) (domain.Guild, error) {
 	if fingerprint == "" || fingerprint == s.id.Fingerprint() {
 		g, err := s.NotesDM()
 		if err == nil {
@@ -1116,13 +1133,17 @@ func (s *Service) StartDM(fingerprint string) (domain.Guild, error) {
 		return g, err
 	}
 	if g := s.findPeerDM(fingerprint); g != nil {
-		s.unhideDM(g.ID)
-		// The peer isn't in the group (their join never completed, or they left):
-		// re-extend the invite rather than leaving a dead conversation.
-		if others, ok := s.dmOtherAccounts(g.GroupID); ok && len(others) == 0 {
-			s.queueDMInvite(g.ID, fingerprint)
+		others, ok := s.dmOtherAccounts(g.GroupID)
+		left := ok && len(others) == 0 && !s.dmInvitePending(g.ID, fingerprint)
+		if !(afterLeave && left) {
+			s.unhideDM(g.ID)
+			// The peer isn't in the group (their join never completed, or they
+			// left): re-extend the invite rather than leaving a dead conversation.
+			if ok && len(others) == 0 {
+				s.queueDMInvite(g.ID, fingerprint)
+			}
+			return *g, nil
 		}
-		return *g, nil
 	}
 
 	id, gid, err := s.foundGroup()
@@ -1457,8 +1478,9 @@ func (s *Service) findDMByMembers(want []string) *domain.Guild {
 // match (that bug once routed "Message X" into an unrelated group chat). A DM
 // the peer hasn't joined yet (or has left) is matched via the recorded
 // intended peer, so reopening never mints a duplicate conversation. If legacy
-// duplicates exist, an open conversation beats a closed one, then the most
-// recently active wins.
+// duplicates exist, one the peer is in or invited to beats one they left (see
+// StartDM, which opens a fresh conversation after a leave), then an open
+// conversation beats a closed one, then the most recently active wins.
 func (s *Service) findPeerDM(fingerprint string) *domain.Guild {
 	type cand struct {
 		g      domain.Guild // copied under mu: writers mutate guilds in place
@@ -1475,7 +1497,7 @@ func (s *Service) findPeerDM(fingerprint string) *domain.Guild {
 	s.mu.RUnlock()
 
 	var best *domain.Guild
-	bestHidden, bestActivity := true, int64(-1)
+	bestLive, bestHidden, bestActivity := false, true, int64(-1)
 	for i := range candidates {
 		c := &candidates[i]
 		others, ok := s.dmOtherAccounts(c.g.GroupID)
@@ -1502,11 +1524,22 @@ func (s *Service) findPeerDM(fingerprint string) *domain.Guild {
 			s.recordDMPeer(c.g.ID, fingerprint)
 		}
 		act := s.GuildLastActivity(c.g.ID)
-		if best == nil || (bestHidden && !c.hidden) || (bestHidden == c.hidden && act > bestActivity) {
-			best, bestHidden, bestActivity = &c.g, c.hidden, act
+		live := len(others) == 1 || s.dmInvitePending(c.g.ID, fingerprint)
+		better := best == nil ||
+			(live && !bestLive) ||
+			(live == bestLive && ((bestHidden && !c.hidden) || (bestHidden == c.hidden && act > bestActivity)))
+		if better {
+			best, bestLive, bestHidden, bestActivity = &c.g, live, c.hidden, act
 		}
 	}
 	return best
+}
+
+// dmInvitePending reports whether fingerprint has an invite to guildID out.
+func (s *Service) dmInvitePending(guildID, fingerprint string) bool {
+	s.dmInviteMu.Lock()
+	defer s.dmInviteMu.Unlock()
+	return s.pendingDMInvites[guildID][fingerprint]
 }
 
 // DMRecordedPeer is the account a 1:1 DM was opened with or received from,

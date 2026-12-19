@@ -4261,8 +4261,10 @@ export async function openDMs({ browse = false } = {}) {
 
 // startDM opens (creating if needed) a DM with a member, optionally sending a
 // first message, then navigates to it. Powers the profile-card "Message" box.
-export async function startDM(fingerprint, text = "") {
-  const dm = await api.startDM(fingerprint);
+// afterLeave: the "Message <name>" of a DM they left, which opens a fresh
+// conversation instead (Service.StartDMAfterLeave).
+export async function startDM(fingerprint, text = "", { afterLeave = false } = {}) {
+  const dm = await api.startDM(fingerprint, afterLeave);
   await refreshGuilds();
   await selectGuild(dm.id);
   const t = text.trim();
