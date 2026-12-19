@@ -152,10 +152,14 @@
     // (the padding before the member names), never further: names under it
     // would be the same problem moved. A dock you placed by hand stays where
     // you put it.
+    // The lap is into the inspector only: with nothing beside the
+    // conversation, a.r is already the window's own margin, and lapping it
+    // hung the dock off the screen in a channel whose lines ran long.
     let hi = a.r - w;
     if (corner) {
       const tr = textRight();
-      if (tr !== null && a.r - w < tr + 8 && tr + 8 + w <= a.r + 24) hi = tr + 8;
+      const lap = Math.min(a.r + 24, viewport().w - 8);
+      if (tr !== null && a.r - w < tr + 8 && tr + 8 + w <= lap) hi = tr + 8;
       x = hi;
     }
     return {
