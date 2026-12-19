@@ -330,9 +330,10 @@ type Host struct {
 	lookingUp map[peer.ID]bool
 	// lookupSlots bounds the remembered-peer lookups running at once.
 	lookupSlots chan struct{}
-	// noLookups: the public DHT is on, whose nodes are strangers; asking them
-	// for each friend by id would hand them our contact list (see
-	// lookUpRemembered). Set once at start.
+	// noLookups: no remembered-peer lookups by id. Either the public DHT is
+	// on, whose nodes are strangers and would learn our contact list, or the
+	// node is unlisted, whose lookups stay within its proven lookup set
+	// (rememberedLookupsAllowed). Set once at start.
 	noLookups bool
 
 	// background: the mobile shell says the app is off screen, so the periodic

@@ -170,7 +170,9 @@ func (n *Host) reachOnce(p peer.ID, f *reachFlight) {
 	if find == nil && n.disc != nil {
 		find = n.disc.FindPeer
 	}
-	if find != nil {
+	// An unlisted node looks up only its lookup set; for anyone else it
+	// dials what the peerstore already holds.
+	if find != nil && n.mayLookUp(p) {
 		fctx, fcancel := context.WithTimeout(ctx, signalTimeout/2)
 		if found, err := find(fctx, p); err == nil && found.ID == p {
 			pi = found

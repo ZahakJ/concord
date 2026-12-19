@@ -140,6 +140,59 @@ func TestContactSetIsNilOnAListedNode(t *testing.T) {
 	}
 }
 
+// TestUnlistedLooksUpOnlyItsLookupSet: call reach and discovery ask the DHT
+// for a peer only when mayLookUp says so; on an unlisted node that is the
+// lookup set and nothing else.
+func TestUnlistedLooksUpOnlyItsLookupSet(t *testing.T) {
+	ids := fakeIDs(3)
+	n := &Host{}
+	if !n.mayLookUp(ids[0]) {
+		t.Fatal("a listed node may look anyone up")
+	}
+	n.unlisted = true
+	if n.mayLookUp(ids[0]) {
+		t.Fatal("an unlisted node with no lookup set looked a peer up")
+	}
+	n.SetContacts(func() []peer.ID { return ids[:1] }, func() []peer.ID { return ids })
+	if !n.mayLookUp(ids[0]) {
+		t.Fatal("a proven peer must be looked up")
+	}
+	if n.mayLookUp(ids[1]) || n.mayLookUp(ids[2]) {
+		t.Fatal("an allowed but unproven peer was looked up")
+	}
+}
+
+// TestUnlistedReachDoesNotLookUpAStranger: reaching a call peer that is not
+// in the lookup set dials the peerstore and never asks the DHT.
+func TestUnlistedReachDoesNotLookUpAStranger(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, _ := identity.Generate()
+	n, err := New(ctx, Config{Identity: id, ListenAddrs: []string{"/ip4/127.0.0.1/tcp/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	asked := 0
+	n.findPeer = func(context.Context, peer.ID) (peer.AddrInfo, error) {
+		asked++
+		return peer.AddrInfo{}, errors.New("no")
+	}
+	n.mu.Lock()
+	n.unlisted = true
+	n.mu.Unlock()
+	ids := fakeIDs(2)
+	n.SetContacts(func() []peer.ID { return ids[:1] }, func() []peer.ID { return ids })
+	_ = n.ReachPeer(ctx, ids[1])
+	if asked != 0 {
+		t.Fatalf("the DHT was asked for a peer outside the lookup set (%d)", asked)
+	}
+	_ = n.ReachPeer(ctx, ids[0])
+	if asked != 1 {
+		t.Fatalf("the DHT was not asked for a proven peer (%d)", asked)
+	}
+}
+
 // TestUnlistedLooksUpNoRememberedPeer: a remembered peer whose address went
 // stale is looked up by id on a listed node, but an unlisted node's lookups
 // must stay within its proven, paced lookup set (UNLISTED.md points 6, 7).

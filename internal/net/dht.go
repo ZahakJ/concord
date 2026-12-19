@@ -723,6 +723,12 @@ func (n *Host) findAndConnect(disc peerFinder, rendezvous string) []peer.ID {
 			go func(id peer.ID) { _ = n.h.Connect(n.ctx, peer.AddrInfo{ID: id}) }(p.ID)
 			continue
 		}
+		if allowed != nil {
+			// Unlisted: the allow set holds contacts that never proved their
+			// key, so no lookup here; the lookup loop finds the proven ones,
+			// on its own budget.
+			continue
+		}
 		select {
 		case slots <- struct{}{}:
 		default:

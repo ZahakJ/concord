@@ -708,10 +708,16 @@ func RedeemLinkWatch(ctx context.Context, dataDir, code, passphrase, confirm str
 		}
 	}
 	bootstrap, _ := parseBootstrapPeers(off.Bootstrap)
+	// A profile that runs unlisted links unlisted too: otherwise the link
+	// host would advertise this device on the rendezvous for the length of
+	// the link. The issuer is dialled at the addresses the code carries.
+	netCfg := LoadNetConfig(dataDir)
+	unlisted := netCfg.Unlisted || os.Getenv("CONCORD_UNLISTED") == "1"
 	host, err := cnet.New(ctx, cnet.Config{
 		Identity:       joiner,
 		HostKey:        joiner.DeviceKey(),
-		EnableMDNS:     true,
+		Unlisted:       unlisted,
+		EnableMDNS:     !unlisted || netCfg.UnlistedLAN,
 		EnableDHT:      len(bootstrap) > 0,
 		BootstrapPeers: bootstrap,
 		ListenAddrs:    testListenAddrs,

@@ -103,6 +103,12 @@ An unlisted node:
    peer's addresses for a while. It doubles up to 10 minutes and resets on
    a network change. A contact who comes back while in backoff is not
    stranded: it looks this node up, or dials it, from its own side.
+   Two paths look up on demand, outside these rounds, and only inside the
+   lookup set: reaching a peer for a call, which for anyone outside the set
+   dials only the addresses already known, and the device keeper, which
+   looks up this account's own missing devices on its own beat of 2 s
+   rising to 30 s. Discovery never looks a provider up by id: a provider
+   record without addresses is dialled from the peerstore or skipped.
 8. **Has no public DHT and, by default, no mDNS.** A `FindPeer` sent to
    public servers would tell strangers whom it seeks. Saving both settings
    is refused, and if both arrive anyway (the environment variable over a
@@ -168,7 +174,8 @@ uses.
 looks up only peer IDs that proved their own key to it, and its own
 devices, with at most 4 devices per account. Load on the
 rendezvous is bounded at 8 lookups per 30 seconds per node, less on
-battery and metered links.
+battery and metered links, plus the on-demand lookups of point 7: proven
+peers being called, and the account's own devices.
 
 **What it doesn't do.** It hides no address from a contact, the relay or the
 rendezvous. It doesn't make one person's two unlisted identities unlinkable
@@ -180,7 +187,9 @@ by IP to someone who already knows both peer IDs. It isn't onion routing.
   3 h, and dials every provider: O(nodes on the rendezvous).
 - An unlisted node runs the same `FindProviders` and no `Provide`, and dials
   only its contacts among the results. On top of that it runs at most 8
-  `FindPeer` per 30 s, only for contacts the listing doesn't find.
+  `FindPeer` per 30 s, only for contacts the listing doesn't find, plus
+  one per call to a proven peer it is not connected to and one per missing
+  own device per device-keeper beat.
 - Wait for a returning unlisted contact, when L such peers are offline in
   its lookup set: about ⌈L/8⌉ rounds of 30 s, after priority. The guild
   stop rule keeps L small: 4 per guild plus own devices and direct-message

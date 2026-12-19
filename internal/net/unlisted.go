@@ -70,6 +70,29 @@ func (n *Host) Unlisted() bool {
 	return n.unlisted
 }
 
+// mayLookUp reports whether this node may ask the DHT where p is. A listed
+// node may ask for anyone. An unlisted node asks only for peers in its lookup
+// set, those that proved their own key to it and its own devices (UNLISTED.md
+// point 6): any other lookup would tell the rendezvous whom it seeks and
+// could be steered by a member at a peer that never proved anything.
+func (n *Host) mayLookUp(p peer.ID) bool {
+	n.mu.RLock()
+	unlisted, lookup := n.unlisted, n.contacts
+	n.mu.RUnlock()
+	if !unlisted {
+		return true
+	}
+	if lookup == nil {
+		return false
+	}
+	for _, id := range lookup() {
+		if id == p {
+			return true
+		}
+	}
+	return false
+}
+
 func (n *Host) contactFunc() func() []peer.ID {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
