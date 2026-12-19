@@ -43,7 +43,7 @@ func (n *Host) startDHT(cfg Config) error {
 
 	disc := drouting.NewRoutingDiscovery(kdht)
 	n.disc = kdht
-	n.noLookups = cfg.PublicBootstrap
+	n.noLookups = !rememberedLookupsAllowed(cfg)
 	n.lookupSlots = make(chan struct{}, rememberedLookups)
 	if cfg.Unlisted {
 		// No Provide: nobody can find this node by asking for the listing.
@@ -519,6 +519,16 @@ func (n *Host) lookUpRemembered(id peer.ID) {
 	if n.h.Connect(dctx, pi) == nil {
 		n.redialReached(id)
 	}
+}
+
+// rememberedLookupsAllowed says whether a remembered peer at a stale address
+// may be looked up by its peer id. Not with the public DHT: its nodes are
+// strangers, and asking them for each friend by id would hand them the
+// contact list. Not on an unlisted node either: its lookups stay within the
+// set of peers that proved their own key to it, paced by lookupLoop
+// (UNLISTED.md, points 6 and 7), and a remembered peer need not be one.
+func rememberedLookupsAllowed(cfg Config) bool {
+	return !cfg.PublicBootstrap && !cfg.Unlisted
 }
 
 // rememberedLookups is how many lookUpRemembered walks may run at once.

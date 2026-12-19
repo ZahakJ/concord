@@ -110,7 +110,10 @@ An unlisted node:
    mDNS would announce the node to the LAN, so unlisted turns it off unless
    `unlistedLAN` is set in the net config.
 9. **Keeps the rest of the ladder:** remembered peers, and invite codes that
-   carry the inviter's addresses, including its circuit address.
+   carry the inviter's addresses, including its circuit address. Remembered
+   peers are dialled at their saved addresses but, unlike on a listed node,
+   not looked up by peer id when those addresses fail: that lookup would
+   reach outside the lookup set of point 6 and the pacing of point 7.
 
 The net layer takes a plain `func() []peer.ID` for the lookup set and knows
 nothing of guilds or messages. The app builds the set. Normal nodes need no

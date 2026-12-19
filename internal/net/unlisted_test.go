@@ -139,3 +139,18 @@ func TestContactSetIsNilOnAListedNode(t *testing.T) {
 		t.Fatalf("contact set %v", set)
 	}
 }
+
+// TestUnlistedLooksUpNoRememberedPeer: a remembered peer whose address went
+// stale is looked up by id on a listed node, but an unlisted node's lookups
+// must stay within its proven, paced lookup set (UNLISTED.md points 6, 7).
+func TestUnlistedLooksUpNoRememberedPeer(t *testing.T) {
+	if !rememberedLookupsAllowed(Config{}) {
+		t.Fatal("a listed node on a private rendezvous should look remembered peers up")
+	}
+	if rememberedLookupsAllowed(Config{Unlisted: true}) {
+		t.Fatal("an unlisted node looked up a remembered peer outside its lookup set")
+	}
+	if rememberedLookupsAllowed(Config{PublicBootstrap: true}) {
+		t.Fatal("the public DHT must not be asked for remembered peers")
+	}
+}
