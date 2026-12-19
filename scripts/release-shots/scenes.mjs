@@ -1707,6 +1707,31 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.26 --------------------------------------------------------------
+  {
+    version: "0.69.26",
+    name: "offgrid-file",
+    async run(k) {
+      // A field team with no signal: Maya carries Field site's messages on a
+      // stick, and her two newest wait to be saved for the trip down.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Field site", members: [maya, tomas], channels: ["general"] });
+      const ch = g.channels["general"];
+      await maya.rpc("SetLinkEnabled", "file", true);
+      await k.waitFor(async () => (await maya.rpc("OffGrid")).links.find((l) => l.name === "file")?.running, { message: "Maya's file link" });
+      await maya.send(ch, "Got it. Two jerrycans left at the lower hut.");
+      await maya.send(ch, "Radio check at 18:00 if the weather holds.");
+      await k.waitFor(async () => (await maya.rpc("OffGrid")).links.find((l) => l.name === "file")?.queued >= 2, { message: "Maya's outbox" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        const dlg = await m.openSettings("Off-grid links");
+        await dlg.getByText(/Save \d+ waiting as a file/).waitFor();
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "offgrid-file", dlg, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
