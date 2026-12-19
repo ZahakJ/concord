@@ -82,7 +82,7 @@
             <span class="prep" class:ready={!!p.ls.stagedId} style={`--p:${Math.floor(p.ls.pct)}`} aria-hidden="true">
               <!-- The svg turns -90° so the arc starts at the top; cx 40 lands the ring at (32, 24). -->
               <svg viewBox="0 0 64 64"><circle class="trk" cx="40" cy="32" r="17" /><circle class="arc" cx="40" cy="32" r="17" pathLength="100" /></svg>
-              {#if p.ls.stagedId}<span class="tick"><Icon name="check" size={16} /></span>{:else}<span class="pct">{Math.floor(p.ls.pct)}%</span>{/if}
+              {#if p.ls.stagedId}<span class="tick"><Icon name="check" size={16} /></span>{:else if p.ls.deferred}<span class="pct">{p.ls.busy ? "…" : "Tap"}</span>{:else}<span class="pct">{Math.floor(p.ls.pct)}%</span>{/if}
             </span>
           {/if}
           {#if kind === "video" && fmtDuration(durOf(p))}

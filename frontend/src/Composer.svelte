@@ -68,6 +68,8 @@
   import { isLargeFile, LARGE_MAX, limitLabel } from "./lib/largefile.js";
   import { stageLarge } from "./lib/transfers.svelte.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
+  import { parseShare, skippedNote } from "./lib/sharein.js";
+  import { deferredLine } from "./lib/chips.js";
   import { cachedAttachment } from "./lib/attachments.js";
   import { voiceMembersFor, startDM } from "./lib/state.svelte.js";
   import {
@@ -1202,6 +1204,12 @@
       flash("Choose “Send as it is” on the file first, or remove it", "info");
       return;
     }
+    // A share held for a tap goes only once tapped in (attachDeferred).
+    const waiting = atts.find((a) => a.large && a.ls.deferred);
+    if (waiting) {
+      flash(`Tap ${waiting.name} to attach it first, or remove it`, "info");
+      return;
+    }
     const above = linkAbove && !!draftLink;
     // The Send button has been disabled all along; Enter went straight past it
     // into a refusal the core then had to explain. Nothing is thrown away —
@@ -1567,6 +1575,49 @@
     return true;
   }
   const discardStaged = (id) => api.discardStagedFile(id);
+
+  // attachDeferred holds a share another app made that is over what may be
+  // sealed without the person (the store's ceiling, counting what is
+  // staged; ShareIntake): a chip saying "<name>, 3.2 GB: tap to attach",
+  // read into the store only on that tap, through take(token) (the native
+  // side, answering a share-shaped result). Sending waits until it is
+  // attached or removed.
+  export function attachDeferred(entry, take) {
+    const into = S.activeChannelId;
+    if (!into || !entry?.deferred || typeof take !== "function") return false;
+    if (trayCount(into) >= ALBUM_MAX) {
+      trayFull(into);
+      return "full";
+    }
+    const ls = { pct: 0, stagedId: "", route: "", err: "", deferred: entry.deferred, take, busy: false, done: new Promise(() => {}), abort: () => {} };
+    const name = displayFileName(entry.name) || "file";
+    stageInto(into, { id: uid(), large: true, ls, name, isImage: false, isVideo: String(entry.type || "").startsWith("video/"), asIs: false, bytes: entry.size });
+    return true;
+  }
+  async function tapDeferred(id) {
+    const p = pending.find((x) => x.id === id);
+    if (!p?.ls?.deferred || p.ls.busy) return;
+    pending = pending.map((x) => (x.id === id ? { ...x, ls: { ...x.ls, busy: true } } : x));
+    let share;
+    try {
+      share = parseShare(await p.ls.take(p.ls.deferred));
+    } catch {
+      share = { files: [], skipped: [{ reason: "unreadable" }] };
+    }
+    const f = share.files.find((x) => x.staged);
+    if (!pending.some((x) => x.id === id)) {
+      if (f) api.discardStagedFile(f.staged).catch(() => {});
+      return;
+    }
+    if (!f) {
+      pending = pending.filter((x) => x.id !== id);
+      flash(skippedNote(share.skipped.length ? share.skipped : [{ reason: "unreadable" }]), "error");
+      return;
+    }
+    const st = { id: f.staged, size: f.size, route: f.route };
+    const ls = { pct: 100, stagedId: st.id, route: st.route, err: "", done: Promise.resolve(st), abort: () => api.discardStagedFile(st.id).catch(() => {}) };
+    pending = pending.map((x) => (x.id === id ? { ...x, ls, bytes: f.size } : x));
+  }
 
   // Kept for callers that expect the old name; now stages too.
   export const attachImage = stageImage;
@@ -2758,7 +2809,7 @@
           editing={editingAtt}
           thumbOf={(p) => pickMeta[p.id]?.thumb || ""}
           durOf={(p) => pickMeta[p.id]?.durMs || 0}
-          onOpen={(id) => (editingAtt = editingAtt === id ? "" : id)}
+          onOpen={(id) => (pending.find((x) => x.id === id)?.ls?.deferred ? tapDeferred(id) : (editingAtt = editingAtt === id ? "" : id))}
           onRemove={removePending}
         />
       {:else}
@@ -2782,7 +2833,11 @@
                 </span>
                 <span class="af-meta">
                   <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
-                  <span class="af-sub">{p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}% · ${fmtBytes(p.bytes)}`}</span>
+                  {#if p.ls.deferred}
+                    <button type="button" class="af-sub att-tool" disabled={p.ls.busy} onclick={() => tapDeferred(p.id)}>{p.ls.busy ? "Adding…" : deferredLine(p)}</button>
+                  {:else}
+                    <span class="af-sub">{p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}% · ${fmtBytes(p.bytes)}`}</span>
+                  {/if}
                 </span>
               </span>
               <span class="att-tools" role="toolbar" aria-label="Attachment actions">

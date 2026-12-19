@@ -4,6 +4,7 @@ import {
   LARGE_MAX,
   isLargeFile,
   limitLabel,
+  fetchCall,
   fmtRate,
   fmtEta,
   rateMeter,
@@ -162,5 +163,10 @@ assert.equal(stripFallback(`hi\n${FALLBACK_LINE}`), `hi\n${FALLBACK_LINE}`);
   assert.equal(limitLabel(700 * MiB), "700 MB");
   assert.equal(limitLabel(0), "25 MB", "a file that small never needs the store");
   assert.equal(limitLabel(9 * 1024 ** 3), "8 GB", "never past the protocol's limit");
+}
+{
+  // Only a tap is the person's ask (the core lets it past the ceiling).
+  assert.equal(fetchCall(false), "downloadLargeFile");
+  assert.equal(fetchCall(true), "resumeLargeFile");
 }
 console.log("largefile: ok");

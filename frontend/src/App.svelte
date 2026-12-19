@@ -366,6 +366,7 @@
   import { startEventRadar, markCalendarSeen, markAllCalendarsSeen } from "./lib/radar.svelte.js";
   import { startEphemeralSweep } from "./lib/ephemeral.svelte.js";
   import { parseShare, fileSrc, skippedNote } from "./lib/sharein.js";
+  import { deferredLine } from "./lib/chips.js";
   import { backStep, makeTrail, installWebBack } from "./lib/webback.js";
   import { reducedMotion } from "./lib/motion.js";
 
@@ -1735,6 +1736,7 @@
     const batch = pendingShareFiles;
     pendingShareFiles = [];
     let staged = 0;
+    const waiting = [];
     try {
       for (const f of batch) {
         // Over 25 MB: already streamed into the core by the native side,
@@ -1743,6 +1745,15 @@
           const held = composer?.attachStaged(f);
           if (held === true) staged++;
           else api.discardStagedFile(f.staged).catch(() => {});
+          continue;
+        }
+        // Over what may be sealed with no tap: a chip that reads it in on
+        // the person's tap (Composer.attachDeferred, ShareIntake).
+        if (f.deferred) {
+          if (composer?.attachDeferred(f, (token) => shareCore()?.takeDeferredShare({ token })) === true) {
+            staged++;
+            waiting.push(f);
+          }
           continue;
         }
         try {
@@ -1762,7 +1773,8 @@
     if (staged < batch.length) {
       flash(skippedNote(Array(batch.length - staged).fill({ reason: "unreadable" })), "error");
     }
-    if (staged) flash(`Attached to ${shareWhere()} — add a message or send`, "success");
+    if (waiting.length) flash(waiting.length === 1 ? deferredLine({ name: waiting[0].name, bytes: waiting[0].size }) : `${waiting.length} large files: tap each to attach`, "info");
+    else if (staged) flash(`Attached to ${shareWhere()} — add a message or send`, "success");
     if (pendingShareFiles.length) stageSharedFiles();
   }
   function handleShareIn(text) {

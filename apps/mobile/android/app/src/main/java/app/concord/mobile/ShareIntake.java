@@ -116,7 +116,7 @@ final class ShareIntake {
 
         final Context app = ctx.getApplicationContext();
         exec.execute(() -> {
-            JSObject data = copyAll(app, uris, intentType);
+            JSObject data = copyAll(app, uris, intentType, false, true);
             if (!caption.isEmpty()) data.put("text", caption);
             ConcordCorePlugin.emitShare(data);
         });
@@ -181,7 +181,7 @@ final class ShareIntake {
                 skipped.put(skip(null, "count"));
             } else {
                 openBy = System.currentTimeMillis() + OPEN_WAIT_MS;
-                JSObject item = copy(app, uri, null, skipped, Math.max(1, place));
+                JSObject item = copy(app, uri, null, skipped, Math.max(1, place), false);
                 if (item != null) files.put(item);
             }
             JSObject data = new JSObject();
@@ -191,12 +191,18 @@ final class ShareIntake {
         });
     }
 
-    private static JSObject copyAll(Context app, List<Uri> uris, String intentType) {
-        return copyAll(app, uris, intentType, false);
+    private static JSObject copyAll(Context app, List<Uri> uris, String intentType, boolean neutral) {
+        return copyAll(app, uris, intentType, neutral, false);
     }
 
-    /** Copies up to MAX_ITEMS of the streams; the rest are reported as skipped. */
-    private static JSObject copyAll(Context app, List<Uri> uris, String intentType, boolean neutral) {
+    /**
+     * Copies up to MAX_ITEMS of the streams; the rest are reported as
+     * skipped. {@code shared}: the streams came from another app's share, with
+     * no tap inside Concord, and are held to what the core lets in that way
+     * (SharedIngestRoom); past it an item waits for the person's tap
+     * ({deferred}, takeDeferred).
+     */
+    private static JSObject copyAll(Context app, List<Uri> uris, String intentType, boolean neutral, boolean shared) {
         JSArray files = new JSArray();
         JSArray skipped = new JSArray();
         int n = 0;
@@ -207,7 +213,7 @@ final class ShareIntake {
                 skipped.put(skip(null, "count"));
                 continue;
             }
-            JSObject item = copy(app, uri, intentType, skipped, neutral ? n + 1 : 0);
+            JSObject item = copy(app, uri, intentType, skipped, neutral ? n + 1 : 0, shared);
             if (item != null) {
                 files.put(item);
                 n++;
@@ -292,7 +298,7 @@ final class ShareIntake {
     }
 
     /** neutral: 0 to use the provider's name, else this item's 1-based place. */
-    private static JSObject copy(Context ctx, Uri uri, String intentType, JSArray skipped, int neutral) {
+    private static JSObject copy(Context ctx, Uri uri, String intentType, JSArray skipped, int neutral, boolean shared) {
         if (uri == null) return null;
         // content:// only. A file:// URI names a path, and a share sheet is a
         // door any installed app can knock on: "share" this app's own private
@@ -345,9 +351,18 @@ final class ShareIntake {
             skipped.put(skip(name, "size"));
             return null;
         }
+        final String fName = name, fType = type;
+        final long fSize = declared;
+        final Deferral later = shared ? () -> deferred(uri, intentType, fName, fType, fSize) : null;
         if (declared > MAX_BYTES) {
-            return ingest(declared, type, name, skipped, () -> cr.openInputStream(uri));
+            // Shared with no tap: past what the core lets in that way, it
+            // waits for the person's tap, unread.
+            if (shared && declared > sharedRoom()) return later.make();
+            return ingest(declared, type, name, skipped, () -> cr.openInputStream(uri), later);
         }
+        // An unsized share is copied no further than that same room.
+        long cap = LARGE_MAX;
+        boolean capped = false;
 
         File dir = dir(ctx);
         if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -364,6 +379,11 @@ final class ShareIntake {
                 total += r;
                 // The declared size is the provider's word; the count is ours.
                 if (total > LARGE_MAX) throw new TooLarge();
+                if (shared && total > MAX_BYTES && !capped) {
+                    cap = Math.min(LARGE_MAX, Math.max(MAX_BYTES, sharedRoom()));
+                    capped = true;
+                }
+                if (total > cap) throw new NeedsTap();
                 // Past the old limit the copy is checked against the room
                 // left every 8 MB: it is sealed into the store next, which
                 // takes as much again, and an unsized share may not fill the
@@ -376,6 +396,9 @@ final class ShareIntake {
             out.delete();
             skipped.put(skip(name, "size"));
             return null;
+        } catch (NeedsTap e) {
+            out.delete();
+            return deferred(uri, intentType, name, type, -1);
         } catch (NoRoom e) {
             out.delete();
             skipped.put(skip(name, "room"));
@@ -394,7 +417,7 @@ final class ShareIntake {
             // Larger than it said, or it said nothing: the copy goes into the
             // store and is deleted, whatever the ingest answers.
             try {
-                return ingest(total, type, name, skipped, () -> new FileInputStream(out));
+                return ingest(total, type, name, skipped, () -> new FileInputStream(out), later);
             } finally {
                 out.delete();
             }
@@ -419,7 +442,91 @@ final class ShareIntake {
      * is read (BeginFileIngest checks), and drops a partial file when the
      * stream ends early or runs long; nothing is written here.
      */
-    private static JSObject ingest(long size, String type, String name, JSArray skipped, Source src) {
+    interface Deferral {
+        JSObject make();
+    }
+
+    /**
+     * A share held for the person's tap: its URI is kept here (never handed
+     * to the page) under a random token, and the page gets {deferred, name,
+     * type, size}. At most MAX_DEFERRED are held; the oldest go first.
+     */
+    static final int MAX_DEFERRED = 16;
+
+    private static final class Held {
+        final Uri uri;
+        final String intentType;
+
+        Held(Uri uri, String intentType) {
+            this.uri = uri;
+            this.intentType = intentType;
+        }
+    }
+
+    private static final java.util.LinkedHashMap<String, Held> held = new java.util.LinkedHashMap<>();
+
+    private static JSObject deferred(Uri uri, String intentType, String name, String type, long size) {
+        String token = UUID.randomUUID().toString().replace("-", "");
+        synchronized (held) {
+            held.put(token, new Held(uri, intentType));
+            while (held.size() > MAX_DEFERRED) {
+                String oldest = held.keySet().iterator().next();
+                held.remove(oldest);
+            }
+        }
+        JSObject o = new JSObject();
+        o.put("deferred", token);
+        o.put("name", name);
+        o.put("type", type);
+        o.put("size", size);
+        return o;
+    }
+
+    /**
+     * The person tapped a held share's chip: it is read in now, as their own
+     * file (BeginFileIngest), on the worker, and handed to {@code done} as
+     * {files, skipped?}. A token not held (taken, or pushed out) answers
+     * "unreadable".
+     */
+    static void takeDeferred(Context ctx, String token, java.util.function.Consumer<JSObject> done) {
+        final Context app = ctx.getApplicationContext();
+        exec.execute(() -> {
+            Held h;
+            synchronized (held) {
+                h = token == null ? null : held.remove(token);
+            }
+            JSArray files = new JSArray();
+            JSArray skipped = new JSArray();
+            if (h == null) {
+                skipped.put(skip(null, "unreadable"));
+            } else {
+                openBy = System.currentTimeMillis() + OPEN_WAIT_MS;
+                JSObject item = copy(app, h.uri, h.intentType, skipped, 0, false);
+                if (item != null) files.put(item);
+            }
+            JSObject data = new JSObject();
+            data.put("files", files);
+            if (skipped.length() > 0) data.put("skipped", skipped);
+            done.accept(data);
+        });
+    }
+
+    /**
+     * How large a file another app may still share in with no tap (the core's
+     * SharedIngestRoom), or 0 when the core cannot say.
+     */
+    private static long sharedRoom() {
+        Node n = awaitOpen();
+        if (n == null) return 0;
+        try {
+            JSONObject r = new JSONObject(n.dispatchJSON("SharedIngestRoom", "[]"));
+            return r.optLong("result", 0);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static JSObject ingest(long size, String type, String name, JSArray skipped, Source src, Deferral later) {
         Node n = awaitOpen();
         if (n == null) {
             skipped.put(skip(name, "unreadable"));
@@ -429,9 +536,12 @@ final class ShareIntake {
         String mime = coreMime(type);
         String ticket;
         try {
-            JSONObject r = new JSONObject(n.dispatchJSON("BeginFileIngest", new JSONArray().put(size).put(mime).put(coreName).toString()));
+            String method = later != null ? "BeginSharedFileIngest" : "BeginFileIngest";
+            JSONObject r = new JSONObject(n.dispatchJSON(method, new JSONArray().put(size).put(mime).put(coreName).toString()));
             if (r.has("error")) {
-                skipped.put(skip(name, refusal(r.optString("error"))));
+                String why = refusal(r.optString("error"));
+                if (later != null && "tap".equals(why)) return later.make();
+                skipped.put(skip(name, why));
                 return null;
             }
             ticket = r.getString("result");
@@ -548,6 +658,7 @@ final class ShareIntake {
 
     /** The skip reason for a BeginFileIngest refusal. Pure. */
     static String refusal(String err) {
+        if (err != null && err.contains("needs a tap")) return "tap";
         return err != null && err.contains("not enough room") ? "room" : "unreadable";
     }
 
@@ -606,6 +717,8 @@ final class ShareIntake {
     }
 
     private static final class TooLarge extends IOException {}
+
+    private static final class NeedsTap extends IOException {}
 
     private static final class NoRoom extends IOException {}
 }

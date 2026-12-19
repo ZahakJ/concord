@@ -28,6 +28,9 @@ const ROUTES = new Set(["asis", "clean", "held"]);
 
 const MEDIA = /^(image|video)\//;
 
+// A token for a share held for a tap (ShareIntake.deferred).
+const DEFERRED_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
 // parseShare reads an event into { text, files, skipped }, dropping anything
 // malformed. A file entry must name a path or a staged id, and a media type
 // the composer can stage; anything else is reported as skipped rather than
@@ -41,6 +44,17 @@ export function parseShare(ev) {
     const type = typeof f.type === "string" ? f.type : "";
     const name = typeof f.name === "string" && f.name.trim() ? f.name.trim() : "shared";
     const size = Number(f.size) || 0;
+    // Over what another app may have sealed with no tap: held, unread, for
+    // the person's tap on its chip (Composer.attachDeferred).
+    if (typeof f.deferred === "string") {
+      if (!DEFERRED_ID.test(f.deferred)) continue;
+      if (!MEDIA.test(type)) {
+        out.skipped.push({ name, reason: "type" });
+        continue;
+      }
+      out.files.push({ deferred: f.deferred, name, type, size: Math.max(0, size) });
+      continue;
+    }
     if (typeof f.staged === "string" && STAGED_ID.test(f.staged)) {
       if (!MEDIA.test(type) || !(size > SHARE_MAX_BYTES) || size > SHARE_LARGE_MAX) {
         out.skipped.push({ name, reason: MEDIA.test(type) ? "size" : "type", staged: f.staged });

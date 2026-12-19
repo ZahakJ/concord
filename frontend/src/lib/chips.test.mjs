@@ -1,5 +1,5 @@
 // The phone composer's chips (lib/chips.js).
-import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel, atLimit } from "./chips.js";
+import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel, atLimit, deferredLine } from "./chips.js";
 
 let failures = 0;
 const eq = (got, want, msg) => {
@@ -31,6 +31,12 @@ eq(fmtDuration(400), "", "under half a second");
 eq(chipLabel({ isImage: true }, 1, 3), "Photo 2 of 3, attached. Double-tap for options.", "photo chip");
 eq(chipLabel({ isVideo: true }, 0, 1), "Video 1 of 1, attached. Double-tap for options.", "video chip");
 eq(chipLabel({ name: "a.pdf" }, 0, 2), "File 1 of 2, a.pdf, attached. Double-tap for options.", "file chip names the file");
+eq(
+  chipLabel({ isVideo: true, name: "trip.mp4", bytes: 3.2 * 1024 ** 3, ls: { deferred: "tok12345" } }, 0, 1),
+  "trip.mp4, 3.2 GB: tap to attach",
+  "a share waiting for a tap says so",
+);
+eq(deferredLine({ name: "clip.mp4", bytes: 0 }), "clip.mp4: tap to attach", "size unknown");
 eq(removeLabel({ isImage: true }, 1), "Remove photo 2", "remove");
 eq(removeLabel({ isVideo: true }, 0), "Remove video 1", "remove video");
 

@@ -788,6 +788,10 @@ export const api = {
   // download's controls. status is {held, complete, downloading, have, chunks, size}.
   fileReadTicket: (channelID, token) => call("FileReadTicket", channelID, token),
   downloadLargeFile: (channelID, token) => call("DownloadLargeFile", channelID, token),
+  // The card going on by itself (the sender back online): not a tap, so the
+  // core holds it to the space kept for large files unless the person
+  // tapped for this file before.
+  resumeLargeFile: (channelID, token) => call("ResumeLargeFile", channelID, token),
   // The largest file this device could send now, in bytes (never more than
   // it can hold beside what it keeps free).
   largeFileLimit: () => call("LargeFileLimit"),

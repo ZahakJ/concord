@@ -33,8 +33,17 @@ export function fmtDuration(ms) {
 
 const NOUN = { image: "Photo", video: "Video", file: "File" };
 
+// deferredLine: what a share held for a tap says on its chip (another app
+// shared more than may be sealed without the person; ShareIntake).
+export function deferredLine(p) {
+  const n = Number(p?.bytes) || 0;
+  const size = n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n > 0 ? `${Math.round(n / 1024 ** 2)} MB` : "";
+  return `${p?.name || "file"}${size ? `, ${size}` : ""}: tap to attach`;
+}
+
 // chipLabel: the chip's accessible name. i is 0-based.
 export function chipLabel(p, i, n) {
+  if (p?.ls?.deferred) return deferredLine(p);
   const kind = chipKind(p);
   const name = kind === "file" && p?.name ? `, ${p.name}` : "";
   return `${NOUN[kind]} ${i + 1} of ${n}${name}, attached. Double-tap for options.`;

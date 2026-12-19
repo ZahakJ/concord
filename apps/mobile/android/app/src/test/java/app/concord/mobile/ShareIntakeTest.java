@@ -68,5 +68,7 @@ public class ShareIntakeTest {
     public void noRoomIsSaidAsSuch() {
         assertEquals("room", ShareIntake.refusal("app: not enough room for this file: 2.1 GB free"));
         assertEquals("unreadable", ShareIntake.refusal("app: locked"));
+        // Past what another app may stage with no tap: held for the tap.
+        assertEquals("tap", ShareIntake.refusal("app: this shared file needs a tap to be added"));
     }
 }

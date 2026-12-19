@@ -297,6 +297,15 @@ public class ConcordCorePlugin extends Plugin {
         }, "concord-import-release").start();
     }
 
+    /**
+     * The person tapped the chip of a share held for a tap: read it into the
+     * store now, as their own file. Resolves {files, skipped?} like a share.
+     */
+    @PluginMethod
+    public void takeDeferredShare(PluginCall call) {
+        ShareIntake.takeDeferred(getContext(), call.getString("token"), call::resolve);
+    }
+
     /** The page has staged (or given up on) these shared copies: delete them. */
     @PluginMethod
     public void releaseShared(PluginCall call) {

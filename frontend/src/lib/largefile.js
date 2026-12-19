@@ -12,6 +12,11 @@ const CHUNK = 1024 * 1024;
 
 export const isLargeFile = (size) => size >= LARGE_MIN && size <= LARGE_MAX;
 
+// fetchCall names the api call that starts a large file's download: a tap
+// (Download, Resume) is downloadLargeFile; the card going on by itself is
+// resumeLargeFile, which the core does not count as the person's ask.
+export const fetchCall = (auto) => (auto ? "resumeLargeFile" : "downloadLargeFile");
+
 // limitLabel says how large a file can be sent from here, given the core's
 // LargeFileLimit (what the device can hold now): never more than that, never
 // past LARGE_MAX, and never under the 25 MB a file goes in one piece. Not

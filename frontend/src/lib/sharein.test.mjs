@@ -97,6 +97,19 @@ eq(
 }
 eq(skippedNote([{ reason: "room" }]), "Not attached: 1 file too big for the space left on this phone", "no room said as such");
 
+// --- a share over what may be sealed with no tap waits for one --------------
+{
+  const GB = 1024 ** 3;
+  const r = parseShare({ files: [{ deferred: "Df8_q2-LmZ01", name: "trip.mp4", type: "video/mp4", size: 3.2 * GB }] });
+  eq(r.files, [{ deferred: "Df8_q2-LmZ01", name: "trip.mp4", type: "video/mp4", size: 3.2 * GB }], "a deferred share is held for a tap");
+  const unsized = parseShare({ files: [{ deferred: "Df8_q2-LmZ02", name: "clip.mp4", type: "video/mp4", size: -1 }] });
+  eq(unsized.files[0]?.size, 0, "a share of unknown size says so as 0");
+  const bad = parseShare({ files: [{ deferred: "../x", name: "a.mp4", type: "video/mp4", size: 30 * 1024 * 1024 }] });
+  eq(bad.files, [], "a malformed token is dropped");
+  const pdf = parseShare({ files: [{ deferred: "Df8_q2-LmZ03", name: "a.pdf", type: "application/pdf", size: GB }] });
+  eq([pdf.files.length, pdf.skipped[0]?.reason], [0, "type"], "not media: refused");
+}
+
 if (failures) {
   console.error(`${failures} sharein test(s) failed`);
   process.exit(1);

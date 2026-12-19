@@ -11,7 +11,7 @@
   import Icon from "./Icon.svelte";
   import { api, fileReadURL } from "./lib/api.js";
   import { flash, S, memberByFpr, nameFor } from "./lib/state.svelte.js";
-  import { cardView, fmtSize, needsMeteredAsk, saveName } from "./lib/largefile.js";
+  import { cardView, fetchCall, fmtSize, needsMeteredAsk, saveName } from "./lib/largefile.js";
   import { saveFromURL } from "./lib/savefile.js";
   import { T, useTransfers, nudge } from "./lib/transfers.svelte.js";
 
@@ -105,7 +105,10 @@
   // The desktop window saves through its own dialog; asked once.
   const nativeSave = () => (globalThis.__concordNativeSave ??= api.canSaveLargeFile().catch(() => false));
 
-  async function start(auto = false) {
+  // auto: no metered question (it was answered, or this is the card going
+  // on by itself). tapped: the person's own tap, the only call the core lets
+  // past the space kept for large files.
+  async function start(auto = false, tapped = !auto) {
     if (busy) return;
     if (!auto && !asking) {
       let metered = false;
@@ -123,7 +126,7 @@
     busy = true;
     err = "";
     try {
-      await api.downloadLargeFile(channelId, tok.raw);
+      await api[fetchCall(!tapped)](channelId, tok.raw);
       st = { ...(st || {}), downloading: true };
       nudge();
     } catch (e) {
@@ -136,7 +139,7 @@
   function allowMetered() {
     meteredAsked.add("session");
     asking = "";
-    start(true);
+    start(true, true);
   }
 
   async function pause() {
