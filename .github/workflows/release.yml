@@ -328,7 +328,7 @@ jobs:
       # is involved, so a fork's release works with no secrets configured.
       - name: Publish GitHub Release
         # Pinned by commit (v3.0.5): this step runs with contents: write.
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
         with:
           files: release-assets/*
           fail_on_unmatched_files: false
