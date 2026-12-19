@@ -4738,6 +4738,16 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	dmPeer, dmPeerPresence, dmPeerAvatar, dmPeerOnline, dmMembers := "", "", "", false, 0
 	var dmFaces []DMFace
 	if g.Kind == "dm" {
+		// One face per other member (joined + pending), for the bubble.
+		face := func(f string, isPending bool) (DMFace, string) {
+			prof := svc.ProfileOf(f)
+			dn := prof.Name
+			if dn == "" {
+				dn = f[:min(9, len(f))]
+			}
+			return DMFace{Name: dn, Avatar: prof.Avatar, Color: prof.Color, Emoji: prof.Emoji, Pending: isPending}, dn
+		}
+		var intended, names []string
 		if accounts, ok := svc.GuildMemberAccounts(g.ID); ok {
 			self := svc.Fingerprint()
 			joined := map[string]bool{}
@@ -4761,19 +4771,10 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 					pending = append(pending, f)
 				}
 			}
-			intended := append(append([]string(nil), others...), pending...)
+			intended = append(append([]string(nil), others...), pending...)
 			dmMembers = len(intended) + 1 // + self
 
-			// One face per other member (joined + pending), for the bubble.
-			face := func(f string, isPending bool) (DMFace, string) {
-				prof := svc.ProfileOf(f)
-				dn := prof.Name
-				if dn == "" {
-					dn = f[:min(9, len(f))]
-				}
-				return DMFace{Name: dn, Avatar: prof.Avatar, Color: prof.Color, Emoji: prof.Emoji, Pending: isPending}, dn
-			}
-			names := make([]string, 0, len(intended))
+			names = make([]string, 0, len(intended))
 			for _, f := range others {
 				fc, dn := face(f, false)
 				dmFaces = append(dmFaces, fc)
@@ -4784,37 +4785,49 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 				dmFaces = append(dmFaces, fc)
 				names = append(names, dn)
 			}
-
-			// A genuine 2-person DM (one other, nobody pending) shows that member's
-			// name + avatar + status dot. Otherwise it's a group: name it after its
-			// members, unless the user gave it a custom name.
-			//
-			// "One other" counts someone invited who has not joined yet. A DM
-			// opened to a contact who is offline holds only the invite until they
-			// come online, and it was called "Direct message" (bubble "DI")
-			// everywhere until then, though the contact was picked by name.
-			if len(intended) == 1 {
-				dmPeer = intended[0]
-				prof := svc.ProfileOf(dmPeer)
-				if prof.Name != "" {
-					name = prof.Name
-				} else {
-					// The peer's profile hasn't synced yet — show a friendly
-					// placeholder instead of a raw fingerprint stub.
-					name = "New conversation"
-				}
-				seen, on := seenAs(prof, vc.isOnline(dmPeer), false)
-				dmPeerPresence = seen.Presence
-				dmPeerAvatar = prof.Avatar
-				dmPeerOnline = on
-			} else if len(intended) > 1 {
-				if isCustomDMName(g.Name) {
-					name = g.Name // user renamed the group; keep it
-				} else {
-					sorted := append([]string(nil), names...)
-					sort.Strings(sorted)
-					name = strings.Join(sorted, ", ")
-				}
+		}
+		// Nobody else seated and nobody invited: the other person left the
+		// group or never took the invite, or this device cannot read the
+		// group's state. Whom a 1:1 was opened with or received from is
+		// recorded apart from the group, and it still names the
+		// conversation; without it every such DM read "Direct message", the
+		// name all of them are stored under.
+		if len(intended) == 0 {
+			if p := svc.DMRecordedPeer(g.ID); p != "" {
+				fc, dn := face(p, true)
+				dmFaces, intended, names = []DMFace{fc}, []string{p}, []string{dn}
+				dmMembers = 2
+			}
+		}
+		// A genuine 2-person DM (one other, nobody pending) shows that member's
+		// name + avatar + status dot. Otherwise it's a group: name it after its
+		// members, unless the user gave it a custom name.
+		//
+		// "One other" counts someone invited who has not joined yet. A DM
+		// opened to a contact who is offline holds only the invite until they
+		// come online, and it was called "Direct message" (bubble "DI")
+		// everywhere until then, though the contact was picked by name.
+		if len(intended) == 1 {
+			dmPeer = intended[0]
+			prof := svc.ProfileOf(dmPeer)
+			if prof.Name != "" {
+				name = prof.Name
+			} else {
+				// The peer's profile hasn't synced yet — show a friendly
+				// placeholder instead of a raw fingerprint stub.
+				name = "New conversation"
+			}
+			seen, on := seenAs(prof, vc.isOnline(dmPeer), false)
+			dmPeerPresence = seen.Presence
+			dmPeerAvatar = prof.Avatar
+			dmPeerOnline = on
+		} else if len(intended) > 1 {
+			if isCustomDMName(g.Name) {
+				name = g.Name // user renamed the group; keep it
+			} else {
+				sorted := append([]string(nil), names...)
+				sort.Strings(sorted)
+				name = strings.Join(sorted, ", ")
 			}
 		}
 	}

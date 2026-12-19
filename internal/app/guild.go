@@ -848,6 +848,9 @@ func (s *Service) AddMember(guildID, fingerprint string) error {
 			return fmt.Errorf("app: a group DM tops out at %d people", groupDMMax)
 		}
 		s.queueDMInvite(guildID, fingerprint)
+		// No longer a 1:1: the record of whom it was opened with would name
+		// the group after that one person once nobody else is seated.
+		s.forgetDMPeer(guildID)
 		s.emitGuildUpdate()
 		return nil
 	}

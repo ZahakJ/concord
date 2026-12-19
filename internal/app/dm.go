@@ -1509,6 +1509,20 @@ func (s *Service) findPeerDM(fingerprint string) *domain.Guild {
 	return best
 }
 
+// DMRecordedPeer is the account a 1:1 DM was opened with or received from,
+// as this device recorded it (dmPeers), or "" for Notes, a group DM, or a
+// conversation that predates the record. It is what still names a DM once
+// its group no longer does: the peer left, never joined and the invite is no
+// longer pending, or the group's state cannot be read on this device.
+func (s *Service) DMRecordedPeer(guildID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if p := s.dmPeers[guildID]; p != s.id.Fingerprint() {
+		return p
+	}
+	return ""
+}
+
 // recordDMPeer persists which peer a 1:1 DM belongs to (idempotent).
 func (s *Service) recordDMPeer(guildID, fingerprint string) {
 	s.mu.Lock()
@@ -1519,6 +1533,17 @@ func (s *Service) recordDMPeer(guildID, fingerprint string) {
 	s.dmPeers[guildID] = fingerprint
 	s.mu.Unlock()
 	s.persistDMState()
+}
+
+// forgetDMPeer drops a DM's recorded peer, for a 1:1 grown into a group.
+func (s *Service) forgetDMPeer(guildID string) {
+	s.mu.Lock()
+	_, had := s.dmPeers[guildID]
+	delete(s.dmPeers, guildID)
+	s.mu.Unlock()
+	if had {
+		s.persistDMState()
+	}
 }
 
 // peerForFingerprint resolves a connected peer's libp2p ID from its fingerprint.
