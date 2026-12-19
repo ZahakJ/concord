@@ -32,6 +32,7 @@ import (
 	"github.com/ZahakJ/concord/internal/mbxseal"
 	cnet "github.com/ZahakJ/concord/internal/net"
 	"github.com/ZahakJ/concord/internal/store"
+	"github.com/ZahakJ/concord/internal/transport"
 )
 
 // Service is the orchestration layer (layer 6): it owns the identity, network
@@ -110,6 +111,9 @@ type Service struct {
 	// peers remembers where we reached other peers, so the next launch can dial
 	// them directly instead of depending on the rendezvous being alive.
 	peers *PeerCache
+	// offgrid carries guild messages and commits, sealed again, over links
+	// that are not the internet (offgrid.go).
+	offgrid *transport.Manager
 
 	// relay is the call media relay (mediarelay.go): its server half on a
 	// desktop, its client half everywhere.
@@ -1598,7 +1602,6 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		_ = st.Close()
 		return nil, fmt.Errorf("app: start pubsub: %w", err)
 	}
-
 	mlsDir, err := mlsDirIn(cfg.DataDir)
 	if err != nil {
 		_ = host.Close()
@@ -1628,6 +1631,12 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	if cfg.wrapMLS != nil {
 		engine = cfg.wrapMLS(engine)
 	}
+	// The off-grid links (offgrid.go): keyed from the MLS exporter, shown
+	// what this device publishes, and started at the end of Start, only the
+	// ones the user switched on.
+	offgrid := newOffGrid(ctx, cfg.DataDir, engine)
+	engine = offgridEngine{Engine: engine, m: offgrid}
+	ps.SetPublishTee(offgrid.Send)
 
 	s := &Service{
 		releaseProfile:   releaseProfile,
@@ -1640,6 +1649,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		id:               id,
 		host:             host,
 		ps:               ps,
+		offgrid:          offgrid,
 		mls:              engine,
 		myCredential:     mlsCred,
 		store:            st,
@@ -2141,6 +2151,8 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	if s.RichPresenceEnabled() {
 		s.startRichPresence()
 	}
+
+	s.startOffGrid()
 
 	return s, nil
 }
@@ -3233,6 +3245,9 @@ func (s *Service) closeNow() {
 	s.stopGreetRetries()
 	s.closeLargeFiles()
 	s.stopMediaRelay()
+	if s.offgrid != nil {
+		s.offgrid.Close()
+	}
 	if s.peers != nil {
 		// Flush past the write throttle: everything learned in the last few
 		// seconds of a session is exactly what the next launch wants. The

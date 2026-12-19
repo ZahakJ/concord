@@ -384,6 +384,11 @@ export const api = {
   mediaSupport: () => call("MediaSupport"),
   reachability: () => call("ReachabilityStatus"),
   nudge: () => call("Nudge"),
+  // Off-grid links (internal/transport, bridge/offgrid.go).
+  offGrid: () => call("OffGrid"),
+  setLinkEnabled: (name, on) => call("SetLinkEnabled", name, on),
+  exportLink: (name) => call("ExportLink", name),
+  importLinkPack: (b64) => call("ImportLinkPack", b64),
   // Whether anyone is looking at THIS page; the backend votes across every
   // attached client. See lib/visibility.js and internal/bridge/visibility.go.
   setClientVisible: (visible) => call("SetClientVisible", clientID, visible),

@@ -1,6 +1,6 @@
 # Concord Privacy Policy
 
-*Last updated: 20 November 2026. This is the policy for the Concord application on
+*Last updated: 18 December 2026. This is the policy for the Concord application on
 every platform it ships for, including the Android app.*
 
 Concord is a peer-to-peer, end-to-end-encrypted messenger. This document states
@@ -448,6 +448,20 @@ other open communication tool.
     private keys, written as plain files by the MLS library. Your history is
     encrypted under your passphrase; your group keys are not, so at-rest
     protection does not extend to them.
+- **Off-grid links show some shape.** When you switch on the file link
+  (Settings → Off-grid links, off by default), guild messages and membership
+  changes can be saved to a file and carried. Each is sealed again under a key
+  only members at the guild's current membership hold, so whoever finds a lost
+  stick can neither read it nor tell which guild it is for. They can still see
+  how many messages it holds, how big each is, and the day each was written.
+  Anyone who takes a member's device can open the outer seal of every file
+  written since the guild's last membership change; the messages inside stay
+  under the guild's end-to-end encryption, which a stolen device also holds
+  (see the `mls/` directory above). The device also keeps, beside the
+  database and in the clear, a list of fingerprints of the guild messages it
+  sent or received while a link was on, and the day of each, for ten days, so
+  a message that arrives both ways is shown once. Direct messages, attachments and invitations never
+  go into such a file.
 - **Verification matters.** First-contact impersonation is defeated by
   comparing key fingerprints ("safety numbers") out of band — actually do it.
 

@@ -245,6 +245,7 @@
     privacy: () => import("./modals/ModalPrivacy.svelte"),
     bookings: () => import("./modals/ModalBookings.svelte"),
     connection: () => import("./modals/ModalConnection.svelte"),
+    offgrid: () => import("./modals/ModalOffGrid.svelte"),
     reach: () => import("./modals/ModalReach.svelte"),
     linkDevice: () => import("./modals/ModalLinkDevice.svelte"),
     agents: () => import("./modals/ModalAgents.svelte"),
@@ -3275,6 +3276,8 @@
         onSaved={() => flash("Rendezvous saved", "success")}
       />
     {:else if modalLoadedKind === "reach"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "offgrid"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "linkDevice"}
       <ModalView onClose={() => (S.modal = null)} />

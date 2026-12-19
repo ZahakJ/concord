@@ -33,6 +33,23 @@ type PubSub struct {
 	// gate, when set, says which peers may be sent a topic's messages; see
 	// SetPeerGate.
 	gate atomic.Pointer[func(pid peer.ID, topic string) bool]
+
+	// tee, when set, is shown every payload this node publishes; see
+	// SetPublishTee.
+	tee atomic.Pointer[func(topic string, data []byte)]
+}
+
+// SetPublishTee has fn shown every payload this node publishes, before it goes
+// to gossipsub: the off-grid links (internal/transport) carry a copy of what
+// this device says, and only that. fn must not block and must not publish.
+// What arrives from other peers never reaches it, so nothing heard over the
+// internet is pushed onto a link.
+func (p *PubSub) SetPublishTee(fn func(topic string, data []byte)) {
+	if fn == nil {
+		p.tee.Store(nil)
+		return
+	}
+	p.tee.Store(&fn)
 }
 
 // SetPeerGate has fn decide, per topic, which peers this node sends that
@@ -305,6 +322,9 @@ func (p *PubSub) Publish(ctx context.Context, topic string, data []byte) error {
 	t, err := p.join(topic)
 	if err != nil {
 		return err
+	}
+	if fn := p.tee.Load(); fn != nil {
+		(*fn)(topic, data)
 	}
 	if err := t.Publish(ctx, data); err != nil {
 		return fmt.Errorf("net: publish %s: %w", topic, err)
