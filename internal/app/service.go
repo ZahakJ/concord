@@ -3152,6 +3152,67 @@ func (s *Service) Contacts() ([]domain.Contact, error) {
 	return s.store.Contacts()
 }
 
+// An AccountContact is one person in the contact list: an account, with
+// every device of it this device has seen folded in.
+type AccountContact struct {
+	Fingerprint string
+	// PeerID is the account's first device seen, or, when none has been, the
+	// placeholder row's key, which VerifyContact accepts like a device's.
+	PeerID string
+	// Devices are the peer IDs seen for the account, first seen first.
+	Devices []string
+	// Verified holds when any row of the account is verified: verification
+	// is of the account, and a device sighted after it records an unverified
+	// row of its own.
+	Verified  bool
+	FirstSeen time.Time
+}
+
+// AccountContacts is Contacts with one entry per account, in the order each
+// account was first seen. Contacts itself stays one row per device, which is
+// what address lookups and pruning work on.
+func (s *Service) AccountContacts() ([]AccountContact, error) {
+	rows, err := s.store.Contacts()
+	if err != nil {
+		return nil, err
+	}
+	return foldContacts(rows), nil
+}
+
+// foldContacts groups device rows by the account fingerprint each was
+// recorded under, and by nothing else. That fingerprint is what presence()
+// answered when the device was sighted: the account its certificate proves,
+// or for a device we hold no certificate for, its own key's fingerprint. So
+// a row only ever joins the account it was recorded as, and a row with no
+// fingerprint stays alone.
+func foldContacts(rows []domain.Contact) []AccountContact {
+	out := make([]AccountContact, 0, len(rows))
+	at := map[string]int{}
+	for _, r := range rows {
+		i, ok := at[r.Fingerprint]
+		if !ok || r.Fingerprint == "" {
+			i = len(out)
+			out = append(out, AccountContact{Fingerprint: r.Fingerprint, PeerID: r.PeerID, Devices: []string{}, FirstSeen: r.FirstSeen})
+			if r.Fingerprint != "" {
+				at[r.Fingerprint] = i
+			}
+		}
+		c := &out[i]
+		c.Verified = c.Verified || r.Verified
+		if r.FirstSeen.Before(c.FirstSeen) {
+			c.FirstSeen = r.FirstSeen
+		}
+		if r.Fingerprint != "" && r.PeerID == store.PlaceholderPeerID(r.Fingerprint) {
+			continue
+		}
+		if len(c.Devices) == 0 {
+			c.PeerID = r.PeerID
+		}
+		c.Devices = append(c.Devices, r.PeerID)
+	}
+	return out
+}
+
 // VerifyContact marks a peer as human-verified after an out-of-band fingerprint
 // check. It is VerifyFingerprint for the account behind peerID, so it records
 // the devices verified and clears a new-device mark the same way.

@@ -611,10 +611,16 @@ type MemberView struct {
 }
 
 type ContactView struct {
+	// PeerID is one device of the account: the first seen, so it is stable.
+	// Any of Devices does as well wherever a contact's peer ID is asked for.
 	PeerID      string `json:"peerId"`
 	Fingerprint string `json:"fingerprint"`
-	Name        string `json:"name"` // profile display name (may be "" if unknown)
-	Verified    bool   `json:"verified"`
+	// Devices is every device of the account this device has seen, by peer
+	// ID, first seen first. Empty for someone verified on another of our
+	// devices and not met here yet.
+	Devices  []string `json:"devices"`
+	Name     string   `json:"name"` // profile display name (may be "" if unknown)
+	Verified bool     `json:"verified"`
 	// The learned profile's face, so people pickers (New message, Add members,
 	// Invite) show the same avatar as every other surface instead of an
 	// initials disc. Empty when we've never learned a profile for them.
@@ -4271,7 +4277,10 @@ func (b *Bridge) Contacts() ([]ContactView, error) {
 	if err != nil {
 		return nil, err
 	}
-	contacts, err := svc.Contacts()
+	// One row per account. Rows per device listed a friend once for every
+	// device they had linked, under the same name, verified on some rows and
+	// not others.
+	contacts, err := svc.AccountContacts()
 	if err != nil {
 		return nil, err
 	}
@@ -4279,7 +4288,7 @@ func (b *Bridge) Contacts() ([]ContactView, error) {
 	for _, c := range contacts {
 		p := svc.ProfileOf(c.Fingerprint)
 		out = append(out, ContactView{
-			PeerID: c.PeerID, Fingerprint: c.Fingerprint, Name: p.Name, Verified: c.Verified,
+			PeerID: c.PeerID, Fingerprint: c.Fingerprint, Devices: c.Devices, Name: p.Name, Verified: c.Verified,
 			Avatar: p.Avatar, Emoji: p.Emoji, Color: p.Color,
 		})
 	}

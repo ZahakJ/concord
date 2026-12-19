@@ -230,7 +230,13 @@
   // Local peers: every node this device has connected to. A network log, not
   // a roster — it used to end the member list, where it read as a second list
   // of people; it belongs with "who can this device reach".
-  const localPeers = $derived(S.contacts.filter((c) => c.fingerprint !== S.identity.fingerprint));
+  // Contacts come one per account; this list is of devices, so it spreads each
+  // account back out over the devices seen for it.
+  const localPeers = $derived(
+    S.contacts
+      .filter((c) => c.fingerprint !== S.identity.fingerprint)
+      .flatMap((c) => (c.devices?.length ? c.devices : [c.peerId]).map((peerId) => ({ ...c, peerId }))),
+  );
   let showPeers = $state(false);
 
   // "N reachable" is the second line of the place header, under the guild's

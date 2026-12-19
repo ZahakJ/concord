@@ -696,13 +696,17 @@ func (s *Store) ImportVerifiedFingerprint(fingerprint string) error {
 		`INSERT INTO contacts (peer_id, fingerprint, verified, first_seen)
 		 VALUES (?, ?, 1, ?)
 		 ON CONFLICT(peer_id) DO UPDATE SET verified = 1`,
-		"fpr:"+fingerprint, fingerprint, time.Now().UnixNano(),
+		PlaceholderPeerID(fingerprint), fingerprint, time.Now().UnixNano(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: import verified: %w", err)
 	}
 	return nil
 }
+
+// PlaceholderPeerID is the key of the row ImportVerifiedFingerprint writes for
+// a fingerprint no device of which has been sighted. It names no device.
+func PlaceholderPeerID(fingerprint string) string { return "fpr:" + fingerprint }
 
 // VerifiedFingerprints returns the set of fingerprints the user has verified.
 func (s *Store) VerifiedFingerprints() (map[string]bool, error) {
