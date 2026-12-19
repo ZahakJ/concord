@@ -253,7 +253,7 @@ func init() {
 		"GuildInsights", "GuildRetention", "Guilds", "GuildStats", "GuildStories",
 		"HiddenMessages", "HideMessage", "Identity", "ImportMemes", "Inbox",
 		"InviteCode", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
-		"LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
+		"LargeFileLimit", "LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
 		"MailboxRecords", "MailboxRequirePQ", "MarkBot", "BotAccess", "MarkInboxRead",
 		"MarkRead", "MarkReadLatest", "MarkStorySeen", "MediaCounts", "MediaPage",
 		"MediaSupport", "MeetingExpiry", "Members", "MessageRequests", "Messages",
@@ -345,6 +345,11 @@ func (b *Bridge) DispatchBot(method string, args json.RawMessage) (any, error) {
 	}
 	if err := b.botAnchorRefusal(method, pos); err != nil {
 		return nil, err
+	}
+	// A bot's download is not the person's tap: it stays within the space
+	// kept for large files (app.roomOnDisk).
+	if method == "DownloadLargeFile" {
+		return nil, b.botDownloadLargeFile(argStr(pos, 0), argStr(pos, 1))
 	}
 	return b.Dispatch(method, pos)
 }

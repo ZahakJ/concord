@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -258,7 +259,11 @@ func (s *Service) handleFileRequest(ctx context.Context, from peer.ID, raw []byt
 
 // download is one file being pulled.
 type download struct {
-	s         *Service
+	s *Service
+	// asked: the person tapped for this file (Download, Save), so it may be
+	// larger than the store's ceiling (roomOnDisk). A pull nobody asked for
+	// (a read that reaches a file not here) is held to the ceiling.
+	asked     atomic.Bool
 	id        string
 	channelID string
 	guildID   string
@@ -294,9 +299,9 @@ type download struct {
 var ErrLargeFileUnavailable = errors.New("app: file not available from any connected member")
 
 // startDownload starts pulling the file tok names for channelID, or returns
-// the download already running. A file already complete returns a finished
-// download.
-func (s *Service) startDownload(channelID string, tok filecrypt.Token) (*download, error) {
+// the download already running (marked asked, if this call is). A file
+// already complete returns a finished download.
+func (s *Service) startDownload(channelID string, tok filecrypt.Token, asked bool) (*download, error) {
 	if err := s.noFiles(); err != nil {
 		return nil, err
 	}
@@ -315,6 +320,9 @@ func (s *Service) startDownload(channelID string, tok filecrypt.Token) (*downloa
 	}
 	s.files.mu.Lock()
 	if d := s.files.downloads[id]; d != nil {
+		if asked {
+			d.asked.Store(true)
+		}
 		s.files.mu.Unlock()
 		return d, nil
 	}
@@ -326,15 +334,17 @@ func (s *Service) startDownload(channelID string, tok filecrypt.Token) (*downloa
 		owner: map[int64]peer.ID{}, backoff: map[peer.ID]time.Time{}, strikes: map[peer.ID]int{},
 		waiters: map[int64][]chan struct{}{}, bad: map[peer.ID]bool{}, working: map[peer.ID]int{},
 		progress: make(chan struct{}, 1)}
+	d.asked.Store(asked)
 	s.files.downloads[id] = d
 	s.files.mu.Unlock()
 	go d.run()
 	return d, nil
 }
 
-// fetchLargeFile pulls the whole file and waits for it.
+// fetchLargeFile pulls the whole file and waits for it: the person asked
+// (SaveLargeFileTo).
 func (s *Service) fetchLargeFile(ctx context.Context, channelID string, tok filecrypt.Token) error {
-	d, err := s.startDownload(channelID, tok)
+	d, err := s.startDownload(channelID, tok, true)
 	if err != nil {
 		return err
 	}
@@ -347,8 +357,16 @@ func (s *Service) fetchLargeFile(ctx context.Context, channelID string, tok file
 }
 
 // DownloadLargeFile starts (or resumes) pulling the large file token names,
-// a token in a message held in channelID. It returns at once.
+// a token in a message held in channelID, because the person tapped for it.
+// It returns at once.
 func (s *Service) DownloadLargeFile(channelID, token string) error {
+	return s.DownloadLargeFileAs(channelID, token, true)
+}
+
+// DownloadLargeFileAs is DownloadLargeFile, saying whether the person asked
+// (a tap) or something acting for them did (a bot): only the first may pass
+// the store's ceiling (roomOnDisk).
+func (s *Service) DownloadLargeFileAs(channelID, token string, asked bool) error {
 	if err := s.noFiles(); err != nil {
 		return err
 	}
@@ -359,7 +377,7 @@ func (s *Service) DownloadLargeFile(channelID, token string) error {
 	if !s.holdsToken(channelID, chunkstore.IDString(tok.FileID), token) {
 		return fmt.Errorf("app: no message here carries that file")
 	}
-	_, err = s.startDownload(channelID, tok)
+	_, err = s.startDownload(channelID, tok, asked)
 	return err
 }
 
@@ -406,7 +424,7 @@ func (s *Service) LargeFileStatus(token string) (LargeFileState, error) {
 
 // needChunk waits until chunk i of the file is held, pulling it first.
 func (s *Service) needChunk(ctx context.Context, channelID string, tok filecrypt.Token, i int64) error {
-	d, err := s.startDownload(channelID, tok)
+	d, err := s.startDownload(channelID, tok, false)
 	if err != nil {
 		return err
 	}
@@ -533,6 +551,14 @@ func (d *download) openOrFetchManifest() error {
 			release()
 			return fmt.Errorf("app: the file here does not match its token")
 		}
+		// A resume writes the rest of a partial file: the device must still
+		// keep its margin free beside it (pending counts the rest already).
+		if !f.Complete() {
+			if err := s.roomToResume(d.tok.Size); err != nil {
+				release()
+				return err
+			}
+		}
 		d.f, d.release = f, release
 		return nil
 	}
@@ -569,7 +595,9 @@ func (d *download) openOrFetchManifest() error {
 		case <-time.After(fileRescan):
 		}
 	}
-	unreserve, err := s.reserveRoom(m.Size)
+	// Room is made now, when the bytes are about to come, against the free
+	// space as it is now.
+	unreserve, err := s.reserveRoom(m.Size, d.asked.Load())
 	if err != nil {
 		return err
 	}

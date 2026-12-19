@@ -237,6 +237,9 @@ func TestLargeFileCeilingCountsSealedChunks(t *testing.T) {
 	if err := s.SetLargeFileCeiling(3 * filecrypt.SealedChunkSize); err != nil {
 		t.Fatal(err)
 	}
+	// One's own file may go past the ceiling only beside the 2 GiB kept
+	// free (roomOnDisk); with no more than that free, the ceiling holds.
+	diskOf(t, askedReserve)
 	for i := 0; i < 3; i++ {
 		sendLarge(t, s, ch, []byte{byte(i)}, "text/plain", "a", "clean")
 	}
@@ -278,6 +281,9 @@ func TestLargeFileIngestReservesRoom(t *testing.T) {
 				if err := s.SetLargeFileCeiling(5 * filecrypt.SealedChunkSize); err != nil {
 					t.Fatal(err)
 				}
+				// As in TestLargeFileCeilingCountsSealedChunks: no room past
+				// the ceiling beside the reserve.
+				diskOf(t, askedReserve)
 			case "disk":
 				old := freeSpaceOf
 				freeSpaceOf = func(string) (int64, bool) { return diskMargin + 5*filecrypt.SealedChunkSize, true }
@@ -400,6 +406,9 @@ func TestSentFileNotEvicted(t *testing.T) {
 	if err := s.SetLargeFileCeiling(3 * filecrypt.SealedChunkSize); err != nil {
 		t.Fatal(err)
 	}
+	// No room past the ceiling beside the reserve: a sent file is what
+	// stands in the way, and it stays.
+	diskOf(t, askedReserve)
 	_, a := sendLarge(t, s, ch, randomBytes(42, 2*filecrypt.ChunkSize), "text/plain", "a", "clean")
 	if _, err := sendLargeErr(s, ch, randomBytes(43, 2*filecrypt.ChunkSize), "text/plain", "b", "clean"); !errors.Is(err, ErrNoRoom) {
 		t.Fatalf("room made by evicting a sent file: %v", err)

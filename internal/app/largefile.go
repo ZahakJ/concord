@@ -61,6 +61,10 @@ const (
 	defaultLargeCeiling int64 = 20 << 30
 	// diskMargin is left free on the device whatever the ceiling.
 	diskMargin int64 = 256 << 20
+	// askedReserve is left free when a file the person asked for (one they
+	// send, or tapped to fetch) is larger than the ceiling: such a file may
+	// go past the ceiling, but never takes the device's last 2 GiB.
+	askedReserve int64 = 2 << 30
 
 	ingestTicketTTL = 10 * time.Minute
 	readTicketTTL   = time.Hour
@@ -376,32 +380,147 @@ func sealedSize(size int64) int64 { return filecrypt.NumChunks(size) * filecrypt
 
 // checkRoom says whether a file of size bytes could be made room for now:
 // under the ceiling, and on the device beside what is already promised.
-// Nothing is reserved (see reserveRoom).
-func (s *Service) checkRoom(size int64) error {
+// Nothing is reserved (see reserveRoom). asked: see roomOnDisk.
+func (s *Service) checkRoom(size int64, asked bool) error {
 	s.files.roomMu.Lock()
 	defer s.files.roomMu.Unlock()
-	return s.roomOnDisk(sealedSize(size))
+	return s.roomOnDisk(sealedSize(size), asked)
 }
 
 // roomOnDisk says whether need more bytes fit within the ceiling and on the
 // device, counting the unfetched rest of partial files and the files being
 // written as taken. For a caller holding roomMu.
-func (s *Service) roomOnDisk(need int64) error {
-	if c := s.largeCeiling(); need > c {
+//
+// The ceiling bounds one file only when nobody asked for it. A file the
+// person asked for (their own send, or one they tapped to fetch) may be
+// larger than the ceiling, as long as the device keeps askedReserve free
+// beside it; the free space is read now, when the bytes are about to be
+// written, not when the file was offered.
+func (s *Service) roomOnDisk(need int64, asked bool) error {
+	c := s.largeCeiling()
+	if need > c && !asked {
 		return noRoom("%s is over the %s kept for large files", fmtSize(need), fmtSize(c))
 	}
+	avail, ok, err := s.availLocked()
+	if err != nil || !ok {
+		return err
+	}
+	margin := diskMargin
+	if need > c {
+		margin = askedReserve
+	} else if asked {
+		// Under the ceiling, but the store may be full of files nothing can
+		// evict (sent ones): then this one goes past the ceiling too, and
+		// keeps the same reserve.
+		if fixed, err := s.unevictableLocked(); err == nil && fixed+need > c {
+			margin = askedReserve
+		}
+	}
+	if avail < need+margin {
+		return noRoom("%s needed, %s free on this device (%s is kept free)", fmtSize(need), fmtSize(max(0, avail-margin)), fmtSize(margin))
+	}
+	return nil
+}
+
+// availLocked is the device's free space less what partial files and files
+// being written will still take; ok is false when the device cannot say.
+// For a caller holding roomMu.
+func (s *Service) availLocked() (int64, bool, error) {
 	free, ok := freeSpaceOf(s.files.cs.Dir())
 	if !ok {
-		return nil
+		return 0, false, nil
 	}
 	pending, err := s.store.LargeFilePending()
 	if err != nil {
+		return 0, false, err
+	}
+	return free - pending - s.files.reserved, true, nil
+}
+
+// unevictableLocked is what the store holds that eviction cannot free:
+// everything but idle received files, and the rooms being written. For a
+// caller holding roomMu.
+func (s *Service) unevictableLocked() (int64, error) {
+	used, err := s.store.LargeFileBytes()
+	if err != nil {
+		return 0, err
+	}
+	cands, err := s.store.LargeFileEvictable(s.files.busy)
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range cands {
+		used -= r.Chunks * filecrypt.SealedChunkSize
+	}
+	return max(0, used) + s.files.reserved, nil
+}
+
+// LargeFileLimit is the largest file this device could send now, whatever
+// it is: what the store's room lets in under the ceiling, or, past it, what
+// the device holds beside askedReserve; and for a video, which is on disk
+// twice until its clean copy replaces it (finishStaged), half of that. It
+// is the smaller figure, never over MaxDirectFileSize: the page shows it
+// where it says how large a file can be, so the number is never more than
+// the device can take.
+func (s *Service) LargeFileLimit() int64 {
+	if s.files == nil {
+		return 0
+	}
+	s.files.roomMu.Lock()
+	defer s.files.roomMu.Unlock()
+	c := s.largeCeiling()
+	avail, ok, err := s.availLocked()
+	if err != nil {
+		return plainFor(c / 2)
+	}
+	if !ok {
+		return MaxDirectFileSize
+	}
+	fixed, err := s.unevictableLocked()
+	if err != nil {
+		fixed = c
+	}
+	// Twice the file fits under the ceiling with the small margin, or
+	// beside the reserve.
+	in := min(c-fixed, avail-diskMargin) / 2
+	past := (avail - askedReserve) / 2
+	return min(MaxDirectFileSize, plainFor(max(in, past)))
+}
+
+// roomToResume says whether the rest of a partial file of size bytes may be
+// written now: the device keeps diskMargin free beside it, or askedReserve
+// for a file over the ceiling (roomOnDisk). The rest is already counted as
+// pending.
+func (s *Service) roomToResume(size int64) error {
+	s.files.roomMu.Lock()
+	defer s.files.roomMu.Unlock()
+	avail, ok, err := s.availLocked()
+	if err != nil || !ok {
 		return err
 	}
-	if avail := free - pending - s.files.reserved; avail < need+diskMargin {
-		return noRoom("%s needed, %s free on this device", fmtSize(need), fmtSize(max(0, avail-diskMargin)))
+	margin := diskMargin
+	if sealedSize(size) > s.largeCeiling() {
+		margin = askedReserve
+	}
+	if avail < margin {
+		return noRoom("the rest of this file would leave under %s free on this device", fmtSize(margin))
 	}
 	return nil
+}
+
+// cleanedTwice says whether a file of this type may be on disk twice while
+// it is sent: a video or audio container the cleaner rewrites.
+func cleanedTwice(mimeType string) bool {
+	return strings.HasPrefix(mimeType, "video/") || mimeType == "audio/mp4" || mimeType == "audio/x-m4a"
+}
+
+// plainFor is the largest plain size whose sealed form fits in sealed bytes.
+func plainFor(sealed int64) int64 {
+	if sealed <= 0 {
+		return 0
+	}
+	n := sealed / filecrypt.SealedChunkSize
+	return n * filecrypt.ChunkSize
 }
 
 // reserveRoom makes room for a file of size bytes and holds it until the
@@ -409,13 +528,15 @@ func (s *Service) roomOnDisk(need int64) error {
 // then on) is in or the file is abandoned. It evicts the least recently
 // used files this device received and nothing is using, as needed to stay
 // under the ceiling. Check, eviction and reservation are one step, so two
-// files cannot both be let into the same room.
-func (s *Service) reserveRoom(size int64) (func(), error) {
+// files cannot both be let into the same room. A file the person asked for
+// that is larger than the ceiling (roomOnDisk) evicts nothing: the store
+// stands over its ceiling until the next file's room is made.
+func (s *Service) reserveRoom(size int64, asked bool) (func(), error) {
 	lf := s.files
 	lf.roomMu.Lock()
 	defer lf.roomMu.Unlock()
 	need := sealedSize(size)
-	if err := s.roomOnDisk(need); err != nil {
+	if err := s.roomOnDisk(need, asked); err != nil {
 		return nil, err
 	}
 	c := s.largeCeiling()
@@ -441,8 +562,17 @@ func (s *Service) reserveRoom(size int64) (func(), error) {
 			}
 			used -= r.Chunks * filecrypt.SealedChunkSize
 		}
-		if used+need > c {
+	}
+	if used+need > c {
+		if !asked {
 			return nil, noRoom("files in use or sent from here fill the %s kept for large files", fmtSize(c))
+		}
+		// Asked for, and the store stays over its ceiling with it: only
+		// beside the reserve, read again now that eviction freed what it could.
+		if avail, ok, err := s.availLocked(); err != nil {
+			return nil, err
+		} else if ok && avail < need+askedReserve {
+			return nil, noRoom("%s needed, %s free on this device (%s is kept free)", fmtSize(need), fmtSize(max(0, avail-askedReserve)), fmtSize(askedReserve))
 		}
 	}
 	lf.reserved += need
@@ -483,7 +613,14 @@ func (s *Service) BeginFileIngest(size int64, mimeType, name string) (string, er
 	if len(name) > filecrypt.MaxNameLen {
 		return "", fmt.Errorf("app: file name too long")
 	}
-	if err := s.checkRoom(size); err != nil {
+	// The person's own file: it may pass the ceiling (roomOnDisk). A video
+	// is on disk twice before it goes, the original and its clean copy, so
+	// both must fit now rather than fail after the whole file is in.
+	need := size
+	if cleanedTwice(mimeType) {
+		need = 2 * size
+	}
+	if err := s.checkRoom(need, true); err != nil {
 		return "", err
 	}
 	return s.files.addTicket(&fileTicket{kind: ticketIngest, expires: s.files.now().Add(ingestTicketTTL),
@@ -555,7 +692,7 @@ func (s *Service) IngestFile(ticket string, body io.Reader) (StagedFile, error) 
 	if err != nil {
 		return StagedFile{}, err
 	}
-	release, err := s.reserveRoom(t.size)
+	release, err := s.reserveRoom(t.size, true)
 	if err != nil {
 		return StagedFile{}, err
 	}
@@ -693,7 +830,7 @@ func (s *Service) finishStaged(st *stagedFile, md sendMode) error {
 			release()
 			return fmt.Errorf("app: the %s%s, so it would be sent as it is", MediaAsIsMarker, mediaNoun(kind))
 		}
-		unreserve, err := s.reserveRoom(pl.Size())
+		unreserve, err := s.reserveRoom(pl.Size(), true)
 		if err != nil {
 			release()
 			return err
@@ -832,7 +969,9 @@ func (s *Service) ServeFileRead(w http.ResponseWriter, r *http.Request) {
 	f, release, err := s.files.acquire(id)
 	if err != nil {
 		// Not here yet: pull it, then serve as it arrives.
-		d, derr := s.startDownload(t.channelID, t.tok)
+		// A read is not a tap: a file not here yet is pulled within the
+		// ceiling only, unless the person already asked for it.
+		d, derr := s.startDownload(t.channelID, t.tok, false)
 		if derr != nil {
 			http.Error(w, derr.Error(), http.StatusNotFound)
 			return

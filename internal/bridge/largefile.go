@@ -111,6 +111,16 @@ func (b *Bridge) DownloadLargeFile(channelID, token string) error {
 	return svc.DownloadLargeFile(channelID, token)
 }
 
+// botDownloadLargeFile is DownloadLargeFile for a bot: not the person's
+// tap, so held to the store's ceiling.
+func (b *Bridge) botDownloadLargeFile(channelID, token string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DownloadLargeFileAs(channelID, token, false)
+}
+
 // LargeFileStatus reports where a large file stands on this device.
 func (b *Bridge) LargeFileStatus(token string) (appsvc.LargeFileState, error) {
 	svc, err := b.service()
@@ -127,6 +137,16 @@ func (b *Bridge) LargeFileCeiling() (int64, error) {
 		return 0, err
 	}
 	return svc.LargeFileCeiling(), nil
+}
+
+// LargeFileLimit is the largest file this device could send now, in bytes:
+// what the page shows as the limit, never more than the device can hold.
+func (b *Bridge) LargeFileLimit() (int64, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.LargeFileLimit(), nil
 }
 
 // SetLargeFileCeiling sets the space kept for large files; 0 is the default.

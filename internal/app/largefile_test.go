@@ -433,8 +433,11 @@ func TestLargeFileCeiling(t *testing.T) {
 	if _, ok, _ := s.store.LargeFile(fmt.Sprintf("%x", b.FileID)); !ok {
 		t.Fatal("the newer file went")
 	}
+	// One's own file over the ceiling goes only beside the 2 GiB the device
+	// keeps free (TestOwnLargeFilePassesTheCeilingWhenItFits).
+	diskOf(t, askedReserve+3*filecrypt.SealedChunkSize)
 	if _, err := s.BeginFileIngest(4<<20, "text/plain", "c"); err == nil {
-		t.Fatal("a file over the ceiling was let in")
+		t.Fatal("a file over the ceiling, and over the free space beside the reserve, was let in")
 	}
 }
 

@@ -290,7 +290,7 @@ func TestLargeFileResumeAfterRestart(t *testing.T) {
 	body := randomBytes(15, 30*filecrypt.ChunkSize)
 	m, tok := sendLarge(t, a, ch, body, "application/zip", "x.zip", "clean")
 	waitHeld(t, b, m.ID)
-	if _, err := b.startDownload(ch, tok); err != nil {
+	if _, err := b.startDownload(ch, tok, true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 30*time.Second, func() bool {
