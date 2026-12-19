@@ -4597,10 +4597,18 @@ export async function selectChannel(id) {
 
 // Whether the loaded history holds something someone else wrote after the
 // read anchor: a landing then goes to the NEW divider.
-function hasUnreadHistory() {
+// except: one message id left out of the question, for an arrival asking
+// whether anything before it was unread.
+function hasUnreadHistory(except = "") {
   return (
     !!S.readAnchor &&
-    S.messages.some((m) => m.kind === "" && m.sender !== S.identity.fingerprint && m.sent > S.readAnchor)
+    S.messages.some(
+      (m) =>
+        m.id !== except &&
+        (m.kind === "" || m.kind === "guest") &&
+        (m.sender !== S.identity.fingerprint || m.kind === "guest") &&
+        m.sent > S.readAnchor,
+    )
   );
 }
 
@@ -5298,7 +5306,23 @@ function initEvents() {
         // rule is in lib/readstate.js). Otherwise this message is unread like
         // any other — it falls through to the badge below — and syncReading
         // marks it the moment the window, page or scroll comes back.
-        if (readingNow()) markRead(m.channelId, readThrough([m, ...S.messages]));
+        if (readingNow()) {
+          markRead(m.channelId, readThrough([m, ...S.messages]));
+          // …and read means no NEW divider over it. The divider's place was
+          // taken from the mark as it stood when the channel opened, so a
+          // message arriving under the reader's eyes was "newer than where
+          // you left off" and got the divider. With nothing unread before it,
+          // the visit's anchor moves past it; with something unread, the
+          // divider already sits above that and stays where it is. Not while
+          // the history is still loading: the feed is empty then, so nothing
+          // looks unread, and moving the anchor would lose the divider for
+          // everything that history is about to bring. Never past now, either:
+          // a sender's fast clock must not silence the divider for later ones.
+          if (S.readAnchor && !S.feedLoading && !hasUnreadHistory(m.id) && m.sent > S.readAnchor) {
+            const now = new Date().toISOString();
+            S.readAnchor = m.sent < now ? m.sent : now;
+          }
+        }
       }
     }
     if (
