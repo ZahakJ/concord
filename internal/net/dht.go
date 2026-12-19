@@ -42,6 +42,8 @@ func (n *Host) startDHT(cfg Config) error {
 
 	disc := drouting.NewRoutingDiscovery(kdht)
 	n.disc = kdht
+	n.noLookups = cfg.PublicBootstrap
+	n.lookupSlots = make(chan struct{}, rememberedLookups)
 	go n.advertiseLoop(kdht, disc, rendezvous)
 	go n.keepBootstrapped(kdht, boot, cfg.RememberedPeers)
 	go n.discoverLoop(disc, rendezvous)
@@ -325,7 +327,14 @@ func (n *Host) keepBootstrapped(kdht *dht.IpfsDHT, peers, remembered []peer.Addr
 				now = reached // no rendezvous configured: a friend IS the way in
 			}
 		}
+		wasFirst := first
 		first = false
+		if now && !up && !wasFirst {
+			// Back on the network after a start without it: the lookups
+			// started while it was down could not succeed, and the remembered
+			// dials do not run again while the rendezvous answers.
+			n.lookUpAbsent(remembered)
+		}
 		if now && !up {
 			// We just (re)gained a way into the network. The routing table may be
 			// empty or stale, so refresh it rather than waiting for the DHT's own
@@ -423,6 +432,7 @@ func (n *Host) dialRemembered(peers []peer.AddrInfo) bool {
 			defer cancel()
 			if err := n.h.Connect(ctx, pi); err != nil {
 				n.redialFailed(pi.ID)
+				go n.lookUpRemembered(pi.ID)
 			}
 		}(p)
 	}
@@ -435,6 +445,79 @@ func (n *Host) dialRemembered(peers []peer.AddrInfo) bool {
 		}
 	}
 	return reached
+}
+
+// lookUpRemembered asks the DHT where a remembered peer is now, by its peer
+// id, and dials what it answers. A remembered address goes stale every time
+// that peer restarts, because its listen ports are picked afresh, and the
+// rendezvous key cannot stand in for it: a provider query hands back a random
+// hundred of everyone advertising the key, so once more than that have
+// advertised, a friend turns up in a discovery round only by luck. Two
+// members who had both restarted could then stay apart for minutes, and a
+// call between them rang nobody (the ring is the caller's presence, which
+// needs a connection). A targeted lookup needs no luck; it is what
+// keepDevicesClose already does for this account's own devices.
+//
+// It runs beside the remembered dials rather than inside them, so the first
+// pass of keepBootstrapped (which announces us once it returns) never waits
+// on a lookup, and it waits for a routing table first, which a lookup made
+// the instant the rendezvous answers would not yet have.
+func (n *Host) lookUpRemembered(id peer.ID) {
+	kdht := n.disc
+	if kdht == nil || n.noLookups || n.lookupSlots == nil {
+		return
+	}
+	n.mu.Lock()
+	if n.lookingUp == nil {
+		n.lookingUp = map[peer.ID]bool{}
+	}
+	busy := n.lookingUp[id]
+	n.lookingUp[id] = true
+	n.mu.Unlock()
+	if busy {
+		return
+	}
+	defer func() {
+		n.mu.Lock()
+		delete(n.lookingUp, id)
+		n.mu.Unlock()
+	}()
+	select {
+	case n.lookupSlots <- struct{}{}:
+	case <-n.ctx.Done():
+		return
+	}
+	defer func() { <-n.lookupSlots }()
+	n.waitRoutingTable(kdht, 15*time.Second)
+	// No routing table means no way in (the rendezvous is down): the lookup
+	// would fail, and the next pass, or the return of the network, tries again.
+	if kdht.RoutingTable().Size() == 0 || n.h.Network().Connectedness(id) == network.Connected {
+		return
+	}
+	ctx, cancel := context.WithTimeout(n.ctx, 20*time.Second)
+	pi, err := n.FindPeer(ctx, id)
+	cancel()
+	if err != nil || len(pi.Addrs) == 0 {
+		return
+	}
+	dctx, dcancel := context.WithTimeout(n.ctx, 10*time.Second)
+	defer dcancel()
+	if n.h.Connect(dctx, pi) == nil {
+		n.redialReached(id)
+	}
+}
+
+// rememberedLookups is how many lookUpRemembered walks may run at once.
+const rememberedLookups = 8
+
+// lookUpAbsent starts a lookup for every remembered peer we are not
+// connected to.
+func (n *Host) lookUpAbsent(remembered []peer.AddrInfo) {
+	for _, p := range remembered {
+		if n.h.Network().Connectedness(p.ID) != network.Connected {
+			go n.lookUpRemembered(p.ID)
+		}
+	}
 }
 
 // The discovery schedule. Fast while rounds are still turning up peers we had

@@ -61,3 +61,62 @@ func TestRememberedPeerRedialledWithoutDHT(t *testing.T) {
 	}
 	t.Fatal("a remembered peer at a private address was never dialled")
 }
+
+// TestStaleRememberedPeerFoundByLookup: a remembered peer whose address went
+// stale (it restarted, and its listen ports are new) is found by a targeted
+// DHT lookup of its peer id. The rendezvous key could not be relied on to
+// stand in: a provider query returns a random hundred of everyone who has
+// advertised it, so with a crowded key two restarted members stayed apart and
+// a call between them rang nobody. Here the two advertise under different
+// keys, which is that crowd at its limit: discovery can never introduce them,
+// and the stale address cannot either.
+func TestStaleRememberedPeerFoundByLookup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boot, err := peer.AddrInfoFromString(relayRendezvous(t, ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopback := []string{"/ip4/127.0.0.1/tcp/0"}
+
+	bID, _ := identity.Generate()
+	b, err := New(ctx, Config{
+		Identity: bID, ListenAddrs: loopback, EnableDHT: true,
+		BootstrapPeers: []peer.AddrInfo{*boot}, Rendezvous: "test/listing-b",
+	})
+	if err != nil {
+		t.Fatalf("New B: %v", err)
+	}
+	defer b.Close()
+	waitConnected(t, b, boot.ID, "B to reach the rendezvous")
+
+	// Where B listened before its restart: nothing answers there now.
+	stale := multiaddr.StringCast("/ip4/127.0.0.1/tcp/9")
+	aID, _ := identity.Generate()
+	a, err := New(ctx, Config{
+		Identity: aID, ListenAddrs: loopback, EnableDHT: true,
+		BootstrapPeers:  []peer.AddrInfo{*boot},
+		Rendezvous:      "test/listing-a",
+		RememberedPeers: []peer.AddrInfo{{ID: b.PeerID(), Addrs: []multiaddr.Multiaddr{stale}}},
+	})
+	if err != nil {
+		t.Fatalf("New A: %v", err)
+	}
+	defer a.Close()
+	waitConnected(t, a, b.PeerID(), "A to find B, remembered at a stale address, by its peer id")
+}
+
+func waitConnected(t *testing.T, h *Host, p peer.ID, what string) {
+	t.Helper()
+	deadline := time.Now().Add(40 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.h.Network().Connectedness(p) == network.Connected {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}

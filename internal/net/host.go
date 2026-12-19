@@ -302,6 +302,15 @@ type Host struct {
 	// turn one absent friend into a stream of failures. Cleared per peer the
 	// moment we reach it again.
 	redialReported map[peer.ID]bool
+	// lookingUp holds the remembered peers a targeted lookup is under way for
+	// (lookUpRemembered), one at a time per peer. Guarded by mu.
+	lookingUp map[peer.ID]bool
+	// lookupSlots bounds the remembered-peer lookups running at once.
+	lookupSlots chan struct{}
+	// noLookups: the public DHT is on, whose nodes are strangers; asking them
+	// for each friend by id would hand them our contact list (see
+	// lookUpRemembered). Set once at start.
+	noLookups bool
 
 	// background: the mobile shell says the app is off screen, so the periodic
 	// discovery loops stretch to backgroundBeat (see SetBackground in dht.go).
