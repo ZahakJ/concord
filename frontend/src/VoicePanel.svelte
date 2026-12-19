@@ -2621,10 +2621,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     background: linear-gradient(transparent, rgb(0 0 0 / 0.72));
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
+    /* Block and centred text, not a centring flex box: text-overflow does
+       nothing on a flex container, so a long name spilled out of both sides
+       of the 72 px item and was cut at both ends ("omás Herrer"). */
+    display: block;
+    text-align: center;
+  }
+  .rail-name :global(svg) {
+    vertical-align: -1px;
   }
   .rail-mark {
     position: absolute;
@@ -2654,14 +2658,21 @@
     position: absolute;
     left: 8px;
     bottom: 8px;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
+    /* Block for the same reason as .name: a long title ellipsises at its end
+       instead of running past the frame. */
+    display: block;
+    max-width: calc(100% - 16px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 2px 8px;
     font-size: var(--fs-compact);
     color: #fff;
     background: rgba(0, 0, 0, 0.55);
     border-radius: var(--radius-sm);
+  }
+  .screen-label :global(svg) {
+    vertical-align: -2px;
   }
   /* Ringing / waiting: a soft pill that breathes in, dots doing the talking. */
   .ringing {
