@@ -405,15 +405,19 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := r.st.SetMirrorSecret(secretInstances, []byte(strings.Join(r.issued, ","))); err != nil {
 		return err
 	}
-	if err := r.syncPolicy(ctx); err != nil {
-		return err
-	}
+	// r.ctx is set before the first policy starts the rooms: a room's
+	// worker that finds a thread before then would get no room for it
+	// (thread needs r.ctx), and the thread would wait for the periodic
+	// re-read.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer r.stopRooms()
 	r.mu.Lock()
 	r.ctx = ctx
 	r.mu.Unlock()
+	if err := r.syncPolicy(ctx); err != nil {
+		return err
+	}
 
 	// Run returns only once the stream has, so a stopped runner's stream
 	// delivers nothing after Run. A stream gone silent (the gateway heard
