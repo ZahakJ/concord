@@ -5880,6 +5880,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SendFileAsIs(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
 	case "BeginFileIngest":
 		return b.BeginFileIngest(argInt64(args, 0), argStr(args, 1), argStr(args, 2))
+	case "BeginSharedFileIngest":
+		return b.BeginSharedFileIngest(argInt64(args, 0), argStr(args, 1), argStr(args, 2))
+	case "SharedIngestRoom":
+		return b.SharedIngestRoom()
+	case "ResumeLargeFile":
+		return nil, b.ResumeLargeFile(argStr(args, 0), argStr(args, 1))
 	case "SendStagedFile":
 		return nil, b.SendStagedFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
 	case "DiscardStagedFile":

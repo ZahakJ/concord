@@ -319,12 +319,22 @@ func (s *Service) startDownload(channelID string, tok filecrypt.Token, asked boo
 		return nil, fmt.Errorf("app: unknown channel")
 	}
 	s.files.mu.Lock()
+	// A file the person tapped for counts as asked until it is whole or
+	// removed, whoever resumes it (a read, the card going on, a bot). That
+	// is accepted: the reserve still holds (roomToResume).
+	asked = asked || s.files.tapped[id]
 	if d := s.files.downloads[id]; d != nil {
-		if asked {
-			d.asked.Store(true)
+		// One ending (failed, paused, or being removed) is not joined by a
+		// tap: the tap starts a fresh one, so it is not swallowed by a pull
+		// that has already given up. The old one's end leaves the new one
+		// alone (run).
+		if !asked || d.ctx.Err() == nil {
+			if asked {
+				d.asked.Store(true)
+			}
+			s.files.mu.Unlock()
+			return d, nil
 		}
-		s.files.mu.Unlock()
-		return d, nil
 	}
 	delete(s.files.paused, id)
 	delete(s.files.lastErr, id)
@@ -367,6 +377,10 @@ func (s *Service) DownloadLargeFile(channelID, token string) error {
 // (a tap) or something acting for them did (a bot): only the first may pass
 // the store's ceiling (roomOnDisk).
 func (s *Service) DownloadLargeFileAs(channelID, token string, asked bool) error {
+	return s.downloadLargeFile(channelID, token, asked)
+}
+
+func (s *Service) downloadLargeFile(channelID, token string, asked bool) error {
 	if err := s.noFiles(); err != nil {
 		return err
 	}
@@ -376,6 +390,11 @@ func (s *Service) DownloadLargeFileAs(channelID, token string, asked bool) error
 	}
 	if !s.holdsToken(channelID, chunkstore.IDString(tok.FileID), token) {
 		return fmt.Errorf("app: no message here carries that file")
+	}
+	if asked {
+		s.files.mu.Lock()
+		s.files.tapped[chunkstore.IDString(tok.FileID)] = true
+		s.files.mu.Unlock()
 	}
 	_, err = s.startDownload(channelID, tok, asked)
 	return err
@@ -597,7 +616,7 @@ func (d *download) openOrFetchManifest() error {
 	}
 	// Room is made now, when the bytes are about to come, against the free
 	// space as it is now.
-	unreserve, err := s.reserveRoom(m.Size, d.asked.Load())
+	unreserve, err := s.reserve(roomReq{size: m.Size, asked: d.asked.Load(), id: d.id})
 	if err != nil {
 		return err
 	}
@@ -632,12 +651,18 @@ func (d *download) run() {
 		if d.release != nil {
 			d.release()
 		}
+		complete := d.f != nil && d.f.Complete()
 		d.s.files.mu.Lock()
+		// Replaced by a tap's fresh download (startDownload): that one owns
+		// the file's state now.
 		if d.s.files.downloads[d.id] == d {
 			delete(d.s.files.downloads, d.id)
-		}
-		if d.err != nil && !errors.Is(d.err, context.Canceled) && d.s.ctx.Err() == nil {
-			d.s.files.lastErr[d.id] = d.err.Error()
+			if d.err != nil && !errors.Is(d.err, context.Canceled) && d.s.ctx.Err() == nil {
+				d.s.files.lastErr[d.id] = d.err.Error()
+			}
+			if complete {
+				delete(d.s.files.tapped, d.id)
+			}
 		}
 		d.s.files.mu.Unlock()
 		close(d.done)

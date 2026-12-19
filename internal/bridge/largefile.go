@@ -32,6 +32,37 @@ func (b *Bridge) BeginFileIngest(size int64, mime, name string) (string, error) 
 	return svc.BeginFileIngest(size, mime, name)
 }
 
+// BeginSharedFileIngest opens the ingest endpoint for a file another app
+// shared in, with no tap inside Concord: held to the store's ceiling, and
+// refused past it with an error naming the tap it needs.
+func (b *Bridge) BeginSharedFileIngest(size int64, mime, name string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	return svc.BeginSharedFileIngest(size, mime, name)
+}
+
+// SharedIngestRoom is how large a file may still be shared in with no tap.
+func (b *Bridge) SharedIngestRoom() (int64, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.SharedIngestRoom(), nil
+}
+
+// ResumeLargeFile goes on with a large file's download without a tap (the
+// card's own retry once the sender is back): held to the store's ceiling
+// unless the person tapped for that file before.
+func (b *Bridge) ResumeLargeFile(channelID, token string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DownloadLargeFileAs(channelID, token, false)
+}
+
 // SendStagedFile sends a file the ingest endpoint staged. mode is "clean",
 // "asis" or "droptext", as for SendFile, SendFileAsIs, SendFileWithoutText.
 func (b *Bridge) SendStagedFile(channelID, stagedID, mode, text, replyTo, dir string, sendID ...string) error {

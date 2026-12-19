@@ -78,6 +78,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `BanMember` | `ban` |
 | `Bans` | `call` |
 | `BeginFileIngest` | `attach` |
+| `BeginSharedFileIngest` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `BeginStartOver` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `BeginWipe` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `BlockedUsers` | `call` |
@@ -97,6 +98,8 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `CancelScheduledSend` | `call` |
 | `CanChooseFolder` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSaveLargeFile` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
+| `ResumeLargeFile` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
+| `SharedIngestRoom` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSelfUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `SetContactAlias` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
 | `TakeContactCode` | human only: a join link the operating system opened on this device; a bot joins with the code itself |
