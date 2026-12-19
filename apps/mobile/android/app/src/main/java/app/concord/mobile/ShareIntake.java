@@ -13,11 +13,22 @@ import android.webkit.MimeTypeMap;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import concord.Node;
+
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -29,21 +40,35 @@ import java.util.concurrent.Executors;
  * picked in the system photo picker from the "+" sheet (takePicked).
  *
  * The bytes arrive as content:// URIs that only this activity has been granted
- * to read, and only for a while. The page cannot open them, so they are copied
- * here — off the main thread, under the composer's own 25 MB file limit — into
- * a private cache directory, and the page is handed each copy's path. It
+ * to read, and only for a while. The page cannot open them, so one up to the
+ * composer's one-piece limit (25 MB) is copied here — off the main thread —
+ * into a private cache directory, and the page is handed each copy's path. It
  * fetches the copy through Capacitor's local file route (convertFileSrc), turns
  * it into a File and stages it through the composer's ordinary attachFile, the
  * same door a picked or dropped file goes through; then it asks for the copies
  * to be deleted (releaseShared). Anything left behind by a page that never got
  * that far is cleared the next time the plugin loads.
  *
+ * A larger one, up to the core's large-file limit (8 GiB), is not copied: it
+ * is streamed from the URI into the core's large-file store through the same
+ * ingest endpoint the composer's own large files use (BeginFileIngest, then
+ * POST /files/ingest on the loopback API), in 64 KiB pieces, so no more of it
+ * than that is ever in memory and no second copy of it is ever on disk. The
+ * page is handed the staged file's id and holds it in the composer's tray like
+ * a large file it staged itself. A provider that will not say how large the
+ * file is gets the old copy first (the ingest needs the size up front), which
+ * is streamed into the store and deleted at once when it turns out large.
+ *
  * Nothing is sent: a shared picture lands as a staged attachment the user can
  * look at, caption, or remove before pressing Send.
  */
 final class ShareIntake {
-    /** Composer.svelte's MAX_FILE_BYTES — the largest attachment it will stage. */
+    /** Composer.svelte's MAX_FILE_BYTES — the largest file handed over as a copy. */
     static final long MAX_BYTES = 25L * 1024 * 1024;
+    /** The core's MaxDirectFileSize (lib/largefile.js LARGE_MAX) — the largest file at all. */
+    static final long LARGE_MAX = 8L * 1024 * 1024 * 1024;
+    private static final long ROOM_STEP = 8L << 20;
+    private static final long ROOM_SPARE = 256L << 20;
     /** A share sheet multi-select is a handful of pictures, not an album. */
     static final int MAX_ITEMS = 10;
 
@@ -155,6 +180,7 @@ final class ShareIntake {
             if (!hasRoom(app)) {
                 skipped.put(skip(null, "count"));
             } else {
+                openBy = System.currentTimeMillis() + OPEN_WAIT_MS;
                 JSObject item = copy(app, uri, null, skipped, Math.max(1, place));
                 if (item != null) files.put(item);
             }
@@ -174,6 +200,8 @@ final class ShareIntake {
         JSArray files = new JSArray();
         JSArray skipped = new JSArray();
         int n = 0;
+        // One wait for an unlock per share, not per item in it.
+        openBy = System.currentTimeMillis() + OPEN_WAIT_MS;
         for (Uri uri : uris) {
             if (n >= MAX_ITEMS) {
                 skipped.put(skip(null, "count"));
@@ -189,6 +217,29 @@ final class ShareIntake {
         data.put("files", files);
         if (skipped.length() > 0) data.put("skipped", skipped);
         return data;
+    }
+
+    /**
+     * Drops files sealed into the core's store that will never reach the page
+     * (the pick went stale while it was being read). Best effort: the core
+     * forgets them at its next start anyway.
+     */
+    static void discardStaged(List<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        final List<String> copy = new java.util.ArrayList<>(ids);
+        // On the worker, never the caller's thread (it may be the main one).
+        exec.execute(() -> {
+            Node n = NodeHolder.get();
+            if (n == null) return;
+            for (String id : copy) {
+                if (id == null || id.isEmpty()) continue;
+                try {
+                    n.dispatchJSON("DiscardStagedFile", new JSONArray().put(id).toString());
+                } catch (Exception ignored) {
+                    // gone already
+                }
+            }
+        });
     }
 
     /** Deletes staged copies the page has finished with. Only ever inside DIR. */
@@ -290,9 +341,12 @@ final class ShareIntake {
             String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
             name = "shared" + (ext != null ? "." + ext : "");
         }
-        if (declared > MAX_BYTES) {
+        if (declared > LARGE_MAX) {
             skipped.put(skip(name, "size"));
             return null;
+        }
+        if (declared > MAX_BYTES) {
+            return ingest(declared, type, name, skipped, () -> cr.openInputStream(uri));
         }
 
         File dir = dir(ctx);
@@ -309,12 +363,22 @@ final class ShareIntake {
             while ((r = in.read(buf)) != -1) {
                 total += r;
                 // The declared size is the provider's word; the count is ours.
-                if (total > MAX_BYTES) throw new TooLarge();
+                if (total > LARGE_MAX) throw new TooLarge();
+                // Past the old limit the copy is checked against the room
+                // left every 8 MB: it is sealed into the store next, which
+                // takes as much again, and an unsized share may not fill the
+                // disk on the way.
+                if (total > MAX_BYTES && total / ROOM_STEP != (total - r) / ROOM_STEP
+                    && dir.getUsableSpace() < total + ROOM_SPARE) throw new NoRoom();
                 os.write(buf, 0, r);
             }
         } catch (TooLarge e) {
             out.delete();
             skipped.put(skip(name, "size"));
+            return null;
+        } catch (NoRoom e) {
+            out.delete();
+            skipped.put(skip(name, "room"));
             return null;
         } catch (Exception e) {
             out.delete();
@@ -326,12 +390,198 @@ final class ShareIntake {
             skipped.put(skip(name, "unreadable"));
             return null;
         }
+        if (total > MAX_BYTES) {
+            // Larger than it said, or it said nothing: the copy goes into the
+            // store and is deleted, whatever the ingest answers.
+            try {
+                return ingest(total, type, name, skipped, () -> new FileInputStream(out));
+            } finally {
+                out.delete();
+            }
+        }
         JSObject o = new JSObject();
         o.put("path", out.getAbsolutePath());
         o.put("name", name);
         o.put("type", type);
         o.put("size", total);
         return o;
+    }
+
+    interface Source {
+        InputStream open() throws IOException;
+    }
+
+    /**
+     * Streams exactly {@code size} bytes from {@code src} into the core's
+     * large-file store and answers the page's entry for the staged file
+     * ({staged, route, name, type, size}), or null with the reason in
+     * {@code skipped}. The core refuses what it has no room for before a byte
+     * is read (BeginFileIngest checks), and drops a partial file when the
+     * stream ends early or runs long; nothing is written here.
+     */
+    private static JSObject ingest(long size, String type, String name, JSArray skipped, Source src) {
+        Node n = awaitOpen();
+        if (n == null) {
+            skipped.put(skip(name, "unreadable"));
+            return null;
+        }
+        String coreName = coreName(name);
+        String mime = coreMime(type);
+        String ticket;
+        try {
+            JSONObject r = new JSONObject(n.dispatchJSON("BeginFileIngest", new JSONArray().put(size).put(mime).put(coreName).toString()));
+            if (r.has("error")) {
+                skipped.put(skip(name, refusal(r.optString("error"))));
+                return null;
+            }
+            ticket = r.getString("result");
+        } catch (Exception e) {
+            skipped.put(skip(name, "unreadable"));
+            return null;
+        }
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + n.port() + "/files/ingest?t="
+                + URLEncoder.encode(ticket, "UTF-8")).openConnection(Proxy.NO_PROXY);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setUseCaches(false);
+            c.setConnectTimeout(10_000);
+            c.setReadTimeout(10 * 60_000);
+            // Fixed length: the body is streamed, never buffered whole.
+            c.setFixedLengthStreamingMode(size);
+            c.setRequestProperty("Authorization", "Bearer " + n.token());
+            c.setRequestProperty("Content-Type", "application/octet-stream");
+            long sent = 0;
+            try (InputStream in = src.open(); OutputStream os = c.getOutputStream()) {
+                if (in == null) throw new IOException("no stream");
+                byte[] buf = new byte[64 * 1024];
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    // The provider said `size`; a stream that runs long is
+                    // cut, and the core drops what it had.
+                    if (sent + r > size) throw new IOException("longer than it said");
+                    os.write(buf, 0, r);
+                    sent += r;
+                }
+            }
+            if (sent != size) throw new IOException("shorter than it said");
+            int code = c.getResponseCode();
+            if (code != 200) {
+                skipped.put(skip(name, code == 507 ? "room" : "unreadable"));
+                return null;
+            }
+            String body;
+            try (InputStream in = c.getInputStream()) {
+                body = new String(readSmall(in), StandardCharsets.UTF_8);
+            }
+            JSONObject st = new JSONObject(body);
+            JSObject o = new JSObject();
+            o.put("staged", st.getString("id"));
+            o.put("route", st.optString("route", "held"));
+            o.put("name", name);
+            o.put("type", type);
+            o.put("size", st.optLong("size", size));
+            return o;
+        } catch (Exception e) {
+            // The core may have answered and closed while the body was still
+            // going (no room, an expired ticket): its answer says which.
+            int code = -1;
+            try {
+                if (c != null) code = c.getResponseCode();
+            } catch (Exception ignored) {
+                // no answer
+            }
+            skipped.put(skip(name, code == 507 ? "room" : "unreadable"));
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /**
+     * The core, once it can take a file: running, unlocked, and not behind the
+     * App Lock gate. A share made while Concord was closed or locked arrives
+     * before that; it waits here (on the worker, never the main thread) for
+     * the person to unlock, up to OPEN_WAIT_MS, and is refused after that.
+     */
+    static final long OPEN_WAIT_MS = 10 * 60_000;
+
+    /** When the share being read stops waiting; only the worker touches it. */
+    private static long openBy;
+
+    private static Node awaitOpen() {
+        long until = openBy;
+        while (true) {
+            Node n = NodeHolder.get();
+            if (n != null && open(n)) return n;
+            if (System.currentTimeMillis() > until) return null;
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    private static boolean open(Node n) {
+        try {
+            JSONObject st = new JSONObject(n.dispatchJSON("SessionState", "[]")).optJSONObject("result");
+            return st != null && st.optBoolean("unlocked", false) && !st.optBoolean("gated", false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The core's answer is a line of JSON; anything past 64 KiB is not it. */
+    private static byte[] readSmall(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int r;
+        while ((r = in.read(buf)) != -1) {
+            b.write(buf, 0, r);
+            if (b.size() > 64 * 1024) throw new IOException("answer too long");
+        }
+        return b.toByteArray();
+    }
+
+    /** The skip reason for a BeginFileIngest refusal. Pure. */
+    static String refusal(String err) {
+        return err != null && err.contains("not enough room") ? "room" : "unreadable";
+    }
+
+    /**
+     * The name the core seals with the file: the provider's display name is
+     * another app's word, so its last path element only, without control or
+     * direction characters, at most the core's 200 bytes. It is never a path
+     * here: nothing on disk is named after it. Pure.
+     */
+    static String coreName(String name) {
+        String s = name == null ? "" : name;
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x200e || cp == 0x200f
+                || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069)) continue;
+            b.appendCodePoint(cp);
+        }
+        s = b.toString().trim();
+        while (s.startsWith(".")) s = s.substring(1);
+        if (s.isEmpty()) s = "shared";
+        while (s.getBytes(StandardCharsets.UTF_8).length > 200) {
+            s = s.substring(0, s.offsetByCodePoints(s.length(), -1));
+        }
+        return s;
+    }
+
+    /** A media type the core accepts as written, else a generic one. Pure. */
+    static String coreMime(String type) {
+        if (type != null && type.length() <= 127 && type.matches("[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+")) return type;
+        return "application/octet-stream";
     }
 
     /** "photo-3.jpg", "video-1.mp4": a name that says nothing of the original. */
@@ -356,4 +606,6 @@ final class ShareIntake {
     }
 
     private static final class TooLarge extends IOException {}
+
+    private static final class NoRoom extends IOException {}
 }

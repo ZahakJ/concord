@@ -1,6 +1,7 @@
 package app.concord.mobile;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -434,19 +435,26 @@ public class PickerPlugin extends Plugin {
     /** On ShareIntake's worker: the copy is made, or was refused. */
     private void copied(int g, String key, Uri uri, JSObject data) {
         List<String> paths = new ArrayList<>();
+        // Over 25 MB a pick is not copied but sealed into the core's store,
+        // where it waits under an id until it is sent or discarded.
+        List<String> staged = new ArrayList<>();
         org.json.JSONArray files = data.optJSONArray("files");
         if (files == null) files = new org.json.JSONArray();
         for (int i = 0; i < files.length(); i++) {
             org.json.JSONObject f = files.optJSONObject(i);
-            if (f != null) paths.add(f.optString("path", null));
+            if (f == null) continue;
+            if (f.has("path")) paths.add(f.optString("path", null));
+            else if (f.has("staged")) staged.add(f.optString("staged", ""));
         }
         if (stale(g, key) || !sessionUnlocked()) {
             ShareIntake.release(getContext(), paths);
+            ShareIntake.discardStaged(staged);
             return;
         }
-        if (!paths.isEmpty()) {
-            org.json.JSONObject f = files.optJSONObject(0);
-            if (f != null && f.optString("type", "").startsWith("video/")) still(f.optString("path", ""), data);
+        org.json.JSONObject first = files.optJSONObject(0);
+        if (first != null && first.optString("type", "").startsWith("video/")) {
+            if (!paths.isEmpty()) still(first.optString("path", ""), data);
+            else if (!staged.isEmpty()) still(getContext(), uri, data);
         }
         data.put("key", key);
         // Recorded and handed over on the main thread, where a lock, a pause
@@ -455,9 +463,10 @@ public class PickerPlugin extends Plugin {
         main.post(() -> {
             if (stale(g, key)) {
                 ShareIntake.release(getContext(), paths);
+                ShareIntake.discardStaged(staged);
                 return;
             }
-            if (paths.isEmpty()) {
+            if (paths.isEmpty() && staged.isEmpty()) {
                 // Refused (size, type, unreadable, share-in full): untick it
                 // so the picker and the chips agree, and say why.
                 keys.dropKey(key);
@@ -510,9 +519,22 @@ public class PickerPlugin extends Plugin {
 
     /** A video's chip has no picture of its own: one frame, re-encoded, and its length. */
     private static void still(String path, JSObject data) {
+        still(r -> r.setDataSource(path), data);
+    }
+
+    /** The same, read from the picked item itself (a large video has no copy). */
+    private static void still(Context ctx, Uri uri, JSObject data) {
+        still(r -> r.setDataSource(ctx, uri), data);
+    }
+
+    private interface Source {
+        void set(MediaMetadataRetriever r) throws Exception;
+    }
+
+    private static void still(Source src, JSObject data) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
-            r.setDataSource(path);
+            src.set(r);
             String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             if (d != null) data.put("durMs", Long.parseLong(d));
             Bitmap b = r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_PX, THUMB_PX);

@@ -1384,7 +1384,7 @@ public class ConcordCorePlugin extends Plugin {
 
     /** Streams the core's answer for url into target, 256 KiB at a time. */
     private void copyFromCore(String url, Uri target) throws java.io.IOException {
-        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection(java.net.Proxy.NO_PROXY);
         c.setConnectTimeout(10_000);
         // A chunk not on this device yet is fetched first: allow for it.
         c.setReadTimeout(120_000);
