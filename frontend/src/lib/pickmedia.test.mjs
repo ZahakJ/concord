@@ -56,7 +56,7 @@ const okFetch = (failPath) => async (url) => ({
   assert(attached.length === 2 && attached[0].name === "a.jpg" && attached[0].type === "image/jpeg", "each readable pick is staged as a File with its name and type");
   assert(attached[1].name === "b.mp4" && attached[1].type === "video/mp4", "a video is staged too");
   assert(r.picked === 3 && r.staged === 2, `counts ${JSON.stringify(r)}`);
-  assert(/over 25 MB/.test(r.note) && /couldn't be read/.test(r.note), `the note names both refusals: ${r.note}`);
+  assert(/over 8.0 GB/.test(r.note) && /couldn't be read/.test(r.note), `the note names both refusals: ${r.note}`);
   assert(["/c/share-in/1", "/c/share-in/2", "/c/share-in/3"].every((p) => c.calls.released.includes(p)), "every copy is released, staged or not");
 }
 
@@ -81,6 +81,50 @@ const okFetch = (failPath) => async (url) => ({
   const c = fakeCore({ files: [{ path: "/c/share-in/7", name: "x.pdf", type: "application/pdf", size: 3 }] });
   const r = await pickAndStage({ core: c, cap, attach: async () => assert(false, "a pdf is not staged from the photo picker"), fetchImpl: okFetch("x") });
   assert(r.staged === 0 && /not a picture or video/.test(r.note) && c.calls.released.includes("/c/share-in/7"), `non-media refused: ${r.note}`);
+}
+
+{
+  // A pick over 25 MB comes back staged in the core: it goes to attachStaged,
+  // nothing is fetched, and there is no copy to release.
+  const c = fakeCore({
+    files: [
+      { staged: "Vd7Qm2-pLx_9aB3c", route: "clean", name: "PXL_1.mp4", type: "video/mp4", size: 300 * 1024 * 1024 },
+      { path: "/c/share-in/4", name: "small.jpg", type: "image/jpeg", size: 3 },
+    ],
+  });
+  const held = [];
+  const files = [];
+  const fetched = [];
+  const r = await pickAndStage({
+    core: c,
+    cap,
+    attach: async (f) => files.push(f.name),
+    attachStaged: async (e) => held.push(e),
+    discard: async () => assert(false, "nothing to drop"),
+    fetchImpl: async (url) => (fetched.push(url), okFetch("x")(url)),
+  });
+  assert(r.staged === 2 && r.note === "", `both staged: ${JSON.stringify(r)}`);
+  assert(held.length === 1 && held[0].staged === "Vd7Qm2-pLx_9aB3c" && held[0].size === 300 * 1024 * 1024, "the large pick is held as staged");
+  assert(files.join() === "small.jpg" && fetched.length === 1, "only the small copy is fetched");
+  assert(c.calls.released.join() === "/c/share-in/4", "only the copy is released");
+}
+
+{
+  // A staged pick the composer will not hold is dropped from the core.
+  const c = fakeCore({ files: [{ staged: "Vd7Qm2-pLx_9aB3c", route: "clean", name: "PXL_1.mp4", type: "video/mp4", size: 300 * 1024 * 1024 }] });
+  const dropped = [];
+  const r = await pickAndStage({ core: c, cap, attach: async () => {}, attachStaged: async () => false, discard: async (id) => dropped.push(id), fetchImpl: okFetch("x") });
+  assert(r.staged === 0 && dropped.join() === "Vd7Qm2-pLx_9aB3c", "dropped when refused");
+  assert(/couldn't be read/.test(r.note), `and said: ${r.note}`);
+}
+
+{
+  // A full tray says so itself: the staged pick is dropped, with no second note.
+  const c = fakeCore({ files: [{ staged: "Vd7Qm2-pLx_9aB3c", route: "clean", name: "PXL_1.mp4", type: "video/mp4", size: 300 * 1024 * 1024 }] });
+  const dropped = [];
+  const r = await pickAndStage({ core: c, cap, attach: async () => {}, attachStaged: async () => "full", discard: async (id) => dropped.push(id), fetchImpl: okFetch("x") });
+  assert(r.staged === 0 && dropped.join() === "Vd7Qm2-pLx_9aB3c", "dropped when the tray is full");
+  assert(r.note === "", `nothing more said: ${r.note}`);
 }
 
 if (failures) {

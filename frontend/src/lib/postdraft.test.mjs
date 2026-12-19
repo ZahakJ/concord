@@ -36,6 +36,9 @@ import {
   draftAge,
   DRAFT_VERSION,
   sendsAsIs,
+  checkPending,
+  sendPending,
+  dropPending,
   pictureType,
   sniffedType,
   nativePicture,
@@ -392,5 +395,41 @@ t("prettyBytes stays short in the tray", () => {
   assert.equal(prettyBytes(1024 * 1024 * 3.5), "3.5 MB");
   assert.equal(prettyBytes(1024 * 1024 * 24), "24 MB");
 });
+
+// A post's attachments over 25 MB go through the large-file path (they were
+// refused as "File too large (max 25 MB)" before).
+{
+  const calls = [];
+  const api = {
+    checkFile: async (d) => calls.push(["check", d]),
+    sendAttachment: async (ch, d) => calls.push(["pic", ch, d]),
+    sendFile: async (ch, d, name) => calls.push(["file", ch, name]),
+    sendStagedFile: async (ch, id, mode) => calls.push(["staged", ch, id, mode]),
+  };
+  const ls = (st) => ({ done: Promise.resolve(st), abort: () => calls.push(["abort", st.id]) });
+  const pending = [
+    { isImage: true, dataUrl: "data:image/png;base64,AAAA", w: 1, h: 1 },
+    { isImage: false, dataUrl: "data:text/plain;base64,AAAA", name: "notes.txt" },
+    { isImage: false, large: true, isVideo: true, name: "talk.mp4", ls: ls({ id: "stg1", size: 2e9, route: "clean" }) },
+  ];
+  await checkPending(api, pending);
+  assert.deepEqual(calls, [["check", "data:text/plain;base64,AAAA"]], "only the small file is asked about");
+  calls.length = 0;
+  await sendPending(api, "post1", pending);
+  assert.deepEqual(calls, [["pic", "post1", "data:image/png;base64,AAAA"], ["file", "post1", "notes.txt"], ["staged", "post1", "stg1", "clean"]], "the large file is sent from where it is staged");
+  calls.length = 0;
+  const held = [{ isImage: false, large: true, isVideo: true, name: "old.mov", ls: ls({ id: "stg2", size: 3e8, route: "held" }) }];
+  await assert.rejects(checkPending(api, held), /details can't be removed from this video/, "a held one is refused before the post exists");
+  // A send that fails partway leaves only what did not go, for a retry.
+  calls.length = 0;
+  let left = [...pending];
+  const flaky = { ...api, sendFile: async () => { throw new Error("offline"); } };
+  await assert.rejects(sendPending(flaky, "post1", left, (x) => (left = left.filter((y) => y !== x))), /offline/);
+  assert.equal(left.length, 2, "the picture went; the file that failed and the one after it stay");
+  calls.length = 0;
+  dropPending([...pending, ...held]);
+  assert.deepEqual(calls, [["abort", "stg1"], ["abort", "stg2"]], "dropping lets go of what the core staged");
+  n++;
+}
 
 console.log(`postdraft.js: all ${n} tests passed`);

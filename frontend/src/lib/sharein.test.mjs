@@ -1,7 +1,7 @@
 // Tests the page's reading of an Android "shareIn" event: what gets staged,
 // what is reported as not attached, and that nothing malformed slips through
 // as a file the composer would then try to fetch.
-import { parseShare, fileSrc, skippedNote, SHARE_MAX_BYTES } from "./sharein.js";
+import { parseShare, fileSrc, skippedNote, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -65,12 +65,37 @@ assert(fileSrc("/data/x", null).endsWith("/_capacitor_file_/data/x"), "falls bac
 
 // --- the one-line note -------------------------------------------------------
 eq(skippedNote([]), "", "no note when nothing skipped");
-eq(skippedNote([{ reason: "size" }]), "Not attached: 1 file over 25 MB", "one too large");
+eq(skippedNote([{ reason: "size" }]), "Not attached: 1 file over 8.0 GB", "one too large: the limit is the large-file one, not 25 MB");
 eq(
   skippedNote([{ reason: "size" }, { reason: "size" }, { reason: "type" }, { reason: "count" }, { reason: "weird" }]),
-  "Not attached: 2 files over 25 MB, 1 file not a picture or video, 1 more past the 10-item limit, 1 file couldn't be read",
+  "Not attached: 2 files over 8.0 GB, 1 file not a picture or video, 1 more past the 10-item limit, 1 file couldn't be read",
   "mixed reasons",
 );
+
+// --- a file over the copy limit arrives staged in the core, not as a copy ------
+// (ShareIntake streams it from the content URI into the large-file store; the
+// owner's phone videos were refused as "over 25 MB" before this.)
+{
+  const s = parseShare({
+    files: [{ staged: "Zb3kQ9-wX_r7mLp2", route: "clean", name: "PXL_0412.mp4", type: "video/mp4", size: 412 * 1024 * 1024 }],
+  });
+  eq(s.files, [{ staged: "Zb3kQ9-wX_r7mLp2", route: "clean", name: "PXL_0412.mp4", type: "video/mp4", size: 412 * 1024 * 1024 }], "a staged video is stageable");
+  eq(s.skipped, [], "and nothing is skipped");
+  eq(SHARE_LARGE_MAX, 8 * 1024 ** 3, "up to the large-file limit");
+}
+{
+  const s = parseShare({
+    files: [
+      { staged: "../../etc/passwd", name: "x.mp4", type: "video/mp4", size: 30 << 20 }, // not an id: dropped
+      { staged: "Zb3kQ9-wX_r7mLp2", name: "x.pdf", type: "application/pdf", size: 30 << 20 },
+      { staged: "Ab3kQ9-wX_r7mLp2", name: "y.mp4", type: "video/mp4", size: SHARE_LARGE_MAX + 1 },
+      { staged: "Cb3kQ9-wX_r7mLp2", route: "weird", name: "z.mp4", type: "video/mp4", size: 30 << 20 },
+    ],
+  });
+  eq(s.files.map((f) => [f.name, f.route]), [["z.mp4", "held"]], "an unknown route is treated as held, never as cleaned");
+  eq(s.skipped.map((x) => [x.reason, x.staged]), [["type", "Zb3kQ9-wX_r7mLp2"], ["size", "Ab3kQ9-wX_r7mLp2"]], "refused staged files carry their id, to be dropped");
+}
+eq(skippedNote([{ reason: "room" }]), "Not attached: 1 file too big for the space left on this phone", "no room said as such");
 
 if (failures) {
   console.error(`${failures} sharein test(s) failed`);

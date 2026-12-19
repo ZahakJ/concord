@@ -1,4 +1,5 @@
 <script>
+  import { limitLabel } from "./lib/largefile.js";
   import { edgeFade } from "./lib/edgefade.js";
   import { cleanCopy } from "./lib/cleancopy.js";
   import { strangerLine } from "./lib/contactdevices.js";
@@ -1572,8 +1573,16 @@
   // Drag & drop attachments over the feed.
   let dragOver = $state(false);
   let dragDepth = 0;
+  // What the drop card promises: what this device can take now (the core's
+  // LargeFileLimit), read as a drag comes in.
+  let dropLimit = $state(undefined);
   function onDragEnter(e) {
     if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+    if (dragDepth === 0)
+      api
+        .largeFileLimit()
+        .then((n) => (dropLimit = n))
+        .catch(() => {});
     dragDepth++;
     dragOver = true;
   }
@@ -2273,7 +2282,7 @@
       <div class="drop-card">
         <Icon name="attach" size={28} />
         <strong>Drop to send</strong>
-        <span class="muted">Files up to 25 MB, end-to-end encrypted</span>
+        <span class="muted">{limitLabel(dropLimit) ? `Files up to ${limitLabel(dropLimit)}, end-to-end encrypted` : "End-to-end encrypted"}</span>
       </div>
     </div>
   {/if}

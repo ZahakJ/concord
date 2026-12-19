@@ -65,7 +65,7 @@
   import { displayFileName } from "./lib/attachments.js";
   import { fmtBytes } from "./lib/chronicle.js";
   import { midTrunc, fileLabel } from "./lib/attachments.js";
-  import { isLargeFile, LARGE_MAX } from "./lib/largefile.js";
+  import { isLargeFile, LARGE_MAX, limitLabel } from "./lib/largefile.js";
   import { stageLarge } from "./lib/transfers.svelte.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { cachedAttachment } from "./lib/attachments.js";
@@ -150,6 +150,7 @@
   let composerEl = $state(null);
   let fileInput = $state(null);
   let cameraInput = $state(null);
+  let videoInput = $state(null);
   let suggest = $state(null); // { kind:"emoji"|"mention"|"channel"|"slash", start, items, sel }
   let lastTypingSent = 0;
 
@@ -1471,13 +1472,11 @@
       // can render. See that file for why prefilling it here is a trap.
       stageInto(into, stagedImage({ id: uid(), dataUrl, w, h, fileName: displayFileName(file.name) }));
     } catch (err) {
-      const msg = String(err?.message || err);
-      flash(
-        msg.includes("too large")
-          ? "Image too large (max 5 MB, even after compression)"
-          : "Couldn't read that image format",
-        "error",
-      );
+      // Too large to go as a picture even after compression: it goes as a
+      // file instead (the large-file path past 25 MB), at its own size,
+      // rather than not at all.
+      if (String(err?.message || err).includes("too large")) return false;
+      flash("Couldn't read that image format", "error");
     } finally {
       uploading--;
     }
@@ -1548,6 +1547,27 @@
       uploading--;
     }
   }
+  // attachStaged holds a file the Android side already streamed into the
+  // core's large-file store (a pick or a share over 25 MB, ShareIntake): it
+  // sits in the tray as a large file that is ready, as one this composer
+  // staged itself would. Answers false when it is not held (no conversation)
+  // and "full" when the tray is full (said here, so the caller adds no note
+  // of its own); either way the caller drops it from the core.
+  export function attachStaged(entry) {
+    const into = S.activeChannelId;
+    if (!into || !entry?.staged) return false;
+    if (trayCount(into) >= ALBUM_MAX) {
+      trayFull(into);
+      return "full";
+    }
+    const st = { id: entry.staged, size: entry.size, route: entry.route };
+    const ls = { pct: 100, stagedId: st.id, route: st.route, err: "", done: Promise.resolve(st), abort: () => api.discardStagedFile(st.id).catch(() => {}) };
+    const name = displayFileName(entry.name) || "file";
+    stageInto(into, { id: uid(), large: true, ls, name, isImage: false, isVideo: String(entry.type || "").startsWith("video/"), asIs: false, bytes: entry.size });
+    return true;
+  }
+  const discardStaged = (id) => api.discardStagedFile(id);
+
   // Kept for callers that expect the old name; now stages too.
   export const attachImage = stageImage;
 
@@ -2077,7 +2097,21 @@
       return [];
     }
   }
+  // How large a file this device can send now (the core's LargeFileLimit:
+  // the store's room, or the free space beside what it keeps free), read
+  // whenever the + menu or the phone's panel opens. Unknown: no number.
+  let sendLimit = $state(undefined);
+  function refreshLimit() {
+    api
+      .largeFileLimit()
+      .then((n) => (sendLimit = n))
+      .catch(() => {});
+  }
+  $effect(() => {
+    if (attachOpen) untrack(refreshLimit);
+  });
   async function loadRecent() {
+    refreshLimit();
     clearRecent();
     if (!recentOk) return;
     const g = recentGen;
@@ -2215,6 +2249,8 @@
             for (const [id, m] of Object.entries(pickMeta)) {
               if (m.key !== key) continue;
               delete pickMeta[id];
+              // A large one is staged in the core: it goes there too.
+              pending.find((p) => p.id === id)?.ls?.abort?.();
               pending = pending.filter((p) => p.id !== id);
               if (editingAtt === id) editingAtt = "";
             }
@@ -2234,6 +2270,8 @@
         attach: async (f) => {
           if (!cancelled()) await attachFile(f);
         },
+        attachStaged: (e) => !cancelled() && attachStaged(e),
+        discard: discardStaged,
       });
       let got = false;
       for (const p of pending) {
@@ -2291,7 +2329,7 @@
     if (picking) return;
     picking = true;
     try {
-      const r = await pickAndStage({ core: picker, cap: window.Capacitor, attach: attachFile });
+      const r = await pickAndStage({ core: picker, cap: window.Capacitor, attach: attachFile, attachStaged, discard: discardStaged });
       if (r.note) flash(r.note, "error");
     } catch (err) {
       flash(`Couldn't open your photos: ${humanError(err)}`, "error");
@@ -2302,12 +2340,13 @@
   const addItems = $derived(
     [
       picker && { id: "media", row: true, label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
-      { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: "Up to 5 MB images, 25 MB files", disabled: !ch || uploading > 0, run: () => fileInput.click() },
+      { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: limitLabel(sendLimit) ? `Any file up to ${limitLabel(sendLimit)}` : "Any file", disabled: !ch || uploading > 0, run: () => fileInput.click() },
       // coarse, not mobile: the sheet also shows in a narrowed desktop window,
       // where "take a photo" would open a file picker and shrug. The Android
       // app always has a camera: an emulator, or a phone with a mouse paired,
       // reports a fine pointer.
       (coarse || androidApp) && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
+      (coarse || androidApp) && { id: "video", label: "Record video", icon: "camera", title: "Film a clip and send it", disabled: !ch, run: () => videoInput.click() },
       // No vendor named: which service the Search tab reaches is the
       // rendezvous operator's choice, and the picker reports it.
       { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (mobile ? dockEv("openGif") : (S.modal = { kind: "gifs" })) },
@@ -2592,6 +2631,20 @@
       accept="image/*"
       capture="environment"
       bind:this={cameraInput}
+      style="display:none"
+      onchange={(e) => {
+        [...(e.currentTarget.files ?? [])].forEach((f) => attachFile(f));
+        e.currentTarget.value = "";
+      }}
+    />
+    <!-- The same for a video. Its own input: the Android shell records video
+         whenever the accepted types name video at all, so one input for both
+         would never take a photo. -->
+    <input
+      type="file"
+      accept="video/*"
+      capture="environment"
+      bind:this={videoInput}
       style="display:none"
       onchange={(e) => {
         [...(e.currentTarget.files ?? [])].forEach((f) => attachFile(f));

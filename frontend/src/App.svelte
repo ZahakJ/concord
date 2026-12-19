@@ -1714,6 +1714,8 @@
     const note = skippedNote(share.skipped);
     if (note) flash(note, "error");
     releaseShared(share.skipped.filter((x) => x.path).map((x) => x.path));
+    // Refused after the native side staged it in the core: dropped there too.
+    for (const x of share.skipped) if (x.staged) api.discardStagedFile(x.staged).catch(() => {});
     if (share.files.length) {
       pendingShareFiles = [...pendingShareFiles, ...share.files];
       // Still waiting a few seconds on: say where they will go, not nothing.
@@ -1735,6 +1737,14 @@
     let staged = 0;
     try {
       for (const f of batch) {
+        // Over 25 MB: already streamed into the core by the native side,
+        // held in the tray as it is (Composer.attachStaged).
+        if (f.staged) {
+          const held = composer?.attachStaged(f);
+          if (held === true) staged++;
+          else api.discardStagedFile(f.staged).catch(() => {});
+          continue;
+        }
         try {
           const res = await fetch(fileSrc(f.path, window.Capacitor));
           if (!res.ok) throw new Error(`share copy ${res.status}`);
@@ -1746,7 +1756,7 @@
         }
       }
     } finally {
-      releaseShared(batch.map((f) => f.path));
+      releaseShared(batch.filter((f) => f.path).map((f) => f.path));
       shareStaging = false;
     }
     if (staged < batch.length) {

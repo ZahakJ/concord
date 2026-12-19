@@ -407,8 +407,9 @@ export function draftAge(at, now = Date.now()) {
 
 // ---- staging limits -------------------------------------------------------
 // Mirrors Composer.svelte, which is the shipped contract with internal/app:
-// images are sealed as blobs up to 5 MB, other files up to 25 MB, and the four
-// NATIVE types travel untouched so a GIF keeps animating.
+// images are sealed as blobs up to 5 MB, other files go in one piece up to
+// 25 MB and through the large-file path above that, up to LARGE_MAX (8 GB),
+// and the four NATIVE types travel untouched so a GIF keeps animating.
 
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const FILE_MAX_BYTES = 25 * 1024 * 1024;
@@ -473,4 +474,49 @@ export function prettyBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+// ---- sending a post's attachments ------------------------------------------
+// The post editors (ModalNewPost, ModalCompose) hold the same tray as the
+// message box: pictures and small files as data URLs, and large files staged
+// in the core while the person writes ({ large: true, ls } from stageLarge in
+// lib/transfers.svelte.js, never read into the page).
+
+// checkPending refuses, before anything is created or sent, a file the core
+// would hold back: a small one by asking the core (CheckFile), a large one by
+// the route its staging answered. A large "clean" file is cleaned only as it
+// is sent, and that can still fail (a cleaner that gives up on it, no room
+// for the clean copy): then the post exists and says the attachment failed. A held large file has no "send as it is"
+// choice here; the error says so in the words the message box's row knows
+// (lib/mediastrip.js), and the person sends it from there.
+export async function checkPending(api, pending) {
+  for (const a of pending) {
+    if (a.large) {
+      const st = await a.ls.done;
+      if (st.route === "held") {
+        const kind = a.isVideo ? "video" : "file";
+        throw new Error(`${a.name}: details can't be removed from this ${kind}. Send it from the message box to choose.`);
+      }
+    } else if (!a.isImage) await api.checkFile(a.dataUrl);
+  }
+}
+
+// sendPending sends each staged attachment into channelId, in order, and
+// calls onSent(a) after each, so a retry after a failure sends only the rest
+// (a large file is no longer staged once it went).
+export async function sendPending(api, channelId, pending, onSent = () => {}) {
+  for (const a of [...pending]) {
+    if (a.isImage) await api.sendAttachment(channelId, a.dataUrl, a.w, a.h, "", !!a.spoiler, a.name || "", a.desc || "");
+    else if (a.large) {
+      const st = await a.ls.done;
+      await api.sendStagedFile(channelId, st.id, "clean", "", "", "");
+    } else await api.sendFile(channelId, a.dataUrl, a.name, "");
+    onSent(a);
+  }
+}
+
+// dropPending lets go of whatever the core staged for large files that will
+// not be sent (the editor closed, the draft discarded).
+export function dropPending(pending) {
+  for (const a of pending) if (a.large) a.ls?.abort?.();
 }

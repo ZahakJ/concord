@@ -44,6 +44,8 @@
   import { S, customEmojiMap, mentionRefs, selfMember, flash } from "../lib/state.svelte.js";
   import { stagedImage, sentAsIs, AS_IS_NOTE } from "../lib/attachopts.js";
   import { api } from "../lib/api.js";
+  import { stageLarge } from "../lib/transfers.svelte.js";
+  import { isLargeFile, LARGE_MAX } from "../lib/largefile.js";
   import {
     wrap,
     linePrefix,
@@ -471,9 +473,10 @@
 
   // ---- attachments --------------------------------------------------------
   // Same rules and the same limits as Composer.svelte (lib/postdraft.js holds
-  // them): 5 MB images, 25 MB files, the four native image types travel
-  // untouched so a GIF keeps animating, and everything else is canvas-
-  // normalized to JPEG — which is also what fixes "my HEIC arrived as text".
+  // them): 5 MB images, files in one piece up to 25 MB and as large files up
+  // to 8 GB, the four native image types travel untouched so a GIF keeps
+  // animating, and everything else is canvas-normalized to JPEG — which is
+  // also what fixes "my HEIC arrived as text".
   const uid = () => crypto?.randomUUID?.() ?? String(Date.now()) + Math.random();
 
   function readAsDataURL(blob) {
@@ -549,8 +552,10 @@
         // A picture this renderer cannot draw (HEIC, AVIF, TIFF, camera
         // raw…) goes as a file, as in the message box: the core cleans it or
         // holds it (lib/mediastrip.js).
-        if (msg.includes("too large")) flash("Image too large (max 5 MB, even after compression)", "error");
-        else asFile = true;
+        // Too large even after compression: it goes as a file at its own
+        // size, as in the message box.
+        void msg;
+        asFile = true;
       } finally {
         reading--;
       }
@@ -560,7 +565,23 @@
       }
     }
     if (file.size > FILE_MAX_BYTES) {
-      flash("File too large (max 25 MB)", "error");
+      if (!isLargeFile(file.size)) {
+        flash(`That file is over the ${LARGE_MAX / 1024 ** 3} GB a file can be`, "error");
+        return;
+      }
+      // Streamed to the core while the post is written; nothing of it is
+      // read into the page (lib/transfers.svelte.js).
+      const id = uid();
+      const name = file.name || "file";
+      const ls = stageLarge(file, name);
+      ls.done.catch((err) => {
+        const m = String(err?.message || err);
+        if (m.includes("cancelled")) return;
+        flash(m.replace(/^app:\s*/, ""), "error");
+        pending = pending.filter((p) => p.id !== id);
+      });
+      pending = [...pending, { id, large: true, ls, name, isImage: false, isVideo: file.type.startsWith("video/"), asIs: false, bytes: file.size }];
+      onInput?.();
       return;
     }
     reading++;
@@ -583,6 +604,7 @@
     pending = pending.map((p) => (p.id === id ? { ...p, [key]: value } : p));
   }
   function removeAtt(id) {
+    pending.find((p) => p.id === id)?.ls?.abort?.();
     pending = pending.filter((p) => p.id !== id);
     if (editingAtt === id) editingAtt = "";
     onInput?.();
@@ -770,7 +792,8 @@
             <span class="fmeta">
               <Icon name={p.isVideo ? "play" : "attach"} size={15} />
               <span class="fname">{p.name}</span>
-              {#if p.bytes}<span class="fsize">{prettyBytes(p.bytes)}</span>{/if}
+              {#if p.large && !p.ls.stagedId}<span class="fsize">Preparing {Math.floor(p.ls.pct)}%</span>
+              {:else if p.bytes}<span class="fsize">{prettyBytes(p.bytes)}</span>{/if}
             </span>
           {/if}
           <div class="tools">
@@ -784,13 +807,16 @@
                 aria-label={p.spoiler ? "Not a spoiler" : "Mark as spoiler"}
                 onclick={() => setAtt(p.id, "spoiler", !p.spoiler)}><Icon name="spoiler" size={12} /></button>
             {/if}
-            <button
-              type="button"
-              class="tool"
-              class:on={editingAtt === p.id}
-              use:tooltip
-              aria-label="Name and description"
-              onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}><Icon name="edit" size={12} /></button>
+            {#if !p.large}
+              <!-- A large file's name was sealed with it when it was staged. -->
+              <button
+                type="button"
+                class="tool"
+                class:on={editingAtt === p.id}
+                use:tooltip
+                aria-label="Name and description"
+                onclick={() => (editingAtt = editingAtt === p.id ? "" : p.id)}><Icon name="edit" size={12} /></button>
+            {/if}
             <button
               type="button"
               class="tool danger"

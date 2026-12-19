@@ -120,6 +120,7 @@ import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs
 import { applySpeakRing } from "./speakring.js";
 import { runBackfill } from "./coverbackfill.js";
 import { mentionTable } from "./nameguard.js";
+import { repeatOf } from "./toastrepeat.js";
 import {
   acct,
   onAccountOpen,
@@ -3032,8 +3033,17 @@ export function flash(msg, kind = "info", action = null) {
   // a failure without every existing call site having to opt in.
   if (kind === "info" && (msg instanceof Error || (typeof msg === "object" && msg?.message)))
     kind = "error";
+  const text = humanError(msg);
+  // The same toast again while it is up: that one stays, for its full time
+  // from now (lib/toastrepeat.js), and nothing stacks or sounds twice.
+  const again = repeatOf(S.toasts, kind, text, action);
+  if (again) {
+    clearTimeout(toastTimers.get(again.id));
+    toastTimers.set(again.id, setTimeout(() => dismissToast(again.id), kind === "error" ? 5000 : 3000));
+    return again.id;
+  }
   const id = ++toastSeq;
-  S.toasts.push({ id, kind, text: humanError(msg), action, at: Date.now() });
+  S.toasts.push({ id, kind, text, action, at: Date.now() });
   // Every failure and every confirmation in the app comes through here, which
   // is why the sound is wired here and not at a hundred call sites: one
   // decision, and the two of them arrive everywhere at once. "info" stays

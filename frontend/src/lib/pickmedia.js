@@ -10,9 +10,11 @@
 // CI checks the merged manifest for that (scripts/check-media-permissions.mjs).
 //
 // What either returns has the shape of a share-sheet event: the native side
-// copied each pick into the app's private cache (ShareIntake, same caps and
-// skip reasons), so staging is the share path's, through the composer's own
-// attachFile (stageShare below). A PNG, JPEG, GIF or WebP photo has its
+// copied each pick up to 25 MB into the app's private cache, and streamed
+// each larger one straight into the core's large-file store (ShareIntake,
+// same caps and skip reasons), so staging is the share path's: a copy
+// through the composer's own attachFile, a staged file through its
+// attachStaged (stageShare below). A PNG, JPEG, GIF or WebP photo has its
 // location and the rest of its metadata removed when it is sealed (cleanImage
 // in internal/app), as for every other way a picture is attached. A video,
 // and a HEIC or HEIF photo this renderer cannot read, go as files and lose
@@ -35,26 +37,49 @@ export function nativePicker(cap) {
 }
 
 // pickAndStage runs one pick: opens the picker, stages every copy that came
-// back through `attach(file)`, and has the copies deleted afterwards, staged
-// or not. Resolves to { picked, staged, note } where note is the one line to
+// back through `attach(file)` and every staged file through
+// `attachStaged(entry)`, and has the copies deleted afterwards, staged or
+// not. Resolves to { picked, staged, note } where note is the one line to
 // show for anything that did not make it ("" when everything did, or the
 // person backed out). `fetchImpl` is the page's fetch; tests pass their own.
-export async function pickAndStage({ core, cap, attach, fetchImpl = fetch }) {
+export async function pickAndStage({ core, cap, attach, attachStaged, discard, fetchImpl = fetch }) {
   const res = await core.pickMedia({ max: PICK_MAX });
-  return stageShare({ res, core, cap, attach, fetchImpl });
+  return stageShare({ res, core, cap, attach, attachStaged, discard, fetchImpl });
 }
 
 // stageShare is the second half of a pick: every private copy in `res` (a
 // share-shaped result) is fetched once and staged through `attach(file)`,
-// then all of them are deleted, staged or not. `core` is the plugin with
-// releaseShared (ConcordCore).
-export async function stageShare({ res, core, cap, attach, fetchImpl = fetch }) {
+// then all of them are deleted, staged or not. A file the native side staged
+// in the core goes to `attachStaged(entry)`; one that cannot be held (no
+// attachStaged, or it refused; "full" when the tray already said it was) is
+// dropped from the core with
+// `discard(stagedId)`, so nothing staged is left behind unnamed. `core` is
+// the plugin with releaseShared (ConcordCore).
+export async function stageShare({ res, core, cap, attach, attachStaged, discard, fetchImpl = fetch }) {
   const share = parseShare(res);
-  const paths = [...share.files.map((f) => f.path), ...share.skipped.filter((s) => s.path).map((s) => s.path)];
+  const paths = [...share.files.filter((f) => f.path).map((f) => f.path), ...share.skipped.filter((s) => s.path).map((s) => s.path)];
+  for (const s of share.skipped) if (s.staged) await discardQuietly(discard, s.staged);
   const skipped = [...share.skipped];
   let staged = 0;
   try {
     for (const f of share.files) {
+      if (f.staged) {
+        try {
+          if (!attachStaged) throw new Error("no place for a staged file");
+          const held = await attachStaged(f);
+          // "full": the tray said so itself; dropped without a second note.
+          if (held === "full") {
+            await discardQuietly(discard, f.staged);
+            continue;
+          }
+          if (held === false) throw new Error("not held");
+          staged++;
+        } catch {
+          await discardQuietly(discard, f.staged);
+          skipped.push({ name: f.name, reason: "unreadable" });
+        }
+        continue;
+      }
       try {
         const r = await fetchImpl(fileSrc(f.path, cap));
         if (!r.ok) throw new Error(`pick copy ${r.status}`);
@@ -69,4 +94,12 @@ export async function stageShare({ res, core, cap, attach, fetchImpl = fetch }) 
     if (paths.length) await core.releaseShared?.({ paths })?.catch?.(() => {});
   }
   return { picked: share.files.length, staged, note: skippedNote(skipped) };
+}
+
+async function discardQuietly(discard, id) {
+  try {
+    await discard?.(id);
+  } catch {
+    /* the core forgets staged files at its next start anyway */
+  }
 }

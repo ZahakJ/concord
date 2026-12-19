@@ -12,6 +12,19 @@ const CHUNK = 1024 * 1024;
 
 export const isLargeFile = (size) => size >= LARGE_MIN && size <= LARGE_MAX;
 
+// limitLabel says how large a file can be sent from here, given the core's
+// LargeFileLimit (what the device can hold now): never more than that, never
+// past LARGE_MAX, and never under the 25 MB a file goes in one piece. Not
+// known yet (or the core could not say): "" and no number is promised.
+export function limitLabel(limit) {
+  const n = Number(limit);
+  if (limit == null || !Number.isFinite(n)) return "";
+  if (n >= LARGE_MAX) return `${LARGE_MAX / 1024 ** 3} GB`;
+  const v = Math.max(n, LARGE_MIN - 1);
+  if (v >= 1024 ** 3) return `${(Math.floor((v / 1024 ** 3) * 10) / 10).toFixed(1)} GB`;
+  return `${Math.floor(v / 1024 ** 2)} MB`;
+}
+
 // The line a large-file message carries after its token for builds that do
 // not know the token (they show it as text). Builds that do drop it.
 export const FALLBACK_LINE = "Large file. Update Concord to open it.";

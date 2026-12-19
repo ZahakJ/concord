@@ -21,7 +21,8 @@
   import { humanError } from "../lib/errors.js";
   import { api } from "../lib/api.js";
   import { TAG_LIMITS, TINT_ALPHA, normalizeHex } from "../lib/forum.js";
-  import { clampToBytes, titleFit, bodyStats, TITLE_MAX_BYTES, saveDraft, loadDraft, clearDraft, draftAge } from "../lib/postdraft.js";
+  import { clampToBytes, titleFit, bodyStats, TITLE_MAX_BYTES, saveDraft, loadDraft, clearDraft, draftAge, checkPending, sendPending, dropPending } from "../lib/postdraft.js";
+  import { onDestroy } from "svelte";
 
   let { forum, onClose } = $props();
 
@@ -112,6 +113,9 @@
   const dirty = $derived(!!title.trim() || !!body.trim() || tags.length > 0 || pending.length > 0);
   const heavy = $derived(pending.length > 0 || stats.words >= 12 || !!title.trim());
 
+  // A large file staged in the core and never sent goes when the editor does.
+  onDestroy(() => dropPending(pending));
+
   function requestClose() {
     if (dirty && heavy && !guard) {
       guard = "close";
@@ -143,8 +147,9 @@
       // subtitles, a format it has no cleaner for) is found BEFORE the post
       // exists: the post is not created around an attachment that cannot go,
       // and the toast says to send it from the message box, where the
-      // person can choose (lib/mediastrip.js).
-      for (const a of pending) if (!a.isImage) await api.checkFile(a.dataUrl);
+      // person can choose (lib/mediastrip.js). A large video is cleaned only
+      // as it is sent; if that fails, the post stands and says so.
+      await checkPending(api, pending);
       // The tags ride along with the create call (5th argument), so the post is
       // never briefly visible untagged on anyone's board.
       ch = await api.createThread(S.activeGuildId, forum.id, title.trim(), body.trim(), tags);
@@ -155,10 +160,7 @@
       // proves who wrote the post.
       if (pending.length) {
         step = `Sending ${pending.length} attachment${pending.length === 1 ? "" : "s"}…`;
-        for (const a of pending) {
-          if (a.isImage) await api.sendAttachment(ch.id, a.dataUrl, a.w, a.h, "", !!a.spoiler, a.name || "", a.desc || "");
-          else await api.sendFile(ch.id, a.dataUrl, a.name, "");
-        }
+        await sendPending(api, ch.id, pending, (a) => (pending = pending.filter((x) => x !== a)));
         pending = [];
       }
       if (scope) clearDraft(scope);

@@ -3,6 +3,7 @@ import {
   LARGE_MIN,
   LARGE_MAX,
   isLargeFile,
+  limitLabel,
   fmtRate,
   fmtEta,
   rateMeter,
@@ -151,5 +152,15 @@ assert.equal(stripFallback(`hi\n${FALLBACK_LINE}`), `hi\n${FALLBACK_LINE}`);
   asked.add("session");
   assert.equal(needsMeteredAsk({ metered: true, size: 1 * GiB, asked }), false);
   assert.equal(needsMeteredAsk({ metered: false, size: 1 * GiB, asked: new Set() }), false);
+}
+{
+  // The size the app promises is what this device can take now, never more.
+  const MiB = 1024 * 1024;
+  assert.equal(limitLabel(LARGE_MAX), "8 GB");
+  assert.equal(limitLabel(undefined), "", "unknown: no number promised");
+  assert.equal(limitLabel(3 * 1024 ** 3 + 500 * MiB), "3.4 GB");
+  assert.equal(limitLabel(700 * MiB), "700 MB");
+  assert.equal(limitLabel(0), "25 MB", "a file that small never needs the store");
+  assert.equal(limitLabel(9 * 1024 ** 3), "8 GB", "never past the protocol's limit");
 }
 console.log("largefile: ok");

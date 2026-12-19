@@ -1,32 +1,55 @@
 // sharein.js — the page's half of the Android share sheet.
 //
 // MainActivity hands the page one "shareIn" event per share. Text arrives as
-// `text`; pictures and videos arrive as `files`, each a copy the native side
-// made in the app's private cache (the original content:// URI is readable
-// only by the activity, and only for a while), plus `skipped` for anything it
-// refused. The page fetches each copy through Capacitor's local file route,
-// stages it with the composer's attachFile — the same door a picked or dropped
-// file uses — and then asks the native side to delete the copies.
+// `text`; pictures and videos arrive as `files`, plus `skipped` for anything
+// the native side refused. A file up to SHARE_MAX_BYTES is a copy the native
+// side made in the app's private cache (the original content:// URI is
+// readable only by the activity, and only for a while): the page fetches it
+// through Capacitor's local file route, stages it with the composer's
+// attachFile — the same door a picked or dropped file uses — and then asks
+// the native side to delete the copy. A larger one never becomes a copy: the
+// native side streams it from the URI into the core's large-file store and
+// hands the page the staged file's id (`staged`), which the composer holds
+// like any large file it staged itself.
 //
 // Everything here is pure, so the rules can be tested without a phone.
 
-// Mirrors Composer.svelte's MAX_FILE_BYTES and ShareIntake.MAX_BYTES.
+import { LARGE_MAX, fmtSize } from "./largefile.js";
+
+// The largest file handed over as a private copy: Composer.svelte's
+// MAX_FILE_BYTES and ShareIntake.MAX_BYTES. Anything larger arrives staged.
 export const SHARE_MAX_BYTES = 25 * 1024 * 1024;
+// The largest file a share or a pick can carry at all (ShareIntake.LARGE_MAX).
+export const SHARE_LARGE_MAX = LARGE_MAX;
+
+// A staged file's id, as the core's ingest answered it (randomHandle).
+const STAGED_ID = /^[A-Za-z0-9_-]{8,128}$/;
+const ROUTES = new Set(["asis", "clean", "held"]);
 
 const MEDIA = /^(image|video)\//;
 
 // parseShare reads an event into { text, files, skipped }, dropping anything
-// malformed. A file entry must name a path, and a media type the composer can
-// stage; anything else is reported as skipped rather than vanishing.
+// malformed. A file entry must name a path or a staged id, and a media type
+// the composer can stage; anything else is reported as skipped rather than
+// vanishing. A staged entry comes out as { staged, route, name, type, size }.
 export function parseShare(ev) {
   const out = { text: "", files: [], skipped: [] };
   if (!ev || typeof ev !== "object") return out;
   if (typeof ev.text === "string") out.text = ev.text.trim();
   for (const f of Array.isArray(ev.files) ? ev.files : []) {
-    if (!f || typeof f.path !== "string" || !f.path) continue;
+    if (!f || typeof f !== "object") continue;
     const type = typeof f.type === "string" ? f.type : "";
     const name = typeof f.name === "string" && f.name.trim() ? f.name.trim() : "shared";
     const size = Number(f.size) || 0;
+    if (typeof f.staged === "string" && STAGED_ID.test(f.staged)) {
+      if (!MEDIA.test(type) || !(size > SHARE_MAX_BYTES) || size > SHARE_LARGE_MAX) {
+        out.skipped.push({ name, reason: MEDIA.test(type) ? "size" : "type", staged: f.staged });
+        continue;
+      }
+      out.files.push({ staged: f.staged, route: ROUTES.has(f.route) ? f.route : "held", name, type, size });
+      continue;
+    }
+    if (typeof f.path !== "string" || !f.path) continue;
     if (!MEDIA.test(type)) {
       out.skipped.push({ name, reason: "type", path: f.path });
       continue;
@@ -55,12 +78,13 @@ export function fileSrc(path, cap) {
 // everything did. The reasons are the native side's and this file's own.
 export function skippedNote(skipped) {
   if (!skipped?.length) return "";
-  const by = { size: 0, type: 0, count: 0, unreadable: 0 };
+  const by = { size: 0, type: 0, count: 0, room: 0, unreadable: 0 };
   for (const s of skipped) by[s.reason in by ? s.reason : "unreadable"]++;
   const parts = [];
   const n = (k, one, many) => (by[k] === 1 ? one : `${by[k]} ${many}`);
-  if (by.size) parts.push(`${n("size", "1 file", "files")} over 25 MB`);
+  if (by.size) parts.push(`${n("size", "1 file", "files")} over ${fmtSize(SHARE_LARGE_MAX)}`);
   if (by.type) parts.push(`${n("type", "1 file", "files")} not a picture or video`);
+  if (by.room) parts.push(`${n("room", "1 file", "files")} too big for the space left on this phone`);
   if (by.count) parts.push(`${n("count", "1 more", "more")} past the 10-item limit`);
   if (by.unreadable) parts.push(`${n("unreadable", "1 file", "files")} couldn't be read`);
   return `Not attached: ${parts.join(", ")}`;

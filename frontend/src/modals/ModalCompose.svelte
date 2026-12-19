@@ -10,7 +10,7 @@
   //   · the rich-embed builder
   //   · send vs. save-an-edit
   //   · a close that cannot silently eat a long draft
-  import { tick } from "svelte";
+  import { tick, onDestroy } from "svelte";
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import RichEditor from "./RichEditor.svelte";
@@ -20,7 +20,7 @@
   import { COLOR_NAMES } from "../lib/markdown.js";
   import { encodeEmbed, parseEmbed, stripEmbedToken } from "../lib/richembed.js";
   import { stampEphemeral, stripEphemeral, channelTTL, ttlLabel, EPH_RE } from "../lib/ephemeral.svelte.js";
-  import { bodyStats, saveDraft, loadDraft, clearDraft, draftAge } from "../lib/postdraft.js";
+  import { bodyStats, saveDraft, loadDraft, clearDraft, draftAge, checkPending, sendPending, dropPending } from "../lib/postdraft.js";
 
   // editId set ⇒ editing an existing message rather than composing: `initial` is
   // that message's raw content, decoded back into the editor and the embed
@@ -158,6 +158,9 @@
     editId ? dirty : pending.length > 0 || stats.words >= 12 || (!!embedToken && embedToken !== seedToken),
   );
 
+  // A large file staged in the core and never sent goes when the editor does.
+  onDestroy(() => dropPending(pending));
+
   function requestClose() {
     // The editor swallows Escape for its own layers (popover, emoji picker,
     // focus mode) via a capture-phase handler, so by the time this runs the
@@ -199,13 +202,10 @@
       } else {
         // A file the core would hold back is found before anything is sent,
         // so the text does not go out without it (see ModalNewPost).
-        for (const a of pending) if (!a.isImage) await api.checkFile(a.dataUrl);
+        await checkPending(api, pending);
         // Attachments first, then the text — so a picture sits above its caption
         // in the feed, exactly like the inline composer.
-        for (const a of pending) {
-          if (a.isImage) await api.sendAttachment(chId, a.dataUrl, a.w, a.h, "", !!a.spoiler, a.name || "", a.desc || "");
-          else await api.sendFile(chId, a.dataUrl, a.name, "");
-        }
+        await sendPending(api, chId, pending, (a) => (pending = pending.filter((x) => x !== a)));
         pending = [];
         // Same stamping as the one-line composer: in a disappearing-messages
         // channel this message must expire like any other.
