@@ -127,7 +127,11 @@ func TestRecheckRefreshesPersonaPicture(t *testing.T) {
 	w.net.msgs[tRemote][0].Author.Picture = tPicture
 	w.net.files[tPicture] = pngFace(t, 128)
 	w.net.mu.Unlock()
-	start(t, w.runner(t))
+	// The re-check reads back reconcileWindow from now; pin now beside the
+	// message so the test does not depend on the day it runs.
+	r := w.runner(t)
+	r.now = func() time.Time { return time.UnixMilli(1797120400000).Add(time.Hour) }
+	start(t, r)
 	eventually(t, "the persona again, with its picture", func() bool {
 		ps := w.core.published()
 		return len(ps) == 2 && strings.HasPrefix(ps[1].Avatar, "data:image/")
