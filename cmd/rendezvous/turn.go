@@ -62,7 +62,7 @@ const (
 	turnCredsRate          = 0.1
 	turnCredsBurst         = 20.0
 	turnUnscopedCredsRate  = 1.0 / 30
-	turnUnscopedCredsBurst = 10.0
+	turnUnscopedCredsBurst = 16.0
 )
 
 // The relay's ceilings. Tunables to set by measurement (docs/CALL-RELAY.md),
@@ -81,23 +81,29 @@ const (
 	// the overlap of an ICE restart.
 	turnRoomAllocs = 4
 	// turnUnscopedAllocs bounds what one credential with no room allocates.
-	// A web engine allocates once per local network, and the two ends of a
-	// call behind one address share turnAllocsPerAddr: two each. Today's app
-	// gives every connection of a call the same credential until it asks
-	// again (frontend/src/lib/voice.js, ICE_REFRESH_MS), so a group call with
-	// more than one relayed connection waits on room tokens (slice 4).
+	// A web engine allocates once per local network, so the cap is what keeps
+	// one connection on a machine with many networks from taking more than
+	// it needs. The app gives every connection, and every ICE restart, a
+	// credential of its own (frontend/src/lib/voice.js, _takeIce), so this
+	// bounds a connection, not a call.
 	turnUnscopedAllocs = 2
 	// turnAllocsPerAddr bounds the allocations of one client address (a /64
-	// for IPv6).
-	turnAllocsPerAddr = 4
+	// for IPv6). A meeting's host holds two for each relayed connection, and
+	// guests at the host's own address (a second browser, a phone on the
+	// same wifi) share the address: sixteen is a host with six others and
+	// two guests at home. It was four, which left a meeting's third
+	// connection with no relay at all.
+	turnAllocsPerAddr = 16
 	// turnAllocPackets is the most datagrams a second one allocation may
 	// send: voice is 50, video at the call layer's cap under 150.
 	turnAllocPackets = 500
 	// turnAllocBurstPerAddr and turnAllocEvery bound how often one client
-	// address may begin an allocation: sixteen at once, then one every two
-	// seconds. A call begins a few. It is what keeps the relay's address pool
-	// from being walked round (mediarelay.Switch) by one client.
-	turnAllocBurstPerAddr = 16.0
+	// address may begin an allocation: thirty-two at once, then one every two
+	// seconds. An engine asks once per local network for each connection, so
+	// a meeting's host on a machine with five networks asks five times a
+	// connection. It is what keeps the relay's address pool from being
+	// walked round (mediarelay.Switch) by one client.
+	turnAllocBurstPerAddr = 32.0
 	turnAllocEvery        = 2 * time.Second
 	// turnDailyGB is the default daily budget, in gigabytes written to
 	// clients (10^9 bytes, packet headers counted): about 180 hours of voice, and at the host's listed price at most

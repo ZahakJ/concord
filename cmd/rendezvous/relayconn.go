@@ -46,12 +46,18 @@ import (
 )
 
 const (
-	turnConnsPerAddr = 8
+	// Over TCP every allocation is a connection of its own, and an engine
+	// opens one per local network for each call connection, whether or not
+	// its allocation is granted: a meeting's host with five networks and
+	// four connections opens twenty. It was eight.
+	turnConnsPerAddr = 32
 	turnAnswerRate   = 2.0
-	turnAnswerBurst  = 20.0
-	turnAuthWithin   = 5 * time.Second
-	turnIdle         = 30 * time.Second
-	turnWriteWithin  = 5 * time.Second
+	// Every connection is first answered unauthenticated (the challenge),
+	// so the burst covers a host opening turnConnsPerAddr at once.
+	turnAnswerBurst = 40.0
+	turnAuthWithin  = 5 * time.Second
+	turnIdle        = 30 * time.Second
+	turnWriteWithin = 5 * time.Second
 
 	turnMaxConns = 256
 	// A call asks a handful of things a minute once it is up, and a dozen

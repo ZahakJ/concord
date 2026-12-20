@@ -127,7 +127,7 @@ func TestFifthAllocationInARoomIsRefused(t *testing.T) {
 	e.Close()
 }
 
-// One client address holds at most four allocations, across rooms; another
+// One client address holds at most turnAllocsPerAddr allocations, across rooms; another
 // address is not held back by it.
 func TestAllocationsPerClientAddress(t *testing.T) {
 	r := newRelayRig(t, true)
@@ -140,7 +140,7 @@ func TestAllocationsPerClientAddress(t *testing.T) {
 	}
 	if e, err := r.try("", "127.0.2.1"); err == nil {
 		e.Close()
-		t.Fatal("a fifth allocation from one address was granted")
+		t.Fatal("an allocation past the cap from one address was granted")
 	}
 	e, err := r.try("", "127.0.2.2")
 	if err != nil {
@@ -180,9 +180,9 @@ func readSTUN(c net.Conn, wait time.Duration) error {
 	return err
 }
 
-// A ninth connection from one address is refused while another address
+// One connection past turnConnsPerAddr from one address is refused while another address
 // connects.
-func TestNinthConnectionFromOneAddressIsRefused(t *testing.T) {
+func TestConnectionPastTheAddressCapIsRefused(t *testing.T) {
 	r := newRelayRig(t, true)
 	for i := 0; i < turnConnsPerAddr; i++ {
 		if _, ok := bindingConn(t, r, "127.0.3.1", nil); !ok {
@@ -190,7 +190,7 @@ func TestNinthConnectionFromOneAddressIsRefused(t *testing.T) {
 		}
 	}
 	if _, ok := bindingConn(t, r, "127.0.3.1", nil); ok {
-		t.Fatal("a ninth connection from one address was served")
+		t.Fatal("a connection past the cap from one address was served")
 	}
 	if n := r.ts.conns.count("127.0.3.1"); n != turnConnsPerAddr {
 		t.Fatalf("%d connections registered for the address, want %d", n, turnConnsPerAddr)
@@ -237,7 +237,7 @@ func TestProxyHeaderFromTheEdge(t *testing.T) {
 	}
 	e.Close()
 
-	// All from one socket peer, the edge: eight for one client, the ninth
+	// All from one socket peer, the edge: the cap for one client, the next
 	// refused, another client served.
 	for i := 0; i < turnConnsPerAddr; i++ {
 		if _, ok := bindingConn(t, r, "127.0.5.1", edgeHeader("198.51.100.8")); !ok {
@@ -245,7 +245,7 @@ func TestProxyHeaderFromTheEdge(t *testing.T) {
 		}
 	}
 	if _, ok := bindingConn(t, r, "127.0.5.1", edgeHeader("198.51.100.8")); ok {
-		t.Fatal("a ninth connection for one client was served")
+		t.Fatal("a connection past the cap for one client was served")
 	}
 	if _, ok := bindingConn(t, r, "127.0.5.1", edgeHeader("198.51.100.9")); !ok {
 		t.Fatal("another client behind the same edge was refused")
@@ -361,7 +361,7 @@ func TestUnauthenticatedAnswerBudget(t *testing.T) {
 	c, _ := bindingConn(t, r, "127.0.7.1", nil) // one answer spent
 	m := stun.MustBuild(stun.TransactionID, stun.BindingRequest)
 	var flood []byte
-	for i := 0; i < 40; i++ {
+	for i := 0; i < 2*int(turnAnswerBurst); i++ {
 		flood = append(flood, m.Raw...)
 	}
 	_, _ = c.Write(flood)
@@ -370,7 +370,7 @@ func TestUnauthenticatedAnswerBudget(t *testing.T) {
 		got++
 	}
 	if got < int(turnAnswerBurst)-1 || got > int(turnAnswerBurst)+2 {
-		t.Fatalf("%d answers to 41 unauthenticated requests, want about %d", got, int(turnAnswerBurst))
+		t.Fatalf("%d answers to %d unauthenticated requests, want about %d", got, 2*int(turnAnswerBurst)+1, int(turnAnswerBurst))
 	}
 	if _, ok := bindingConn(t, r, "127.0.7.2", nil); !ok {
 		t.Fatal("another address was refused an answer")
@@ -566,5 +566,45 @@ func TestTurnRoomQuery(t *testing.T) {
 	}
 	if relays != int(turnUnscopedCredsBurst) {
 		t.Fatalf("%d unscoped relay credentials from one address in a burst, want %d", relays, int(turnUnscopedCredsBurst))
+	}
+}
+
+// A meeting's host behind a home router, with a guest's browser on the same
+// router, all relay-only. The host's engine gathers on every local network it
+// has (five here: a wired link and container bridges, as on the desktop that
+// hit this) for each of its connections, each with a credential of its own,
+// and the guest's does the same. Every connection must end up with the two
+// allocations its credential allows. The old per-address ceilings (four
+// allocations, eight connections, sixteen allocation starts) left the third
+// connection of a meeting with nothing to gather: the guest heard nobody and
+// the host's tile said "connecting" for good.
+func TestMeetingHostAndGuestBehindOneAddress(t *testing.T) {
+	r := newRelayRig(t, true)
+	const (
+		home     = "127.0.30.1"
+		networks = 5
+		conns    = 4 // the host's connections: members and guests elsewhere
+	)
+	gather := func() int {
+		t.Helper()
+		user, pass, _ := r.ts.credentials(unscopedToken())
+		got := 0
+		for i := 0; i < networks; i++ {
+			e, err := r.tryCred(user, pass, home, nil)
+			if err != nil {
+				continue
+			}
+			t.Cleanup(e.Close)
+			got++
+		}
+		return got
+	}
+	for i := 0; i < conns; i++ {
+		if n := gather(); n != turnUnscopedAllocs {
+			t.Fatalf("the host's connection %d got %d allocations, want %d", i+1, n, turnUnscopedAllocs)
+		}
+	}
+	if n := gather(); n != turnUnscopedAllocs {
+		t.Fatalf("a guest behind the host's address got %d allocations, want %d", n, turnUnscopedAllocs)
 	}
 }

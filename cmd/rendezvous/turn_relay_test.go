@@ -603,16 +603,17 @@ func TestRelayCost(t *testing.T) {
 }
 
 // The load probe of proving step 3: pairs held at once, each in a room of its
-// own, carrying voice. Two pairs fit under one address's four allocations;
-// a third from the same address is refused, which is why the step runs it
+// own, carrying voice. Half of one address's allocations in pairs fit; one
+// pair more from the same address is refused, which is why the step runs it
 // from several networks.
 func TestHoldProbe(t *testing.T) {
 	r := newRelayRig(t, true)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := relayprobe.Hold(ctx, r.base, false, 2, 3*time.Second)
+	fit := turnAllocsPerAddr / 2
+	res, err := relayprobe.Hold(ctx, r.base, false, fit, 3*time.Second)
 	if err != nil {
-		t.Fatalf("two pairs for three seconds: %v", err)
+		t.Fatalf("%d pairs for three seconds: %v", fit, err)
 	}
 	for _, p := range res {
 		if p.AtoB < p.Sent*9/10 || p.BtoA < p.Sent*9/10 || p.Sent != 150 {
@@ -620,7 +621,7 @@ func TestHoldProbe(t *testing.T) {
 		}
 	}
 	waitFor(t, "the held allocations to go", func() bool { return liveAllocs(r) == 0 })
-	if _, err := relayprobe.Hold(ctx, r.base, false, 3, time.Second); err == nil {
-		t.Fatal("three pairs from one address were held, past its four allocations")
+	if _, err := relayprobe.Hold(ctx, r.base, false, fit+1, time.Second); err == nil {
+		t.Fatalf("%d pairs from one address were held, past its %d allocations", fit+1, turnAllocsPerAddr)
 	}
 }
