@@ -403,6 +403,10 @@ type GuildView struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind,omitempty"`   // "" guild, "dm" direct message
 	DMPeer string `json:"dmPeer,omitempty"` // for a peer DM: the other member's fingerprint
+	// MeetingExpires is when an instant meeting closes, in Unix milliseconds
+	// (0 for anything else). The room says so ("closes in 3 h"), and a room
+	// that disappears past it is said to have closed rather than just gone.
+	MeetingExpires int64 `json:"meetingExpires,omitempty"`
 	// For a 2-person peer DM, the other member's availability so the rail can
 	// show a status dot on the DM bubble (empty for group DMs / non-DMs).
 	DMPeerPresence string `json:"dmPeerPresence,omitempty"` // "" | online | idle | dnd | invisible
@@ -4894,8 +4898,13 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	}
 
 	door, doorOpen := svc.DoorSummary(g.ID)
+	var meetingExpires int64
+	if g.Kind == "meeting" {
+		meetingExpires = svc.MeetingExpiry(g.ID)
+	}
 	return GuildView{
 		ID: g.ID, Name: name, Kind: g.Kind, DMPeer: dmPeer, IsOwner: svc.IsOwner(g.ID),
+		MeetingExpires:   meetingExpires,
 		OwnerFingerprint: svc.GuildOwnerFingerprint(g.ID),
 		Heir:             svc.GuildHeir(g.ID),
 		DMPeerPresence:   dmPeerPresence, DMPeerOnline: dmPeerOnline,

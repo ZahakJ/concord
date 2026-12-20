@@ -61,6 +61,7 @@
   import { evictedCopy } from "./lib/evicted.js";
   import { syncBannerActions, cannotRepairText } from "./lib/syncbanner.js";
   import { seatBannerLines } from "./lib/seatbanner.js";
+  import { meetingLifeLine } from "./lib/meetinglife.js";
   import { plainSnippet } from "./lib/snippet.js";
   import { recordText } from "./lib/callflow.js";
   import { deviceNote, DEVICE_VERIFY, DEVICE_VERIFIED } from "./lib/devicenote.js";
@@ -353,6 +354,18 @@
       flash(err);
     }
   }
+  // When an instant meeting closes (lib/meetinglife.js). The clock moves on
+  // its own, so the line is worked out again every half minute.
+  let lifeNow = $state(Date.now());
+  $effect(() => {
+    if (activeGuild()?.kind !== "meeting") return;
+    lifeNow = Date.now();
+    const t = setInterval(() => (lifeNow = Date.now()), 30000);
+    return () => clearInterval(t);
+  });
+  const meetingLife = $derived(
+    activeGuild()?.kind === "meeting" ? meetingLifeLine(activeGuild()?.meetingExpires || 0, lifeNow) : null,
+  );
   // Leaves that carry somebody's identity under a key that is not theirs
   // (lib/seatbanner.js for the wording, app/seatcheck.go for the check).
   const seatLines = $derived(
@@ -1791,6 +1804,12 @@
   </div>
 {/if}
 
+{#if meetingLife}
+  <div class="oos-banner life-banner" class:settled={!meetingLife.warn} class:warn={meetingLife.warn} role="status">
+    <span class="oos-text">{meetingLife.text}</span>
+  </div>
+{/if}
+
 {#if seatLines.length && !activeGuild()?.evicted}
   <div class="oos-banner seat-banner" role="status">
     <span class="oos-text">
@@ -2356,6 +2375,11 @@
   }
   .seat-line + .seat-line {
     margin-top: var(--sp-1);
+  }
+  /* A meeting's expiry: a settled fact while there is time, a warning in
+     its last hour. */
+  .life-banner.warn {
+    background: var(--warn-soft);
   }
   .oos-banner.waiting {
     background: color-mix(in srgb, var(--warn) 16%, transparent);

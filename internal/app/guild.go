@@ -249,8 +249,8 @@ func (s *Service) saveMeetingLife() {
 // StartMeeting spins up a TEMPORARY room — the disposable-meeting-link move:
 // one click makes a disposable guild with a single channel that doubles as the call
 // room (like a DM), and hands back an invite code to send to anyone. Every
-// participant's client deletes expired meetings on startup, so the room
-// cleans itself up.
+// participant's client deletes it once it has expired and no call is live in
+// it (sweepExpiredMeetings), so the room cleans itself up.
 func (s *Service) StartMeeting() (domain.Guild, string, error) {
 	id, gid, err := s.foundGroup()
 	if err != nil {
@@ -268,30 +268,131 @@ func (s *Service) StartMeeting() (domain.Guild, string, error) {
 	return g, code, nil
 }
 
-// sweepExpiredMeetings hard-deletes instant meetings past their expiry. Called
-// at startup on every participant, so nobody accumulates dead rooms. It honours
-// the lifetime chosen when the guest link was minted — deleting a room whose
-// link is still meant to work for another week is exactly the bug a fixed TTL
-// caused.
+// How the running sweep paces itself. The first pass waits long enough to
+// have heard a live call's heartbeat (voicePeerTTL): a device that has just
+// started knows nothing of who is in a room yet, and deleting a room whose
+// call outlived its expiry would take it from under everyone in it.
+const (
+	meetingSweepFirst = voicePeerTTL + voiceHeartbeat
+	meetingSweepEvery = time.Minute
+)
+
+// runMeetingSweeper runs sweepExpiredMeetings after first and then every
+// every, until ctx ends. It used to run once, at startup, so a device left
+// running kept an expired room for days while one that restarted lost it at
+// once, and nobody was told either way.
+func (s *Service) runMeetingSweeper(ctx context.Context, first, every time.Duration) {
+	go func() {
+		t := time.NewTimer(first)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.sweepExpiredMeetings()
+				t.Reset(every)
+			}
+		}
+	}()
+}
+
+// sweepExpiredMeetings hard-deletes instant meetings past their expiry, on
+// every participant, so nobody accumulates dead rooms. It honours the
+// lifetime chosen when the guest link was minted (deleting a room whose link
+// is still meant to work for another week is exactly the bug a fixed TTL
+// caused), and it never deletes a room while a call is live in it: that room
+// goes on the first sweep after the call ends.
 func (s *Service) sweepExpiredMeetings() {
 	now := time.Now()
+	type room struct {
+		id    string
+		chans []string
+	}
 	s.mu.RLock()
-	var expired []string
+	var expired []room
 	for id, g := range s.guilds {
 		if g.Kind != "meeting" {
 			continue
 		}
 		if now.After(s.meetingExpiryLocked(id)) {
-			expired = append(expired, id)
+			r := room{id: id}
+			for _, c := range g.Channels {
+				r.chans = append(r.chans, c.ID)
+			}
+			expired = append(expired, r)
 		}
 	}
 	s.mu.RUnlock()
-	for _, id := range expired {
-		_ = s.deleteGuildLocal(id)
+	gone := 0
+	for _, r := range expired {
+		if s.callLiveIn(r.chans) {
+			continue
+		}
+		// The link goes first, while the room's channels are still known,
+		// so a guest still on the page is shown out rather than left talking
+		// to a room that no longer exists.
+		s.dropGuestTokens(r.id)
+		if s.deleteGuildLocal(r.id) == nil {
+			gone++
+			s.forgetEventGuestRoom(r.id)
+		}
 	}
-	if len(expired) > 0 {
+	if gone > 0 {
 		s.saveMeetingLife() // prunes the entries of the rooms just deleted
 	}
+}
+
+// forgetEventGuestRoom drops the record of an event whose guest room was
+// swept, so opening guest access to the event again mints a new room rather
+// than stamping a link for one that is gone. Startup pruned these when the
+// sweep ran only at startup (initEventGuests).
+func (s *Service) forgetEventGuestRoom(roomID string) {
+	s.eventGuestMu.Lock()
+	dropped := false
+	for id, rec := range s.eventGuests {
+		if rec.MeetingGuildID == roomID {
+			delete(s.eventGuests, id)
+			dropped = true
+		}
+	}
+	s.eventGuestMu.Unlock()
+	if dropped {
+		s.saveEventGuests()
+	}
+}
+
+// callLiveIn reports whether a call is live in any of these channels as far
+// as this device can tell: it is in the call itself, a browser guest it hosts
+// is, or another member's presence was heard within voicePeerTTL.
+func (s *Service) callLiveIn(chans []string) bool {
+	now := time.Now()
+	s.voiceMu.Lock()
+	for _, ch := range chans {
+		if _, in := s.voiceRooms[ch]; in {
+			s.voiceMu.Unlock()
+			return true
+		}
+		for _, at := range s.voicePeers[ch] {
+			if now.Sub(at) < voicePeerTTL {
+				s.voiceMu.Unlock()
+				return true
+			}
+		}
+	}
+	s.voiceMu.Unlock()
+	s.guestMu.Lock()
+	var sessions []*guestSession
+	for _, ch := range chans {
+		sessions = append(sessions, s.guestSessions[ch]...)
+	}
+	s.guestMu.Unlock()
+	for _, g := range sessions {
+		if g.callActive() {
+			return true
+		}
+	}
+	return false
 }
 
 // Guilds returns the guilds this peer belongs to. Closed DMs stay tracked

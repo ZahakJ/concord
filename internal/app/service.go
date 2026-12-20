@@ -2086,9 +2086,11 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 
 	// Instant meetings are disposable — clear any that outlived their chosen
 	// lifetime. Load the lifetimes FIRST, or the sweep judges every meeting by
-	// the 24h default and deletes rooms whose links are good for a week.
+	// the 24h default and deletes rooms whose links are good for a week. The
+	// sweep runs on a timer, not here: at startup nothing is known yet of a
+	// call that may still be live in an expired room (runMeetingSweeper).
 	s.loadMeetingLife()
-	s.sweepExpiredMeetings()
+	s.runMeetingSweeper(s.ctx, meetingSweepFirst, meetingSweepEvery)
 
 	// Browser guests: token validation + the relayed-session handler. Tokens are
 	// restored here too: a link the host mailed out is meant to survive them
@@ -2096,13 +2098,11 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	s.initGuests()
 
 	// Public booking page: availability config + the relayed slots/book
-	// protocol. After initGuests — a booking answers with a guest link, and
-	// after the meeting sweep so stale rooms are already gone.
+	// protocol. After initGuests — a booking answers with a guest link.
 	s.initBookings()
 
 	// Guest-opened calendar events: restore which meeting rooms this node
-	// hosts for its events. After the meeting sweep for the same reason as
-	// bookings — records for rooms the sweep just deleted must be pruned.
+	// hosts for its events, pruning records whose room is already gone.
 	s.initEventGuests()
 
 	// Drop contacts an older build recorded for every peer it happened to dial.

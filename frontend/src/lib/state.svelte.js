@@ -9,6 +9,7 @@ import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
 import { api, clientID, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
 import { authorName } from "./mirror.js";
+import { closedMeetings } from "./meetinglife.js";
 import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
 import { createPolicySync } from "./nativepolicy.js";
 import { draftIn, noteDraft } from "./drafts.svelte.js";
@@ -4099,7 +4100,12 @@ export async function refreshGuilds() {
   const before = S.guilds;
   const list = await api.guilds();
   S.guilds = list || [];
-  if (Array.isArray(list)) policySync.guildsLoaded();
+  if (Array.isArray(list)) {
+    policySync.guildsLoaded();
+    // A meeting the core closed at its expiry says so, rather than just
+    // leaving the rail (lib/meetinglife.js).
+    for (const g of closedMeetings(before, list)) flash(`${g.name} expired and was closed.`, "info");
+  }
   if (!S.activeGuildId && S.guilds.length) {
     // Pick up where you left off — the guild you had open when you closed the
     // app, and inside it the channel you were reading. Only when that place

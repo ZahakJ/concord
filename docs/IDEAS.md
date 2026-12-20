@@ -171,3 +171,54 @@ build to park, audio from park to cut, and the false "adds no module" claim
 was corrected. Loss, commit size, gateway direction, traffic counting,
 scope, build tags, compact encoding and Wi-Fi Direct were missing and are
 added. Commits as MLS private messages became a separate idea.
+
+## Extending an instant meeting
+
+*Proposed 2026-12-20 with the expiry fixes (the sweep on a timer, "closes in"
+on the room, no deletion during a call). Not built; waiting for critique.*
+
+**Problem.** An instant meeting closes a day after it starts unless its guest
+link was minted with a longer lifetime, and nothing lets anyone move that
+date once it is set. A meeting that becomes a working room for a few days
+(the owner's case on 2026-12-19, where the room vanished on one device and
+stayed on another) has to be recreated, which throws away its history and
+sends everyone a new link. The host is the person with the problem; members
+and guests only see the room go.
+
+**Prior art.** Hosted meeting products give rooms either no expiry or one the
+organiser can push out from the room's settings; expiring rooms with a
+"keep" action are the common middle. Disappearing-message timers in
+end-to-end messengers show the constraint that matters here: a lifetime is
+agreed by every device, set by someone with authority, and announced in the
+room so nobody is surprised. Nothing to learn from systems with a server that
+deletes for everyone; here each device deletes its own copy.
+
+**Shape.** "Keep for another day / week" in Meeting details, for whoever
+holds Manage Guild (in a meeting, its creator). It calls the existing
+`setMeetingExpiry` with a later time, which already persists the expiry and
+announces it as the `meeting_life` guild-meta frame; receivers already accept
+it only from Manage Guild and only within `maxMeetingLifetime` (31 days) of
+the room's creation. The room gets a system line, "kept until <date>", and
+the guest link's expiry moves with it, as it already follows the meeting's.
+"Keep for good" is turning the meeting into a guild: out of scope here.
+
+**Fit.** Core logic, thin client: one bridge method and a menu item. No new
+frame type, no new authority. The rendezvous learns nothing new (it never saw
+the expiry).
+
+**Threat model.** A host can keep a room on members' disks for at most 31
+days from creation, as today. A member without Manage Guild cannot extend.
+A device that misses the frame keeps the old date and sweeps early: the
+cost is a room gone on one device, the bug being fixed now, so the frame
+should be re-announced on each member's next join of the room's call. A
+guest link that lives longer is a longer window for a leaked link; the
+host's choice, shown in the dialog.
+
+**Numbers.** One guild-meta frame per extension, about 200 bytes to each
+member. Storage is the room's history for the extra days.
+
+**Alternatives.** (1) Do not build: hosts recreate rooms. Loses history and
+links; the owner has already hit it. (2) Raise the default lifetime to a
+week. Cheaper, but keeps every throwaway room on every disk seven times
+longer. (3) Extend automatically while the room is used. Surprising, and
+makes "temporary" mean nothing; rejected.

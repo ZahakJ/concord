@@ -79,7 +79,8 @@ type eventGuestRecord struct {
 }
 
 // initEventGuests restores the event→room map, pruning records whose room or
-// event no longer exists (the startup meeting sweep has already run).
+// event no longer exists. A room the running sweep deletes later takes its
+// record with it (forgetEventGuestRoom).
 func (s *Service) initEventGuests() {
 	loaded := map[string]eventGuestRecord{}
 	if raw, err := s.store.GetSetting(eventGuestsKey); err == nil && raw != "" {
