@@ -2,6 +2,7 @@
   import { insets } from "./lib/kbinset.js";
   import { own } from "./lib/lookup.js";
   import { platform, selfUpdateAllowed } from "./lib/installsource.js";
+  import OwnDeviceLine from "./OwnDeviceLine.svelte";
   import CallHero from "./CallHero.svelte";
   import { lingeringOwnDevice } from "./lib/callflow.js";
   import { setNotifyMode } from "./lib/notifprivacy.js";
@@ -3011,7 +3012,22 @@
 
   <!-- Another device of this account has the call: one tap moves it here,
        and that device drops out once this one is connected. -->
-  {#if ownDeviceCall && !call && !otherPageCall && ownCardHidden !== ownDeviceCall.channelId}
+  {#if ownDeviceCall && !call && !otherPageCall && ownCardHidden !== ownDeviceCall.channelId && S.isMobile}
+    {#if !S.membersOpen}
+    <!-- On a phone: one line where the call's own pill will sit, not a ring
+         card over the top bar (OwnDeviceLine). On Home it sits above the tab
+         bar instead, so it never covers the guild strip or the header. Switch
+         joins from where you are, without opening the room, so the call's
+         pill takes the line's place: the line turns into the call. -->
+    <OwnDeviceLine
+      device={ownDeviceCall.name}
+      where={ownDeviceWhere}
+      at={S.drawerOpen ? "bottom" : "top"}
+      onSwitch={() => joinVoice(ownDeviceCall.channelId)}
+      onDismiss={() => (ownCardHidden = ownDeviceCall.channelId)}
+    />
+    {/if}
+  {:else if ownDeviceCall && !call && !otherPageCall && ownCardHidden !== ownDeviceCall.channelId}
     <div class="ring-card invite own-device-call" role="status">
       <div class="ring-info">
         <strong>In call on {ownDeviceCall.name || "your other device"}</strong>

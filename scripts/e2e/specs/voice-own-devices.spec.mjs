@@ -7,7 +7,8 @@ import { test } from "../harness.mjs";
 // A call in progress: the sidebar bar on a computer, the pill on a phone.
 const bar = (app) => app.page.locator(".voice-bar:visible, .voice-line:visible, .call-pill:visible").first();
 const ringCard = (app) => app.page.locator(".ring-card:not(.invite)");
-const ownCard = (app) => app.page.locator(".ring-card.own-device-call");
+// The card on a computer, the one line on a phone (OwnDeviceLine).
+const ownCard = (app) => app.page.locator(".ring-card.own-device-call, .odl");
 const room = (app, name) => app.page.locator(".channel", { hasText: name }).first();
 
 async function threeOfUs(world, channels = []) {
@@ -44,6 +45,15 @@ test("answering on one device stops the ring on the other, and Switch here moves
   await ringCard(p).waitFor({ state: "detached", timeout: 15000 });
   await ownCard(p).waitFor({ timeout: 20000 });
   assert.match(await ownCard(p).innerText(), /In call on/);
+  // On the phone it is one slim line under the top bar, not a ring-sized
+  // card laid over the header and its navigation.
+  {
+    const line = await ownCard(p).boundingBox();
+    const bars = p.page.locator(".mtopbar:visible");
+    const top = (await bars.count()) ? await bars.first().boundingBox() : null;
+    assert.ok(line.height <= 64, `the phone's line is ${line.height}px tall`);
+    assert.ok(!top || line.y >= top.y + top.height - 1, `the line (y ${line.y}) covers the top bar (to ${top && top.y + top.height})`);
+  }
   await shot(p, "in call on the laptop");
   // Through several heartbeats: it does not start ringing again.
   for (let i = 0; i < 3; i++) {

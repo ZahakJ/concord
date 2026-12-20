@@ -12,6 +12,9 @@
   // every touch), and it could be parked over the top bar's buttons or dragged
   // until its own Mute/Leave row was below the bottom of the screen.
   import Avatar from "./Avatar.svelte";
+  import { fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
+  import { reducedMotion } from "./lib/motion.js";
   import Icon from "./Icon.svelte";
   import CallPill from "./CallPill.svelte";
   import { speakLevel } from "./lib/speaklevel.js";
@@ -333,6 +336,7 @@
   // 70px default parked this widget squarely on top of it, covering the Members
   // and ⋯ buttons.
   let topOffset = $state(0);
+  const arrive = (node) => (reducedMotion() ? { duration: 0 } : fly(node, { y: -6, duration: 280, delay: 40, easing: cubicOut, opacity: 0 }));
   function measureTop() {
     const bar = document.querySelector(".mtopbar");
     topOffset = bar ? Math.round(bar.getBoundingClientRect().bottom) : 52;
@@ -382,7 +386,10 @@
 <svelte:window onresize={phone ? measureTop : onResize} />
 
 {#if phone}
-  <div class="phone-call" class:shelved class:trouble={!health.live} style="top:{topOffset}px">
+  <!-- Arrives with a short drop from the top bar: where a "Switch" line of
+       another device's call left (OwnDeviceLine), so the handoff reads as the
+       line becoming the call. -->
+  <div class="phone-call" class:shelved class:trouble={!health.live} style="top:{topOffset}px" in:arrive|global>
     <div class="pill-row">
       <CallPill {label} {onReturn} />
     </div>
