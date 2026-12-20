@@ -529,16 +529,18 @@ func (b *bot) onMessage(m domain.Message) {
 	since := b.newsSince()
 	first := b.take(m)
 	fresh, prev := b.remember(m.ID, m.Content)
-	sender := b.svc.AccountFingerprintOf(m.Sender)
-	b.diffReactions(m, sender, fresh, since)
+	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
+	if err != nil {
+		return // a channel we cannot place (e.g. a closed DM): nothing to address a reply to
+	}
+	// Who the line speaks for, which for a meeting guest's line is not the
+	// host whose key signed it (botguest.go).
+	sender, name, kind := b.author(g, m)
+	b.diffReactions(g, c, m, sender, fresh, since)
 	// Its own words never come back as input: a bot that answers itself
 	// loops. Its other devices count as itself too.
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
 		return
-	}
-	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
-	if err != nil {
-		return // a channel we cannot place (e.g. a closed DM): nothing to address a reply to
 	}
 	switch {
 	case first && fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(since) && !m.Sent.After(time.Now().Add(newsSlack)):
@@ -547,18 +549,11 @@ func (b *bot) onMessage(m domain.Message) {
 		// on every restart. A message is news once, the first time its id is
 		// seen (take), and never when it is dated ahead of now by more than
 		// a clock's error.
-		name := b.svc.NickOf(g.ID, sender)
-		if name == "" {
-			name = m.Name
-		}
-		if name == "" {
-			name = b.svc.ProfileName(sender)
-		}
 		why := b.svc.MentionReasons(m)
 		b.emit(botMessageEvent{
 			Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
-			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: m.Kind,
+			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind,
 			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
 			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
 		})
@@ -1218,7 +1213,7 @@ func pruneFetched(dir string, now time.Time) {
 // was last seen, its own messages included: a thumbs-up on the bot's question
 // is an answer. What a message already carried when the bot first saw it is
 // history and is only recorded. The bot's own reactions are not reported.
-func (b *bot) diffReactions(m domain.Message, sender string, fresh bool, since time.Time) {
+func (b *bot) diffReactions(g domain.Guild, c domain.Channel, m domain.Message, sender string, fresh bool, since time.Time) {
 	now := map[string]bool{}
 	for emoji, fprs := range m.Reactions {
 		for _, f := range fprs {
@@ -1248,10 +1243,6 @@ func (b *bot) diffReactions(m domain.Message, sender string, fresh bool, since t
 		}
 	}
 	if len(keys) == 0 {
-		return
-	}
-	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
-	if err != nil {
 		return
 	}
 	sort.Strings(keys)
