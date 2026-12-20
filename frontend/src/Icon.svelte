@@ -100,6 +100,10 @@
     screenOff: "M2 3.5h12v8H2z M6 14h4 M8 11.5V14 M2 2.5l12 11",
     camera: "M2 4.5h8v7H2z M10 7l3.5-2v6L10 9",
     cameraOff: "M2 4.5h8v7H2z M10 7l3.5-2v6L10 9 M2 2.5l12 11",
+    // A stills camera: body, the hump over the lens, the lens. The attach
+    // row's Camera takes a photo; `camera` above is a video camera and stays
+    // on Record video and the call's video toggle.
+    photoCamera: "M2 5.5h2.6l1.2-2h4.4l1.2 2H14v8H2z M8 11.6a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z",
     // A still picture, not a camcorder. `camera` is the call's video toggle
     // and the QR scanner; using it for "pick a guild icon" made a photograph
     // wear the same glyph as "turn your video off".

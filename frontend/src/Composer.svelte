@@ -69,6 +69,8 @@
   import { stageLarge } from "./lib/transfers.svelte.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { parseShare, skippedNote } from "./lib/sharein.js";
+  import { CAPTURE, captureRefusal } from "./lib/capture.js";
+  import { openSystemSettings } from "./lib/notify.js";
   import { deferredLine } from "./lib/chips.js";
   import { cachedAttachment } from "./lib/attachments.js";
   import { voiceMembersFor, startDM } from "./lib/state.svelte.js";
@@ -2389,6 +2391,21 @@
       picking = false;
     }
   }
+  // A capture came back with nothing: the person backed out of the camera
+  // app, or Android refused the camera (lib/capture.js). Only the refusal is
+  // said, with the way to the app's settings.
+  async function captureCancelled(kind) {
+    const core = window.Capacitor?.Plugins?.ConcordCore;
+    if (!androidApp || !core?.cameraStatus) return;
+    let status;
+    try {
+      status = await core.cameraStatus();
+    } catch {
+      return;
+    }
+    const r = captureRefusal(kind, status);
+    if (r) flash(r.text, "error", { label: r.action, run: openSystemSettings });
+  }
   const addItems = $derived(
     [
       picker && { id: "media", row: true, label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
@@ -2397,8 +2414,8 @@
       // where "take a photo" would open a file picker and shrug. The Android
       // app always has a camera: an emulator, or a phone with a mouse paired,
       // reports a fine pointer.
-      (coarse || androidApp) && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
-      (coarse || androidApp) && { id: "video", label: "Record video", icon: "camera", title: "Film a clip and send it", disabled: !ch, run: () => videoInput.click() },
+      (coarse || androidApp) && { id: "camera", row: true, ...CAPTURE.camera, disabled: !ch, run: () => cameraInput.click() },
+      (coarse || androidApp) && { id: "video", ...CAPTURE.video, disabled: !ch, run: () => videoInput.click() },
       // No vendor named: which service the Search tab reaches is the
       // rendezvous operator's choice, and the picker reports it.
       { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (mobile ? dockEv("openGif") : (S.modal = { kind: "gifs" })) },
@@ -2684,6 +2701,7 @@
       capture="environment"
       bind:this={cameraInput}
       style="display:none"
+      oncancel={() => captureCancelled("camera")}
       onchange={(e) => {
         [...(e.currentTarget.files ?? [])].forEach((f) => attachFile(f));
         e.currentTarget.value = "";
@@ -2698,6 +2716,7 @@
       capture="environment"
       bind:this={videoInput}
       style="display:none"
+      oncancel={() => captureCancelled("video")}
       onchange={(e) => {
         [...(e.currentTarget.files ?? [])].forEach((f) => attachFile(f));
         e.currentTarget.value = "";

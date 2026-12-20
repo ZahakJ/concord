@@ -306,6 +306,20 @@ public class ConcordCorePlugin extends Plugin {
         ShareIntake.takeDeferred(getContext(), call.getString("token"), call::resolve);
     }
 
+    /**
+     * Whether Concord may use the camera now. The attach row's Camera and
+     * Record video hand off to the camera app through the WebView, which
+     * asks for the permission and, refused, answers with no file and no
+     * word; the page asks this when that happens and says what to do.
+     */
+    @PluginMethod
+    public void cameraStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("granted", androidx.core.content.ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        call.resolve(r);
+    }
+
     /** The page has staged (or given up on) these shared copies: delete them. */
     @PluginMethod
     public void releaseShared(PluginCall call) {
