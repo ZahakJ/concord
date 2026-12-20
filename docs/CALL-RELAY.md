@@ -433,8 +433,9 @@ done; the relay is not deployed.
    every run passes.
 3. Read the machine's CPU and memory with eight probe pairs held open for ten
    minutes, and correct the capacity section above. One client address holds
-   four allocations, so this is `relayprobe --staged --hold 10m --pairs 2
-   https://<host>` from four networks at once.
+   sixteen allocations, so this is `relayprobe --staged --hold 10m --pairs 8
+   https://<host>` from one network (it was two pairs from four networks while
+   an address held four).
 4. Two phones on two carrier networks, a development build that asks for the
    staged relay: audio both ways, counted as RTP packets on both ends, for
    ten minutes; then the same with one phone on a network that drops UDP.
@@ -471,8 +472,9 @@ building them, where this page left it open or said otherwise:
   mints one in a room of its own making (`u` and 64 random bits), counted
   apart, two allocations at most. All such allocations pair with each other,
   since today's two ends each ask on their own, and never with a scoped room.
-  They come out of a second budget per address, ten and then one every thirty
-  seconds; past it `/turn` still answers and leaves the relay out.
+  They come out of a second budget per address, sixteen (ten until the
+  meeting fixes below) and then one every thirty seconds; past it `/turn`
+  still answers and leaves the relay out.
 - **The budget's edge.** At the daily budget the relay takes no new
   allocation and leaves `/turn` (staged or not). Calls already up may go on
   to a tenth over it; then the switch carries nothing until midnight UTC. So
@@ -533,7 +535,8 @@ anonymous host on the internet would meet it. What it changed:
   credentials with no room, which all pair, that is a stranger receiving the
   tail of someone's (encrypted) call and able to send into it. The pool now
   moves forward only when an allocation is bound to its room, and one address
-  begins sixteen allocations and then one every two seconds.
+  begins thirty-two allocations (sixteen until the meeting fixes below) and
+  then one every two seconds.
 - **A missing PROXY handler is said.** Behind the edge a connection without
   the header is refused. If the service is declared without the handler that
   is every client, while the self-check from loopback passes: July's shape.
@@ -544,9 +547,10 @@ anonymous host on the internet would meet it. What it changed:
 
 What it leaves, stated:
 
-- **The relay can be filled.** Sixteen client addresses holding four
-  allocations each are all sixty-four; thirty-two holding eight authenticated
-  connections each are every connection. A relay open to guests has only
+- **The relay can be filled.** Four client addresses holding sixteen
+  allocations each are all sixty-four; eight holding thirty-two authenticated
+  connections each are every connection. (Before the meeting fixes below it
+  took sixteen and thirty-two addresses.) A relay open to guests has only
   addresses to count by. The quotas per peer ID of slice 5 are the answer for
   members; for now a full relay fails its self-check and leaves `/turn`.
 - **The budget can be spent.** A few addresses relaying to themselves at the
@@ -611,17 +615,59 @@ the room token is drawn by the offerer, so anyone can draw one.
   that a call's connections could share one between refreshes, was tried and
   undone: a web engine allocates once per local network, and the browser
   suite's two ends on one address saw the first take all four of the
-  address's allocations and leave the second none.
+  address's allocations and leave the second none. The sharing itself is
+  gone since (see "Meetings" below): every connection gathers with a
+  credential of its own.
 - **A silent relayed call said in the app: can follow.** It is diagnosis. The
   outside half, the hourly probe, is in place, and the call log already
   records each call's path.
 
 The limits that listing leaves are those of "The review": the relay can be
 filled and the budget spent by a few addresses, which costs availability and
-not money. And until room tokens come, a call's connections share one
-credential of two allocations between refreshes, so in a group call an
-end's second relayed connection may find it spent; a one-to-one call, the case that
-prompted listing, is not affected.
+not money. Until 2026-12-20 a call's connections also shared one
+credential of two allocations between refreshes, so in a group call an end's
+second relayed connection could find it spent; "Meetings" below is what
+that cost and how it was ended.
+
+### Meetings (2026-12-20)
+
+An instant meeting makes its host's every connection relay-only, so the
+limit above was hit by the first meeting with three people in it. In the
+owner's meeting of 2026-12-20 the host's call log shows the connections to
+guests gathering one relayed candidate or none, completing their gathering
+after forty seconds, and never checking a pair; a guest page sat at "waiting
+for the host" with the host's tile present, and a member was heard only after
+a refresh happened to hand out a new credential. The host's desktop has five
+local networks (a wired link and container bridges), so its engine asks five
+times per connection; a guest's browser on the same machine shared the
+address.
+
+Three things were wrong, each enough on its own. The app gave every
+connection one credential, good for two allocations, so the third connection
+of a call had none. One address held four allocations and eight connections
+and began sixteen allocations at once, where a host with four connections on
+five networks opens twenty connections and asks twenty times. And the guest
+page fetched its servers once per join, kept an earlier join's spent
+credential when the fetch failed, and never gathered again, so a guest that
+was refused stayed refused.
+
+The app now keeps one unused set of servers in hand: a new connection, and
+every ICE restart, takes it and another is asked for at once
+(frontend/src/lib/voice.js, `_takeIce`; icefresh.test.mjs). An answer that
+lost the relay is not taken over one that had it. The relay's per-address
+ceilings are sixteen allocations, thirty-two connections, thirty-two
+allocation starts and forty unauthenticated answers in a burst, and sixteen
+unscoped credentials (`TestMeetingHostAndGuestBehindOneAddress` is the
+meeting above: four host connections and a guest, five networks each, one
+address; the old ceilings gave the third connection nothing). What one
+credential allocates stays two, and the node's ceilings are unchanged, so
+what a stranger can hold of the node grows from a sixteenth to a quarter
+per address: availability, not money, as above. The guest page starts each
+join with fresh servers, and a connection that has not come up ten seconds
+after the host's offer, that gathered no relayed candidate, or that failed
+asks for fresh servers and restarts ICE, at a walking pace for as long as
+the guest stays, saying plainly after the second try that the call is not
+connecting and what to check.
 
 ### The spike
 

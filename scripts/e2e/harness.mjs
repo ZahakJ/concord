@@ -178,6 +178,10 @@ export async function startRendezvous({ bin, port, dir }) {
       CONCORD_TURN_PORT: String(turn),
       // Test-only secret; it guards a relay on loopback for one run.
       CONCORD_TURN_SECRET: "e2e-turn-secret",
+      // E2E_RDV_TURN_ADVERTISE=1 lists the relay at /turn for everyone, as a
+      // production node does, so a browser guest's page is given it
+      // (voice-meeting-relay). Without it the relay stays staged.
+      ...(process.env.E2E_RDV_TURN_ADVERTISE === "1" ? { CONCORD_TURN_ADVERTISE: "1" } : {}),
       // The door the node announces, so the relay addresses in a reservation
       // (every core's circuit address) go through it.
       ...(process.env.E2E_RDV_WS_HOST ? { CONCORD_P2P_WS_ADDR: `/ip4/${process.env.E2E_RDV_WS_HOST}/tcp/${guest}/ws` } : {}),

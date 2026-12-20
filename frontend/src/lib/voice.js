@@ -77,6 +77,16 @@ const WATCHDOG_MS = 1000;
 // servers the call started with. So while a call is up its servers are asked
 // for again every ICE_REFRESH_MS, and a restart that finds them older than
 // ICE_STALE_MS asks first, waiting at most ICE_REFRESH_WAIT_MS.
+//
+// Each connection also gathers with a credential of its own. The relay lets
+// one credential with no room hold two allocations (turnUnscopedAllocs), and
+// a web engine takes one per local network, so a second connection gathering
+// with the first one's credential found it spent: no relayed candidate, and
+// in a meeting, where the host's every connection is relay-only, a guest or
+// member stuck on "connecting" until a refresh happened to hand out a new one.
+// So the mesh keeps one unused set in hand (this.iceServers while _iceUsed is
+// false): a new connection takes it and another is asked for at once, and an
+// ICE restart takes a fresh one too.
 const ICE_REFRESH_MS = 3 * 60 * 1000;
 const ICE_STALE_MS = 4 * 60 * 1000;
 const ICE_REFRESH_WAIT_MS = 2000;
@@ -106,6 +116,10 @@ const SHARE_CAPPED_HEIGHT = 540;
 // envelope follower per meter (lib/speaklevel.js), sampled here at a steady
 // cadence and drawn there on animation frames.
 const SAMPLE_MS = 50;
+
+// hasTurn says whether a list of ICE servers carries a relay credential.
+const hasTurn = (servers) =>
+  (servers || []).some((s) => [].concat(s?.urls || []).some((u) => String(u).startsWith("turn:")));
 
 export class VoiceMesh {
   // selfPeerId: our libp2p peer id; channelId: the voice room; relay(to, json)
@@ -141,6 +155,9 @@ export class VoiceMesh {
     this.refreshIce = refreshIce;
     this._iceAt = Date.now();
     this._iceAsking = null;
+    // Whether this.iceServers' relay credential has been given to a
+    // connection already (see ICE_REFRESH_MS).
+    this._iceUsed = false;
     // forceRelay = never emit our real address: only relayed candidates, so a
     // call peer (e.g. a stranger on a meeting link) can't learn our IP. Requires
     // a TURN relay to be reachable, or the call can't connect.
@@ -734,6 +751,7 @@ export class VoiceMesh {
   }
 
   stop() {
+    this._stopped = true;
     this.stopVideo("screen");
     this.stopVideo("camera");
     this._teardownChain();
@@ -978,8 +996,14 @@ export class VoiceMesh {
       // waited for: if it comes and nothing has connected, it restarts again
       // with it (_attachRelay).
       if (iceRestart && !peer.relay && this.relayFor) peer.relayReady = this._attachRelay(peerId, peer);
-      if (iceRestart && this.refreshIce && Date.now() - this._iceAt > ICE_STALE_MS) {
-        await Promise.race([this._freshIce(), new Promise((r) => setTimeout(r, ICE_REFRESH_WAIT_MS))]);
+      // A restart gathers again, so it gets a credential of its own: the
+      // one it gathered with may be spent (or refused at the relay's door),
+      // which is often why it is restarting at all.
+      if (iceRestart && this.refreshIce) {
+        if (this._iceUsed || Date.now() - this._iceAt > ICE_STALE_MS) {
+          await Promise.race([this._freshIce(), new Promise((r) => setTimeout(r, ICE_REFRESH_WAIT_MS))]);
+        }
+        this._giveIce(peer);
       }
       if (iceRestart) {
         this.callLog("ice.restart", { peer: peerId, n: peer.attempts, state: pc.iceConnectionState, relayKnown: !!peer.relay });
@@ -1031,13 +1055,17 @@ export class VoiceMesh {
     this._renegotiate(peerId, peer, true);
   }
 
-  // _freshIce asks for the call's servers again and gives them to every
-  // connection, each with its own member relay. A connection keeps the
-  // allocations it holds; the new servers are what its next gathering uses
-  // (a restart, or a peer that joins later). One request at a time; a failed
-  // one is tried again after a minute, keeping the servers there are.
+  // _freshIce asks for the call's servers again and keeps them in hand,
+  // unused, for the next connection or restart to take (_takeIce). A
+  // connection keeps the allocations it holds. A connection that had to
+  // gather with a credential another was already using is given this one,
+  // and restarted if that is what it takes. One request at a time; a failed
+  // one is tried again after a minute, keeping the servers there are. An
+  // answer that lost the relay the call had (the gateway's budget for this
+  // address spent) counts as a failure: a relay-only call cannot use it.
   _freshIce() {
     if (this._iceAsking) return this._iceAsking;
+    let got = false;
     this._iceAsking = (async () => {
       let fresh = null;
       try {
@@ -1045,27 +1073,59 @@ export class VoiceMesh {
       } catch {
         fresh = null;
       }
-      if (!Array.isArray(fresh) || !fresh.length) {
+      if (!Array.isArray(fresh) || !fresh.length || (hasTurn(this.iceServers) && !hasTurn(fresh))) {
         this._iceAt = Date.now() - ICE_REFRESH_MS + 60000;
         return;
       }
+      got = true;
       this.iceServers = fresh;
       this._iceAt = Date.now();
-      for (const peer of this.peers.values()) {
-        if (peer.pc.signalingState === "closed") continue;
-        try {
-          peer.pc.setConfiguration({
-            iceServers: peer.relay ? [...fresh, peer.relay.iceServer] : fresh,
-            iceTransportPolicy: this.iceTransportPolicy,
-          });
-        } catch (err) {
-          console.warn("voice ice refresh", err);
+      this._iceUsed = false;
+      for (const [peerId, peer] of this.peers) {
+        if (!peer.sharedIce || peer.pc.signalingState === "closed") continue;
+        peer.sharedIce = false;
+        const ice = peer.pc.iceConnectionState;
+        if (ice === "connected" || ice === "completed") continue;
+        this._giveIce(peer);
+        // Gathering already ran with the shared credential: gather again.
+        if (peer.pc.iceGatheringState && peer.pc.iceGatheringState !== "new") {
+          peer.relayRestart = true;
+          this._relayArrived(peerId, peer);
         }
+        break; // one set, one connection; the next is asked for below
       }
     })().finally(() => {
       this._iceAsking = null;
+      // Handed out already (to a connection that was waiting): ask for the
+      // next. Never after a failure, which waits for the watchdog's minute.
+      if (got && this._iceUsed && !this._stopped) this._freshIce();
     });
     return this._iceAsking;
+  }
+
+  // _takeIce hands out the servers in hand for one connection's gathering
+  // and asks for the next set. shared says the credential in them was
+  // already another connection's (no fresh one had come yet).
+  _takeIce() {
+    const shared = this._iceUsed && !!this.refreshIce && hasTurn(this.iceServers);
+    this._iceUsed = true;
+    if (this.refreshIce) this._freshIce();
+    return { servers: this.iceServers, shared };
+  }
+
+  // _giveIce sets the servers in hand on one connection, with its member
+  // relay, for its next gathering.
+  _giveIce(peer) {
+    const { servers, shared } = this._takeIce();
+    peer.sharedIce = shared;
+    try {
+      peer.pc.setConfiguration({
+        iceServers: peer.relay ? [...servers, peer.relay.iceServer] : servers,
+        iceTransportPolicy: this.iceTransportPolicy,
+      });
+    } catch (err) {
+      console.warn("voice ice refresh", err);
+    }
   }
 
   // _setRelay adds relay r to peer's ICE servers, and says whether it did.
@@ -1497,12 +1557,16 @@ export class VoiceMesh {
   }
 
   addPeer(peerId) {
+    const ice = this._takeIce();
     const pc = new RTCPeerConnection({
-      iceServers: this.iceServers,
+      iceServers: ice.servers,
       iceTransportPolicy: this.iceTransportPolicy,
     });
     const peer = {
       pc,
+      // Gathering with a relay credential another connection holds too: given
+      // its own when one comes (_freshIce).
+      sharedIce: ice.shared,
       makingOffer: false,
       ignoreOffer: false,
       ignoredOffer: null, // their offer we set aside in glare (see _yield)

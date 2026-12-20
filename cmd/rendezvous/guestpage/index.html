@@ -1006,19 +1006,34 @@
       // behind another only through this node's STUN responder or relay.
       let ICE = [];
       let relayOnly = false;
-      async function loadIce() {
-        try {
-          const r = await fetch("/turn", { cache: "no-store" });
-          if (!r.ok) return;
-          const cfg = await r.json();
-          if (cfg?.iceServers?.length) {
-            ICE = cfg.iceServers;
-            relayOnly = cfg.iceServers.some((s) =>
-              [].concat(s.urls || []).some((u) => String(u).startsWith("turn:")),
-            );
+      const hasTurn = (servers) =>
+        (servers || []).some((s) => [].concat(s.urls || []).some((u) => String(u).startsWith("turn:")));
+      // askIce fetches this node's call servers: the list, or null when the
+      // node gave no usable answer after a few tries.
+      async function askIce() {
+        for (let i = 0; i < 3; i++) {
+          if (i) await new Promise((r) => setTimeout(r, 400 * i));
+          try {
+            const r = await fetch("/turn", { cache: "no-store" });
+            if (!r.ok) continue;
+            const cfg = await r.json();
+            return Array.isArray(cfg?.iceServers) ? cfg.iceServers : [];
+          } catch {
+            /* asked again */
           }
-        } catch {
-          /* no relay on this deployment — direct call */
+        }
+        return null;
+      }
+      // loadIce sets the servers for a join. Each join starts clean: the
+      // servers of an earlier join hold a credential the relay no longer
+      // accepts, and reusing them gathered nothing at all.
+      async function loadIce() {
+        ICE = [];
+        relayOnly = false;
+        const got = await askIce();
+        if (got?.length) {
+          ICE = got;
+          relayOnly = hasTurn(got);
         }
       }
 
@@ -1592,6 +1607,63 @@
         primedAudio.play?.().catch(() => {});
         try { audioCtx(); } catch { /* metering is best effort */ }
       }
+      // ---------------------------------------------------------------------
+      // A connection that does not come up. The host's offer arrived, so the
+      // two ends are talking, but no path does: most often the relay refused
+      // an allocation (its per-address limits, or a credential another tab
+      // spent), sometimes a network or browser setting that blocks calls.
+      // Waiting changes nothing, because nothing gathers again by itself. So
+      // the page asks for fresh servers and restarts ICE, sooner at first and
+      // then at a walking pace for as long as the guest stays, and says
+      // plainly what is wrong instead of "waiting for the host" for good.
+      // ---------------------------------------------------------------------
+      const STUCK_FIRST_MS = 10000;
+      const STUCK_STEPS_MS = [10000, 15000, 30000];
+      let stuckAt = Infinity; // when the connection counts as stuck
+      let stuckT = 0;
+      let retries = 0;
+      let relayCands = 0;
+      function startStuckWatch() {
+        clearInterval(stuckT);
+        stuckAt = Infinity;
+        retries = 0;
+        stuckT = setInterval(() => {
+          if (!pc || !inCall || pc.connectionState === "connected" || Date.now() < stuckAt) return;
+          stuckAt = Infinity; // re-armed when this try is under way
+          retryCall();
+        }, 1000);
+      }
+      async function retryCall() {
+        const me = pc;
+        retries++;
+        setStat("trying again…");
+        if (retries === 2) {
+          sayOnce(
+            "stuck",
+            relayOnly
+              ? "⚠️ The call isn't connecting through this meeting's relay. It keeps trying. If it never connects, leave the call and join again, and check that no VPN or browser setting is blocking calls."
+              : "⚠️ The call isn't connecting. It keeps trying. If it never connects, leave the call and join again, and check that no VPN or browser setting is blocking calls.",
+          );
+        }
+        const got = await askIce();
+        if (me !== pc || !inCall) return;
+        // A fresh relay credential, never a downgrade: a relay-only call
+        // that got an answer without the relay keeps what it had.
+        if (got?.length && (!relayOnly || hasTurn(got))) {
+          ICE = got;
+          try {
+            pc.setConfiguration({ iceServers: ICE, iceTransportPolicy: relayOnly ? "relay" : "all" });
+          } catch (err) {
+            console.warn("ice config", err);
+          }
+        }
+        relayCands = 0;
+        // Fires negotiationneeded: we offer with new ICE credentials, and the
+        // app, which answers, gathers again on its side too.
+        try { pc.restartIce(); } catch (err) { console.warn("ice restart", err); }
+        stuckAt = Date.now() + STUCK_STEPS_MS[Math.min(retries - 1, STUCK_STEPS_MS.length - 1)];
+      }
+
       async function joinCall(opts) {
         if (inCall || !meetingOpen()) return;
         const listen = opts?.listenOnly === true;
@@ -1661,7 +1733,20 @@
         // scratch.
         try { pc.addTransceiver("video", { direction: "recvonly" }); } catch {}
 
-        pc.onicecandidate = (e) => e.candidate && sig({ candidate: e.candidate });
+        relayCands = 0;
+        pc.onicecandidate = (e) => {
+          if (!e.candidate) return;
+          if (/ typ relay/.test(e.candidate.candidate || "")) relayCands++;
+          sig({ candidate: e.candidate });
+        };
+        // Gathering over with no relayed candidate on a relay-only call: the
+        // relay refused us (or cannot be reached), and nothing can connect.
+        // Try again now rather than waiting out the stuck timer.
+        pc.onicegatheringstatechange = () => {
+          if (pc?.iceGatheringState === "complete" && relayOnly && !relayCands && hostHere) {
+            stuckAt = Math.min(stuckAt, Date.now() + 1500);
+          }
+        };
         // We negotiate too, or our camera would never get an m-line: the app
         // only offers slots for the tracks IT sends, so a host with their camera
         // off would never receive ours. We're the polite peer, so on a collision
@@ -1684,10 +1769,17 @@
         pc.ontrack = onRemoteTrack;
         pc.onconnectionstatechange = () => {
           const st = pc.connectionState;
-          if (st === "connected") setStat("connected");
-          else if (st === "connecting") setStat("connecting…");
-          else if (st === "failed" || st === "disconnected") setStat("connection lost");
+          if (st === "connected") {
+            setStat("connected");
+            retries = 0;
+            stuckAt = Infinity;
+          } else if (st === "connecting") setStat(retries ? "trying again…" : "connecting…");
+          else if (st === "failed" || st === "disconnected") {
+            setStat("connection lost");
+            stuckAt = Math.min(stuckAt, Date.now() + (st === "failed" ? 1000 : 5000));
+          }
         };
+        startStuckWatch();
 
         // Tell the app we're here; it opens the connection and offers.
         send({ type: "call", action: "join" });
@@ -1880,6 +1972,9 @@
           if (data.description) {
             if (data.description.type === "offer" && !hostHere) {
               hostHere = true;
+              // From here the connection should come up within seconds. If
+              // it does not, it is retried with fresh servers (stuckWatch).
+              stuckAt = Date.now() + STUCK_FIRST_MS;
               // The host is listening now. Re-send the notes that label our
               // streams — any we sent earlier went nowhere if they weren't in
               // the call yet.
@@ -1937,6 +2032,10 @@
         voiceStreamId = "";
         focusKey = null;
         hostHere = false;
+        clearInterval(stuckT);
+        stuckT = 0;
+        stuckAt = Infinity;
+        retries = 0;
         autoFocused = false;
         clearInterval(monitor);
         monitor = null;

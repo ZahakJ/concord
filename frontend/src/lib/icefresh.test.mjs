@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 
 // The rendezvous relay's credentials must begin an allocation within five
-// minutes. While a call is up its servers are asked for again, every
-// connection is given them, a peer who joins later gathers with them, and a
-// late ICE restart asks first when what it holds is old.
+// minutes, and one credential holds two allocations. While a call is up its
+// servers are asked for again; every connection, and every ICE restart,
+// gathers with a credential of its own.
 globalThis.$state = (x) => x;
 const made = [];
 const order = [];
@@ -68,57 +68,76 @@ const MIN = 60 * 1000;
     iceServers: turn(0),
     refreshIce: async () => answer(),
   });
+  // The first connection takes the servers the call started with, and the
+  // next set is asked for at once.
   const p1 = mesh.addPeer("m");
-  const p2 = mesh.addPeer("n");
-  p2.relay = { iceServer: { urls: ["turn:member:1?transport=tcp"], username: "m", credential: "p" } };
   assert.equal(p1.pc.config.iceServers[1].username, "u0");
-
-  // Young servers: nothing is asked.
-  mesh._tick();
   await tick(5);
-  assert.equal(asked, 0, "servers a minute old were asked for again");
+  assert.equal(asked, 1, "the next connection's servers were not asked for");
 
-  // Three minutes on: asked once, however many ticks pass meanwhile.
+  // The relay lets one credential hold two allocations, and an engine takes
+  // one per local network: a second connection on the first one's credential
+  // found it spent. Each connection gathers with a credential of its own.
+  const p2 = mesh.addPeer("n");
+  assert.equal(p2.pc.config.iceServers[1].username, "u1", "two connections share one relay credential");
+  await tick(5);
+  const p3 = mesh.addPeer("o");
+  assert.equal(p3.pc.config.iceServers[1].username, "u2");
+  await tick(5);
+
+  // Two at once: the second has to share until a set comes, then is given it.
+  answer = () => new Promise((r) => setTimeout(() => r(turn(++asked)), 20));
+  const p4 = mesh.addPeer("p");
+  const p5 = mesh.addPeer("q");
+  assert.equal(p4.pc.config.iceServers[1].username, "u3");
+  assert.equal(p5.sharedIce, true, "a connection on a credential already in use is not marked");
+  await tick(60);
+  assert.equal(p5.pc.configs.at(-1).iceServers[1].username, `u${asked - 1}`, "the waiting connection was not given its own");
+  assert.notEqual(p5.pc.configs.at(-1).iceServers[1].username, "u3");
+  answer = () => turn(++asked);
+  await tick(30);
+
+  // The periodic refresh keeps the set in hand young and gives it to nobody.
+  p2.relay = { iceServer: { urls: ["turn:member:1?transport=tcp"], username: "m", credential: "p" } };
+  const before = p1.pc.configs.length;
   mesh._iceAt -= 3 * MIN + 1000;
   mesh._tick();
   mesh._tick();
   await tick(5);
-  assert.equal(asked, 1, "one refresh, not one per tick");
-  assert.equal(mesh.iceServers[1].username, "u1");
-  assert.equal(p1.pc.configs.at(-1).iceServers[1].username, "u1", "a connection was not given the fresh servers");
-  assert.deepEqual(
-    p2.pc.configs.at(-1).iceServers.map((s) => s.username),
-    [undefined, "u1", "m"],
-    "a connection with a member relay lost it, or kept the old servers",
-  );
+  assert.equal(p1.pc.configs.length, before, "a refresh pushed one credential to every connection");
 
-  // A peer who joins later gathers with what was fetched last.
-  const p3 = mesh.addPeer("o");
-  assert.equal(p3.pc.config.iceServers[1].username, "u1");
-
-  // A failed ask keeps the servers there are, and is tried again later.
+  // A failed ask keeps the servers there are, and is tried again later, not
+  // in a loop.
+  const n = asked;
   answer = () => {
     throw new Error("gateway down");
   };
   mesh._iceAt -= 3 * MIN + 1000;
   mesh._tick();
-  await tick(5);
-  assert.equal(mesh.iceServers[1].username, "u1", "a failed refresh dropped the servers");
+  await tick(20);
+  assert.equal(mesh.iceServers[1].username, `u${n}`, "a failed refresh dropped the servers");
   assert.ok(Date.now() - mesh._iceAt < 3 * MIN, "a failed refresh is asked again on every tick");
 
-  // An ICE restart with servers older than four minutes asks first, then restarts.
-  answer = () => turn(++asked);
-  mesh._iceAt = Date.now() - 4 * MIN - 1000;
-  order.length = 0;
-  p1.pc.connectionState = "failed";
-  await mesh._renegotiate("m", p1, true);
-  assert.equal(order.indexOf("restart") > order.indexOf("config") && order.indexOf("config") >= 0, true, `order: ${order}`);
-  assert.equal(p1.pc.configs.at(-1).iceServers[1].username, `u${asked}`);
+  // An answer without the relay (the gateway's budget spent) is a failure too.
+  answer = () => [{ urls: ["stun:rdv:3478"] }];
+  mesh._iceAt -= 3 * MIN + 1000;
+  mesh._tick();
+  await tick(5);
+  assert.equal(mesh.iceServers[1].username, `u${n}`, "a relay-less answer replaced the relay");
 
-  // A restart with young servers does not wait on the gateway.
-  const before = asked;
-  await mesh._renegotiate("m", p1, true);
-  assert.equal(asked, before, "a restart with young servers asked again");
+  // An ICE restart gathers with a credential of its own, set before the
+  // restart, keeping the member relay.
+  answer = () => turn(++asked);
+  order.length = 0;
+  p2.pc.connectionState = "failed";
+  await mesh._renegotiate("n", p2, true);
+  assert.ok(order.indexOf("config") >= 0 && order.indexOf("restart") > order.indexOf("config"), `order: ${order}`);
+  const got = p2.pc.configs.at(-1).iceServers.map((s) => s.username);
+  assert.equal(got[2], "m", "a restart lost the member relay");
+  assert.notEqual(got[1], "u1", "a restart gathered again on the credential it already spent");
+  const again = got[1];
+  await mesh._renegotiate("n", p2, true);
+  assert.notEqual(p2.pc.configs.at(-1).iceServers[1].username, again, "two restarts shared one credential");
   mesh.stop();
 }
 

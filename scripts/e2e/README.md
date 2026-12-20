@@ -36,6 +36,7 @@ run `npm --prefix frontend run build` yourself.
 | `PLAYWRIGHT_CORE` | | Where to find `playwright-core` (see below) |
 | `E2E_TIMEOUT_SCALE` | `1` | Multiplies every timeout, for slow or loaded machines |
 | `E2E_KEEP_RUN` | | Keep the run directory even when everything passed |
+| `E2E_RDV_TURN_ADVERTISE` | | `1` lists the rendezvous's relay at `/turn` for everyone, as a production node does; `voice-meeting-relay` needs it and skips without it |
 
 `playwright-core` is deliberately not a project dependency. Install it anywhere
 (`npm i playwright-core` in a scratch directory) and point `PLAYWRIGHT_CORE` at
