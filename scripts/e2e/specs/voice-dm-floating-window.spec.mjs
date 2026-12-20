@@ -38,7 +38,7 @@ test("a DM call put away keeps its floating window, and Minimize and Escape leav
   await min.click();
   await waitFor(async () => !(await stage(a).isVisible()), { timeout: 5000, message: "the full view to close" });
   await waitFor(async () => await dock(a).isVisible(), { timeout: 5000, message: "the floating window in the DM" });
-  assert.equal(await a.page.locator(".voice-bar").count(), 0, "the sidebar bar is folded to its line");
+  assert.equal(await a.page.locator(".voice-bar").count(), 1, "the DM keeps its sidebar call bar");
   await shot(a, "dm minimized");
 
   step("Return, then Escape: the same way out");

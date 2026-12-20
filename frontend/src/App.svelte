@@ -609,11 +609,10 @@
   // conversation is what you went back to read, and with the window hidden
   // there a minimized DM call left nothing on screen but the sidebar's line,
   // while the same call minimized in a guild kept its window.
-  const callFloats = $derived(
-    !!S.voice &&
-      !S.callStage &&
-      (S.isMobile || callElsewhere || sidebarHidden || isDMChannel(S.voice.channelId)),
-  );
+  // The sidebar keeps its full call bar there (dockFolds below): the DM's
+  // own bar is where its call status has always been read.
+  const dockFolds = $derived(!!S.voice && !S.callStage && (S.isMobile || callElsewhere || sidebarHidden));
+  const callFloats = $derived(dockFolds || (!!S.voice && !S.callStage && isDMChannel(S.voice.channelId)));
   const call = $derived(incomingCall());
 
   // Which guilds hold moments you have not watched (lib/momentsunseen): read
@@ -2681,7 +2680,7 @@
     >
       <ChannelList
         strip={!railModel}
-        callFloating={callFloats && !S.isMobile}
+        callFloating={dockFolds && !S.isMobile}
         onJoinVoice={joinVoice}
         onLeaveVoice={leaveVoice}
         onToggleMute={toggleMicMute}

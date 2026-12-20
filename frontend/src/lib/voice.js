@@ -924,10 +924,13 @@ export class VoiceMesh {
       const patience = peer.offerDelivered ? Math.max(quick, DELIVERED_OFFER_TIMEOUT_MS) : quick;
       const unanswered =
         (cs !== "connected" || pending) && peer.offerSentAt && now - peer.offerSentAt > patience;
-      // The glare case below is about an offer of theirs we hold back; it is
-      // decided on the short deadline either way.
-      const unansweredQuick =
-        (cs !== "connected" || pending) && peer.offerSentAt && now - peer.offerSentAt > quick;
+      // The glare case below: we hold back an offer of theirs while ours is
+      // owed an answer. If ours reached them they have it, and the polite
+      // side rolls its own back and answers when it gets to it; yielding on
+      // the short deadline then crossed with that answer on a slow path, both
+      // ends answered each other, and neither connected. So it waits the same
+      // patience as any delivered offer, and the short one when delivery is
+      // unknown (a peer that keeps its own offer is yielded to either way).
       // A connection that HAD worked and stopped. "disconnected" is often a
       // blip that heals itself, so give it a few seconds before spending an
       // attempt; "failed" never heals without an ICE restart.
@@ -942,7 +945,7 @@ export class VoiceMesh {
       // path slower than a second each answer came back to an offer already
       // replaced, and nothing ever connected.
       const awaiting = pending && peer.offerSentAt && now - peer.offerSentAt <= patience;
-      if (unansweredQuick && !broken && peer.ignoredOffer && !peer.makingOffer) {
+      if (unanswered && !broken && peer.ignoredOffer && !peer.makingOffer) {
         this._yield(peerId, peer);
       } else if ((unanswered || (broken && !awaiting)) && !peer.makingOffer) {
         // Giving up is only ever said about a connection that has never come
@@ -1095,7 +1098,10 @@ export class VoiceMesh {
   // answer without a number (an older client) applies as it always did.
   _staleAnswer(peer, ao) {
     const id = offerTag(ao);
-    if (!id || id === peer.offerSeq || peer.pc.signalingState !== "have-local-offer") return false;
+    if (!id) return false;
+    // Nothing of ours is waiting: whatever it answers was answered already.
+    if (peer.pc.signalingState !== "have-local-offer") return true;
+    if (id === peer.offerSeq) return false;
     const theirs = peer.offerUfrags.get(id);
     const ours = iceUfrag(peer.pc.localDescription?.sdp);
     return theirs !== undefined && theirs !== ours;
