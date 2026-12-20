@@ -1772,6 +1772,27 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.28 --------------------------------------------------------------
+  {
+    version: "0.69.28",
+    name: "phone-camera",
+    async run(k) {
+      // Maya opens the attach row on her phone, where Camera now opens the
+      // camera.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Field site", members: [maya, tomas] });
+      await tomas.send(g.channels["general"], "Is the gate at the lower hut still open? Send a picture if you pass it.");
+      await maya.waitForMessage(g.channels["general"], (m) => m.content.includes("lower hut"));
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: "phone", quiet: [g.id] });
+        await m.openChannel("general", "Field site");
+        await m.page.getByRole("button", { name: "Add photos and more" }).click();
+        await m.page.getByText("Camera", { exact: true }).first().waitFor();
+        await k.capture(m, "phone-camera", { x: 0, y: 0, width: 390, height: 844 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
