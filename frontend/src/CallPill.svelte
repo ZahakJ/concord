@@ -10,7 +10,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { speakLevel, ANY } from "./lib/speaklevel.js";
-  import { S, memberByFpr, nameFor, callHealth, voiceMembersFor, openCallStage } from "./lib/state.svelte.js";
+  import { S, faceFor, callHealth, voiceMembersFor, openCallStage } from "./lib/state.svelte.js";
   import { callClock } from "./lib/calltimer.svelte.js";
   import { haptic } from "./lib/touch.js";
 
@@ -24,12 +24,14 @@
   const faces = $derived.by(() => {
     if (others.length)
       return others.slice(0, 3).map((m) => {
-        const mem = memberByFpr(m.fingerprint);
-        return { key: m.peerId, name: nameFor(m.fingerprint), image: mem?.avatar || "", emoji: mem?.emoji || "", color: mem?.color || "", speaking: m.speaking };
+        // faceFor, not the open guild's roster: the pill is on screen over any
+        // chat, most of them ones the people in the call are not members of.
+        const f = faceFor(m.fingerprint);
+        return { key: m.peerId, name: f.name, image: f.image, emoji: f.emoji, color: f.color, speaking: m.speaking };
       });
     if (callGuild?.kind === "dm" && callGuild.dmPeer) {
-      const mem = memberByFpr(callGuild.dmPeer);
-      return [{ key: "", name: callGuild.name, image: callGuild.dmPeerAvatar || mem?.avatar || "", emoji: mem?.emoji || "", color: mem?.color || "", speaking: false }];
+      const f = faceFor(callGuild.dmPeer, callGuild.name);
+      return [{ key: "", name: callGuild.name, image: callGuild.dmPeerAvatar || f.image, emoji: f.emoji, color: f.color, speaking: false }];
     }
     return [];
   });

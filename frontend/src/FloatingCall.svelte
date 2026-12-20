@@ -17,7 +17,8 @@
   import { speakLevel } from "./lib/speaklevel.js";
   import {
     S,
-    memberByFpr,
+    faceFor,
+    personByFpr,
     nameFor,
     callHealth,
     voiceMembersFor,
@@ -305,16 +306,21 @@
       };
     }
     const fpr = S.voicePeerFpr[pid];
-    const m = fpr ? memberByFpr(fpr) : null;
-    const st = splitStatus(m?.status);
+    // Their face wherever this device knows them from, not only from the
+    // roster of the guild that is open: with another chat open the window
+    // drew the person you were talking to as fingerprint initials. faceFor
+    // walks the open roster, then contacts, then a name-derived colour, and
+    // its name is nameFor's, which also names browser guests.
+    const f = fpr ? faceFor(fpr) : null;
+    const st = splitStatus(fpr ? personByFpr(fpr)?.status : "");
     return {
       // Never the raw peer id: until the fingerprint lands there is no name to
       // show, and a hex string in a name's place reads as a crash rather than
       // as somebody arriving. Same rule as VoicePanel's participant().
-      name: m?.name || (fpr ? fpr.slice(0, 9) : "Joining…"),
-      emoji: m?.emoji || "",
-      color: m?.color || "",
-      image: m?.avatar || "",
+      name: f?.name || "Joining…",
+      emoji: f?.emoji || "",
+      color: f?.color || "",
+      image: f?.image || "",
       mood: st.emoji,
       moodTitle: st.text,
       speaking: S.voiceSpeaking.includes(pid),

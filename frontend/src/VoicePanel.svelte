@@ -17,6 +17,8 @@
     openMeetingDetails,
     S,
     memberByFpr,
+    faceFor,
+    personByFpr,
     nameFor,
     setPref,
     activeGuild,
@@ -310,7 +312,10 @@
 
   function participant(peerId) {
     const fpr = own(S.voicePeerFpr, peerId);
-    const mem = fpr ? memberByFpr(fpr) : null;
+    const mem = fpr ? personByFpr(fpr) : null;
+    // The face from wherever this device knows them (faceFor), not only from
+    // the open guild's roster: the call's people need not be in it.
+    const face = fpr ? faceFor(fpr) : null;
     return {
       ...moodOf(mem?.status),
       // nameFor is the one place names resolve — it knows about browser guests
@@ -323,9 +328,9 @@
       // tile reads as "someone is arriving"; a hex string reads as a crash.
       name: fpr ? nameFor(fpr) : "Joining…",
       pending: !fpr,
-      emoji: mem?.emoji || "",
-      color: mem?.color || "",
-      image: mem?.avatar || "",
+      emoji: face?.emoji || "",
+      color: face?.color || "",
+      image: face?.image || "",
     };
   }
 
@@ -1098,13 +1103,18 @@
     >
       <Icon name="hash" size={14} />
     </button>
+    <!-- The way out of the full view, said in words: a bare chevron here was
+         a control people did not find, and thought the view had none. The
+         call carries on in the floating window. Escape (desktop) and Back
+         (phone) do the same. -->
     <button
-      class="sh-swap sh-min"
-      use:tooltip={{ text: "Minimize the call" }}
+      class="sh-min"
+      use:tooltip={{ text: S.isMobile ? "Minimize — the call keeps going" : "Minimize — the call keeps going  (Esc)" }}
       aria-label="Minimize the call"
       onclick={() => closeCallStage()}
     >
       <Icon name="chevron" size={14} />
+      <span class="sh-min-label">Minimize</span>
     </button>
   </div>
 
@@ -1867,6 +1877,25 @@
     color: var(--text);
     background: var(--bg-3);
   }
+  .sh-min {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    height: 30px;
+    padding: 0 12px 0 10px;
+    margin-left: var(--sp-1);
+    border-radius: 999px;
+    font-size: var(--fs-compact);
+    font-weight: 600;
+    color: var(--text);
+    background: var(--bg-3);
+    border: 1px solid var(--border, transparent);
+  }
+  .sh-min:hover {
+    background: var(--bg-4, var(--bg-3));
+    filter: brightness(1.15);
+  }
   .sh-min :global(svg) {
     transform: rotate(90deg); /* chevron points down: put the call away */
   }
@@ -1877,8 +1906,9 @@
     display: none;
   }
   .voice-panel.phone .sh-min {
-    width: var(--tap-min);
+    min-width: var(--tap-min);
     height: var(--tap-min);
+    padding: 0 14px 0 12px;
     margin-right: calc(-1 * var(--sp-2));
   }
   .voice-panel.phone .sh-min :global(svg) {

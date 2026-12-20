@@ -604,8 +604,15 @@
   // On a phone the call's own conversation counts too: nothing else there
   // carries the call (the sidebar dock is a desktop thing), so putting the
   // stage away to read the chat left mute and hang-up two taps deep in ⋯.
+  //
+  // A DM call counts too, in its own DM. The DM is not a voice room: the
+  // conversation is what you went back to read, and with the window hidden
+  // there a minimized DM call left nothing on screen but the sidebar's line,
+  // while the same call minimized in a guild kept its window.
   const callFloats = $derived(
-    !!S.voice && !S.callStage && (S.isMobile || callElsewhere || sidebarHidden),
+    !!S.voice &&
+      !S.callStage &&
+      (S.isMobile || callElsewhere || sidebarHidden || isDMChannel(S.voice.channelId)),
   );
   const call = $derived(incomingCall());
 
