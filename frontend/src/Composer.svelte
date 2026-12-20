@@ -65,7 +65,7 @@
   import { displayFileName } from "./lib/attachments.js";
   import { fmtBytes } from "./lib/chronicle.js";
   import { midTrunc, fileLabel } from "./lib/attachments.js";
-  import { isLargeFile, LARGE_MAX, limitLabel } from "./lib/largefile.js";
+  import { isLargeFile, LARGE_MAX, limitsLine } from "./lib/largefile.js";
   import { stageLarge } from "./lib/transfers.svelte.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { parseShare, skippedNote } from "./lib/sharein.js";
@@ -2148,13 +2148,14 @@
       return [];
     }
   }
-  // How large a file this device can send now (the core's LargeFileLimit:
-  // the store's room, or the free space beside what it keeps free), read
+  // How large a file this device can send now (the core's LargeFileLimits:
+  // the store's room, or the free space beside what it keeps free, for any
+  // file and for a video, which is on disk twice while it is cleaned), read
   // whenever the + menu or the phone's panel opens. Unknown: no number.
   let sendLimit = $state(undefined);
   function refreshLimit() {
     api
-      .largeFileLimit()
+      .largeFileLimits()
       .then((n) => (sendLimit = n))
       .catch(() => {});
   }
@@ -2391,7 +2392,7 @@
   const addItems = $derived(
     [
       picker && { id: "media", row: true, label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
-      { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: limitLabel(sendLimit) ? `Any file up to ${limitLabel(sendLimit)}` : "Any file", disabled: !ch || uploading > 0, run: () => fileInput.click() },
+      { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: limitsLine(sendLimit) || "Any file", disabled: !ch || uploading > 0, run: () => fileInput.click() },
       // coarse, not mobile: the sheet also shows in a narrowed desktop window,
       // where "take a photo" would open a file picker and shrug. The Android
       // app always has a camera: an emulator, or a phone with a mouse paired,

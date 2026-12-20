@@ -169,3 +169,41 @@ func TestIncomingLargeFileNeedsATap(t *testing.T) {
 		t.Fatal("received file differs")
 	}
 }
+
+// The limit shown for a file that is not a video is not halved: only a
+// video (or audio the cleaner rewrites) is on disk twice while it is sent.
+// Each figure is exactly what BeginFileIngest takes, one chunk more is
+// refused, so neither label promises what the device cannot hold.
+func TestLargeFileLimitsSplitVideoFromTheRest(t *testing.T) {
+	smallLargeFiles(t)
+	diskOf(t, askedReserve+4*filecrypt.SealedChunkSize)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startService(t, ctx)
+	ownChannel(t, s)
+	if err := s.SetLargeFileCeiling(filecrypt.SealedChunkSize); err != nil {
+		t.Fatal(err)
+	}
+	l := s.LargeFileLimits()
+	if want := int64(4 * filecrypt.ChunkSize); l.Any != want {
+		t.Fatalf("any file: shown %d, want %d", l.Any, want)
+	}
+	if want := int64(2 * filecrypt.ChunkSize); l.Video != want {
+		t.Fatalf("video: shown %d, want %d", l.Video, want)
+	}
+	if got := s.LargeFileLimit(); got != l.Video {
+		t.Fatalf("LargeFileLimit %d is not the video figure %d", got, l.Video)
+	}
+	if _, err := s.BeginFileIngest(l.Any, "application/pdf", "a.pdf"); err != nil {
+		t.Fatalf("a file of the size shown for any file: %v", err)
+	}
+	if _, err := s.BeginFileIngest(l.Any+filecrypt.ChunkSize, "application/pdf", "b.pdf"); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("a chunk past the size shown went: %v", err)
+	}
+	if _, err := s.BeginFileIngest(l.Video, "video/mp4", "a.mp4"); err != nil {
+		t.Fatalf("a video of the size shown for videos: %v", err)
+	}
+	if _, err := s.BeginFileIngest(l.Video+filecrypt.ChunkSize, "video/mp4", "b.mp4"); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("a video a chunk past the size shown went: %v", err)
+	}
+}

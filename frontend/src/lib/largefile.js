@@ -30,6 +30,17 @@ export function limitLabel(limit) {
   return `${Math.floor(v / 1024 ** 2)} MB`;
 }
 
+// limitsLine says how large a file can be sent from here, given the core's
+// LargeFileLimits ({any, video}): a video, or audio the cleaner rewrites
+// (internal/app cleanedTwice), is on disk twice while its clean copy is
+// made, so its figure can be lower, and it is named only when it is. lead opens the line ("Any file", "Files"). Not known yet: "".
+export function limitsLine(limits, lead = "Any file") {
+  const any = limitLabel(limits?.any);
+  if (!any) return "";
+  const video = limitLabel(limits?.video);
+  return video && video !== any ? `${lead} up to ${any}, videos and audio up to ${video}` : `${lead} up to ${any}`;
+}
+
 // The line a large-file message carries after its token for builds that do
 // not know the token (they show it as text). Builds that do drop it.
 export const FALLBACK_LINE = "Large file. Update Concord to open it.";

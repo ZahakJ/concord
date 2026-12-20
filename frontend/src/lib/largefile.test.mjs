@@ -4,6 +4,7 @@ import {
   LARGE_MAX,
   isLargeFile,
   limitLabel,
+  limitsLine,
   fetchCall,
   fmtRate,
   fmtEta,
@@ -163,6 +164,15 @@ assert.equal(stripFallback(`hi\n${FALLBACK_LINE}`), `hi\n${FALLBACK_LINE}`);
   assert.equal(limitLabel(700 * MiB), "700 MB");
   assert.equal(limitLabel(0), "25 MB", "a file that small never needs the store");
   assert.equal(limitLabel(9 * 1024 ** 3), "8 GB", "never past the protocol's limit");
+}
+{
+  // A file stored once is not held to a video's halved figure; the video
+  // case is said only where it is lower.
+  assert.equal(limitsLine({ any: 3 * 1024 ** 3, video: 1.5 * 1024 ** 3 }), "Any file up to 3.0 GB, videos and audio up to 1.5 GB");
+  assert.equal(limitsLine({ any: LARGE_MAX, video: LARGE_MAX }, "Files"), "Files up to 8 GB", "the same figure is said once");
+  assert.equal(limitsLine({ any: 9 * 1024 ** 3, video: 5 * 1024 ** 3 }), "Any file up to 8 GB, videos and audio up to 5.0 GB");
+  assert.equal(limitsLine(undefined), "", "unknown: no number promised");
+  assert.equal(limitsLine({ any: 700 * MiB }), "Any file up to 700 MB", "no video figure: none said");
 }
 {
   // Only a tap is the person's ask (the core lets it past the ceiling).

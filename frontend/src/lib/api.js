@@ -795,6 +795,9 @@ export const api = {
   // The largest file this device could send now, in bytes (never more than
   // it can hold beside what it keeps free).
   largeFileLimit: () => call("LargeFileLimit"),
+  // The same, as {any, video}: a file stored once, and a video, which is on
+  // disk twice while its clean copy is made.
+  largeFileLimits: () => call("LargeFileLimits"),
   largeFileStatus: (token) => call("LargeFileStatus", token),
   pauseLargeFile: (token) => call("PauseLargeFile", token),
   removeLargeFile: (token) => call("RemoveLargeFile", token),

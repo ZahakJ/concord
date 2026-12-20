@@ -256,7 +256,7 @@ func init() {
 		"GuildInsights", "GuildRetention", "Guilds", "GuildStats", "GuildStories",
 		"HiddenMessages", "HideMessage", "Identity", "ImportMemes", "Inbox",
 		"InviteCode", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
-		"LargeFileLimit", "LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
+		"LargeFileLimit", "LargeFileLimits", "LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
 		"MailboxRecords", "MailboxRequirePQ", "MarkBot", "BotAccess", "MarkInboxRead",
 		"MarkRead", "MarkReadLatest", "MarkStorySeen", "MediaCounts", "MediaPage",
 		"MediaSupport", "MeetingExpiry", "Members", "MessageRequests", "Messages",

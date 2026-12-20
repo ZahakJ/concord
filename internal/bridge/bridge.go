@@ -5918,6 +5918,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.LargeFileCeiling()
 	case "LargeFileLimit":
 		return b.LargeFileLimit()
+	case "LargeFileLimits":
+		return b.LargeFileLimits()
 	case "SetLargeFileCeiling":
 		return nil, b.SetLargeFileCeiling(argInt64(args, 0))
 	case "PauseLargeFile":

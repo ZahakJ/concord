@@ -180,6 +180,17 @@ func (b *Bridge) LargeFileLimit() (int64, error) {
 	return svc.LargeFileLimit(), nil
 }
 
+// LargeFileLimits is how large a file this device could send now, for a
+// file stored once and for a video, which is on disk twice while it is
+// cleaned.
+func (b *Bridge) LargeFileLimits() (appsvc.LargeFileLimits, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LargeFileLimits{}, err
+	}
+	return svc.LargeFileLimits(), nil
+}
+
 // SetLargeFileCeiling sets the space kept for large files; 0 is the default.
 func (b *Bridge) SetLargeFileCeiling(n int64) error {
 	svc, err := b.service()

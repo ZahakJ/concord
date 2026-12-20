@@ -251,6 +251,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `JoinVoice` | human only: calls and voice need a media stack the headless binary does not have |
 | `LargeFileCeiling` | `call` |
 | `LargeFileLimit` | `call` |
+| `LargeFileLimits` | `call` |
 | `LargeFileStatus` | `call` |
 | `LargeTransfers` | `call` |
 | `LeaveGuild` | `leave` |

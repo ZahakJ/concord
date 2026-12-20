@@ -567,18 +567,43 @@ func (s *Service) SharedIngestRoom() int64 {
 var ErrNeedsTap = errors.New("app: this shared file needs a tap to be added")
 
 // LargeFileLimit is the largest file this device could send now, whatever
-// it is: what the store's room lets in under the ceiling, or, past it, what
-// the device holds beside askedReserve; and for a video, which is on disk
-// twice until its clean copy replaces it (finishStaged), half of that. It
-// is the smaller figure, never over MaxDirectFileSize: the page shows it
-// where it says how large a file can be, so the number is never more than
-// the device can take.
+// it is: the video figure of LargeFileLimits, never more than the device
+// can take for any file.
 func (s *Service) LargeFileLimit() int64 {
 	if s.files == nil {
 		return 0
 	}
 	s.files.roomMu.Lock()
 	defer s.files.roomMu.Unlock()
+	return s.limitLocked(2)
+}
+
+// LargeFileLimits is how large a file this device could send now, in plain
+// bytes: Any for a file that is on disk once while it is sent, Video for a
+// video or audio container the cleaner rewrites, which is on disk twice
+// until its clean copy replaces it (finishStaged, cleanedTwice).
+type LargeFileLimits struct {
+	Any   int64 `json:"any"`
+	Video int64 `json:"video"`
+}
+
+// LargeFileLimits answers both figures at once. Each is what the store's
+// room lets in under the ceiling, or, past it, what the device holds
+// beside askedReserve, never over MaxDirectFileSize: the page shows them
+// where it says how large a file can be, so neither number is more than
+// BeginFileIngest would take.
+func (s *Service) LargeFileLimits() LargeFileLimits {
+	if s.files == nil {
+		return LargeFileLimits{}
+	}
+	s.files.roomMu.Lock()
+	defer s.files.roomMu.Unlock()
+	return LargeFileLimits{Any: s.limitLocked(1), Video: s.limitLocked(2)}
+}
+
+// limitLocked is the largest file that fits now when it is on disk copies
+// times. For a caller holding roomMu.
+func (s *Service) limitLocked(copies int64) int64 {
 	c := s.largeCeiling()
 	fixed, err := s.unevictableLocked()
 	if err != nil {
@@ -586,16 +611,16 @@ func (s *Service) LargeFileLimit() int64 {
 	}
 	avail, ok, err := s.availLocked()
 	if err != nil {
-		return plainFor(max(0, c-fixed) / 2)
+		return plainFor(max(0, c-fixed) / copies)
 	}
 	if !ok {
 		// Unknown free space: nothing past the ceiling (roomOnDisk).
-		return min(MaxDirectFileSize, plainFor(max(0, c-fixed)/2))
+		return min(MaxDirectFileSize, plainFor(max(0, c-fixed)/copies))
 	}
-	// Twice the file fits under the ceiling with the small margin, or
+	// The file's copies fit under the ceiling with the small margin, or
 	// beside the reserve.
-	in := min(c-fixed, avail-diskMargin) / 2
-	past := (avail - askedReserve) / 2
+	in := min(c-fixed, avail-diskMargin) / copies
+	past := (avail - askedReserve) / copies
 	return min(MaxDirectFileSize, plainFor(max(in, past)))
 }
 
