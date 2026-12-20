@@ -1,5 +1,5 @@
 // The phone composer's chips (lib/chips.js).
-import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel, atLimit, deferredLine } from "./chips.js";
+import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel, atLimit, deferredLine, deferredSize, nameParts } from "./chips.js";
 
 let failures = 0;
 const eq = (got, want, msg) => {
@@ -37,6 +37,19 @@ eq(
   "a share waiting for a tap says so",
 );
 eq(deferredLine({ name: "clip.mp4", bytes: 0 }), "clip.mp4: tap to attach", "size unknown");
+// What the chip shows, not only what it reads out: the size on its own line,
+// and a name cut in the middle that keeps its extension.
+eq(deferredSize({ bytes: 3.2 * 1024 ** 3 }), "3.2 GB", "size in GB");
+eq(deferredSize({ bytes: 740 * 1024 ** 2 }), "740 MB", "size in MB");
+eq(deferredSize({ bytes: -1 }), "", "unsized");
+eq(JSON.stringify(nameParts("trip.mp4")), JSON.stringify({ head: "trip.mp4", tail: "" }), "a short name is whole");
+eq(JSON.stringify(nameParts("PXL_20261219_183102344.TS.mp4")), JSON.stringify({ head: "PXL_20261219_18310234", tail: "4.TS.mp4" }), "the extension and four before it stay");
+eq(JSON.stringify(nameParts("a-very-long-name-without-ext")), JSON.stringify({ head: "a-very-long-name-without", tail: "-ext" }), "no extension: the last four stay");
+{
+  const p = nameParts("família-viagem-2026-final.mov");
+  eq(p.head + p.tail, "família-viagem-2026-final.mov", "the parts are the whole name");
+  eq(p.tail, "inal.mov", "tail keeps .mov");
+}
 eq(removeLabel({ isImage: true }, 1), "Remove photo 2", "remove");
 eq(removeLabel({ isVideo: true }, 0), "Remove video 1", "remove video");
 

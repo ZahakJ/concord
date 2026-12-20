@@ -6,10 +6,13 @@
   // type), with a cross at its corner; tapping the rest of it opens the
   // options a staged attachment already has (edit, spoiler, name,
   // description). A pick still being read shows as a chip with a ring, so a
-  // tap in the photo picker is answered at once.
+  // tap in the photo picker is answered at once. A share held for a tap
+  // (another app shared more than may be sealed without the person) is a
+  // wider chip that says what it is and what to do: its name, cut in the
+  // middle so the extension stays, its size, and "Tap to attach".
   import { flip } from "svelte/animate";
   import Icon from "./Icon.svelte";
-  import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel } from "./lib/chips.js";
+  import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel, deferredSize, nameParts } from "./lib/chips.js";
   import { reducedMotion } from "./lib/motion.js";
 
   // items: Composer's `pending`. staging: picks still being read, each
@@ -36,10 +39,11 @@
   // reduced motion both are an 80 ms fade.
   function chipIn(node) {
     if (reducedMotion()) return { duration: 80, css: (t) => `opacity:${t}` };
+    const w = node.offsetWidth || 64;
     return {
       duration: 160,
       easing: (t) => 1 - Math.pow(1 - t, 3),
-      css: (t) => `opacity:${t};width:${64 * t}px;margin-right:${16 * t - 16}px;transform:scale(${0.85 + 0.15 * t})`,
+      css: (t) => `opacity:${t};width:${w * t}px;margin-right:${16 * t - 16}px;transform:scale(${0.85 + 0.15 * t})`,
     };
   }
   function chipOut() {
@@ -55,40 +59,63 @@
     {#each items as p, i (p.id)}
       {@const kind = chipKind(p)}
       {@const thumb = kind === "image" ? p.dataUrl : thumbOf(p)}
-      <div class="chip-wrap" role="listitem" in:chipIn out:chipOut animate:flip={{ duration: flipMs() }}>
-        <button
-          type="button"
-          class="chip"
-          class:open={editing === p.id}
-          class:spoiler={p.spoiler}
-          aria-label={chipLabel(p, i, items.length)}
-          aria-expanded={editing === p.id}
-          onclick={() => onOpen?.(p.id)}
-        >
-          {#if thumb}
-            <img src={thumb} alt="" draggable="false" decoding="async" />
-          {:else if p.large}
-            <span class="glyph large"><span class="ext">{fileExt(p.name) || "FILE"}</span></span>
-          {:else}
-            <span class="glyph">
-              <Icon name={kind === "video" ? "play" : "attach"} size={20} />
-              {#if kind === "file" && fileExt(p.name)}<span class="ext">{fileExt(p.name)}</span>{/if}
+      <div class="chip-wrap" class:held={p.large && p.ls.deferred} role="listitem" in:chipIn out:chipOut animate:flip={{ duration: flipMs() }}>
+        {#if p.large && p.ls.deferred}
+          {@const np = nameParts(p.name)}
+          {@const size = deferredSize(p)}
+          <button
+            type="button"
+            class="chip held"
+            aria-label={chipLabel(p, i, items.length)}
+            disabled={p.ls.busy}
+            onclick={() => onOpen?.(p.id)}
+          >
+            <span class="held-glyph" aria-hidden="true">
+              <Icon name={kind === "video" ? "play" : "attach"} size={18} />
+              <span class="ext">{fileExt(p.name) || "FILE"}</span>
             </span>
-          {/if}
-          {#if p.spoiler}<span class="veil" aria-hidden="true"><Icon name="spoiler" size={18} /></span>{/if}
-          {#if p.large}
-            <!-- A large file being prepared in the core: a ring filling to
-                 its edge, then a tick when it can be sent. -->
-            <span class="prep" class:ready={!!p.ls.stagedId} style={`--p:${Math.floor(p.ls.pct)}`} aria-hidden="true">
-              <!-- The svg turns -90° so the arc starts at the top; cx 40 lands the ring at (32, 24). -->
-              <svg viewBox="0 0 64 64"><circle class="trk" cx="40" cy="32" r="17" /><circle class="arc" cx="40" cy="32" r="17" pathLength="100" /></svg>
-              {#if p.ls.stagedId}<span class="tick"><Icon name="check" size={16} /></span>{:else if p.ls.deferred}<span class="pct">{p.ls.busy ? "…" : "Tap"}</span>{:else}<span class="pct">{Math.floor(p.ls.pct)}%</span>{/if}
+            <span class="held-text" aria-hidden="true">
+              <span class="held-name"><bdi class="head">{np.head}</bdi>{#if np.tail}<bdi class="tail">{np.tail}</bdi>{/if}</span>
+              <span class="held-sub">
+                {#if p.ls.busy}Adding…{:else}{#if size}<span class="held-size">{size}</span><span class="dot">·</span>{/if}<span class="held-cta">Tap to attach</span>{/if}
+              </span>
             </span>
-          {/if}
-          {#if kind === "video" && fmtDuration(durOf(p))}
-            <span class="dur">{fmtDuration(durOf(p))}</span>
-          {/if}
-        </button>
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="chip"
+            class:open={editing === p.id}
+            class:spoiler={p.spoiler}
+            aria-label={chipLabel(p, i, items.length)}
+            aria-expanded={editing === p.id}
+            onclick={() => onOpen?.(p.id)}
+          >
+            {#if thumb}
+              <img src={thumb} alt="" draggable="false" decoding="async" />
+            {:else if p.large}
+              <span class="glyph large"><span class="ext">{fileExt(p.name) || "FILE"}</span></span>
+            {:else}
+              <span class="glyph">
+                <Icon name={kind === "video" ? "play" : "attach"} size={20} />
+                {#if kind === "file" && fileExt(p.name)}<span class="ext">{fileExt(p.name)}</span>{/if}
+              </span>
+            {/if}
+            {#if p.spoiler}<span class="veil" aria-hidden="true"><Icon name="spoiler" size={18} /></span>{/if}
+            {#if p.large}
+              <!-- A large file being prepared in the core: a ring filling to
+                   its edge, then a tick when it can be sent. -->
+              <span class="prep" class:ready={!!p.ls.stagedId} style={`--p:${Math.floor(p.ls.pct)}`} aria-hidden="true">
+                <!-- The svg turns -90° so the arc starts at the top; cx 40 lands the ring at (32, 24). -->
+                <svg viewBox="0 0 64 64"><circle class="trk" cx="40" cy="32" r="17" /><circle class="arc" cx="40" cy="32" r="17" pathLength="100" /></svg>
+                {#if p.ls.stagedId}<span class="tick"><Icon name="check" size={16} /></span>{:else}<span class="pct">{Math.floor(p.ls.pct)}%</span>{/if}
+              </span>
+            {/if}
+            {#if kind === "video" && fmtDuration(durOf(p))}
+              <span class="dur">{fmtDuration(durOf(p))}</span>
+            {/if}
+          </button>
+        {/if}
         <button type="button" class="x" aria-label={removeLabel(p, i)} onclick={() => onRemove?.(p.id)}>
           <span class="x-disc" aria-hidden="true"><Icon name="close" size={12} /></span>
         </button>
@@ -169,6 +196,79 @@
     transition:
       transform var(--dur-quick) var(--ease-out),
       box-shadow var(--dur-quick) var(--ease-out);
+  }
+  /* A share held for a tap: as tall as a chip, wide enough to say what it
+     is at a phone's width, and never wider than the strip leaves room for
+     beside the count. */
+  .chip-wrap.held {
+    width: min(240px, calc(100vw - 96px));
+  }
+  .chip.held {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-5) 0 var(--sp-2);
+    text-align: start;
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .chip.held:disabled {
+    opacity: 1;
+  }
+  .held-glyph {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 44px;
+    height: 48px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent-hover);
+  }
+  .held-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .held-name {
+    display: flex;
+    min-width: 0;
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .held-name .head {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .held-name .tail {
+    flex: none;
+  }
+  .held-sub {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    min-width: 0;
+    font-size: var(--fs-small);
+    line-height: 1.25;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .held-size {
+    font-variant-numeric: tabular-nums;
+  }
+  .held-cta {
+    font-weight: 600;
+    color: var(--accent-hover);
   }
   .chip:active {
     transform: scale(0.95);

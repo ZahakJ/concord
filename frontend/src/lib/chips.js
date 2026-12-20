@@ -33,12 +33,33 @@ export function fmtDuration(ms) {
 
 const NOUN = { image: "Photo", video: "Video", file: "File" };
 
+// deferredSize: a held share's size the way its chip says it ("3.2 GB",
+// "740 MB"), or "" when the provider did not say.
+export function deferredSize(p) {
+  const n = Number(p?.bytes) || 0;
+  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n > 0 ? `${Math.round(n / 1024 ** 2)} MB` : "";
+}
+
 // deferredLine: what a share held for a tap says on its chip (another app
 // shared more than may be sealed without the person; ShareIntake).
 export function deferredLine(p) {
-  const n = Number(p?.bytes) || 0;
-  const size = n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n > 0 ? `${Math.round(n / 1024 ** 2)} MB` : "";
+  const size = deferredSize(p);
   return `${p?.name || "file"}${size ? `, ${size}` : ""}: tap to attach`;
+}
+
+// nameParts splits a file name for a middle ellipsis drawn by the layout:
+// `head` gives way (it is the part CSS cuts with an ellipsis) and `tail`,
+// the extension and the few characters before it, always shows, so a cut
+// name still says what kind of file it is and which one ("IMG_2024…0042.mp4").
+// A short name is all head.
+export function nameParts(name) {
+  const chars = [...String(name || "")];
+  if (chars.length <= 12) return { head: chars.join(""), tail: "" };
+  const s = chars.join("");
+  const dot = s.lastIndexOf(".");
+  const extLen = dot > 0 && s.length - dot <= 8 ? [...s.slice(dot)].length : 0;
+  const keep = extLen + 4;
+  return { head: chars.slice(0, chars.length - keep).join(""), tail: chars.slice(chars.length - keep).join("") };
 }
 
 // chipLabel: the chip's accessible name. i is 0-based.
