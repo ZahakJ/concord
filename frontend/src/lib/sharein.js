@@ -81,6 +81,31 @@ export function parseShare(ev) {
   return out;
 }
 
+// heldBack reads the native side's answer to heldShares, asked once when the
+// page loads: { files } still readable, each held for a tap again, and the
+// names of { expired } shares whose read grant did not outlive the process.
+// `seen` holds the tokens this page already has a chip for (a share taken in
+// the same moment can arrive both ways); those are not offered twice.
+export function heldBack(r, seen = new Set()) {
+  const share = parseShare({ files: Array.isArray(r?.files) ? r.files : [] });
+  const files = share.files.filter((f) => f.deferred && !seen.has(f.deferred));
+  const expired = [];
+  for (const e of Array.isArray(r?.expired) ? r.expired : []) {
+    if (e && typeof e === "object") expired.push(typeof e.name === "string" && e.name.trim() ? e.name.trim() : "");
+  }
+  return { files, expired };
+}
+
+// expiredNote says, once, that a share waiting for a tap was lost when
+// Concord was closed: Android lets an app read what was shared to it only
+// while the screen that took the share lives, so it has to be shared again.
+export function expiredNote(names) {
+  if (!names?.length) return "";
+  const named = names.filter(Boolean);
+  if (names.length === 1 && named.length === 1) return `${named[0]} was not attached before Concord closed, and can no longer be read. Share it again to attach it.`;
+  return `${names.length === 1 ? "A shared file was" : `${names.length} shared files were`} not attached before Concord closed, and can no longer be read. Share again to attach.`;
+}
+
 // fileSrc turns a native path into a URL the page can fetch. Capacitor's own
 // convertFileSrc when it is there; the same shape by hand when it is not.
 export function fileSrc(path, cap) {

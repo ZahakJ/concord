@@ -1,7 +1,7 @@
 // Tests the page's reading of an Android "shareIn" event: what gets staged,
 // what is reported as not attached, and that nothing malformed slips through
 // as a file the composer would then try to fetch.
-import { parseShare, fileSrc, skippedNote, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
+import { parseShare, fileSrc, skippedNote, heldBack, expiredNote, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -108,6 +108,27 @@ eq(skippedNote([{ reason: "room" }]), "Not attached: 1 file too big for the spac
   eq(bad.files, [], "a malformed token is dropped");
   const pdf = parseShare({ files: [{ deferred: "Df8_q2-LmZ03", name: "a.pdf", type: "application/pdf", size: GB }] });
   eq([pdf.files.length, pdf.skipped[0]?.reason], [0, "type"], "not media: refused");
+}
+
+// --- a share held for a tap, after the app restarted ---
+{
+  const GB = 1024 ** 3;
+  const r = heldBack({
+    files: [
+      { deferred: "Df8_q2-LmZ01", name: "trip.mp4", type: "video/mp4", size: 3.2 * GB },
+      { deferred: "Df8_q2-LmZ02", name: "dup.mp4", type: "video/mp4", size: 2 * GB },
+      { deferred: "../evil", name: "x.mp4", type: "video/mp4", size: GB },
+      { path: "/data/x.jpg", name: "x.jpg", type: "image/jpeg", size: 10 },
+    ],
+    expired: [{ name: "clip.mp4" }, { name: 7 }, null],
+  }, new Set(["Df8_q2-LmZ02"]));
+  eq(r.files, [{ deferred: "Df8_q2-LmZ01", name: "trip.mp4", type: "video/mp4", size: 3.2 * GB }], "still readable comes back as its chip, once, and nothing else does");
+  eq(r.expired, ["clip.mp4", ""], "expired names, an unnamed one kept as unnamed");
+  eq(heldBack(null), { files: [], expired: [] }, "an old native side answers nothing");
+  eq(expiredNote([]), "", "nothing expired: nothing said");
+  eq(expiredNote(["clip.mp4"]), "clip.mp4 was not attached before Concord closed, and can no longer be read. Share it again to attach it.", "one named");
+  eq(expiredNote(["clip.mp4", ""]), "2 shared files were not attached before Concord closed, and can no longer be read. Share again to attach.", "several");
+  eq(expiredNote([""]), "A shared file was not attached before Concord closed, and can no longer be read. Share again to attach.", "one unnamed");
 }
 
 if (failures) {

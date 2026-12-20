@@ -1,0 +1,167 @@
+package app.concord.mobile;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+
+import com.getcapacitor.JSObject;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.LinkedHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.json.JSONArray;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+/**
+ * A share held for a tap outlives the process that took it: written to disk,
+ * read back at the next load, offered to the page again while its URI still
+ * reads, and reported once as expired when it does not.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public class ShareHeldTest {
+    /**
+     * A gallery as this app sees it: trip.mp4 answers, quiet.mp4 answers no
+     * query but opens (some providers do), and anything under /denied/ is
+     * refused as a revoked grant is.
+     */
+    public static class Gallery extends ContentProvider {
+        @Override public boolean onCreate() { return true; }
+        @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String o) {
+            if (uri.getPath().contains("/denied/")) throw new SecurityException("no grant");
+            MatrixCursor c = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME});
+            if (uri.getPath().endsWith("trip.mp4")) c.addRow(new Object[] {"trip.mp4"});
+            return c;
+        }
+        @Override public android.content.res.AssetFileDescriptor openAssetFile(Uri uri, String mode) throws java.io.FileNotFoundException {
+            if (uri.getPath().contains("/denied/")) throw new SecurityException("no grant");
+            if (!uri.getPath().endsWith("quiet.mp4")) throw new java.io.FileNotFoundException();
+            try {
+                File f = File.createTempFile("quiet", ".mp4");
+                return new android.content.res.AssetFileDescriptor(android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY), 0, f.length());
+            } catch (java.io.IOException e) {
+                throw new java.io.FileNotFoundException();
+            }
+        }
+        @Override public String getType(Uri uri) { return "video/mp4"; }
+        @Override public Uri insert(Uri uri, ContentValues v) { return null; }
+        @Override public int delete(Uri uri, String s, String[] a) { return 0; }
+        @Override public int update(Uri uri, ContentValues v, String s, String[] a) { return 0; }
+    }
+
+    private static final String KEPT = "0123456789abcdef0123456789abcdef";
+    private static final String LOST = "fedcba9876543210fedcba9876543210";
+
+    @Test
+    public void aHeldShareComesBackAfterARestartOrIsSaidToHaveExpired() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        // What the last process wrote: one share whose URI still reads, one
+        // from a provider that no longer answers this app (its grant went
+        // with the process).
+        LinkedHashMap<String, ShareIntake.Held> before = new LinkedHashMap<>();
+        before.put(KEPT, new ShareIntake.Held(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 3L << 30));
+        before.put(LOST, new ShareIntake.Held(Uri.parse("content://test.gallery/denied/clip.mp4"), "video/*", "clip.mp4", "video/mp4", 2L << 30));
+        File f = new File(ctx.getNoBackupFilesDir(), ShareIntake.HELD_FILE);
+        Files.write(f.toPath(), ShareIntake.encodeHeld(before).getBytes(StandardCharsets.UTF_8));
+
+        ShareIntake.loadHeld(ctx);
+        JSObject first = held(ctx);
+        JSONArray files = first.getJSONArray("files");
+        JSONArray expired = first.getJSONArray("expired");
+        assertEquals(1, files.length());
+        assertEquals(KEPT, files.getJSONObject(0).getString("deferred"));
+        assertEquals("trip.mp4", files.getJSONObject(0).getString("name"));
+        assertEquals(3L << 30, files.getJSONObject(0).getLong("size"));
+        assertEquals(1, expired.length());
+        assertEquals("clip.mp4", expired.getJSONObject(0).getString("name"));
+
+        // Said once: the expired share is forgotten, on disk too.
+        JSObject second = held(ctx);
+        assertEquals(1, second.getJSONArray("files").length());
+        assertEquals(0, second.getJSONArray("expired").length());
+        String disk = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        assertTrue(disk.contains(KEPT));
+        assertFalse(disk.contains(LOST));
+
+        // Removing the chip forgets the URI; with nothing held the file goes.
+        ShareIntake.dropDeferred(KEPT);
+        assertEquals(0, held(ctx).getJSONArray("files").length());
+        assertFalse(f.exists());
+    }
+
+    @Test
+    public void whatIsHeldIsWrittenAsItIsHeldAndReadByTheNextProcess() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        // A provider that answers no query but opens the file still reads.
+        String token = ShareIntake.deferred(Uri.parse("content://test.gallery/video/quiet.mp4"), "video/mp4", "quiet.mp4", "video/mp4", -1).getString("deferred");
+        File f = new File(ctx.getNoBackupFilesDir(), ShareIntake.HELD_FILE);
+        assertTrue(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).contains(token));
+
+        // The next process: an empty map, the file read back at load.
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        JSObject r = held(ctx);
+        assertEquals(1, r.getJSONArray("files").length());
+        assertEquals(token, r.getJSONArray("files").getJSONObject(0).getString("deferred"));
+        assertEquals(0, r.getJSONArray("expired").length());
+
+        // A second load in the same process (the renderer died) reads nothing
+        // back: a share dropped since stays dropped.
+        ShareIntake.dropDeferred(token);
+        ShareIntake.loadHeld(ctx);
+        assertEquals(0, held(ctx).getJSONArray("files").length());
+
+        // Signing out forgets everything, on disk too.
+        ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/mp4", "trip.mp4", "video/mp4", 1L << 30);
+        assertTrue(f.exists());
+        ShareIntake.clearHeld();
+        assertFalse(f.exists());
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        assertEquals(0, held(ctx).getJSONArray("files").length());
+    }
+
+    @Test
+    public void aDamagedFileIsDroppedNotThrown() {
+        assertTrue(ShareIntake.decodeHeld("not json").isEmpty());
+        // Not a token deferred() makes, not content://, not a picture or video.
+        String raw = "[{\"token\":\"../x\",\"uri\":\"content://a/b\",\"type\":\"video/mp4\"},"
+            + "{\"token\":\"" + KEPT + "\",\"uri\":\"file:///data/data/app.concord.mobile/x\",\"type\":\"video/mp4\"},"
+            + "{\"token\":\"" + LOST + "\",\"uri\":\"content://a/b\",\"type\":\"application/pdf\"}]";
+        assertTrue(ShareIntake.decodeHeld(raw).isEmpty());
+    }
+
+    private static JSObject held(Context ctx) throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<JSObject> out = new AtomicReference<>();
+        ShareIntake.heldShares(ctx, r -> {
+            out.set(r);
+            done.countDown();
+        });
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        return out.get();
+    }
+}

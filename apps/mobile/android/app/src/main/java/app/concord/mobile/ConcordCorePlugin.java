@@ -77,6 +77,9 @@ public class ConcordCorePlugin extends Plugin {
         // processes the intent after super.onCreate has loaded the plugins),
         // so it can only ever clear leftovers.
         ShareIntake.clearAll(getContext());
+        // Shares an earlier process held for a tap (the page asks for them
+        // with heldShares once it has loaded).
+        ShareIntake.loadHeld(getContext());
         // A copied chat export a previous run did not get to delete (the app
         // was killed mid-import). Only on this process's first load: a reload
         // after the renderer died may find an import of ours reading the copy.
@@ -304,6 +307,29 @@ public class ConcordCorePlugin extends Plugin {
     @PluginMethod
     public void takeDeferredShare(PluginCall call) {
         ShareIntake.takeDeferred(getContext(), call.getString("token"), call::resolve);
+    }
+
+    /**
+     * The page has just loaded: what is held for a tap, {files} still
+     * readable and {expired} not (ShareIntake.heldShares).
+     */
+    @PluginMethod
+    public void heldShares(PluginCall call) {
+        ShareIntake.heldShares(getContext(), call::resolve);
+    }
+
+    /** The account was signed out of or erased: forget every held share. */
+    @PluginMethod
+    public void clearHeldShares(PluginCall call) {
+        ShareIntake.clearHeld();
+        call.resolve();
+    }
+
+    /** The person removed the chip of a share held for a tap. */
+    @PluginMethod
+    public void dropDeferredShare(PluginCall call) {
+        ShareIntake.dropDeferred(call.getString("token"));
+        call.resolve();
     }
 
     /**

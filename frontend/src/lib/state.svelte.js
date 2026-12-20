@@ -7194,4 +7194,6 @@ export async function signOut() {
   await closeAccountStore();
   await api.logout();
   await releasePhonePick();
+  // Shares from other apps still waiting for a tap belong to this session.
+  await globalThis.window?.Capacitor?.Plugins?.ConcordCore?.clearHeldShares?.().catch(() => {});
 }

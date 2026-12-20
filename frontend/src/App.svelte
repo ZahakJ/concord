@@ -365,7 +365,7 @@
   import { startScheduler } from "./lib/scheduled.svelte.js";
   import { startEventRadar, markCalendarSeen, markAllCalendarsSeen } from "./lib/radar.svelte.js";
   import { startEphemeralSweep } from "./lib/ephemeral.svelte.js";
-  import { parseShare, fileSrc, skippedNote } from "./lib/sharein.js";
+  import { parseShare, fileSrc, skippedNote, heldBack, expiredNote } from "./lib/sharein.js";
   import { deferredLine } from "./lib/chips.js";
   import { backStep, makeTrail, installWebBack } from "./lib/webback.js";
   import { reducedMotion } from "./lib/motion.js";
@@ -1615,6 +1615,16 @@
     // sheet). The native side retains the event across a cold start, so this
     // listener catches both warm and cold shares once it's attached in onMount.
     cap?.Plugins?.ConcordCore?.addListener?.("shareIn", (ev) => handleShareEvent(ev));
+    // Shares held for a tap when the page before this one went (the app was
+    // closed, or the system stopped it): their chips again while Android
+    // still lets them be read, and one line for those it no longer does.
+    cap?.Plugins?.ConcordCore?.heldShares?.()
+      .then((r) => {
+        const back = heldBack(r, seenDeferred);
+        if (back.files.length) handleShareEvent({ files: back.files });
+        if (back.expired.length) expiredShares = expiredNote(back.expired);
+      })
+      .catch(() => {});
   }
 
   // ---- the insets, asked for rather than waited on ----
@@ -1702,6 +1712,24 @@
   // below stages them the moment one exists.
   let pendingShareFiles = $state([]);
   let shareStaging = false;
+  // Tokens of shares held for a tap that this page has taken (ShareIntake):
+  // one taken as the page loads can arrive both as a share and in the
+  // answer to heldShares, and gets one chip.
+  const seenDeferred = new Set();
+  // Shares held for a tap that did not outlive the process (expiredNote):
+  // said once, where their chips would have been, when a conversation is
+  // open and has stayed open a moment. A toast raised while the app is
+  // still landing on its first conversation goes with the move.
+  let expiredShares = $state("");
+  $effect(() => {
+    if (!expiredShares || !S.ready || !S.activeChannelId || !composer) return;
+    const note = expiredShares;
+    const t = setTimeout(() => {
+      flash(note, "error");
+      expiredShares = "";
+    }, 800);
+    return () => clearTimeout(t);
+  });
   const shareCore = () => window.Capacitor?.Plugins?.ConcordCore;
   function releaseShared(paths) {
     if (paths.length) shareCore()?.releaseShared?.({ paths }).catch(() => {});
@@ -1712,6 +1740,8 @@
   }
   function handleShareEvent(ev) {
     const share = parseShare(ev);
+    share.files = share.files.filter((f) => !f.deferred || !seenDeferred.has(f.deferred));
+    for (const f of share.files) if (f.deferred) seenDeferred.add(f.deferred);
     const note = skippedNote(share.skipped);
     if (note) flash(note, "error");
     releaseShared(share.skipped.filter((x) => x.path).map((x) => x.path));
@@ -1750,7 +1780,9 @@
         // Over what may be sealed with no tap: a chip that reads it in on
         // the person's tap (Composer.attachDeferred, ShareIntake).
         if (f.deferred) {
-          if (composer?.attachDeferred(f, (token) => shareCore()?.takeDeferredShare({ token })) === true) {
+          const take = (token) => shareCore()?.takeDeferredShare({ token });
+          const drop = (token) => shareCore()?.dropDeferredShare?.({ token }).catch(() => {});
+          if (composer?.attachDeferred(f, take, drop) === true) {
             staged++;
             waiting.push(f);
           }

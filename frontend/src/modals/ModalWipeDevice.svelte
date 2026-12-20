@@ -47,6 +47,9 @@
     haptic("heavy");
     try {
       await api.confirmWipe(ticket.ticket, typed.trim());
+      // Shares from other apps still waiting for a tap name files the next
+      // person to use this phone must not see.
+      await window.Capacitor?.Plugins?.ConcordCore?.clearHeldShares?.().catch(() => {});
       // The session this page was talking to no longer exists, and neither does
       // the data behind it. Reloading is what puts the app back on the first
       // screen it ever shows, which is now the honest one: no identity here.
@@ -55,6 +58,7 @@
       if (err?.code === "erase-pending") {
         // Erased, with one file still to go: not a failure. Say so, then go
         // to the first screen as on success.
+        window.Capacitor?.Plugins?.ConcordCore?.clearHeldShares?.().catch(() => {});
         flash(err.message, "info");
         setTimeout(() => location.reload(), 6000);
         return;

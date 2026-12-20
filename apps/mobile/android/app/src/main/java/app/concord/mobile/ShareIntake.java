@@ -450,36 +450,264 @@ final class ShareIntake {
      * A share held for the person's tap: its URI is kept here (never handed
      * to the page) under a random token, and the page gets {deferred, name,
      * type, size}. At most MAX_DEFERRED are held; the oldest go first.
+     *
+     * The page's chip goes with the process, so what is held is also written
+     * to HELD_FILE and read back when the plugin next loads (loadHeld). The
+     * URI's read grant is Android's, not ours: it came with the share and
+     * lasts as long as the activity that took it. A process the system
+     * stopped in the background comes back to the same activity and the
+     * grant still reads; a task that was closed or force-stopped has lost
+     * it, and no flag can keep it (a persistable grant exists only for a
+     * document the person opened through the system's file picker). So the
+     * page asks once per load (heldShares): what still reads comes back as
+     * its chip, and what does not is reported, once, as expired.
      */
     static final int MAX_DEFERRED = 16;
 
-    private static final class Held {
+    static final String HELD_FILE = "share-held.json";
+
+    static final class Held {
         final Uri uri;
         final String intentType;
+        final String name;
+        final String type;
+        final long size;
 
-        Held(Uri uri, String intentType) {
+        Held(Uri uri, String intentType, String name, String type, long size) {
             this.uri = uri;
             this.intentType = intentType;
+            this.name = name;
+            this.type = type;
+            this.size = size;
         }
     }
 
     private static final java.util.LinkedHashMap<String, Held> held = new java.util.LinkedHashMap<>();
+    private static volatile File heldFile;
+    private static boolean heldLoaded;
 
-    private static JSObject deferred(Uri uri, String intentType, String name, String type, long size) {
+    static JSObject deferred(Uri uri, String intentType, String name, String type, long size) {
         String token = UUID.randomUUID().toString().replace("-", "");
         synchronized (held) {
-            held.put(token, new Held(uri, intentType));
+            held.put(token, new Held(uri, intentType, name, type, size));
             while (held.size() > MAX_DEFERRED) {
                 String oldest = held.keySet().iterator().next();
                 held.remove(oldest);
             }
+            saveHeld();
         }
+        return heldEntry(token, name, type, size);
+    }
+
+    private static JSObject heldEntry(String token, String name, String type, long size) {
         JSObject o = new JSObject();
         o.put("deferred", token);
         o.put("name", name);
         o.put("type", type);
         o.put("size", size);
         return o;
+    }
+
+    /**
+     * Reads what an earlier process held for a tap (HELD_FILE) back into the
+     * map. Run at plugin load, once per process: a plugin loaded again after
+     * the renderer died finds the map already authoritative, and reading the
+     * file then could bring back a share taken or removed since.
+     */
+    static void loadHeld(Context ctx) {
+        File f = new File(ctx.getApplicationContext().getNoBackupFilesDir(), HELD_FILE);
+        synchronized (held) {
+            heldFile = f;
+            if (heldLoaded) return;
+            heldLoaded = true;
+            String raw;
+            try (FileInputStream in = new FileInputStream(f)) {
+                raw = new String(readAll(in), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                return;
+            }
+            for (java.util.Map.Entry<String, Held> e : decodeHeld(raw).entrySet()) {
+                if (!held.containsKey(e.getKey())) held.put(e.getKey(), e.getValue());
+            }
+            while (held.size() > MAX_DEFERRED) held.remove(held.keySet().iterator().next());
+        }
+    }
+
+    /**
+     * Forgets every share held for a tap, in memory and on disk: the account
+     * on this phone was signed out of or erased, and the next one must not
+     * be shown the last one's file names.
+     */
+    static void clearHeld() {
+        synchronized (held) {
+            held.clear();
+            saveHeld();
+            File f = heldFile;
+            if (f != null) new File(f.getPath() + ".tmp").delete();
+        }
+    }
+
+    /** For tests: the map as a fresh process would find it before loadHeld. */
+    static void forgetForTest() {
+        synchronized (held) {
+            held.clear();
+            heldLoaded = false;
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int r;
+        while ((r = in.read(buf)) > 0) {
+            out.write(buf, 0, r);
+            // Sixteen records are a few kilobytes; anything far past that is
+            // not ours.
+            if (out.size() > 256 * 1024) throw new IOException("held file too large");
+        }
+        return out.toByteArray();
+    }
+
+    /** Writes the map to HELD_FILE, or removes it when nothing is held. For a caller holding {@code held}. */
+    private static void saveHeld() {
+        File f = heldFile;
+        if (f == null) return;
+        if (held.isEmpty()) {
+            f.delete();
+            return;
+        }
+        File tmp = new File(f.getPath() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(encodeHeld(held).getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        } catch (IOException e) {
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(f)) tmp.delete();
+    }
+
+    static String encodeHeld(java.util.Map<String, Held> m) {
+        JSONArray a = new JSONArray();
+        for (java.util.Map.Entry<String, Held> e : m.entrySet()) {
+            Held h = e.getValue();
+            try {
+                JSONObject o = new JSONObject();
+                o.put("token", e.getKey());
+                o.put("uri", h.uri.toString());
+                o.put("intentType", h.intentType == null ? "" : h.intentType);
+                o.put("name", h.name == null ? "" : h.name);
+                o.put("type", h.type == null ? "" : h.type);
+                o.put("size", h.size);
+                a.put(o);
+            } catch (Exception ignored) {
+                // a record that will not encode is not kept
+            }
+        }
+        return a.toString();
+    }
+
+    /** The records in {@code raw}; a malformed file or record is dropped, never thrown. */
+    static java.util.LinkedHashMap<String, Held> decodeHeld(String raw) {
+        java.util.LinkedHashMap<String, Held> m = new java.util.LinkedHashMap<>();
+        JSONArray a;
+        try {
+            a = new JSONArray(raw);
+        } catch (Exception e) {
+            return m;
+        }
+        for (int i = 0; i < a.length() && m.size() < MAX_DEFERRED; i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            String token = o.optString("token", "");
+            String uri = o.optString("uri", "");
+            // The same shape deferred() makes, and content:// only, as copy() takes.
+            if (!token.matches("[0-9a-f]{32}") || !uri.startsWith("content://")) continue;
+            String type = o.optString("type", "");
+            if (!isMedia(type)) continue;
+            String intentType = o.optString("intentType", "");
+            m.put(token, new Held(Uri.parse(uri), intentType.isEmpty() ? null : intentType,
+                o.optString("name", "shared"), type, o.optLong("size", -1)));
+        }
+        return m;
+    }
+
+    /**
+     * What is held for a tap, for a page that has just loaded: {files} the
+     * page shows as chips again, each {deferred, name, type, size}, and
+     * {expired}, each {name}, for a share whose read grant did not outlive
+     * the process. An expired share is forgotten here once it is reported,
+     * so the page says so once.
+     */
+    static void heldShares(Context ctx, java.util.function.Consumer<JSObject> done) {
+        final Context app = ctx.getApplicationContext();
+        final ContentResolver cr = app.getContentResolver();
+        exec.execute(() -> {
+            java.util.LinkedHashMap<String, Held> now;
+            synchronized (held) {
+                now = new java.util.LinkedHashMap<>(held);
+            }
+            JSArray files = new JSArray();
+            JSArray expired = new JSArray();
+            List<String> gone = new ArrayList<>();
+            for (java.util.Map.Entry<String, Held> e : now.entrySet()) {
+                Held h = e.getValue();
+                // Never this app's own provider, as copy() refuses it too.
+                if (!ownAuthority(app, h.uri.getAuthority()) && stillReads(cr, h.uri)) {
+                    files.put(heldEntry(e.getKey(), h.name, h.type, h.size));
+                } else {
+                    gone.add(e.getKey());
+                    JSObject o = new JSObject();
+                    o.put("name", h.name);
+                    expired.put(o);
+                }
+            }
+            if (!gone.isEmpty()) {
+                synchronized (held) {
+                    for (String t : gone) held.remove(t);
+                    saveHeld();
+                }
+            }
+            JSObject data = new JSObject();
+            data.put("files", files);
+            data.put("expired", expired);
+            done.accept(data);
+        });
+    }
+
+    /**
+     * Whether this process may still read the URI. A query first: it is
+     * refused the same way without a grant, and it does not ask a cloud
+     * provider to fetch the file. A provider that answers the query with
+     * nothing (some do; copy() treats the query as optional) is asked to
+     * open the file instead, and closed at once; only a refusal or a missing
+     * file counts as gone.
+     */
+    static boolean stillReads(ContentResolver cr, Uri uri) {
+        try (Cursor c = cr.query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return true;
+        } catch (SecurityException e) {
+            return false;
+        } catch (Exception ignored) {
+            // asked again below
+        }
+        try (android.content.res.AssetFileDescriptor fd = cr.openAssetFileDescriptor(uri, "r")) {
+            return fd != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * The person removed a held share's chip: forget its URI, now rather
+     * than behind a long ingest on the worker, so a process ended meanwhile
+     * does not bring the chip back.
+     */
+    static void dropDeferred(String token) {
+        if (token == null) return;
+        synchronized (held) {
+            if (held.remove(token) != null) saveHeld();
+        }
     }
 
     /**
@@ -491,6 +719,9 @@ final class ShareIntake {
     static void takeDeferred(Context ctx, String token, java.util.function.Consumer<JSObject> done) {
         final Context app = ctx.getApplicationContext();
         exec.execute(() -> {
+            // Out of the map at once (a second tap finds nothing), but still
+            // on disk until the read is over: a process ended in the middle
+            // of a large ingest gets the chip back, not silence.
             Held h;
             synchronized (held) {
                 h = token == null ? null : held.remove(token);
@@ -503,6 +734,9 @@ final class ShareIntake {
                 openBy = System.currentTimeMillis() + OPEN_WAIT_MS;
                 JSObject item = copy(app, h.uri, h.intentType, skipped, 0, false);
                 if (item != null) files.put(item);
+                synchronized (held) {
+                    saveHeld();
+                }
             }
             JSObject data = new JSObject();
             data.put("files", files);
