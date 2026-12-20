@@ -83,6 +83,13 @@ for (const connectedFirst of [false, true]) {
     assert.equal(peer.pc.restarts, 0, "a path already up: no restart for the relay");
     assert.equal(offers(), 1);
   } else {
+    // The exchange has only just completed: its checks get a moment first.
+    assert.equal(peer.pc.restarts, 0, "no restart while the first checks have just begun");
+    assert.equal(offers(), 1);
+    // Two seconds on, still no path (the watchdog asks again every tick).
+    peer.stableAt -= 2500;
+    mesh._relayArrived("m", peer);
+    await tick(20);
     assert.equal(peer.pc.restarts, 1, "no path yet: ICE restarted to gather with the relay");
     assert.equal(offers(), 2, "and the restart offer went out, once: one offer, one answer");
   }

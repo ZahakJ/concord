@@ -40,6 +40,9 @@ const TALK_TAIL_MS = 150;
 // slow-but-alive answer isn't stepped on; short enough that a person doesn't
 // finish saying hello into a dead call.
 const OFFER_TIMEOUT_MS = 3000;
+// How long an offer known to have reached the far node waits for its answer
+// before it is made again (_sendOffer, _tick).
+const DELIVERED_OFFER_TIMEOUT_MS = 10000;
 // How long a connection may sit "disconnected" before we restart ICE. A blip
 // heals inside it; a path that is gone (wifi to cellular) does not, and every
 // second past this is silence. Our side restarts whichever role it holds: a
@@ -51,6 +54,9 @@ const DISCONNECT_GRACE_MS = 2000;
 // unmutes, and in Safari that is silence), so the two sides must not both
 // open with an offer. If theirs has not come by then, ours goes.
 const INITIAL_HOLD_MS = 950;
+// How long the checks of a completed first exchange run before a member relay
+// that arrived meanwhile restarts ICE to gather with it (_relayArrived).
+const RELAY_RESTART_GRACE_MS = 2000;
 // How much "Copy call diagnostics" keeps per connection, in memory only.
 const DIAG_SDPS = 10;
 const DIAG_EVENTS = 60;
@@ -120,6 +126,17 @@ const SAMPLE_MS = 50;
 // hasTurn says whether a list of ICE servers carries a relay credential.
 const hasTurn = (servers) =>
   (servers || []).some((s) => [].concat(s?.urls || []).some((u) => String(u).startsWith("turn:")));
+
+// The ICE username fragment of a description: what an ICE restart changes.
+function iceUfrag(sdp) {
+  return /a=ice-ufrag:(\S+)/.exec(sdp || "")?.[1] || "";
+}
+
+// An offer number as it may come off the wire: a small positive integer or
+// nothing.
+function offerTag(v) {
+  return Number.isSafeInteger(v) && v > 0 ? v : 0;
+}
 
 export class VoiceMesh {
   // selfPeerId: our libp2p peer id; channelId: the voice room; relay(to, json)
@@ -662,7 +679,7 @@ export class VoiceMesh {
         const offer = await peer.pc.createOffer();
         offer.sdp = this._tune(peer, offer.sdp);
         await peer.pc.setLocalDescription(offer);
-        this.send(peerId, { description: peer.pc.localDescription });
+        this._sendOffer(peerId, peer);
       } catch (err) {
         console.warn("bitrate renegotiation", err);
       }
@@ -896,9 +913,21 @@ export class VoiceMesh {
       // An offer waiting for an answer. Each retry waits longer than the last,
       // so a genuinely slow network gets more rope rather than a storm of
       // offers that each invalidate the one before it.
-      const patience = OFFER_TIMEOUT_MS * (1 + Math.min(peer.attempts, 2));
+      const quick = OFFER_TIMEOUT_MS * (1 + Math.min(peer.attempts, 2));
+      // An offer their node is known to have received is not lost, only not
+      // answered yet: between two homes the answer can take longer than the
+      // deadline above (a node reached through a relay circuit, a far core
+      // busy). Re-offering on top of it raced the answer it was waiting for,
+      // and each answer then landed on an offer already replaced. So a
+      // delivered offer gets the longer wait; one whose delivery is unknown
+      // keeps the short one, which is what a dropped blob needs.
+      const patience = peer.offerDelivered ? Math.max(quick, DELIVERED_OFFER_TIMEOUT_MS) : quick;
       const unanswered =
         (cs !== "connected" || pending) && peer.offerSentAt && now - peer.offerSentAt > patience;
+      // The glare case below is about an offer of theirs we hold back; it is
+      // decided on the short deadline either way.
+      const unansweredQuick =
+        (cs !== "connected" || pending) && peer.offerSentAt && now - peer.offerSentAt > quick;
       // A connection that HAD worked and stopped. "disconnected" is often a
       // blip that heals itself, so give it a few seconds before spending an
       // attempt; "failed" never heals without an ICE restart.
@@ -908,9 +937,14 @@ export class VoiceMesh {
       // kept its own offer rather than yielding. Yield instead; one of the
       // two has to, and waiting for it to change its mind wedges the call.
       if (peer.relayRestart) this._relayArrived(peerId, peer);
-      if (unanswered && !broken && peer.ignoredOffer && !peer.makingOffer) {
+      // A restart already on its way is given the same patience as any offer.
+      // Restarting a failed connection again on every tick meant that on a
+      // path slower than a second each answer came back to an offer already
+      // replaced, and nothing ever connected.
+      const awaiting = pending && peer.offerSentAt && now - peer.offerSentAt <= patience;
+      if (unansweredQuick && !broken && peer.ignoredOffer && !peer.makingOffer) {
         this._yield(peerId, peer);
-      } else if ((unanswered || broken) && !peer.makingOffer) {
+      } else if ((unanswered || (broken && !awaiting)) && !peer.makingOffer) {
         // Giving up is only ever said about a connection that has never come
         // up. A live call whose renegotiation keeps going astray still carries
         // the voices, so it keeps trying quietly rather than telling the room
@@ -935,6 +969,7 @@ export class VoiceMesh {
     peer.ignoredOffer = null;
     peer.ignoredCands = [];
     peer.ignoreOffer = false;
+    const offerId = peer.ignoredOfferId;
     peer.theyRolledBack = false; // they kept theirs; we are the one rolling back
     const { pc } = peer;
     try {
@@ -943,7 +978,7 @@ export class VoiceMesh {
       const answer = await pc.createAnswer();
       answer.sdp = this._tune(peer, answer.sdp);
       await pc.setLocalDescription(answer);
-      this.send(peerId, { description: pc.localDescription });
+      this.send(peerId, { description: pc.localDescription, ...(offerId ? { ao: offerId } : {}) });
       peer.offerSentAt = 0;
       this._applySenderParams(pc);
       for (const c of cands) await pc.addIceCandidate(c).catch(() => {});
@@ -1018,12 +1053,52 @@ export class VoiceMesh {
       await pc.setLocalDescription(offer);
       this._applySenderParams(pc);
       peer.offerSentAt = Date.now();
-      this.send(peerId, { description: pc.localDescription });
+      this._sendOffer(peerId, peer);
     } catch (err) {
       console.warn("voice renegotiation", err);
     } finally {
       peer.makingOffer = false;
     }
+  }
+
+  // _sendOffer sends the local offer, numbered. The far side echoes the
+  // number on its answer (ao), so an answer that comes back after a newer
+  // offer replaced the one it answers can be told apart (_staleAnswer).
+  _sendOffer(peerId, peer) {
+    const desc = peer.pc.localDescription;
+    const id = ++peer.offerSeq;
+    peer.offerUfrags.set(id, iceUfrag(desc?.sdp));
+    if (peer.offerUfrags.size > 16) peer.offerUfrags.delete(peer.offerUfrags.keys().next().value);
+    peer.offerDelivered = false;
+    const sent = this.send(peerId, { description: desc, o: id });
+    // Delivered to their node: from here an answer is the far side's work
+    // and the way back, not a blob that may have gone missing (_tick).
+    Promise.resolve(sent).then(
+      (ok) => {
+        if (ok !== true || peer.offerSeq !== id || peer.pc.signalingState !== "have-local-offer") return;
+        peer.offerDelivered = true;
+        peer.offerSentAt = Date.now();
+      },
+      () => {},
+    );
+  }
+
+  // _staleAnswer: the answer names an offer of ours that a newer one replaced
+  // with different ICE credentials (an ICE restart). Applied to the newer
+  // offer it would set the far side's credentials for the old one: both ends
+  // then check pairs the other rejects, and the connection never comes up.
+  // On a slow path (answers taking longer than the watchdog's deadline) every
+  // answer was stale this way, so the call stayed silent for as long as it
+  // lasted. Dropped instead; the answer to the current offer is on its way.
+  // An answer to an offer with the same credentials (a re-offer with no ICE
+  // restart) still applies: it carries everything the current one would. An
+  // answer without a number (an older client) applies as it always did.
+  _staleAnswer(peer, ao) {
+    const id = offerTag(ao);
+    if (!id || id === peer.offerSeq || peer.pc.signalingState !== "have-local-offer") return false;
+    const theirs = peer.offerUfrags.get(id);
+    const ours = iceUfrag(peer.pc.localDescription?.sdp);
+    return theirs !== undefined && theirs !== ours;
   }
 
   // _attachRelay asks for this connection's member relay and, when there is
@@ -1051,6 +1126,11 @@ export class VoiceMesh {
       return;
     }
     if (!peer.everStable || pc.signalingState !== "stable" || peer.makingOffer) return;
+    // The first exchange has only just completed: its checks get a moment to
+    // find a path before a restart throws them away. Restarting the instant
+    // the answer landed cost a call whose direct path was a second from
+    // coming up most of half a minute.
+    if (Date.now() - peer.stableAt < RELAY_RESTART_GRACE_MS) return;
     peer.relayRestart = false;
     this._renegotiate(peerId, peer, true);
   }
@@ -1515,6 +1595,7 @@ export class VoiceMesh {
           // both ends waiting for good. If ours goes unanswered, the watchdog
           // answers this one (_yield).
           peer.ignoredOffer = msg.description;
+          peer.ignoredOfferId = offerTag(msg.o);
           peer.ignoredCands = [];
           return;
         }
@@ -1523,6 +1604,7 @@ export class VoiceMesh {
         // on a first offer that breaks our receiver for their voice, so they
         // are asked to move it to a fresh m-line (below).
         const rollingBack = peer.polite && offerCollision && !peer.everStable;
+        if (msg.description.type === "answer" && this._staleAnswer(peer, msg.ao)) return;
         await pc.setRemoteDescription(msg.description);
         peer.ignoredOffer = null;
         peer.ignoredCands = [];
@@ -1530,7 +1612,8 @@ export class VoiceMesh {
           const answer = await pc.createAnswer();
           answer.sdp = this._tune(peer, answer.sdp);
           await pc.setLocalDescription(answer);
-          this.send(from, { description: pc.localDescription });
+          const ao = offerTag(msg.o);
+          this.send(from, { description: pc.localDescription, ...(ao ? { ao } : {}) });
         }
         // Back at "stable" means the exchange completed — whether we answered
         // theirs or they answered ours. Nothing is owed, so the watchdog has
@@ -1586,6 +1669,10 @@ export class VoiceMesh {
       videoKeys: new Set(), // remote video tile keys from this peer
       // Watchdog bookkeeping (see the constants at the top of this file).
       offerSentAt: 0, // when our current unanswered offer went out
+      offerSeq: 0, // number of our last offer sent (_sendOffer)
+      offerDelivered: false, // the relay said that offer reached their node
+      offerUfrags: new Map(), // offer number -> its ICE ufrag, the last few
+      stableAt: 0, // when an offer/answer exchange last completed
       attempts: 0, // re-offers spent on this connection since it last worked
       lastTry: 0, // when the last re-offer went out, for the slow-lane floor
       status: "connecting", // what the tile says about them
@@ -1640,7 +1727,10 @@ export class VoiceMesh {
       negotiate();
     };
     pc.onsignalingstatechange = () => {
-      if (pc.signalingState === "stable" && pc.remoteDescription) peer.everStable = true;
+      if (pc.signalingState === "stable" && pc.remoteDescription) {
+        peer.everStable = true;
+        peer.stableAt = Date.now();
+      }
     };
     const negotiate = async () => {
       // An offer being made, or one on the table, is already the offer.
@@ -1663,7 +1753,7 @@ export class VoiceMesh {
         // Stamped for the watchdog: from here we are owed an answer, and if one
         // doesn't come we ask again rather than waiting forever.
         peer.offerSentAt = Date.now();
-        this.send(peerId, { description: pc.localDescription });
+        this._sendOffer(peerId, peer);
       } catch (err) {
         console.warn("negotiation error", err);
       } finally {
@@ -1885,20 +1975,26 @@ export class VoiceMesh {
     // watchdog above is what covers a blob that never lands. But a rejected
     // relay used to be an unhandled promise rejection and nothing else, so the
     // one case where we KNOW the message is gone left no trace at all.
+    // Resolves true once the relay says the blob reached the far node, false
+    // when it says it did not; undefined when the relay says nothing either
+    // way (it returned no promise).
+    const failed = (err) => {
+      console.warn("voice signal not sent", err);
+      this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
+      return false;
+    };
     try {
       const sent = this.relay(
         toPeerId,
         JSON.stringify({ channelId: this.channelId, s: this.sessionId, ...payload }),
       );
-      Promise.resolve(sent).catch((err) => {
-        console.warn("voice signal not sent", err);
-        this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
-      });
+      if (typeof sent?.then !== "function") return Promise.resolve(undefined);
+      return sent.then(() => true, failed);
     } catch (err) {
-      console.warn("voice signal not sent", err);
-      this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
+      return Promise.resolve(failed(err));
     }
   }
+
 
   emitRoster() {
     this.onRoster([...this.peers.keys()]);
