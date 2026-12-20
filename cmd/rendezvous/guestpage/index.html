@@ -1035,6 +1035,7 @@
           ICE = got;
           relayOnly = hasTurn(got);
         }
+        return got !== null;
       }
 
       let pc = null;
@@ -1685,11 +1686,18 @@
         // Fresh call servers for this call: a relay credential must be first
         // used within minutes of being issued (cmd/rendezvous/turn.go), and a
         // guest may sit on this page far longer than that before joining.
-        await loadIce();
+        const asked = await loadIce();
         // The meeting may have ended while the browser asked for the mic.
-        if (inCall || !meetingOpen()) {
+        // And a node that did not answer at all is not a node without a
+        // relay: going direct then would hand the host this browser's address
+        // because of a passing network error, so the join waits for a retry.
+        if (inCall || !meetingOpen() || !asked) {
           rawMic?.getTracks().forEach((t) => t.stop());
           rawMic = null;
+          if (!asked && !inCall && meetingOpen()) {
+            $("callBtn").disabled = false;
+            addMsg("", "⚠️ Couldn't reach the meeting's call servers. Check your connection and tap Join call again.", true);
+          }
           return;
         }
         listenOnly = listen;
