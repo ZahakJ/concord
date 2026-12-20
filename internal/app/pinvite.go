@@ -294,6 +294,16 @@ type pinvRow struct {
 	// Dead: the row arrived by a restore or a host move and was issued then;
 	// it redeems nothing and is listed for re-issue.
 	Dead bool `json:"dead,omitempty"`
+
+	// CodeTries counts wrong codes the owner typed for a link he handed out
+	// (13.2); the third closes the code box.
+	CodeTries int `json:"codeTries,omitempty"`
+	// RolesGranted are the roles given on confirmation (13.4), RolesDone
+	// that the grant ran to the end, RolesTaken that an unlink took them
+	// back.
+	RolesGranted []string `json:"rolesGranted,omitempty"`
+	RolesDone    bool     `json:"rolesDone,omitempty"`
+	RolesTaken   bool     `json:"rolesTaken,omitempty"`
 }
 
 // expired: an issued row past its time, by this device's clock.
@@ -368,6 +378,8 @@ type pinviteState struct {
 	// the product sets them.
 	hostID peer.ID
 	kick   func(guildID, fpr string) error
+	// assign stands in for AssignRole the same way.
+	assign func(guildID, fpr, roleID string, add bool) error
 	mu     sync.Mutex
 	// locks is a fixed set of stripes, an invite's lock chosen by its id.
 	// A map with an entry per id asked about grew with every made-up id an
@@ -462,6 +474,9 @@ type personalBlock struct {
 	Roles         []linkRole `json:"roles,omitempty"`
 	SAS           string     `json:"sas"`
 	Mode          string     `json:"mode"`
+	// Confirm is "owner" when the owner handed the link out himself and
+	// checks the code by hand (13.2); empty when Binary asks in Discord.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // check is the joiner's cap on what it takes from a host (9.1).
@@ -470,7 +485,8 @@ func (b *personalBlock) check(iid string) error {
 	if b == nil || b.IID != iid || !discordIDRe.MatchString(b.DiscordServer) || !discordIDRe.MatchString(b.DiscordUser) ||
 		!validDiscordName(b.DiscordName) || len(b.Name) > maxChronicleNameLen || !utf8.ValidString(b.Name) ||
 		!hex64Re.MatchString(b.Portrait) || !hex64Re.MatchString(b.Chronicle) || b.Author < 0 || b.Author >= maxChronicleAuthors ||
-		len(b.Roles) > maxLinkRoles || len(b.SAS) != 4 || (b.Mode != pinvModeJoin && b.Mode != pinvModeBind) || b.Messages < 0 {
+		len(b.Roles) > maxLinkRoles || len(b.SAS) != 4 || (b.Mode != pinvModeJoin && b.Mode != pinvModeBind) || b.Messages < 0 ||
+		(b.Confirm != "" && b.Confirm != pinvConfirmOwner) {
 		return bad
 	}
 	for _, c := range b.SAS {
@@ -714,8 +730,20 @@ func (s *Service) personalBlockFor(row pinvRow) (*personalBlock, string) {
 		IID: row.IID, DiscordServer: row.DiscordServer, DiscordUser: row.DiscordUser, DiscordName: row.DiscordName,
 		Name: a.Name, Avatar: a.Avatar, Portrait: hex.EncodeToString(ph[:]),
 		Messages: entry.Messages, First: entry.First, Chronicle: chronID, Author: ix,
-		Roles: row.Roles, SAS: pinvSAS(row.IPK, row.RedeemedBy), Mode: row.Mode,
+		Roles: row.Roles, SAS: pinvSAS(row.IPK, row.RedeemedBy), Mode: row.Mode, Confirm: confirmOf(row),
 	}, ""
+}
+
+// pinvConfirmOwner: the block's confirm when the owner checks the code.
+const pinvConfirmOwner = "owner"
+
+// confirmOf is who checks a redemption's code: the owner, for a link he
+// handed out himself.
+func confirmOf(row pinvRow) string {
+	if row.Delivery == pinvDeliveryHand {
+		return pinvConfirmOwner
+	}
+	return ""
 }
 
 // byKey finds an author by the importer's stable key.
@@ -1036,6 +1064,9 @@ func (s *Service) reconcileInvites(guildID string) error {
 			}
 		}
 		_, _ = s.pinvUpdate(r.IID, func(r *pinvRow) error { r.Removed = true; return nil })
+	}
+	if err := s.reconcileInviteRoles(guildID); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }

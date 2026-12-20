@@ -2258,3 +2258,185 @@ the account, so backup nudges and gates carry real weight; Android backup and
 device transfer, where the Keystore key does not travel; and one new
 dependency for Linux. It would need its own security review and its own
 decision.
+
+## 13. Addendum, 20 December 2026: links the owner hands out, and roles on confirmation **[security review]**
+
+Sections 1 to 12 assume Binary delivers each link and carries the
+confirmation (2.2). The first wave goes out by hand instead: the owner copies
+each person's link from People and sends it himself, over whatever chat he
+already has with that person. This section is the delta. Everything not named
+here stands as written.
+
+### 13.1 Minting from People
+
+Each name in People that an invite could go to (an archived author with a
+Discord id in the author map, not a bot, not retired or offered by the
+register, and with no link) gets an **Invite** action. It mints one invite
+through the same `mintOne` the CLI uses, with `delivery: hand`, the default
+30 days, and the Discord roles of 13.4 as display text. The link comes back
+once, shown with a Copy button; it is not stored anywhere on the owner's
+machine afterwards, exactly as an outbox line once scrubbed. A person whose
+invite is out shows its state instead (sent by hand, joined, waiting for the
+code, confirmed), and **New link**, which is `InvitesReissue`: the old link
+dies, so a lost or mistyped message is fixed by sending the new one.
+
+**Invite all** mints for every such name that has no invite yet, and shows
+the result as one list, a line per person, each with its own Copy. What a
+line copies is a message ready to send that names the person ("Ada, this is
+your personal invite to Benzene..."), so a link pasted into the wrong chat
+says whose it is. There is no copy-all: a whole list of bearer links in one
+clipboard entry would reach clipboard history. Names that already have a
+link out are counted and left alone: re-minting them would kill links that
+may already have been sent. The list exists only on screen, never in page
+storage or a log.
+
+Mint, re-issue, confirm and the role grants are core commands with generic
+RPCs, owner only (`requireOwner`, as the CLI). The page holds no logic of its
+own beyond drawing what the core returns.
+
+### 13.2 The confirmation, by hand
+
+Without Binary nobody presses **That's me**, and the welcome card's sentence
+about a Discord message (4.4) would be false. For an invite whose delivery
+is `hand` the host says so in the join answer (`personal.confirm: "owner"`),
+and the joiner's card says instead (a joiner on a build before this one
+shows the Discord sentence; the first hand wave assumes the current
+release):
+
+> **Check code 4827.** Tell Avicenna these four digits, in the chat where he
+> sent you the link. Until he confirms them, members see your link as not yet
+> confirmed.
+
+The owner's side of the check:
+
+1. People shows the redeemed name as **waiting for the code**, with the
+   device class and when it joined. It does **not** show the code.
+2. The owner asks the person, in the chat he sent the link to, what their
+   Concord shows. He types the four digits they answer into **that name's
+   sheet**; there is no box elsewhere and no lookup by code, so a code typed
+   is always checked against the person the owner is looking at.
+3. The core compares them with `pinvSAS(ipk, redeemedBy)` in constant time,
+   inside the same locked row update that confirms, and only for the
+   redeeming key the sheet showed (its fingerprint travels with the code):
+   a sheet drawn before an **Unlink and re-issue** cannot confirm the
+   redemption that came after it. Spaces and dashes are dropped first.
+   A match confirms the row (`confirm: confirmed, confirmedBy: owner`), and
+   the next table edition drops the unconfirmed mark; the card says
+   *"confirmed by Avicenna by hand"* (2.7). A mismatch confirms nothing and
+   says the code is not the one this account was given; after three
+   mismatches on one invite the code box is closed for it and only
+   **Unlink** and **Unlink and re-issue** remain.
+
+Why the owner types rather than reads out: if the page showed the code, the
+owner could read it to whoever asks, and a person who forwarded or lost the
+link could be talked past by the holder ("yes, 4827"). The holder of a
+forwarded link sees a code on their own screen, but has no way to say it in
+the chat the owner sent the link to unless they control that chat account,
+which is the delivery channel the whole scheme already rests on (2.1). The
+rightful person, if someone else redeemed first, sees "already used" and no
+code, and tells the owner that instead.
+
+The check therefore proves what the Discord press proves, over a channel
+the owner chose: the account the link was sent to sees the code the
+redeeming key was given. It is the owner's word, as a Discord press is, and
+labelled so.
+
+What it does not stop: the rightful person reading their code to a thief
+who then relays it (the residue of 2.2); and an owner who sends a link over
+a chat the person does not control. The page says, beside the code box,
+to ask in the same chat the link went to.
+
+`concord invites confirm` (the CLI's unchecked confirm) stays for the owner
+who confirmed by other means, and records `confirmedBy: owner` the same way.
+The panel never offers an unchecked confirm.
+
+The Discord path's files cannot touch a hand link. A `confirm` event for it
+is refused (the key hash an event carries is public, so a file could
+otherwise confirm without the code); a `sent` event is refused, so
+`delivery: hand` never changes; and `invites watch` never exports a hand
+link's redemption, so its code goes to no file and no bot. A re-issue from
+People keeps `delivery: hand`.
+
+The "already used" sheet adds: if the owner asks you for a code, tell him you
+have none; never pass on a code for someone else.
+
+### 13.3 Not them
+
+A mismatch is evidence, not a verdict: people mistype. The sheet offers
+**Unlink** (the owner's unlink of 2.12) and **Unlink and re-issue** (2.8)
+after any mismatch. Removal from the guild follows 2.2's rule: offered only
+for an account this invite first seated (`seatedBefore` false) and never
+confirmed.
+
+### 13.4 Roles on confirmation
+
+The roles a person held in the old guild are on each of their archived
+messages (`chronicleMessage.Roles`, written by the importer from the
+export's member list, as this guild's role ids). The roles of an author are
+those on the author's newest archived message that carries any.
+
+When a link from a personal invite becomes **confirmed**, by either path,
+and the member accepted it (a "Join without my history" is never given
+roles), the owner's device grants the member, by ordinary `role_assign` ops
+signed by the owner, each of those roles that is **cosmetic**:
+
+- the role exists in the guild now;
+- it carries no permission bit (`perms == 0`);
+- no channel's access rule names it, in `AllowRoles` or `DenyRoles`, for
+  view or send, in the live records or the held ones: a role that opens a
+  private room is a power, and one that shuts a member out is not a label;
+- it ranks below every role that has a permission bit or a place in an
+  access rule. Rank alone decides who may kick, ban, mute or re-role whom,
+  and the importer makes roles at positions 1..n, so a powerless label
+  placed above a moderator's role would put its holder beyond that
+  moderator.
+
+Every other role of the author is listed on the sheet as **waiting for
+you**, each with a **Give** button that is the ordinary role assignment. Nothing with a
+power is ever granted without that tap.
+
+The grant runs once per invite, from `reconcileInvites`. The intent is
+written to the row first (`rolesGranted`), under the row's lock and only if
+the row still stands confirmed; then the ops are issued; then the row is
+marked done. An unlink between the confirmation and the pass grants
+nothing, and a crash mid-grant leaves the list the take-back works from. A
+role the owner later takes away is not handed back.
+
+If the link is later unlinked by anyone (Not me, the owner, the member's own
+withdrawal), the roles in `rolesGranted` that the member still holds, and
+that are still cosmetic by the test above, are taken away in the same pass:
+they were given for the identity, and go with it. A role that has since
+gained a power or a place in an access rule is the owner's now and stays;
+so do roles he gave by hand.
+
+**A label that gains a power later.** The importer makes every role without
+permissions, so on the first wave a role called Admin is a label and passes
+the test. If the owner later gives it a permission or a place in an access
+rule, every member it was given to automatically holds that power. The sheet
+therefore marks each auto-given role that is no longer cosmetic ("has a
+power now") beside a **Take back** button, and owners are told in the release
+notes to give old roles their powers before the first wave, not after. A
+per-role approval list, ticked once by the owner before any grant, is the
+stronger form and is left for the next round.
+
+The grant needs the owner's device, since only it holds the registry. It
+happens on confirmation if the device is on, and otherwise on the next
+reconcile pass (startup, People opened, any invite command).
+
+Role names shown on the consent screen and the card ("On Discord", 4.5)
+come from the same roles at mint, so what the person is shown is what they
+will hold, less any role with a power.
+
+### 13.5 Threats added
+
+| # | Threat | Holds? | By |
+|---|---|---|---|
+| T21 | Forwarded link, holder claims the identity | Yes | the code is asked for in the chat the link went to; owner types, never reads it out (13.2) |
+| T22 | Owner confirms without checking | Partly | the panel has no unchecked confirm; the CLI's stays, labelled the same |
+| T23 | Owner typos | n/a | not a threat: the redeemer knows their own code, and the protection is the channel; three wrong codes close the box only so a mismatch is acted on |
+| T24 | A stolen link gains a role | Yes | roles only after confirmation; only roles with no power and no room access |
+| T25 | Roles outlive an unlink | Yes | auto-granted roles are taken back on unlink (13.4) |
+| T26 | The list of links leaks from the owner's machine | Partly | links exist only on screen and in the clipboard; one use each; unconfirmed until the code |
+| T27 | Replay or a stale confirm | Yes | confirm binds the row's iid and the redeeming key the sheet showed, in one locked update; a re-issued invite has a new ipk, so a new code |
+| T28 | The events file confirms a hand link | Yes | confirm and sent events are refused on hand rows; watch never exports them |
+| T29 | An auto-given label gains a power | Partly | flagged on the sheet with Take back; per-role approval next round |

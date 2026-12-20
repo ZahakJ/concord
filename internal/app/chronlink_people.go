@@ -60,6 +60,10 @@ type PersonRow struct {
 	Post       string `json:"post,omitempty"`
 	// Asks is every request waiting on the name.
 	Asks []AskView `json:"asks,omitempty"`
+	// Invitable: the owner can mint this name a personal link (13.1).
+	// Invite is its newest personal invite, when it has one.
+	Invitable bool          `json:"invitable,omitempty"`
+	Invite    *PersonInvite `json:"invite,omitempty"`
 }
 
 // AskView is one request waiting on a name.
@@ -153,6 +157,7 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		}
 		asks[p.Claim.Author] = append(asks[p.Claim.Author], a)
 	}
+	invites := s.personInvites(guildID, amap)
 	_, byPid := v.Table.mirrorIndex(n)
 	aliases := pidsByAuthor(byPid)
 	// Twins: one name and one portrait.
@@ -217,6 +222,10 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 			r.Discord = s.matchedDiscordName(guildID, aliases[i])
 		}
 		r.Asks = asks[i]
+		if i < n && amap != nil && amap.DiscordServer != "" {
+			_, r.Invitable = s.handInvitable(v, amap, i)
+		}
+		r.Invite = invites[i]
 		out.Names = append(out.Names, r)
 	}
 	out.Checked = len(s.checkedBatch(guildID, v, pend, amap))

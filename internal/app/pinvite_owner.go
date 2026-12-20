@@ -424,11 +424,17 @@ func (s *Service) InvitesReissue(guildID, discordUser string, unlink bool, life 
 	if err := s.requireOwner(guildID); err != nil {
 		return InviteOutboxLine{}, err
 	}
+	return s.reissue(guildID, discordUser, unlink, life, linkBase, "")
+}
+
+// reissue is InvitesReissue with the new invite's delivery: "hand" for a
+// link the owner sends himself (13.1).
+func (s *Service) reissue(guildID, discordUser string, unlink bool, life time.Duration, linkBase, delivery string) (InviteOutboxLine, error) {
 	old, err := s.findInvite(guildID, discordUser)
 	if err != nil {
 		return InviteOutboxLine{}, err
 	}
-	line, err := s.mintOne(guildID, InviteMintSpec{DiscordUser: old.DiscordUser, Roles: old.Roles}, life, linkBase, old.IID)
+	line, err := s.mintOne(guildID, InviteMintSpec{DiscordUser: old.DiscordUser, Roles: old.Roles, Delivery: delivery}, life, linkBase, old.IID)
 	if err != nil {
 		return InviteOutboxLine{}, err
 	}
@@ -493,6 +499,9 @@ func (s *Service) ApplyInviteEvent(ev InviteEvent) (string, error) {
 			if r.State != pinvIssued || r.dead() || r.Sent > 0 || r.expired(now) {
 				return refuse("only a minted invite is sent, once")
 			}
+			if r.Delivery == pinvDeliveryHand {
+				return refuse("the owner hands this link out himself")
+			}
 			r.Sent = now
 			switch ev.Delivery {
 			case "", "dm":
@@ -535,6 +544,11 @@ func (s *Service) ApplyInviteEvent(ev InviteEvent) (string, error) {
 			}
 			if r.State != pinvRedeemed || r.dead() || r.Confirm != pinvUnconfirmed || !keyOK(r) {
 				return refuse("only an unconfirmed redemption by the same key is confirmed")
+			}
+			// The key hash is public; for a link the owner handed out the
+			// confirmation is his check of the code, never a file's word.
+			if r.Delivery == pinvDeliveryHand {
+				return refuse("the owner confirms this link by its code")
 			}
 			r.Confirm, r.ConfirmedBy, r.ConfirmedAt = pinvConfirmed, "discord", now
 			return nil
@@ -637,7 +651,9 @@ func (s *Service) InvitesRedeemedSince(guildID string) ([]InviteRedeemedEvent, e
 	}
 	out := []InviteRedeemedEvent{}
 	for _, r := range s.pinvRows(guildID) {
-		if r.State != pinvRedeemed || r.Exported > 0 || len(r.RedeemedBy) != 32 {
+		// A link the owner handed out is checked by him, by the code the
+		// person reads back: its code goes to nobody (13.2).
+		if r.State != pinvRedeemed || r.Exported > 0 || len(r.RedeemedBy) != 32 || r.Delivery == pinvDeliveryHand {
 			continue
 		}
 		row, err := s.pinvUpdate(r.IID, func(r *pinvRow) error {

@@ -248,6 +248,8 @@ type PersonalInviteView struct {
 	Reason    string `json:"reason,omitempty"`
 	At        int64  `json:"at"`
 	OwnerName string `json:"ownerName,omitempty"`
+	// Confirm is "owner" when the owner checks the code by hand (13.2).
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // PersonalInvites lists this account's redeemed invites, the unanswered
@@ -258,7 +260,7 @@ func (s *Service) PersonalInvites() []PersonalInviteView {
 		v := PersonalInviteView{
 			Guild: j.Guild, GuildName: j.GuildName, IID: j.IID, Name: j.Block.Name, Avatar: j.Block.Avatar,
 			DiscordName: j.Block.DiscordName, Messages: j.Block.Messages, First: j.Block.First, Roles: j.Block.Roles,
-			SAS: j.Block.SAS, Mode: j.Block.Mode, State: j.State, At: j.At, Reason: j.Reason,
+			SAS: j.Block.SAS, Mode: j.Block.Mode, State: j.State, At: j.At, Reason: j.Reason, Confirm: j.Block.Confirm,
 		}
 		if o := s.effectiveOwner(j.Guild); o != "" {
 			v.OwnerName = s.ProfileName(o)

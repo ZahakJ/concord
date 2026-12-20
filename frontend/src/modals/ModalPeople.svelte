@@ -21,7 +21,9 @@
   import { api } from "../lib/api.js";
   import { codeMatch, parseMessageLink } from "../lib/chronlink.js";
   import * as P from "../lib/people.js";
+  import * as H from "../lib/handinvite.js";
   import { plural } from "../lib/plural.js";
+  import { humanError } from "../lib/errors.js";
 
   let { onClose } = $props();
 
@@ -43,6 +45,12 @@
   let msgLink = $state("");
   let unlinking = $state(false);
   let modeAsk = $state(false);
+  // Personal links (PERSONAL-INVITES 13). A minted link is shown once, here,
+  // and nowhere else: not in page storage, not in a log.
+  let minted = $state(null); // { author, url, name, expires } on the sheet
+  let allList = $state(null); // Invite all's answer, until the page closes
+  let code = $state("");
+  let renewing = $state(false);
 
   // How long the page took from asking to the first rows drawn, for the
   // performance check (scripts/e2e: People with 4,096 names).
@@ -208,11 +216,16 @@
     msgLink = "";
     actErr = "";
     unlinking = false;
+    minted = null;
+    code = "";
+    renewing = false;
   }
   function back() {
     quiet();
     open = -1;
     actErr = "";
+    minted = null;
+    code = "";
   }
 
   async function act(fn, done) {
@@ -220,10 +233,10 @@
     busy = true;
     actErr = "";
     try {
-      await fn();
+      const res = await fn();
       await load();
       refreshChronLinks(gid).catch(() => {});
-      if (done) said(done);
+      if (done && !res?.quiet) said(done);
       if (open >= 0) history = (await api.chronicleNameHistory(gid, open).catch(() => history)) || [];
     } catch (e) {
       actErr = e?.message || String(e);
@@ -240,9 +253,57 @@
       a.mine ? `${r.name} is yours` : `${r.name} is ${a.memberName}`,
     );
   const decline = (r, a) => act(() => api.chronicleLinkDecline(gid, a.member, a.claimId), "Declined");
-  const unlink = (r) => act(() => api.chronicleLinkRemove(gid, r.author), `${r.name} is unlinked`);
+  const unlink = (r) =>
+    r.basis === "invite" && r.invite?.member === r.member
+      ? unlinkInvite(r)
+      : act(() => api.chronicleLinkRemove(gid, r.author), `${r.name} is unlinked`);
   const pasteState = $derived(row?.asks?.length === 1 && pasted.trim() ? codeMatch(pasted, row.asks[0].code) : "");
   const linkState = $derived(msgLink.trim() ? parseMessageLink(msgLink) : null);
+
+  // ---- personal links ----
+  const guildName = $derived((S.guilds || []).find((g) => g.id === gid)?.name || "the guild");
+  async function copy(text, what) {
+    try {
+      await navigator.clipboard.writeText(text);
+      said(what);
+    } catch {
+      actErr = "Copying was refused; select the link and copy it yourself.";
+    }
+  }
+  const inviteOne = (r) =>
+    act(async () => {
+      const [l] = await api.invitesMintFor(gid, r.author);
+      minted = { author: r.author, url: l.url, name: l.name, expires: l.expires };
+    });
+  const newLink = (r, unlink) =>
+    act(async () => {
+      const l = await api.invitesNewLink(gid, r.author, unlink);
+      minted = { author: r.author, url: l.url, name: l.name, expires: l.expires };
+      renewing = false;
+    });
+  // A wrong code is counted by the core: the sheet reads it back either way,
+  // so the tries left and Unlink and send a new link show at once.
+  const checkCode = (r) =>
+    act(async () => {
+      try {
+        await api.invitesConfirmCode(gid, r.invite.iid, r.invite.member, code);
+      } catch (e) {
+        await load();
+        // A wrong code is said by the tries line under the box.
+        if (/not the code/.test(e?.message || "")) return { quiet: true };
+        throw new Error(humanError(e));
+      }
+      code = "";
+    }, `${r.name}'s code matched`);
+  const giveRole = (r, role) => act(() => api.assignRole(gid, r.invite.member, role.id, true), `${role.name} given`);
+  const takeRole = (r, role) => act(() => api.assignRole(gid, r.invite.member, role.id, false), `${role.name} taken back`);
+  const unlinkInvite = (r) => act(() => api.invitesRevoke(gid, r.invite.iid, false), `${r.name} is unlinked`);
+  async function inviteAll() {
+    await act(async () => {
+      allList = await api.invitesMintAll(gid);
+    });
+  }
+  const invitable = $derived(names.filter((r) => H.fresh(r)).length);
 
   // ---- the page's acts ----
   async function batch() {
@@ -308,6 +369,85 @@
             Not in your direct messages from {dmCheck.who} yet. It should read <span class="mono">CONCORD-LINK {dmCheck.code}</span>.
           {/if}
         </p>
+      {/if}
+
+      {#if row.invitable || row.invite}
+        {@const inv = row.invite}
+        <section class="pinv" data-testid="people-invite">
+          {#if inv}<p class="pinv-line">{H.line(inv, row.name, locale)}</p>{/if}
+          {#if minted && minted.author === row.author}
+            <div class="linkbox" data-testid="people-invite-link">
+              <span class="mono url">{minted.url}</span>
+              <button type="button" class="text strong" onclick={() => copy(minted.url, "Link copied")} data-testid="people-invite-copy"
+                ><Icon name="copy" size={12} /> Copy</button
+              >
+            </div>
+            <p class="quiet-line">
+              Send it to {minted.name} yourself, in a chat you know is theirs. When they join, ask them there for the four digits
+              Concord shows them.
+            </p>
+          {:else if H.fresh(row)}
+            <div class="acts">
+              <button type="button" class="text strong" disabled={busy} onclick={() => inviteOne(row)} data-testid="people-invite-mint">Invite</button>
+            </div>
+            <p class="quiet-line">Makes a personal link that lets them join as {row.name}, with these messages theirs. You send it.</p>
+          {:else if H.out(inv)}
+            {#if renewing}
+              <p class="confirm">
+                The link already out stops working.
+                <button type="button" class="text strong" disabled={busy} onclick={() => newLink(row, false)} data-testid="people-invite-renew-confirm">New link</button>
+                <button type="button" class="text" onclick={() => (renewing = false)}>Keep</button>
+              </p>
+            {:else}
+              <div class="acts">
+                <button type="button" class="text" disabled={busy} onclick={() => (renewing = true)} data-testid="people-invite-renew">New link</button>
+              </div>
+            {/if}
+          {/if}
+          {#if inv?.code}
+            <form class="codebox" onsubmit={(e) => (e.preventDefault(), checkCode(row))}>
+              <input
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                maxlength="7"
+                bind:value={code}
+                placeholder="0000"
+                aria-label="The four digits {row.name} read out"
+                data-testid="people-invite-code"
+              />
+              <button type="submit" class="text strong" disabled={busy || code.replace(/\D/g, "").length !== 4} data-testid="people-invite-check">Check</button>
+            </form>
+          {/if}
+          {#if H.triesLine(inv)}<p class="note warn" data-testid="people-invite-tries">{H.triesLine(inv)}</p>{/if}
+          {#if inv?.mismatch && ["linked", "joined"].includes(inv?.status) && !(minted && minted.author === row.author)}
+            <div class="acts">
+              <button type="button" class="text del" disabled={busy} onclick={() => newLink(row, true)} data-testid="people-invite-relink">Unlink and send a new link</button>
+            </div>
+          {/if}
+          {#if inv?.granted?.length || inv?.waiting?.length}
+            <div class="roles" data-testid="people-invite-roles">
+              {#each inv.granted || [] as g (g.id)}
+                <span class="role" class:power={g.power}>
+                  <span class="dot" style={g.color ? `background:${g.color}` : ""}></span>{g.name}
+                  {#if g.power}<span class="faint">· has a power now</span>
+                    <button type="button" class="text" disabled={busy} onclick={() => takeRole(row, g)}>Take back</button>{/if}
+                </span>
+              {/each}
+              {#each inv.waiting || [] as w (w.id)}
+                <span class="role waiting">
+                  <span class="dot" style={w.color ? `background:${w.color}` : ""}></span>{w.name}
+                  <span class="faint">· waiting for you</span>
+                  <button type="button" class="text strong" disabled={busy} onclick={() => giveRole(row, w)} data-testid="people-invite-give">Give</button>
+                </span>
+              {/each}
+            </div>
+            <p class="quiet-line">
+              Roles they held in the old guild that open nothing were given on confirmation. Roles with a power, or that open a room, wait
+              for you.
+            </p>
+          {/if}
+        </section>
       {/if}
 
       {#if row.asks?.length > 1}
@@ -451,6 +591,33 @@
       <button type="button" class="text" onclick={() => ((selecting = !selecting), (picked = {}))} data-testid="people-select"
         title="Pick several names to hold back or release together">{selecting ? "Done" : "Select"}</button>
     </div>
+    {#if allList}
+      <div class="all" data-testid="people-invite-all-list">
+        <p class="quiet-line">
+          {allList.lines.length
+            ? `${plural(allList.lines.length, "link")} to send by hand. Copy each into a chat you know is that person's. They are shown only here, until you close People.`
+            : "No new links: everyone who can be invited has one."}{allList.out ? ` ${plural(allList.out, "name")} already had a link out, left as it was.` : ""}
+        </p>
+        <ul class="rows">
+          {#each allList.lines as l (l.iid)}
+            <li class="all-row">
+              <span class="nm">{l.name}</span>
+              <span class="mono url faint">{l.url}</span>
+              <button type="button" class="text strong" onclick={() => copy(H.message(l, guildName), `Message for ${l.name} copied`)}
+                ><Icon name="copy" size={12} /> Copy</button
+              >
+            </li>
+          {/each}
+        </ul>
+        {#if allList.failed?.length}<p class="err">{allList.failed.join("; ")}</p>{/if}
+        <button type="button" class="text" onclick={() => (allList = null)}>Done</button>
+      </div>
+    {:else if invitable}
+      <p class="note">
+        {plural(invitable, "name")} can be sent a personal link.
+        <button type="button" class="text strong" disabled={busy} onclick={inviteAll} data-testid="people-invite-all">Invite all</button>
+      </p>
+    {/if}
     {#if selecting}
       <p class="quiet-line">Pick names, then hold them back (nobody can ask for them) or release them together.</p>
     {/if}
@@ -471,7 +638,7 @@
           {@render face(r, 28)}
           <span class="nm">{r.name}</span>
           <span class="n faint">{P.count(r.messages, locale)}</span>
-          <span class="st faint" title={P.phraseTip(r)}>{P.stateWord(r)}</span>
+          <span class="st faint" class:hot={r.invite?.code} title={P.phraseTip(r)}>{P.stateWord(r) || H.word(r.invite)}</span>
           <span class="ph faint" title={P.phraseTip(r)}>{P.linkedTo(r)}</span>
         </button>
       {/each}
@@ -785,6 +952,93 @@
   .mono {
     font-family: var(--font-mono, ui-monospace, monospace);
     white-space: nowrap;
+  }
+  .pinv {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--radius-md, 10px);
+    background: color-mix(in srgb, var(--accent) 6%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .pinv-line {
+    margin: 0;
+    font-size: var(--fs-ui);
+    line-height: 1.5;
+  }
+  .linkbox,
+  .all-row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+  .url {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-small);
+  }
+  .codebox {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .codebox input {
+    width: 8.5ch;
+    box-sizing: content-box;
+    padding: 6px 10px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 20px;
+    letter-spacing: 0.2em;
+    text-align: center;
+  }
+  .note.warn {
+    color: var(--danger-text);
+  }
+  .roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .role {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    font-size: var(--fs-small);
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline, var(--border));
+  }
+  .role .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-faint);
+    align-self: center;
+  }
+  .role.waiting,
+  .role.power {
+    border-style: dashed;
+  }
+  .all {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--radius-md, 10px);
+    border: 1px solid var(--hairline, var(--border));
+  }
+  .all-row .nm {
+    flex: none;
+    width: 9em;
+  }
+  .st.hot {
+    color: var(--accent-hover);
+    font-weight: 600;
   }
   .history {
     margin: 0;

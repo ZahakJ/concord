@@ -7,9 +7,10 @@
   // seat. Neither is ever chosen for them, and closing the sheet chooses
   // neither: the invite waits, unanswered.
   //
-  // The four digits are the check of section 2.6: the owner's status list
-  // shows the same four for this account's key, so a forwarded link redeemed
-  // by someone else shows the owner digits that do not match.
+  // The four digits are the check of section 2.2: Binary asks the Discord
+  // account about them, or, for a link the owner handed out himself
+  // (confirm "owner", 13.2), the owner asks the person to read them back in
+  // the chat he sent the link to, and types what they say.
   import Modal from "./Modal.svelte";
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
@@ -101,10 +102,18 @@
       <div class="sas">
         <span class="sas-label">Check code</span>
         <span class="digits">{inv.sas}</span>
-        <span class="sas-hint"
-          >Your Discord account has been sent a message with this code. Until you press <strong>That's me</strong> there,
-          your old messages keep their old name.</span
-        >
+        {#if inv.confirm === "owner"}
+          <span class="sas-hint" data-testid="pinvite-sas-hint"
+            >Tell {inv.ownerName || "the owner"} these four digits, in the chat where you got the link. Until {inv.ownerName
+              ? "he confirms"
+              : "they are confirmed"}, members see your link as not yet confirmed.</span
+          >
+        {:else}
+          <span class="sas-hint" data-testid="pinvite-sas-hint"
+            >Your Discord account has been sent a message with this code. Until you press <strong>That's me</strong> there,
+            your old messages keep their old name.</span
+          >
+        {/if}
       </div>
       <div class="actions">
         <button type="button" class="primary" onclick={enter} data-testid="pinvite-enter">
@@ -138,7 +147,11 @@
       <div class="sas" aria-label="Check code {inv.sas}">
         <span class="sas-label">Check code</span>
         <span class="digits" data-testid="pinvite-sas">{inv.sas}</span>
-        <span class="sas-hint">{inv.ownerName || "The owner"} sees the same four digits for you.</span>
+        <span class="sas-hint"
+          >{inv.confirm === "owner"
+            ? `${inv.ownerName || "The owner"} will ask you for these four digits in the chat where you got the link. Give them only there.`
+            : "Your Discord account will be asked about these four digits."}</span
+        >
       </div>
 
       <p class="note">

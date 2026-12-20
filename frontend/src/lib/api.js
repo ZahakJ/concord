@@ -1100,6 +1100,12 @@ export const api = {
   // People and the register (MIGRATION-DISCORD 2.18).
   chroniclePeople: (guildID) => call("ChroniclePeople", guildID),
   chroniclePortraits: (guildID, authors) => call("ChroniclePortraits", guildID, authors),
+  // Personal links the owner hands out himself (PERSONAL-INVITES 13).
+  invitesMintFor: (guildID, author) => call("InvitesMintFor", guildID, [author]),
+  invitesMintAll: (guildID) => call("InvitesMintAll", guildID),
+  invitesNewLink: (guildID, author, unlink) => call("InvitesNewLink", guildID, author, !!unlink),
+  invitesRevoke: (guildID, iid, remove) => call("InvitesRevoke", guildID, iid, !!remove),
+  invitesConfirmCode: (guildID, iid, member, code) => call("InvitesConfirmCode", guildID, iid, member, code),
   chronicleNameHistory: (guildID, author) => call("ChronicleNameHistory", guildID, author),
   chronicleRegisterCheck: (guildID) => call("ChronicleRegisterCheck", guildID),
   chronicleClosedNames: (guildID) => call("ChronicleClosedNames", guildID),

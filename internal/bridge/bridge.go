@@ -3742,6 +3742,56 @@ func (b *Bridge) ChronicleClosedNames(guildID string) ([]int, error) {
 	return svc.ChronicleClosedNames(guildID)
 }
 
+// InvitesMintFor mints a personal link for one name of People, for the
+// owner to send himself (PERSONAL-INVITES 13.1). Owner only.
+func (b *Bridge) InvitesMintFor(guildID string, authors []int) ([]appsvc.InviteHandLine, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.InvitesMintFor(guildID, authors)
+}
+
+// InvitesMintAll mints a personal link for every name that can have one and
+// has none. Owner only.
+func (b *Bridge) InvitesMintAll(guildID string) (appsvc.InviteHandBatch, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.InviteHandBatch{}, err
+	}
+	return svc.InvitesMintAll(guildID)
+}
+
+// InvitesNewLink re-issues a name's personal link; unlink also unlinks a
+// redeemed one first. Owner only.
+func (b *Bridge) InvitesNewLink(guildID string, author int, unlink bool) (appsvc.InviteHandLine, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.InviteHandLine{}, err
+	}
+	return svc.InvitesNewLink(guildID, author, unlink)
+}
+
+// InvitesRevoke cancels a personal invite still out, or unlinks a redeemed
+// one; remove also puts the account out of the guild. Owner only.
+func (b *Bridge) InvitesRevoke(guildID, iid string, remove bool) (appsvc.InviteStatusView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.InviteStatusView{}, err
+	}
+	return svc.InvitesRevoke(guildID, iid, remove)
+}
+
+// InvitesConfirmCode is the owner's check of the four digits a person read
+// back for a link he handed out. Owner only.
+func (b *Bridge) InvitesConfirmCode(guildID, iid, member, code string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.InvitesConfirmCode(guildID, iid, member, code)
+}
+
 // ChroniclePortraits is the portraits of some names, for the rows on screen.
 func (b *Bridge) ChroniclePortraits(guildID string, authors []int) (map[int]string, error) {
 	svc, err := b.service()
@@ -6141,6 +6191,16 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChroniclePeople(argStr(args, 0))
 	case "ChronicleClosedNames":
 		return b.ChronicleClosedNames(argStr(args, 0))
+	case "InvitesMintFor":
+		return b.InvitesMintFor(argStr(args, 0), argInts(args, 1))
+	case "InvitesMintAll":
+		return b.InvitesMintAll(argStr(args, 0))
+	case "InvitesNewLink":
+		return b.InvitesNewLink(argStr(args, 0), argInt(args, 1), argBool(args, 2))
+	case "InvitesRevoke":
+		return b.InvitesRevoke(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "InvitesConfirmCode":
+		return nil, b.InvitesConfirmCode(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "ChroniclePortraits":
 		return b.ChroniclePortraits(argStr(args, 0), argInts(args, 1))
 	case "ChronicleNameHistory":

@@ -56,7 +56,8 @@
     {#if reason === "used"}
       <p class="discord" data-testid="pinvite-used-discord">
         <span class="ic" aria-hidden="true"><Icon name="alert" size={16} /></span>
-        <span>If Discord asks whether that was you, press <strong>Not me</strong>.</span>
+        <span>If Discord asks whether that was you, press <strong>Not me</strong>. If the guild's owner asks you for a
+          four-digit code, tell him you have none: never pass on a code for someone else.</span>
       </p>
 
       <section>

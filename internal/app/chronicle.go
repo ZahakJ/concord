@@ -409,9 +409,11 @@ type chronicleMessage struct {
 	Edited int64 `json:"e,omitempty"`
 	Bot    bool  `json:"b,omitempty"`
 	// Roles are the guild roles the author held in the source, highest first,
-	// as this guild's role ids (the import made the roles). Display only: an
-	// archive author is not a member, and nothing reads these to grant
-	// anything. A role deleted since simply stops showing.
+	// as this guild's role ids (the import made the roles). Shown beside the
+	// row; and the owner's own device reads them, from the archive he
+	// signed, to give a member whose personal invite is confirmed the old
+	// roles that grant nothing (PERSONAL-INVITES 13.4). A role deleted since
+	// simply stops showing.
 	Roles []string `json:"g,omitempty"`
 }
 

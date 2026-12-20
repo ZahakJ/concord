@@ -83,6 +83,11 @@ var humanOnly = map[string]string{
 	"RevokeAgent":          whyAgent,
 	"EmptyTrash":           whyHouse,
 	"PersonalInviteAccept": whyConsent,
+	"InvitesMintFor":       whyCustody,
+	"InvitesMintAll":       whyCustody,
+	"InvitesNewLink":       whyCustody,
+	"InvitesConfirmCode":   whyCustody,
+	"InvitesRevoke":        whyCustody,
 	// A confirmed claim draws the member's live name and picture on every
 	// archived row: the claim, its confirmation and the profile write are
 	// the person's consent, never a bot's.
