@@ -72,7 +72,7 @@ Every line is one JSON object with a `type`.
 | `type` | When | Fields |
 |---|---|---|
 | `ready` | Once, at start | `fingerprint`, `peerId`, `name`, `guilds` (see `list`) |
-| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`?, `mentionsMe`, `mentionReasons`?, `unverified`?, `mirrored`? |
+| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint; `guest:…` for a meeting guest), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`?, `mentionsMe`, `mentionReasons`?, `unverified`?, `mirrored`? |
 | `edit` | A message the bot saw was edited | `guildId`, `channelId`, `channel`, `messageId`, `sender`, `content` |
 | `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `dm` |
 | `delete` | A message the bot saw was deleted | `guildId`, `channelId`, `channel`, `messageId` |
@@ -106,6 +106,16 @@ Notes:
   is set on a bridge's message that stands for somebody outside Concord.
   Never authorize anything by the `sender` of either. `senderName` is
   self-chosen and decorative; never authorize anything by it.
+- `kind: "guest"` is a meeting's browser guest. A guest has no key: the
+  meeting's host relays their words under the host's signature. The event
+  never carries the host's fingerprint for them: `sender` is a guest
+  identity of its own, `guest:` and sixteen hex digits, the same for one
+  guest name in one meeting, which can never equal an account fingerprint.
+  `senderName` is the name the guest typed. A guest identity proves nothing
+  about who typed the words, so never authorize anything by it. A line that
+  claims `kind: "guest"` outside a meeting, or that the meeting's owner did
+  not sign, is reported as its signer's ordinary message under the signer's
+  own name. Stored rows (`history`, `replies`, `search`) follow the same rule.
 - `mentionsMe` says the message is addressed to the bot, and
   `mentionReasons` says how, in this order: `"user"` (an @mention of the
   bot's name), `"role:<id>"` for each role the bot holds that was pinged,

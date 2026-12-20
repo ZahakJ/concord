@@ -30,6 +30,13 @@ the agent's own socket and under the same rules as an answer at once. The agent 
 because they are the owner steering their agent, not because an agent is less
 of a member.
 
+A meeting's browser guest is drawn in the app as its own author, never as
+the host whose key relays its words, and a bot sees it the same way: a guest
+line comes with `kind: "guest"`, the guest's own name and a `guest:…`
+sender of its own, never the host's fingerprint (docs/BOTS.md). A bot that
+gives its owner authority by fingerprint is therefore never given a guest's
+words as the owner's, whatever runner sits on top of it.
+
 Claiming an archived persona, confirming a claim and writing the persona's
 look onto a profile are human only as well. A confirmed claim draws the
 member's live name and picture on every row the persona wrote, so the claim
