@@ -16,12 +16,15 @@ import (
 //
 // The rule is the app's own (frontend/src/Message.svelte, "guest"): kind
 // "guest" is believed only in a meeting guild and only when the meeting's
-// owner signed it. Anywhere else it is a member setting the kind and the name
-// by hand, and the line is that member's, under their own name.
+// owner signed it. Anywhere else the bot API still reports a guest line, under
+// an identity of its own, because a member can relay guests honestly too (any
+// member can copy a meeting's guest link) and a line must never become an
+// account's own words by failing the owner check.
 
 // author is who a message speaks for, as the bot API reports it: the sender
-// to put on the line, the name to show, and the kind.
-func (b *bot) author(g domain.Guild, m domain.Message) (sender, name, kind string) {
+// to put on the line, the name to show, the kind, and for a guest line the
+// account whose key relayed it.
+func (b *bot) author(g domain.Guild, m domain.Message) (sender, name, kind, relayedBy string) {
 	signer := b.svc.AccountFingerprintOf(m.Sender)
 	if m.Kind == "guest" {
 		if b.genuineGuest(g, signer) {
@@ -29,10 +32,21 @@ func (b *bot) author(g domain.Guild, m domain.Message) (sender, name, kind strin
 			if name == "" {
 				name = "Guest"
 			}
-			return guestSender(g.ID, signer, m.Name), name, "guest"
+			return guestSender("concord bot guest", g.ID, signer, m.Name), name, "guest", signer
 		}
-		// A forged guest line: the signer's, as a plain message.
-		return signer, b.memberName(g.ID, signer), ""
+		// Not relayed by the meeting's current owner: a member who set the
+		// kind by hand, or an honest member who copied the meeting's guest
+		// link, or a host who has since handed the meeting on. Which it is
+		// cannot be told from here, so it is never reported as the signer's
+		// own words (a bot that trusts its owner by fingerprint would obey
+		// the guest of an owner who hosted guests in someone else's meeting).
+		// It stays a guest line with an identity of its own, kept apart from
+		// a genuine guest's; relayedBy names who relayed it.
+		name = m.Name
+		if name == "" {
+			name = "Guest"
+		}
+		return guestSender("concord bot unowned guest", g.ID, signer, m.Name), name, "guest", signer
 	}
 	name = b.svc.NickOf(g.ID, signer)
 	if name == "" && m.Kind == "" {
@@ -41,7 +55,7 @@ func (b *bot) author(g domain.Guild, m domain.Message) (sender, name, kind strin
 	if name == "" {
 		name = b.svc.ProfileName(signer)
 	}
-	return signer, name, m.Kind
+	return signer, name, m.Kind, ""
 }
 
 // genuineGuest reports whether a guest line signed by signer in g was relayed
@@ -65,7 +79,7 @@ func (b *bot) genuineGuest(g domain.Guild, signer string) bool {
 // one guest's lines in one meeting, differs between two names, and cannot be
 // mistaken for an account fingerprint (those are grouped base32). It proves
 // nothing about who typed the words: a guest's name is whatever they typed.
-func guestSender(guildID, host, name string) string {
-	h := sha256.Sum256([]byte("concord bot guest\x00" + guildID + "\x00" + host + "\x00" + name))
+func guestSender(domain, guildID, host, name string) string {
+	h := sha256.Sum256([]byte(domain + "\x00" + guildID + "\x00" + host + "\x00" + name))
 	return "guest:" + hex.EncodeToString(h[:8])
 }

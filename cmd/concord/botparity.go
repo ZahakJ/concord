@@ -99,12 +99,12 @@ func parseWhen(s string) (time.Time, error) {
 
 // view is a stored message as a "message" line, as the feed reports one.
 func (b *bot) view(g domain.Guild, c domain.Channel, m domain.Message) botMessageEvent {
-	sender, name, kind := b.author(g, m)
+	sender, name, kind, relayedBy := b.author(g, m)
 	why := b.svc.MentionReasons(m)
 	return botMessageEvent{
 		Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 		MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
-		ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind,
+		ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
 		DM: g.Kind == "dm", Edited: m.Edited, Pinned: m.Pinned,
 		MentionsMe: len(why) > 0, MentionReasons: why,
 		Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,

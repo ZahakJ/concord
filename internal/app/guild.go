@@ -275,6 +275,11 @@ func (s *Service) StartMeeting() (domain.Guild, string, error) {
 const (
 	meetingSweepFirst = voicePeerTTL + voiceHeartbeat
 	meetingSweepEvery = time.Minute
+	// meetingCallGrace is how long past its expiry a live call holds a room.
+	// Past it the room goes whatever the call, guests included: a heartbeat
+	// any member can keep sending must not pin a room (and a guest posting
+	// under the host's key) on every disk for good.
+	meetingCallGrace = 24 * time.Hour
 )
 
 // runMeetingSweeper runs sweepExpiredMeetings after first and then every
@@ -301,12 +306,14 @@ func (s *Service) runMeetingSweeper(ctx context.Context, first, every time.Durat
 // every participant, so nobody accumulates dead rooms. It honours the
 // lifetime chosen when the guest link was minted (deleting a room whose link
 // is still meant to work for another week is exactly the bug a fixed TTL
-// caused), and it never deletes a room while a call is live in it: that room
-// goes on the first sweep after the call ends.
+// caused), and it does not delete a room while a call is live in it: that room
+// goes on the first sweep after the call ends, or meetingCallGrace past its
+// expiry if the call has not ended by then.
 func (s *Service) sweepExpiredMeetings() {
 	now := time.Now()
 	type room struct {
 		id    string
+		exp   time.Time
 		chans []string
 	}
 	s.mu.RLock()
@@ -315,8 +322,8 @@ func (s *Service) sweepExpiredMeetings() {
 		if g.Kind != "meeting" {
 			continue
 		}
-		if now.After(s.meetingExpiryLocked(id)) {
-			r := room{id: id}
+		if exp := s.meetingExpiryLocked(id); now.After(exp) {
+			r := room{id: id, exp: exp}
 			for _, c := range g.Channels {
 				r.chans = append(r.chans, c.ID)
 			}
@@ -326,7 +333,7 @@ func (s *Service) sweepExpiredMeetings() {
 	s.mu.RUnlock()
 	gone := 0
 	for _, r := range expired {
-		if s.callLiveIn(r.chans) {
+		if now.Before(r.exp.Add(meetingCallGrace)) && s.callLiveIn(r.chans) {
 			continue
 		}
 		// The link goes first, while the room's channels are still known,

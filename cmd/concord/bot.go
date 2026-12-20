@@ -317,7 +317,11 @@ type botMessageEvent struct {
 	ReplyTo    string `json:"replyTo,omitempty"`
 	Sent       string `json:"sent"`
 	Kind       string `json:"kind,omitempty"`
-	DM         bool   `json:"dm,omitempty"`
+	// RelayedBy is, on a kind "guest" line, the account whose key relayed a
+	// meeting guest's words (botguest.go). It is never the speaker: nothing
+	// may be authorized by it.
+	RelayedBy string `json:"relayedBy,omitempty"`
+	DM        bool   `json:"dm,omitempty"`
 	// MentionsMe says the message addresses this bot; MentionReasons says
 	// how: "user" (an @mention of it), "role:<id>" (a role it holds),
 	// "everyone", "here". Judged against the bot's roles when it is reported.
@@ -535,7 +539,7 @@ func (b *bot) onMessage(m domain.Message) {
 	}
 	// Who the line speaks for, which for a meeting guest's line is not the
 	// host whose key signed it (botguest.go).
-	sender, name, kind := b.author(g, m)
+	sender, name, kind, relayedBy := b.author(g, m)
 	b.diffReactions(g, c, m, sender, fresh, since)
 	// Its own words never come back as input: a bot that answers itself
 	// loops. Its other devices count as itself too.
@@ -553,7 +557,7 @@ func (b *bot) onMessage(m domain.Message) {
 		b.emit(botMessageEvent{
 			Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
-			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind,
+			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
 			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
 			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
 		})

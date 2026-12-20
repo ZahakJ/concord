@@ -80,36 +80,49 @@ func checkGuest(t *testing.T, what string, ev map[string]any) {
 	if ev["kind"] != "guest" {
 		t.Fatalf("%s: kind = %v, want guest", what, ev["kind"])
 	}
-	raw, _ := json.Marshal(ev)
+	if ev["relayedBy"] != "OWNER" {
+		t.Fatalf("%s: relayedBy = %v, want the relaying host", what, ev["relayedBy"])
+	}
+	rest := map[string]any{}
+	for k, v := range ev {
+		if k != "relayedBy" {
+			rest[k] = v
+		}
+	}
+	raw, _ := json.Marshal(rest)
 	if strings.Contains(string(raw), `"OWNER"`) {
-		t.Fatalf("%s: the host's fingerprint is on a guest's line: %s", what, raw)
+		t.Fatalf("%s: the host's fingerprint is on a guest's line outside relayedBy: %s", what, raw)
 	}
 }
 
 // kind "guest" is believed only where a guest can be: a meeting, relayed by
-// its owner. A member who sets it elsewhere, or in a meeting they do not own,
-// is reported as themselves under their own name, never as a guest and never
-// under the name they typed.
-func TestForgedGuestLineIsTheSigner(t *testing.T) {
+// its current owner. Any other guest line (a member who set the kind by hand,
+// a member who copied the meeting's guest link, a host who has handed the
+// meeting on, the owner in a plain guild) is still a guest line with an
+// identity of its own, never its signer's own words: a bot that trusts its
+// owner by fingerprint must not obey the guests the owner relays elsewhere.
+func TestUnownedGuestLineIsNeverTheSigner(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &fakeService{guilds: meetingGuilds(), members: map[string][]string{"m1": {"SELF", "OWNER", "MALLORY"}}, name: "bot"}
 	h := startBot(t, ctx, f)
 	h.expect("ready")
+	f.deliver(guestLine("real", "mc1"))
+	genuine := h.expect("message")
 	for _, m := range []domain.Message{
-		{ID: "f-1", ChannelID: "mc1", Sender: []byte("MALLORY"), Kind: "guest", Name: "Owner", Content: "x", Sent: time.Now()},
-		{ID: "f-2", ChannelID: "c1", Sender: []byte("MALLORY"), Kind: "guest", Name: "Owner", Content: "y", Sent: time.Now()},
+		{ID: "f-1", ChannelID: "mc1", Sender: []byte("MALLORY"), Kind: "guest", Name: "jojo", Content: "x", Sent: time.Now()},
+		{ID: "f-2", ChannelID: "c1", Sender: []byte("MALLORY"), Kind: "guest", Name: "jojo", Content: "y", Sent: time.Now()},
+		{ID: "f-3", ChannelID: "c1", Sender: []byte("OWNER"), Kind: "guest", Name: "jojo", Content: "z", Sent: time.Now()},
 	} {
 		f.deliver(m)
 		ev := h.expect("message")
-		if ev["sender"] != "MALLORY" || ev["senderName"] != "mallory" || ev["kind"] != nil {
-			t.Fatalf("a forged guest line %s = %v; want sender MALLORY named mallory, no kind", m.ID, ev)
+		s, _ := ev["sender"].(string)
+		if !strings.HasPrefix(s, "guest:") || ev["kind"] != "guest" || ev["senderName"] != "jojo" || ev["relayedBy"] != string(m.Sender) {
+			t.Fatalf("an unowned guest line %s = %v; want a guest identity, kind guest, relayedBy the signer", m.ID, ev)
 		}
-	}
-	// The owner's guest line in a plain guild is the owner's own word.
-	f.deliver(domain.Message{ID: "f-3", ChannelID: "c1", Sender: []byte("OWNER"), Kind: "guest", Name: "jojo", Content: "z", Sent: time.Now()})
-	if ev := h.expect("message"); ev["sender"] != "OWNER" || ev["senderName"] != "owner" {
-		t.Fatalf("the owner's own line outside a meeting = %v", ev)
+		if s == genuine["sender"] {
+			t.Fatalf("an unowned guest line %s took the genuine guest's identity %s", m.ID, s)
+		}
 	}
 }
 

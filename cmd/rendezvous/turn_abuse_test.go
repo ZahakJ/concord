@@ -563,6 +563,9 @@ func TestTurnRoomQuery(t *testing.T) {
 			t.Fatalf("unscoped request %d: %d %+v", i, code, out)
 		}
 		relays += len(out.IceServers) - 1
+		if withheld := len(out.IceServers) == 1; withheld != (out.Relay == "busy") {
+			t.Fatalf("unscoped request %d: relay %q with %d servers; a withheld relay must say busy, and only then", i, out.Relay, len(out.IceServers))
+		}
 	}
 	if relays != int(turnUnscopedCredsBurst) {
 		t.Fatalf("%d unscoped relay credentials from one address in a burst, want %d", relays, int(turnUnscopedCredsBurst))

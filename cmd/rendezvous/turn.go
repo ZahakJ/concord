@@ -503,6 +503,11 @@ type iceServer struct {
 type turnCredsResponse struct {
 	IceServers []iceServer `json:"iceServers"`
 	TTL        int         `json:"ttl"`
+	// Relay is "busy" when the node runs a listed relay and left it out of
+	// this answer because the asker's budget of credentials is spent. A
+	// client must not read such an answer as a node without a relay: a
+	// guest page that did would join directly and hand the host its address.
+	Relay string `json:"relay,omitempty"`
 }
 
 // handleTURNCreds serves fresh ICE-server config (this node's own STUN
@@ -549,7 +554,12 @@ func (t *turnServer) handleTURNCreds(w http.ResponseWriter, r *http.Request) {
 	}
 	// A credential with no room comes out of a second, smaller budget; past
 	// it the answer still lists the STUN responder and leaves the relay out.
-	if t.listed(q.Get("staged") == "1") && (room != "" || t.unscoped.allow(ip, turnUnscopedCredsRate, turnUnscopedCredsBurst)) {
+	listed := t.listed(q.Get("staged") == "1")
+	if listed && room == "" && !t.unscoped.allow(ip, turnUnscopedCredsRate, turnUnscopedCredsBurst) {
+		resp.Relay = "busy"
+		listed = false
+	}
+	if listed {
 		if room == "" {
 			room = unscopedToken()
 		}

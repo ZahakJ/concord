@@ -126,3 +126,21 @@ func TestStalePresenceDoesNotHoldAnExpiredMeeting(t *testing.T) {
 		t.Fatal("a heartbeat long gone kept an expired meeting")
 	}
 }
+
+// A live call holds an expired room for a day at most: a heartbeat any member
+// can keep sending must not pin the room on every disk for good.
+func TestALiveCallHoldsAnExpiredMeetingForADayAtMost(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startService(t, ctx)
+	id, ch := expiredMeeting(t, s)
+	s.mu.Lock()
+	s.meetingLife[id] = time.Now().Add(-meetingCallGrace - time.Minute)
+	s.mu.Unlock()
+	other, _ := peer.Decode("12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN")
+	s.noteVoiceRoom(other, ch, "join")
+	s.sweepExpiredMeetings()
+	if hasGuild(s, id) {
+		t.Fatal("a call kept a meeting a day past its expiry")
+	}
+}

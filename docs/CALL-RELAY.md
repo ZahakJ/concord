@@ -474,7 +474,9 @@ building them, where this page left it open or said otherwise:
   since today's two ends each ask on their own, and never with a scoped room.
   They come out of a second budget per address, sixteen (ten until the
   meeting fixes below) and then one every thirty seconds; past it `/turn`
-  still answers and leaves the relay out.
+  still answers, leaves the relay out and says `"relay":"busy"`, so a guest
+  page does not take a withheld relay for a node without one and join
+  directly.
 - **The budget's edge.** At the daily budget the relay takes no new
   allocation and leaves `/turn` (staged or not). Calls already up may go on
   to a tenth over it; then the switch carries nothing until midnight UTC. So

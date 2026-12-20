@@ -1017,6 +1017,9 @@
             const r = await fetch("/turn", { cache: "no-store" });
             if (!r.ok) continue;
             const cfg = await r.json();
+            // A listed relay withheld (this address's budget spent) is not a
+            // node without one: no answer, so the join waits, never goes direct.
+            if (cfg?.relay === "busy") continue;
             return Array.isArray(cfg?.iceServers) ? cfg.iceServers : [];
           } catch {
             /* asked again */
@@ -1720,10 +1723,13 @@
         // Without one (a host on a relay-less deployment) the call is direct and
         // the host's app sees your IP — say so plainly rather than
         // leak it silently.
+        // Said on every direct join, not once a page: each one is a new
+        // decision to show the host this address.
         if (!relayOnly) {
-          sayOnce(
-            "norelay",
+          addMsg(
+            "",
             "⚠️ This meeting has no media relay, so the call goes directly between your browser and the host's app, and the host can see your IP address.",
+            true,
           );
         }
 
