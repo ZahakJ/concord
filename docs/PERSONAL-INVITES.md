@@ -2350,12 +2350,13 @@ to ask in the same chat the link went to.
 who confirmed by other means, and records `confirmedBy: owner` the same way.
 The panel never offers an unchecked confirm.
 
-The Discord path's files cannot touch a hand link. A `confirm` event for it
-is refused (the key hash an event carries is public, so a file could
-otherwise confirm without the code); a `sent` event is refused, so
-`delivery: hand` never changes; and `invites watch` never exports a hand
-link's redemption, so its code goes to no file and no bot. A re-issue from
-People keeps `delivery: hand`.
+The Discord path's files cannot touch a hand link. Every event for it is
+refused, `sent`, `failed`, `decline`, `confirm` and `dispute` alike: the
+iid, Discord id and key hash an event carries are public once the link is
+in the table, so a file could otherwise confirm without the code, or
+disown and remove a person; `delivery: hand` never changes; and `invites watch` never exports a hand
+link's redemption, so its code goes to no file and no bot. A re-issue, from
+People or the CLI, keeps `delivery: hand`.
 
 The "already used" sheet adds: if the owner asks you for a code, tell him you
 have none; never pass on a code for someone else.
@@ -2400,7 +2401,12 @@ written to the row first (`rolesGranted`), under the row's lock and only if
 the row still stands confirmed; then the ops are issued; then the row is
 marked done. An unlink between the confirmation and the pass grants
 nothing, and a crash mid-grant leaves the list the take-back works from. A
-role the owner later takes away is not handed back.
+role the owner later takes away is not handed back. A link stands, for this, while
+the row is confirmed and accepted, its evidence is in the held table (the
+owner's plain Unlink drops the entry and leaves the row), and the archive
+still has the author by the name the consent signed. The role pass is
+serialised, and a link that went while its grants were out has them taken
+back at the end of the same pass.
 
 If the link is later unlinked by anyone (Not me, the owner, the member's own
 withdrawal), the roles in `rolesGranted` that the member still holds, and
@@ -2439,4 +2445,4 @@ will hold, less any role with a power.
 | T26 | The list of links leaks from the owner's machine | Partly | links exist only on screen and in the clipboard; one use each; unconfirmed until the code |
 | T27 | Replay or a stale confirm | Yes | confirm binds the row's iid and the redeeming key the sheet showed, in one locked update; a re-issued invite has a new ipk, so a new code |
 | T28 | The events file confirms a hand link | Yes | confirm and sent events are refused on hand rows; watch never exports them |
-| T29 | An auto-given label gains a power | Partly | flagged on the sheet with Take back; per-role approval next round |
+| T29 | An auto-given label gains a power (from the owner, or anyone with ManageRoles editing a role below their rank) | Partly | flagged on the sheet with Take back; per-role approval next round |

@@ -388,3 +388,73 @@ func atoi(s string) int {
 	}
 	return n
 }
+
+// Review fixes: the owner's plain Unlink takes back what the link was
+// given; every Discord-path event is refused on a hand link; a confirmed
+// row nobody accepted offers no roles; a CLI re-issue stays a hand link.
+func TestPinvHandPlainUnlinkTakesBackRoles(t *testing.T) {
+	c, lg := newRolesCast(t)
+	iid, b := handJoin(t, c)
+	fpr := c.carol.Fingerprint()
+	if err := c.o.InvitesConfirmCode("g1", iid, fpr, b.SAS); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.o.InvitesReconcile("g1"); err != nil {
+		t.Fatal(err)
+	}
+	ops := lg.list()
+	if last := ops[len(ops)-1]; !strings.HasPrefix(last, "false ") {
+		t.Fatalf("a plain unlink left the roles: %v", ops)
+	}
+}
+
+func TestPinvHandEveryEventRefused(t *testing.T) {
+	c := newPinvCast(t)
+	iid, _ := handJoin(t, c)
+	key := pinvKeyHash(c.carol.PublicKey())
+	for _, ev := range []string{"dispute", "decline", "failed", "confirm", "sent"} {
+		if _, err := c.event(InviteEvent{Event: ev, IID: iid, DiscordUser: "100", Key: key}); err == nil {
+			t.Fatalf("%s applied to a hand link", ev)
+		}
+	}
+	if r := c.row(t, iid); r.Unlinked > 0 || r.RemoveWanted {
+		t.Fatal("an events-file dispute unlinked a hand link")
+	}
+}
+
+func TestPinvHandUnacceptedOffersNoRoles(t *testing.T) {
+	c, lg := newRolesCast(t)
+	lines, _ := c.o.InvitesMintFor("g1", []int{1})
+	b, refusal := c.join(seedOf(t, lines[0].URL), c.carol, "carol-peer")
+	if refusal != "" {
+		t.Fatal(refusal)
+	}
+	c.admit(c.carol)
+	if err := c.o.InvitesConfirmCode("g1", lines[0].IID, c.carol.Fingerprint(), b.SAS); err != nil {
+		t.Fatal(err)
+	}
+	pv, _ := c.o.ChroniclePeople("g1")
+	for _, r := range pv.Names {
+		if r.Invite != nil && len(r.Invite.Waiting) > 0 {
+			t.Fatalf("%s offers roles for a row nobody accepted: %+v", r.Name, r.Invite.Waiting)
+		}
+	}
+	if ops := lg.list(); len(ops) != 0 {
+		t.Fatalf("roles given without consent: %v", ops)
+	}
+}
+
+func TestPinvHandCLIReissueStaysHand(t *testing.T) {
+	c := newPinvCast(t)
+	lines, _ := c.o.InvitesMintFor("g1", []int{0})
+	nl, err := c.o.InvitesReissue("g1", "100", false, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.row(t, nl.IID).Delivery != pinvDeliveryHand || c.row(t, lines[0].IID).State != pinvRevoked {
+		t.Fatal("a CLI re-issue of a hand link is no longer the owner's to check")
+	}
+}

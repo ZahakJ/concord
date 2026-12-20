@@ -434,6 +434,10 @@ func (s *Service) reissue(guildID, discordUser string, unlink bool, life time.Du
 	if err != nil {
 		return InviteOutboxLine{}, err
 	}
+	if delivery == "" && old.Delivery == pinvDeliveryHand {
+		// A link the owner handed out stays his to check when re-issued.
+		delivery = pinvDeliveryHand
+	}
 	line, err := s.mintOne(guildID, InviteMintSpec{DiscordUser: old.DiscordUser, Roles: old.Roles, Delivery: delivery}, life, linkBase, old.IID)
 	if err != nil {
 		return InviteOutboxLine{}, err
@@ -489,6 +493,13 @@ func (s *Service) ApplyInviteEvent(ev InviteEvent) (string, error) {
 	}
 	if ev.DiscordUser != r.DiscordUser {
 		return "", errors.New("app: the event is for another Discord account than the invite's")
+	}
+	// A link the owner handed out is his alone to act on: the Discord
+	// path's files name it with values that are public once the link is in
+	// the table, so they may not send, decline, confirm or dispute it
+	// (PERSONAL-INVITES 13.2).
+	if r.Delivery == pinvDeliveryHand {
+		return "", fmt.Errorf("app: %s %s refused: the owner handed this link out himself", ev.Event, ev.IID)
 	}
 	now := time.Now().Unix()
 	refuse := func(why string) error { return fmt.Errorf("app: %s %s refused: %s", ev.Event, ev.IID, why) }

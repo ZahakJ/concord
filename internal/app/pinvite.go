@@ -380,7 +380,18 @@ type pinviteState struct {
 	kick   func(guildID, fpr string) error
 	// assign stands in for AssignRole the same way.
 	assign func(guildID, fpr, roleID string, add bool) error
-	mu     sync.Mutex
+	// rolesMu serialises the role pass, so a grant in flight and a
+	// take-back never interleave (13.4).
+	rolesMu sync.Mutex
+	// roles caches each archive author's roles, by archive and the pages
+	// held when it was read.
+	rolesCache struct {
+		mu    sync.Mutex
+		chron string
+		held  int
+		m     map[int][]string
+	}
+	mu sync.Mutex
 	// locks is a fixed set of stripes, an invite's lock chosen by its id.
 	// A map with an entry per id asked about grew with every made-up id an
 	// outsider sent (review 28 M3); a stripe costs nothing per id. Two ids
@@ -864,6 +875,10 @@ func (s *Service) handlePersonalAccept(guildID string, req inviteRequest, fromPe
 		})
 	}
 	s.logLinkOp(guildID, "link_add", identity.FingerprintOf(account), block.Name)
+	// A link whose code the owner already checked is given its roles on
+	// the consent, and the superseded ones lose theirs. Not here: this
+	// holds the invite's lock.
+	go func() { _ = s.reconcileInviteRoles(guildID) }()
 	return inviteResponse{Personal: block}
 }
 
@@ -1084,6 +1099,8 @@ func (s *Service) noteInviteWithdrawn(guildID, iid, keyFpr string) {
 		}
 		return nil
 	})
+	// What the link was given goes with it now, not at the next command.
+	go func() { _ = s.reconcileInviteRoles(guildID) }()
 }
 
 // randomSeed is a fresh invite seed from the system's random source; minting

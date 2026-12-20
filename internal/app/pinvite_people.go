@@ -142,9 +142,9 @@ func (s *Service) personInvites(guildID string, amap *authorMap) map[int]*Person
 				}
 			}
 		}
-		if r.State == pinvRedeemed && r.Confirm == pinvConfirmed && !r.dead() && r.Unlinked == 0 && p.Member != "" {
+		if ix, ok := s.rowAuthor(guildID, r); ok && r.State == pinvRedeemed && r.Confirm == pinvConfirmed && !r.dead() && r.Unlinked == 0 && p.Member != "" {
 			held := s.memberRoleSet(guildID, p.Member)
-			_, waiting := s.inviteRoles(guildID, r.Author)
+			_, waiting := s.inviteRoles(guildID, ix)
 			for _, id := range waiting {
 				if ro, ok := roles[id]; ok && !held[id] {
 					p.Waiting = append(p.Waiting, InviteRoleView{ID: id, Name: ro.Name, Color: ro.Color})
@@ -323,27 +323,41 @@ func (s *Service) InvitesConfirmCode(guildID, iid, member, code string) error {
 
 // archiveAuthorRoles is the roles on the author's newest archived message
 // that carries any: the roles the person held in the old guild, as this
-// guild's role ids. Read from the pages this device holds.
+// guild's role ids. Read from the pages this device holds, in one pass for
+// every author, kept until the archive or the pages held change.
 func (s *Service) archiveAuthorRoles(guildID string, author int) []string {
-	m, _, ok := s.guildChronicle(guildID)
+	m, chronID, ok := s.guildChronicle(guildID)
 	if !ok || author < 0 || author >= len(m.Authors) {
 		return nil
 	}
-	refs := append([]chronicleChunkRef(nil), m.Chunks...)
-	slices.SortFunc(refs, func(a, b chronicleChunkRef) int {
-		switch {
-		case a.LastNano > b.LastNano:
-			return -1
-		case a.LastNano < b.LastNano:
-			return 1
+	ids := make([]string, 0, len(m.Chunks))
+	for _, r := range m.Chunks {
+		ids = append(ids, r.ID)
+	}
+	present, _, _, err := s.store.ChronicleChunkPresence(ids)
+	if err != nil {
+		return nil
+	}
+	held := 0
+	for _, ok := range present {
+		if ok {
+			held++
 		}
-		return 0
-	})
-	var best []string
-	var bestNano int64
-	for _, ref := range refs {
-		if best != nil && ref.LastNano < bestNano {
-			break
+	}
+	c := &s.pinv.rolesCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m != nil && c.chron == chronID && c.held == held {
+		return c.m[author]
+	}
+	type best struct {
+		roles []string
+		nano  int64
+	}
+	newest := map[int]best{}
+	for _, ref := range m.Chunks {
+		if !present[ref.ID] {
+			continue
 		}
 		ct, ok, err := s.store.ChronicleChunk(ref.ID)
 		if err != nil || !ok {
@@ -354,12 +368,38 @@ func (s *Service) archiveAuthorRoles(guildID string, author int) []string {
 			continue
 		}
 		for _, msg := range msgs {
-			if msg.Author == author && len(msg.Roles) > 0 && (best == nil || msg.Nano > bestNano) {
-				best, bestNano = msg.Roles, msg.Nano
+			if len(msg.Roles) == 0 || msg.Author < 0 {
+				continue
+			}
+			if b, seen := newest[msg.Author]; !seen || msg.Nano > b.nano {
+				newest[msg.Author] = best{roles: msg.Roles, nano: msg.Nano}
 			}
 		}
 	}
-	return best
+	c.chron, c.held, c.m = chronID, held, make(map[int][]string, len(newest))
+	for a, b := range newest {
+		c.m[a] = b.roles
+	}
+	return c.m[author]
+}
+
+// rowAuthor is the archive author a redeemed, accepted row is linked to,
+// checked against the name the consent signed: a row nobody accepted, or
+// one whose author the archive no longer has by that name, has none.
+func (s *Service) rowAuthor(guildID string, r pinvRow) (int, bool) {
+	if len(r.Accepted) == 0 {
+		return 0, false
+	}
+	amap, _ := s.loadAuthorMap(guildID)
+	m, _, ok := s.guildChronicle(guildID)
+	if !ok {
+		return 0, false
+	}
+	ix, _, found := amap.byKey(r.AuthorKey)
+	if !found || ix >= len(m.Authors) || ix != r.Author || m.Authors[ix].Name != r.AuthorName {
+		return 0, false
+	}
+	return ix, true
 }
 
 // inviteRoles splits the author's old roles into those given on
@@ -479,24 +519,55 @@ func (s *Service) pinvAssign(guildID, fpr, roleID string, add bool) error {
 // reconcileInviteRoles gives a confirmed link's member their cosmetic
 // roles, once, and takes back what it gave when the link goes (13.4).
 func (s *Service) reconcileInviteRoles(guildID string) error {
+	s.pinv.rolesMu.Lock()
+	defer s.pinv.rolesMu.Unlock()
 	var firstErr error
 	note := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
+	// A link stands while its evidence is in the held table: the owner's
+	// plain Unlink drops the entry and leaves the row as it was.
+	inTable := map[string]bool{}
+	for _, e := range s.guildLinkView(guildID).Table.Links {
+		for _, ev := range e.Evidence {
+			if ev.Kind == evInvite {
+				inTable[ev.ID] = true
+			}
+		}
+	}
+	stands := func(r pinvRow) (int, bool) {
+		if r.State != pinvRedeemed || r.dead() || r.Unlinked > 0 || r.Confirm != pinvConfirmed || !inTable[r.IID] {
+			return 0, false
+		}
+		return s.rowAuthor(guildID, r)
+	}
+	takeBack := func(r pinvRow, fpr string) error {
+		held := s.memberRoleSet(guildID, fpr)
+		for _, id := range r.RolesGranted {
+			if !held[id] || !s.stillCosmetic(guildID, id) {
+				continue
+			}
+			if err := s.pinvAssign(guildID, fpr, id, false); err != nil {
+				return err
+			}
+		}
+		_, err := s.pinvUpdate(r.IID, func(row *pinvRow) error { row.RolesTaken = true; return nil })
+		return err
+	}
 	for _, r := range s.pinvRows(guildID) {
 		if r.State != pinvRedeemed || len(r.RedeemedBy) != 32 {
 			continue
 		}
 		fpr := identity.FingerprintOf(r.RedeemedBy)
-		standing := !r.dead() && r.Unlinked == 0 && r.Confirm == pinvConfirmed && len(r.Accepted) > 0
+		author, standing := stands(r)
 		switch {
 		case standing && !r.RolesDone:
 			if !s.guildHasMember(guildID, fpr) {
 				continue
 			}
-			cosmetic, _ := s.inviteRoles(guildID, r.Author)
+			cosmetic, _ := s.inviteRoles(guildID, author)
 			held := s.memberRoleSet(guildID, fpr)
 			var want []string
 			for _, id := range cosmetic {
@@ -509,7 +580,7 @@ func (s *Service) reconcileInviteRoles(guildID string) error {
 			// grants nothing, and a crash mid-grant leaves a list that the
 			// take-back works from.
 			row, err := s.pinvUpdate(r.IID, func(row *pinvRow) error {
-				if row.State != pinvRedeemed || row.dead() || row.Unlinked > 0 || row.Confirm != pinvConfirmed || row.RolesDone {
+				if _, ok := stands(*row); !ok || row.RolesDone {
 					return errPinvRolesMoot
 				}
 				for _, id := range want {
@@ -532,27 +603,21 @@ func (s *Service) reconcileInviteRoles(guildID string) error {
 				}
 			}
 			if err == nil {
-				_, err = s.pinvUpdate(row.IID, func(row *pinvRow) error { row.RolesDone = true; return nil })
+				row, err = s.pinvUpdate(row.IID, func(row *pinvRow) error { row.RolesDone = true; return nil })
+			}
+			// The link may have gone while the ops were out: then what was
+			// just given goes back at once.
+			if fresh, _, ok := s.pinvLoad(row.IID); err == nil && ok {
+				if _, still := stands(fresh); !still {
+					err = takeBack(fresh, fpr)
+				}
 			}
 			note(err)
-		case !standing && (r.dead() || r.Unlinked > 0 || r.Confirm == pinvDisputed) && len(r.RolesGranted) > 0 && !r.RolesTaken:
+		case !standing && len(r.RolesGranted) > 0 && !r.RolesTaken:
 			// Taken back: what was given for the identity and is still what
 			// it was then. A role that has since gained a power, or become a
 			// channel's restriction, is the owner's now, and stays.
-			held := s.memberRoleSet(guildID, fpr)
-			var err error
-			for _, id := range r.RolesGranted {
-				if !held[id] || !s.stillCosmetic(guildID, id) {
-					continue
-				}
-				if err = s.pinvAssign(guildID, fpr, id, false); err != nil {
-					break
-				}
-			}
-			if err == nil {
-				_, err = s.pinvUpdate(r.IID, func(row *pinvRow) error { row.RolesTaken = true; return nil })
-			}
-			note(err)
+			note(takeBack(r, fpr))
 		}
 	}
 	return firstErr
