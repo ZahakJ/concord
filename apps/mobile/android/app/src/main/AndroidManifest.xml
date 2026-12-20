@@ -230,10 +230,21 @@
          service of Android's photo picker, and package visibility hides that
          service from an app that does not name it here. This is visibility of
          one system service, not a permission: the app still sees only the
-         photos the person taps in the picker. -->
+         photos the person taps in the picker.
+         The attach row's Camera and Record video hand off to the phone's
+         camera app (ACTION_IMAGE_CAPTURE / ACTION_VIDEO_CAPTURE). The shell
+         checks resolveActivity first, and without these entries the camera
+         app is invisible to it, so both buttons fell back to the photo picker
+         and the camera never opened. -->
     <queries>
         <intent>
             <action android:name="com.android.photopicker.core.embedded.EmbeddedService.BIND" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.VIDEO_CAPTURE" />
         </intent>
     </queries>
 </manifest>
