@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
@@ -82,4 +84,63 @@ func (b *bot) genuineGuest(g domain.Guild, signer string) bool {
 func guestSender(domain, guildID, host, name string) string {
 	h := sha256.Sum256([]byte(domain + "\x00" + guildID + "\x00" + host + "\x00" + name))
 	return "guest:" + hex.EncodeToString(h[:8])
+}
+
+// guestRows rewrites what a "call" answers so a guest's line never carries
+// the relaying account's fingerprint as its sender. The bridge's own views
+// (Messages, search, threads and the rest) report the signer, which is right
+// for the app, which draws a guest line from its kind; a bot that trusts a
+// fingerprint would not look. Every object with kind "guest" and a sender is
+// given the same guest identity a live event carries (author), and relayedBy
+// names the account that relayed it. Anything without a guest line is
+// returned as it was.
+func (b *bot) guestRows(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil || !bytes.Contains(raw, []byte(`"guest"`)) {
+		return v
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var x any
+	if dec.Decode(&x) != nil {
+		return v
+	}
+	guilds := b.guilds()
+	var walk func(n any, channelID string)
+	walk = func(n any, channelID string) {
+		switch t := n.(type) {
+		case []any:
+			for _, e := range t {
+				walk(e, channelID)
+			}
+		case map[string]any:
+			if c, ok := t["channelId"].(string); ok && c != "" {
+				channelID = c
+			}
+			if k, _ := t["kind"].(string); k == "guest" {
+				if _, has := t["sender"]; has {
+					signer, _ := t["sender"].(string)
+					name, _ := t["senderName"].(string)
+					if n, ok := t["name"].(string); ok && name == "" {
+						name = n
+					}
+					sender := "guest"
+					if g, _, err := resolveChannel(guilds, channelID); err == nil && signer != "" {
+						dom := "concord bot unowned guest"
+						if b.genuineGuest(g, signer) {
+							dom = "concord bot guest"
+						}
+						sender = guestSender(dom, g.ID, signer, name)
+					}
+					t["sender"] = sender
+					t["relayedBy"] = signer
+				}
+			}
+			for _, e := range t {
+				walk(e, channelID)
+			}
+		}
+	}
+	walk(x, "")
+	return x
 }

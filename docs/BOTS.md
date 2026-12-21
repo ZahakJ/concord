@@ -117,10 +117,10 @@ Notes:
   who has since handed the meeting on, or a member setting the kind by hand)
   is still a guest line, under an identity apart from the genuine guest's.
   Never authorize anything by a guest identity or by `relayedBy`. Stored rows
-  from `history`, `replies` and `search` follow the same rule. Rows read
-  through `call` (`Messages`, `SearchMessages` and the like) are the app's
-  raw views: there a guest's row carries the relaying member's fingerprint
-  and `kind: "guest"`, so check the kind before trusting the sender.
+  from `history`, `replies` and `search` follow the same rule, and so does
+  whatever `call` returns (`Messages`, `SearchMessages` and the like): every
+  object in a result with `kind: "guest"` carries the guest identity as
+  `sender` and the relaying account as `relayedBy`.
 - `mentionsMe` says the message is addressed to the bot, and
   `mentionReasons` says how, in this order: `"user"` (an @mention of the
   bot's name), `"role:<id>"` for each role the bot holds that was pinged,

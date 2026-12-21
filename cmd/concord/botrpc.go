@@ -172,7 +172,7 @@ func (b *bot) handleRPC(c botCommand) (ok bool) {
 			b.fail(c.ID, err)
 			return true
 		}
-		b.reply(c.ID, map[string]any{"type": "result", "method": c.Method, "result": v})
+		b.reply(c.ID, map[string]any{"type": "result", "method": c.Method, "result": b.guestRows(v)})
 		return true
 	case "rpcs":
 		out := []bridge.RPCInfo{}
@@ -286,7 +286,8 @@ func runRPCCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "concord:", err)
 		return 1
 	}
-	_ = enc.Encode(map[string]any{"method": method, "result": v})
+	// A guest's line is reported under its own identity here too (guestRows).
+	_ = enc.Encode(map[string]any{"method": method, "result": newBot(svc).guestRows(v)})
 	// As a send does: linger so what the call announced reaches whoever is
 	// connected before the process ends.
 	select {

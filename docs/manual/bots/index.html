@@ -121,10 +121,10 @@ but the meeting's current owner (a member who copied the guest link, a host
 who has since handed the meeting on, or a member setting the kind by hand)
 is still a guest line, under an identity apart from the genuine guest's.
 Never authorize anything by a guest identity or by <code>relayedBy</code>. Stored rows
-from <code>history</code>, <code>replies</code> and <code>search</code> follow the same rule. Rows read
-through <code>call</code> (<code>Messages</code>, <code>SearchMessages</code> and the like) are the app's
-raw views: there a guest's row carries the relaying member's fingerprint
-and <code>kind: &quot;guest&quot;</code>, so check the kind before trusting the sender.</li>
+from <code>history</code>, <code>replies</code> and <code>search</code> follow the same rule, and so does
+whatever <code>call</code> returns (<code>Messages</code>, <code>SearchMessages</code> and the like): every
+object in a result with <code>kind: &quot;guest&quot;</code> carries the guest identity as
+<code>sender</code> and the relaying account as <code>relayedBy</code>.</li>
 <li><code>mentionsMe</code> says the message is addressed to the bot, and
 <code>mentionReasons</code> says how, in this order: <code>&quot;user&quot;</code> (an @mention of the
 bot's name), <code>&quot;role:&lt;id&gt;&quot;</code> for each role the bot holds that was pinged,
