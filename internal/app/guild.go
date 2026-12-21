@@ -718,9 +718,11 @@ func (s *Service) LeaveGuild(guildID string) error {
 }
 
 // IsGroupDM reports whether guildID is a direct conversation with more than
-// two people in it, as isGroupDM counts them. A guild is never one. The bot
-// API labels its events with it, so a script can tell a group DM from a
-// private one.
+// two people in it, counting invitees not yet in, as isGroupDM counts them. A
+// guild is never one. The bot API labels its events with it, so a script can
+// tell a group DM from a private one, and so it errs the other way from
+// isGroupDM: a direct conversation whose membership cannot be read is called
+// a group, since calling a group private is the mistake a reader acts on.
 func (s *Service) IsGroupDM(guildID string) bool {
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
@@ -728,7 +730,18 @@ func (s *Service) IsGroupDM(guildID string) bool {
 	if !ok || (g.Kind != "dm" && g.Kind != "group") {
 		return false
 	}
-	return s.isGroupDM(guildID)
+	others, resolved := s.dmOtherAccounts(g.GroupID)
+	if !resolved {
+		return true
+	}
+	people := map[string]bool{}
+	for _, f := range others {
+		people[f] = true
+	}
+	for _, f := range s.PendingDMInvitees(guildID) {
+		people[f] = true
+	}
+	return len(people) > 1
 }
 
 // isGroupDM reports whether a DM has (or is gathering, counting pending

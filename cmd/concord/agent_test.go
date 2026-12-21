@@ -837,6 +837,18 @@ func TestAgentPromptKeepsNamesOnOneLine(t *testing.T) {
 	}
 }
 
+// A group DM is not a private conversation, and the runtime is told so:
+// everyone in it reads the reply.
+func TestAgentPromptSaysAGroupIsNotPrivate(t *testing.T) {
+	p := agentPrompt("Scout", agentEvent{DM: true, Group: true, Guild: "House of Wisdom", Channel: "dm", Content: "hi"})
+	if !strings.Contains(p, "Where: a group conversation (House of Wisdom)\n") {
+		t.Fatalf("group DM prompt:\n%s", p)
+	}
+	if p := agentPrompt("Scout", agentEvent{DM: true, Channel: "dm", Content: "hi"}); !strings.Contains(p, "Where: a direct message\n") {
+		t.Fatalf("private DM prompt:\n%s", p)
+	}
+}
+
 // ---- Runtimes ----
 
 // agentTestRuntime lets the test binary stand in for a runtime command:

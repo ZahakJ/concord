@@ -52,6 +52,14 @@ func TestBotEventsSayWhereTheyHappened(t *testing.T) {
 		{"grpc", "House of Wisdom", true, true},
 		{"pairc", "", true, false},
 	}
+	// The guild list (ready, list, joined) says the same as the events.
+	for _, v := range b.guildViews(b.guilds()) {
+		for _, tc := range cases {
+			if v.Channels[0].ID == tc.channel && (v.DM != tc.dm || v.Group != tc.group) {
+				t.Errorf("list %s: dm=%v group=%v, want dm=%v group=%v", v.Name, v.DM, v.Group, tc.dm, tc.group)
+			}
+		}
+	}
 	for _, tc := range cases {
 		now := time.Now()
 		m := domain.Message{ID: "m-" + tc.channel, ChannelID: tc.channel, Sender: []byte("ALICE"), Name: "Alice", Content: "hi", Sent: now}

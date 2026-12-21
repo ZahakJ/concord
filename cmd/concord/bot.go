@@ -301,6 +301,7 @@ type botGuildView struct {
 	ID       string           `json:"id"`
 	Name     string           `json:"name"`
 	DM       bool             `json:"dm,omitempty"`
+	Group    bool             `json:"group,omitempty"`
 	Channels []botChannelView `json:"channels"`
 }
 
@@ -347,7 +348,7 @@ type botMember struct {
 	Name        string `json:"name"`
 }
 
-func guildViews(guilds []domain.Guild) []botGuildView {
+func (b *bot) guildViews(guilds []domain.Guild) []botGuildView {
 	sort.Slice(guilds, func(i, j int) bool {
 		if guilds[i].Name != guilds[j].Name {
 			return guilds[i].Name < guilds[j].Name
@@ -356,7 +357,8 @@ func guildViews(guilds []domain.Guild) []botGuildView {
 	})
 	out := make([]botGuildView, 0, len(guilds))
 	for _, g := range guilds {
-		v := botGuildView{ID: g.ID, Name: g.Name, DM: g.Kind == "dm", Channels: []botChannelView{}}
+		p := b.place(g)
+		v := botGuildView{ID: g.ID, Name: g.Name, DM: p.dm, Group: p.group, Channels: []botChannelView{}}
 		for _, c := range g.Channels {
 			v.Channels = append(v.Channels, botChannelView{ID: c.ID, Name: c.Name, Type: c.Type, Ref: g.Name + "/#" + c.Name})
 		}
@@ -549,7 +551,6 @@ func (b *bot) onMessage(m domain.Message) {
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
 		return
 	}
-	where := b.place(g)
 	switch {
 	case first && fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(since) && !m.Sent.After(time.Now().Add(newsSlack)):
 		// History is not news, whether it arrives by sync or as a re-emit of
@@ -564,17 +565,17 @@ func (b *bot) onMessage(m domain.Message) {
 			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
 			MentionsMe: len(why) > 0, MentionReasons: why,
 			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
-		}.at(where))
+		}.at(b.place(g)))
 	case first || fresh:
 		// First sight of history, or a re-emit of a message whose contents
 		// the memory has let go: there is nothing to compare it with.
 	case m.Deleted:
 		if prev != deletedMark {
 			b.remember(m.ID, deletedMark)
-			b.emit(where.on(map[string]any{"type": "delete", "channelId": c.ID, "channel": c.Name, "messageId": m.ID}))
+			b.emit(b.place(g).on(map[string]any{"type": "delete", "channelId": c.ID, "channel": c.Name, "messageId": m.ID}))
 		}
 	case m.Edited && m.Content != prev:
-		b.emit(where.on(map[string]any{"type": "edit", "channelId": c.ID, "channel": c.Name, "messageId": m.ID, "sender": sender, "content": m.Content}))
+		b.emit(b.place(g).on(map[string]any{"type": "edit", "channelId": c.ID, "channel": c.Name, "messageId": m.ID, "sender": sender, "content": m.Content}))
 	}
 }
 
@@ -680,7 +681,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 	}
 	switch c.Cmd {
 	case "list":
-		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": guildViews(b.guilds())})
+		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": b.guildViews(b.guilds())})
 	case "send":
 		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
@@ -734,7 +735,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			b.fail(c.ID, err)
 			return
 		}
-		b.reply(c.ID, map[string]any{"type": "joined", "guild": guildViews([]domain.Guild{g})[0]})
+		b.reply(c.ID, map[string]any{"type": "joined", "guild": b.guildViews([]domain.Guild{g})[0]})
 	case "members":
 		var gid string
 		for _, g := range b.guilds() {
@@ -951,7 +952,7 @@ func (b *bot) run(ctx context.Context, in io.Reader, out io.Writer) error {
 		"fingerprint": b.self,
 		"peerId":      b.svc.PeerID(),
 		"name":        b.svc.DisplayName(),
-		"guilds":      guildViews(b.guilds()),
+		"guilds":      b.guildViews(b.guilds()),
 	})
 
 	lines := make(chan []byte)

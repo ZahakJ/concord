@@ -38,7 +38,7 @@ func TestBotDoesNotSeeExcludedChannels(t *testing.T) {
 	if _, _, err := resolveChannel(b.guilds(), "c2"); err == nil {
 		t.Fatal("the bot resolved a hidden channel by id")
 	}
-	for _, v := range guildViews(b.guilds()) {
+	for _, v := range b.guildViews(b.guilds()) {
 		for _, c := range v.Channels {
 			if c.ID == "c2" {
 				t.Fatal("list names a channel the bot may not see")

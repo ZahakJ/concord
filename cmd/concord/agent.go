@@ -624,6 +624,7 @@ type agentEvent struct {
 	Sent       string `json:"sent"`
 	Kind       string `json:"kind"`
 	DM         bool   `json:"dm"`
+	Group      bool   `json:"group"`
 	Error      string `json:"error"`
 	// The bot event's own answer to "is this to me?" (app/mentions.go).
 	MentionsMe     bool     `json:"mentionsMe"`
@@ -1382,7 +1383,14 @@ You have no tools here. You cannot run commands, read files, browse or act for a
 // beside a stranger's.
 func agentPrompt(name string, ev agentEvent) string {
 	where := "a direct message"
-	if !ev.DM {
+	switch {
+	case ev.DM && ev.Group:
+		// Not private: everyone in the group reads the reply.
+		where = "a group conversation"
+		if n := oneLine(ev.Guild, 64); n != "" {
+			where += " (" + n + ")"
+		}
+	case !ev.DM:
 		where = "#" + oneLine(ev.Channel, 64) + " in " + oneLine(ev.Guild, 64)
 	}
 	return fmt.Sprintf("Your name in this chat: %s\nWhere: %s\nFrom: %s\n\nMessage:\n%s\n",

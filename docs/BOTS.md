@@ -97,6 +97,10 @@ Notes:
   DM), `dm` (a direct conversation, one-to-one or group) and `group` (a
   direct conversation with more than two people). A group DM's one channel
   is called `dm`; read `group` to tell it from a private conversation.
+  `group` counts the people in it when the event is reported, so a group DM
+  that has not yet gathered a third person reads as private until one
+  joins; a conversation whose membership cannot be read is reported as a
+  group. The guild list (`ready`, `list`, `joined`) carries the same flags.
 - `kind` is absent for ordinary chat. `system` is a notice such as "has joined
   the guild"; filter on `kind` if you only want what people typed.
 - History is not reported: neither what arrives by sync nor anything sent more
@@ -157,7 +161,7 @@ bot carries on. Lines over 1 MiB are discarded.
 | `attach` | `channel`, `files` (1 to 10 absolute paths the bot process can read), `text`? (a caption), `replyTo`?, `mode`? (`clean`, the default; `asis`; `droptext`), `spoiler`? | `{"type":"sent","channelId","messageId","messageIds"}`. Sends files the way the app's composer does, through the same calls. One file is one message with the caption in it; several are ONE message, the files in the order given and the caption under them, sent once every file is ready (`messageIds` then holds that one id). The reply goes on that message. A png, jpeg, gif or webp picture up to 5 MB goes inline; anything else up to 25 MB goes in one piece; a larger file, up to 8 GB, goes the large-file way. Location and other details stored inside pictures and videos are removed first. A file whose details cannot be removed, or a video with subtitle tracks, is refused as in the app unless `mode` says to send it as it is (`asis`) or without its text tracks (`droptext`). Sending files is off until `CONCORD_BOT_FILES` names the one directory the bot may send from; set it to a folder that holds only what the bot should share. Each path must be absolute and name a regular file, not a symlink, whose real location is under that directory and not in `/proc`, `/sys` or `/dev`. The bot's identity (the files at the top of `CONCORD_HOME` and everything under its `mls` folder) is never sent, whatever path or hard link names it. Every path is checked before anything is sent. The bot answers nothing else while a large file is being sent. |
 | `react` | `channel`, `message` (a `messageId`), `emoji` | `{"type":"ok","cmd":"react"}`. Toggles: reacting twice removes it. |
 | `join` | `invite` | `{"type":"joined","guild":{…}}` |
-| `list` | — | `{"type":"guilds","guilds":[{"id","name","dm"?,"channels":[{"id","name","type"?,"ref"}]}]}` |
+| `list` | — | `{"type":"guilds","guilds":[{"id","name","dm"?,"group"?,"channels":[{"id","name","type"?,"ref"}]}]}` |
 | `members` | `guild` (id or name) | `{"type":"members","guildId","members":[{"fingerprint","name"}]}` |
 | `name` | `text` | `{"type":"ok","cmd":"name"}`. Sets the bot's display name. |
 | `bio` | `text` (empty clears it) | `{"type":"ok","cmd":"bio"}`. Sets the bot's "about me" (at most 600 bytes). |
