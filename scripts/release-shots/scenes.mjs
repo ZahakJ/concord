@@ -1734,6 +1734,44 @@ export const SCENES = [
   },
   // ---- 0.69.27 --------------------------------------------------------------
   {
+    version: "0.69.29",
+    name: "switch-line",
+    async run(k) {
+      // Maya is in a call on her laptop; her phone, open on her messages,
+      // says so in one line under the top bar, with Switch.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas] });
+      const phone = await k.world.linkDevice(maya, { name: "Maya phone" });
+      await k.world.settleGuild({ id: g.id, name: g.name }, [maya, phone]);
+      const dm = await k.world.dm(tomas, maya);
+      await k.waitFor(async () => (await phone.guilds()).some((x) => x.id === dm.id), { timeout: 60000, message: "the phone to have the DM" });
+      await tomas.send(dm.channelId, "Got a minute? The mix is back from mastering.");
+      const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+      const m = await maya.open({ viewport: "laptop", watchMedia: true, init: quietMic });
+      await t.openDM("Maya");
+      await t.page.getByRole("button", { name: "Start a call" }).click();
+      const ring = m.page.locator(".ring-card:not(.invite)");
+      await ring.waitFor({ timeout: 45000 });
+      await ring.getByRole("button", { name: "Answer" }).click();
+      await m.waitForMedia("audio");
+      for (const theme of k.THEMES) {
+        const p = await k.open(phone, { theme, viewport: "phone", watchMedia: true, init: quietMic, quiet: [g.id] });
+        const line = p.page.locator(".odl");
+        await line.waitFor({ timeout: 30000 });
+        await k.waitFor(async () => !/your other device/.test(await line.innerText()), { timeout: 40000, message: "the device's name on the line" });
+        // The second theme reopens where the first left off, in the DM.
+        const msgs = p.page.locator('nav[aria-label="Sections"]').getByRole("button", { name: /^Messages/ });
+        if (await msgs.isVisible().catch(() => false)) {
+          await msgs.click();
+          await p.page.locator(".dm-item", { hasText: "Tomás" }).first().click();
+        }
+        await line.waitFor({ timeout: 10000 });
+        await k.capture(p, "switch-line", { x: 0, y: 0, width: 390, height: 600 }, { settle: 900 });
+        await p.close();
+      }
+    },
+  },
+  {
     version: "0.69.27",
     name: "phone-large-file",
     async run(k) {
