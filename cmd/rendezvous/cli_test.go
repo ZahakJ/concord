@@ -39,8 +39,8 @@ func TestCommandLineAnswersWithoutStartingTheNode(t *testing.T) {
 		{args: []string{"-version"}, code: 0, stdout: wantVersion},
 		{args: []string{"--help"}, code: 0, stdout: usage},
 		{args: []string{"-h"}, code: 0, stdout: usage},
-		{args: []string{"--port", "4001"}, code: 2, stderrHas: "flag provided but not defined: -port"},
-		{args: []string{"serve"}, code: 2, stderrHas: `unexpected argument "serve"`},
+		{args: []string{"--port", "4001"}, code: 2, stderrHas: "unknown flag"},
+		{args: []string{"serve"}, code: 2, stderrHas: "unexpected argument"},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {

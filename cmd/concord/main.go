@@ -65,7 +65,8 @@ Flags:
 
 Environment:
   CONCORD_PASSPHRASE    the identity's passphrase; required when stdin is not a
-                        terminal, otherwise it is asked for
+                        terminal, otherwise it is asked for. Never given on
+                        the command line, which the process list shows
   CONCORD_HOME          keep the profile in this directory instead of the
                         default concord folder in the user config directory
   CONCORD_BOOTSTRAP     comma-separated rendezvous multiaddrs to bootstrap from

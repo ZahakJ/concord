@@ -31,9 +31,9 @@ func TestCommandLineAnswersWithoutTouchingTheProfile(t *testing.T) {
 		{args: []string{"-version"}, code: 0, stdout: wantVersion},
 		{args: []string{"--help"}, code: 0, stdout: usage},
 		{args: []string{"-h"}, code: 0, stdout: usage},
-		{args: []string{"--no-such-flag"}, code: 2, stderrHas: "flag provided but not defined: -no-such-flag"},
-		{args: []string{"version"}, code: 2, stderrHas: `unexpected argument "version"`},
-		{args: []string{"--serve", "extra"}, code: 2, stderrHas: `unexpected argument "extra"`},
+		{args: []string{"--no-such-flag"}, code: 2, stderrHas: "unknown flag"},
+		{args: []string{"version"}, code: 2, stderrHas: "unexpected argument"},
+		{args: []string{"--serve", "extra"}, code: 2, stderrHas: "unexpected argument"},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
@@ -60,5 +60,31 @@ func TestUsageDescribesEveryFlag(t *testing.T) {
 		if !strings.Contains(usage, f) {
 			t.Errorf("help lacks %s", f)
 		}
+	}
+}
+
+// A passphrase typed on the command line is already in the process list; the
+// refusal must not copy it into stderr too, which a launcher keeps in a log or
+// the journal. Each of these was refused while repeating the secret.
+func TestCommandLineRefusalsDoNotRepeatWhatTheyRefuse(t *testing.T) {
+	const secret = "correct-horse-battery"
+	for _, args := range [][]string{
+		{"--bot", secret},
+		{"--serve", secret},
+		{"--bot=" + secret},
+		{"---" + secret},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			r := clitest.NewSandbox(t).Run(t, 20*time.Second, args...)
+			if r.Code != 2 {
+				t.Fatalf("exit %d, want 2\nstderr: %s", r.Code, r.Stderr)
+			}
+			if strings.Contains(r.Stderr, secret) || strings.Contains(r.Stdout, secret) {
+				t.Fatalf("the refusal repeats the argument:\n%s", r.Stderr)
+			}
+			if !strings.Contains(r.Stderr, "Usage: concord") {
+				t.Errorf("no usage on stderr:\n%s", r.Stderr)
+			}
+		})
 	}
 }

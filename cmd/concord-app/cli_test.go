@@ -48,9 +48,9 @@ func TestCommandLineAnswersWithoutStartingTheApp(t *testing.T) {
 		{args: []string{"--help"}, code: 0, stdoutHelp: true},
 		{args: []string{"-help"}, code: 0, stdoutHelp: true},
 		{args: []string{"-h"}, code: 0, stdoutHelp: true},
-		{args: []string{"--no-such-flag"}, code: 2, stderrHas: []string{"flag provided but not defined: -no-such-flag", "Usage: concord"}},
-		{args: []string{"-v"}, code: 2, stderrHas: []string{"flag provided but not defined: -v", "Usage: concord"}},
-		{args: []string{"version"}, code: 2, stderrHas: []string{`unexpected argument "version"`, "Usage: concord"}},
+		{args: []string{"--no-such-flag"}, code: 2, stderrHas: []string{"unknown flag", "Usage: concord"}},
+		{args: []string{"-v"}, code: 2, stderrHas: []string{"unknown flag", "Usage: concord"}},
+		{args: []string{"version"}, code: 2, stderrHas: []string{"unexpected argument", "Usage: concord"}},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {

@@ -24,6 +24,13 @@ export CONCORD_PASSPHRASE='…'          # unlocks it; required, since a bot has
 concord --status                       # creates the identity, prints its fingerprint
 ```
 
+The passphrase is read from `CONCORD_PASSPHRASE` only, never from the
+command line: anything typed there is readable by every user on the machine
+in the process list. `concord --bot` takes no arguments besides its flags,
+and refuses a stray one without repeating it. Start the bot from a script
+that reads the passphrase from a file only you can read and exports it for
+the one process.
+
 A bot that sends files also needs `CONCORD_BOT_FILES`, the one directory it
 may send from (see `attach`); without it, `attach` is refused.
 

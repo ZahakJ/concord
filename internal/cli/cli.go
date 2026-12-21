@@ -37,7 +37,11 @@ func VersionLine(flavour string) string {
 // -version, --help, -help and -h all work without listing each spelling.
 func Parse(fs *flag.FlagSet, args []string, flavour, usage string, stdout, stderr io.Writer) (done bool, code int) {
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.SetOutput(stderr) // flag writes its own one-line error here
+	// The flag package's own error line quotes what it refused ("invalid
+	// boolean value %q", "bad flag syntax: %s"), and what it refused may be
+	// a passphrase typed where it does not belong. The line is written here
+	// instead, naming the mistake and never the text.
+	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 
 	err := fs.Parse(stripLaunchServices(args))
@@ -47,10 +51,13 @@ func Parse(fs *flag.FlagSet, args []string, flavour, usage string, stdout, stder
 		fmt.Fprint(stdout, BuiltInRendezvousNote())
 		return true, 0
 	case err != nil:
+		fmt.Fprintf(stderr, "%s: %s\n", fs.Name(), parseMistake(err))
 		fmt.Fprint(stderr, usage)
 		return true, 2
 	case fs.NArg() > 0:
-		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", fs.Name(), fs.Arg(0))
+		// Not repeated: a stray word on the command line is as likely to be
+		// a secret as a typo, and stderr is kept in logs.
+		fmt.Fprintf(stderr, "%s: unexpected argument (%d given; not repeated here in case it is a secret, which never belongs on the command line)\n", fs.Name(), fs.NArg())
 		fmt.Fprint(stderr, usage)
 		return true, 2
 	case *showVersion:
@@ -61,6 +68,20 @@ func Parse(fs *flag.FlagSet, args []string, flavour, usage string, stdout, stder
 		return true, 0
 	}
 	return false, 0
+}
+
+// parseMistake says what was wrong with the flags without quoting any of
+// the text that was typed, which may be a secret.
+func parseMistake(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, "flag provided but not defined"):
+		return "unknown flag (not repeated here in case it is a secret)"
+	case strings.HasPrefix(msg, "flag needs an argument"):
+		return msg // only the name of a flag this binary defines
+	default:
+		return "a flag was given a value it does not take (not repeated here in case it is a secret)"
+	}
 }
 
 // SplitJoinLink takes a concord: URL out of the arguments, the way the OS
