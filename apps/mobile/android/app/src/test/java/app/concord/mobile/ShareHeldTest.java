@@ -174,9 +174,9 @@ public class ShareHeldTest {
         ShareIntake.loadHeld(ctx);
         String token = ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1).getString("deferred");
         String other = ShareIntake.deferred(Uri.parse("content://test.gallery/video/quiet.mp4"), "video/*", "quiet.mp4", "video/mp4", 1).getString("deferred");
-        ShareIntake.placeDeferred(token, "c-family");
-        ShareIntake.placeDeferred(other, "../not an id");
-        ShareIntake.placeDeferred("ffffffffffffffffffffffffffffffff", "c-family");
+        ShareIntake.placeDeferred(token, "c-family", ALICE);
+        ShareIntake.placeDeferred(other, "../not an id", ALICE);
+        ShareIntake.placeDeferred("ffffffffffffffffffffffffffffffff", "c-family", ALICE);
 
         ShareIntake.forgetForTest();
         ShareIntake.loadHeld(ctx);
@@ -186,6 +186,49 @@ public class ShareHeldTest {
         assertEquals(token, files.getJSONObject(0).getString("deferred"));
         assertEquals("c-family", files.getJSONObject(0).optString("channel"));
         assertFalse(files.getJSONObject(1).has("channel"));
+        ShareIntake.clearHeld();
+    }
+
+    private static final String ALICE = "XKK7 7JDA MNJY SE2O";
+    private static final String BOB = "NWBS WDNO 7TEC 3X6X";
+
+    /**
+     * A device unlinked or erased while the page was not there to hear it
+     * keeps its held file; the next account on the phone must not be shown
+     * the last one's shares, not even by name as expired.
+     */
+    @Test
+    public void anotherAccountIsNeverOfferedTheLastOnesShares() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        String token = ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1).getString("deferred");
+        ShareIntake.placeDeferred(token, "c-family", ALICE);
+
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        JSObject r = held(ctx, BOB);
+        assertEquals(0, r.getJSONArray("files").length());
+        assertEquals(0, r.getJSONArray("expired").length());
+        File f = new File(ctx.getNoBackupFilesDir(), ShareIntake.HELD_FILE);
+        assertFalse(f.exists());
+        assertEquals(0, held(ctx, ALICE).getJSONArray("files").length());
+    }
+
+    @Test
+    public void theSameAccountGetsItsSharesBack() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        String token = ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1).getString("deferred");
+        ShareIntake.placeDeferred(token, "c-family", ALICE);
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        JSONArray files = held(ctx, ALICE).getJSONArray("files");
+        assertEquals(1, files.length());
+        assertEquals("c-family", files.getJSONObject(0).optString("channel"));
         ShareIntake.clearHeld();
     }
 
@@ -200,9 +243,13 @@ public class ShareHeldTest {
     }
 
     private static JSObject held(Context ctx) throws InterruptedException {
+        return held(ctx, null);
+    }
+
+    private static JSObject held(Context ctx, String account) throws InterruptedException {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<JSObject> out = new AtomicReference<>();
-        ShareIntake.heldShares(ctx, r -> {
+        ShareIntake.heldShares(ctx, account, r -> {
             out.set(r);
             done.countDown();
         });

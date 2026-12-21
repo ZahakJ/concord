@@ -478,19 +478,32 @@ final class ShareIntake {
          * conversation, not to whichever one happens to be open.
          */
         final String channel;
+        /**
+         * The account whose tray that was, as its fingerprint, or "" before
+         * the page placed it. A page signed in as anyone else is never
+         * offered it (heldShares): the device was unlinked or erased, or
+         * another account set up, without the page hearing of it.
+         */
+        final String account;
 
         Held(Uri uri, String intentType, String name, String type, long size) {
-            this(uri, intentType, name, type, size, "");
+            this(uri, intentType, name, type, size, "", "");
         }
 
-        Held(Uri uri, String intentType, String name, String type, long size, String channel) {
+        Held(Uri uri, String intentType, String name, String type, long size, String channel, String account) {
             this.uri = uri;
             this.intentType = intentType;
             this.name = name;
             this.type = type;
             this.size = size;
             this.channel = channel == null ? "" : channel;
+            this.account = account == null ? "" : account;
         }
+    }
+
+    /** An account fingerprint as the page names one; anything else is not kept. */
+    static boolean accountId(String a) {
+        return a != null && a.matches("[A-Z2-7 ]{8,128}");
     }
 
     /** A channel id as the page names one; anything else is not kept. */
@@ -534,13 +547,14 @@ final class ShareIntake {
      * which, so a restart puts it back there. An unknown token or a
      * malformed id changes nothing.
      */
-    static void placeDeferred(String token, String channel) {
+    static void placeDeferred(String token, String channel, String account) {
         if (token == null || !channelId(channel)) return;
+        String acct = accountId(account) ? account : "";
         synchronized (held) {
             Held h = held.get(token);
-            if (h == null || channel.equals(h.channel)) return;
+            if (h == null || (channel.equals(h.channel) && acct.equals(h.account))) return;
             // Same key: the map keeps its order, so the oldest still goes first.
-            held.put(token, new Held(h.uri, h.intentType, h.name, h.type, h.size, channel));
+            held.put(token, new Held(h.uri, h.intentType, h.name, h.type, h.size, channel, acct));
             saveHeld();
         }
     }
@@ -637,6 +651,7 @@ final class ShareIntake {
                 o.put("type", h.type == null ? "" : h.type);
                 o.put("size", h.size);
                 if (!h.channel.isEmpty()) o.put("channel", h.channel);
+                if (!h.account.isEmpty()) o.put("account", h.account);
                 a.put(o);
             } catch (Exception ignored) {
                 // a record that will not encode is not kept
@@ -665,8 +680,10 @@ final class ShareIntake {
             if (!isMedia(type)) continue;
             String intentType = o.optString("intentType", "");
             String channel = o.optString("channel", "");
+            String account = o.optString("account", "");
             m.put(token, new Held(Uri.parse(uri), intentType.isEmpty() ? null : intentType,
-                o.optString("name", "shared"), type, o.optLong("size", -1), channelId(channel) ? channel : ""));
+                o.optString("name", "shared"), type, o.optLong("size", -1),
+                channelId(channel) ? channel : "", accountId(account) ? account : ""));
         }
         return m;
     }
@@ -678,8 +695,14 @@ final class ShareIntake {
      * {expired}, each {name}, for a share whose read grant did not outlive
      * the process. An expired share is forgotten here once it is reported,
      * so the page says so once.
+     *
+     * {@code account} is the asking page's account. A share placed by any
+     * other account is forgotten unread and unreported: the device was
+     * unlinked or erased, or another account set up, while no page was
+     * there to clear it.
      */
-    static void heldShares(Context ctx, java.util.function.Consumer<JSObject> done) {
+    static void heldShares(Context ctx, String account, java.util.function.Consumer<JSObject> done) {
+        final String asker = accountId(account) ? account : "";
         final Context app = ctx.getApplicationContext();
         final ContentResolver cr = app.getContentResolver();
         exec.execute(() -> {
@@ -692,6 +715,11 @@ final class ShareIntake {
             List<String> gone = new ArrayList<>();
             for (java.util.Map.Entry<String, Held> e : now.entrySet()) {
                 Held h = e.getValue();
+                // Another account's: forgotten, and not named to this one.
+                if (!h.account.isEmpty() && !asker.isEmpty() && !h.account.equals(asker)) {
+                    gone.add(e.getKey());
+                    continue;
+                }
                 // Never this app's own provider, as copy() refuses it too.
                 if (!ownAuthority(app, h.uri.getAuthority()) && stillReads(cr, h.uri)) {
                     files.put(heldEntry(e.getKey(), h.name, h.type, h.size, h.channel));

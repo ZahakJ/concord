@@ -1625,17 +1625,30 @@
     // sheet). The native side retains the event across a cold start, so this
     // listener catches both warm and cold shares once it's attached in onMount.
     cap?.Plugins?.ConcordCore?.addListener?.("shareIn", (ev) => handleShareEvent(ev));
-    // Shares held for a tap when the page before this one went (the app was
-    // closed, or the system stopped it): their chips again while Android
-    // still lets them be read, and one line for those it no longer does.
-    cap?.Plugins?.ConcordCore?.heldShares?.()
+  }
+
+  // Shares held for a tap when the page before this one went (the app was
+  // closed, or the system stopped it): their chips again while Android still
+  // lets them be read, and one line for those it no longer does. Asked once,
+  // when the account on this device is known: the native side keeps whose
+  // tray each chip was in and drops another account's (an unlink or erase
+  // it did not hear about), unread and unnamed.
+  let heldAsked = false;
+  $effect(() => {
+    const account = S.identity?.fingerprint;
+    if (!account || heldAsked) return;
+    const core = typeof window !== "undefined" ? window.Capacitor?.Plugins?.ConcordCore : null;
+    if (!core?.heldShares) return;
+    heldAsked = true;
+    core
+      .heldShares({ account })
       .then((r) => {
         const back = heldBack(r, seenDeferred);
         if (back.files.length) handleShareEvent({ files: back.files });
         if (back.expired.length) expiredShares = expiredNote(back.expired);
       })
       .catch(() => {});
-  }
+  });
 
   // ---- the insets, asked for rather than waited on ----
   //
@@ -1794,7 +1807,7 @@
         if (f.deferred) {
           const take = (token) => shareCore()?.takeDeferredShare({ token });
           const drop = (token) => shareCore()?.dropDeferredShare?.({ token }).catch(() => {});
-          const place = (token, channel) => shareCore()?.placeDeferredShare?.({ token, channel }).catch(() => {});
+          const place = (token, channel) => shareCore()?.placeDeferredShare?.({ token, channel, account: S.identity?.fingerprint || "" }).catch(() => {});
           // Restored after a restart: back into the conversation it was in,
           // not whichever one is open now (sharein.chipHome).
           const home = chipHome(f, S.activeChannelId, S.guilds);
@@ -1822,8 +1835,13 @@
     if (staged < batch.length) {
       flash(skippedNote(Array(batch.length - staged).fill({ reason: "unreadable" })), "error");
     }
-    if (away.length && !waiting.length && staged === away.length) {
-      flash(away.length === 1 ? `${away[0].f.name} is waiting in ${away[0].where || "the conversation it was shared to"}` : `${away.length} shared files are waiting in the conversations they were shared to`, "info");
+    // Said whatever else is said: a chip put back out of sight is otherwise
+    // found only by chance.
+    if (away.length) {
+      setTimeout(() => flash(away.length === 1 ? `${away[0].f.name} is waiting in ${away[0].where || "the conversation it was shared to"}` : `${away.length} shared files are waiting in the conversations they were shared to`, "info"), staged > away.length ? 2500 : 0);
+    }
+    if (staged === away.length) {
+      /* said above */
     } else if (waiting.length) flash(waiting.length === 1 ? deferredLine({ name: waiting[0].name, bytes: waiting[0].size }) : `${waiting.length} large files: tap each to attach`, "info");
     else if (staged) flash(`Attached to ${shareWhere()} — add a message or send`, "success");
     if (pendingShareFiles.length) stageSharedFiles();

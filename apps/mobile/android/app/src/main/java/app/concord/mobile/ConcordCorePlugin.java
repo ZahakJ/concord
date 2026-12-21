@@ -315,7 +315,7 @@ public class ConcordCorePlugin extends Plugin {
      */
     @PluginMethod
     public void heldShares(PluginCall call) {
-        ShareIntake.heldShares(getContext(), call::resolve);
+        ShareIntake.heldShares(getContext(), call.getString("account"), call::resolve);
     }
 
     /** The account was signed out of or erased: forget every held share. */
@@ -328,7 +328,7 @@ public class ConcordCorePlugin extends Plugin {
     /** The page put a held share's chip into a conversation's tray. */
     @PluginMethod
     public void placeDeferredShare(PluginCall call) {
-        ShareIntake.placeDeferred(call.getString("token"), call.getString("channel"));
+        ShareIntake.placeDeferred(call.getString("token"), call.getString("channel"), call.getString("account"));
         call.resolve();
     }
 
