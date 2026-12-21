@@ -150,6 +150,9 @@ web: frontend
 # fork under build/libc-fork/ (gitignored) and builds against it via an
 # alternate -modfile, leaving go.mod and all desktop builds untouched. arm64
 # (real devices) never compiles the patched file.
+# Where the Android bind runs from (see android-core): a link to this tree
+# under the user's runtime directory, a path with no name in it.
+MOBILE_SRC ?= /run/user/$(shell id -u)/concord-src
 LIBC_VERSION = $(shell go list -m -f '{{.Version}}' modernc.org/libc)
 
 android-core:
@@ -160,11 +163,19 @@ android-core:
 	# The replace lives in go.mod only while the bind runs (gomobile spawns its
 	# own temp work modules, so a GOFLAGS=-modfile override would poison them);
 	# it is dropped again even when the bind fails.
-	go mod edit -replace modernc.org/libc=$(CURDIR)/build/libc-fork
-	gomobile bind -target=$(ANDROID_TARGET) -androidapi $(ANDROID_API) -trimpath \
+	# -trimpath does not reach the build info's replace lines: gomobile writes
+	# its work module with every replace (this one and third_party's) as an
+	# absolute directory, and those landed in libgojni.so with the builder's
+	# home in them. So the bind runs from MOBILE_SRC, a link to this tree at a
+	# path that names nobody, and the replace is given relative to it. git
+	# will not read the tree through that link, so VCS stamping is off; the
+	# version comes from VERSION as for every other build.
+	go mod edit -replace modernc.org/libc=./build/libc-fork
+	ln -sfn $(CURDIR) $(MOBILE_SRC)
+	cd $(MOBILE_SRC) && PWD=$(MOBILE_SRC) GOFLAGS=-buildvcs=false gomobile bind -target=$(ANDROID_TARGET) -androidapi $(ANDROID_API) -trimpath \
 		-ldflags "$(MOBILE_LDFLAGS)" \
 		-o apps/mobile/android/app/libs/concord.aar ./mobile; \
-	status=$$?; go mod edit -dropreplace modernc.org/libc; exit $$status
+	status=$$?; rm -f $(MOBILE_SRC); go mod edit -dropreplace modernc.org/libc; exit $$status
 	@echo "built apps/mobile/android/app/libs/concord.aar"
 
 ios-core:
