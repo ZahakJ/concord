@@ -92,6 +92,12 @@ test("the core loop works from the keyboard alone", async ({ world, assert, step
   const sent = await alice.waitForMessage(random, "typed without a mouse");
 
   step("Escape into the feed, Tab into the row's actions, react");
+  // The row is drawn at once as a pending row and replaced by the stored one
+  // when the core echoes it. Escape landing on the pending row on a loaded
+  // runner lost its focus when the row was swapped, so wait for the real row.
+  await waitFor(async () => (await a.messageRow("typed without a mouse").getAttribute("data-msg-id").catch(() => "")) === sent.id, {
+    message: "the sent row to be the stored message",
+  });
   await page.keyboard.press("Escape");
   const row = await waitFor(async () => {
     const f = await focused(page);

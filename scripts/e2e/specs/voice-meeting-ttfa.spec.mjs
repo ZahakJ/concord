@@ -50,7 +50,16 @@ test("time to first audio: a member who just joined an instant meeting", async (
 
   step("Bashir joins the meeting by its code");
   const tj = Date.now();
-  await bashir.rpc("JoinViaInvite", m.code);
+  // Both cores restarted moments ago and the host's listeners may still be
+  // coming up, so the join is retried the way every harness join is
+  // (joinWithRetry): what this spec times is the call, not the first dial.
+  await waitFor(
+    async () => {
+      await bashir.rpc("JoinViaInvite", m.code);
+      return true;
+    },
+    { timeout: 90000, interval: 2000, message: "Bashir to join the meeting by its code" },
+  );
   await waitFor(async () => (await bashir.guilds()).some((g) => g.id === m.guild.id), { timeout: 60000, message: "Bashir in the meeting" });
   console.log(`meeting joined in ${Date.now() - tj} ms`);
   const b = await bashir.open({ viewport: "laptop", watchMedia: true });

@@ -17,6 +17,14 @@ test("offline owner does not revert an admin's rename", async ({ world, assert, 
   await alice.rpc("SetGuildProfile", g.id, "Rig Guild renamed", PNG, "", "");
   const nameOn = async (p) => (await p.guilds()).find((x) => x.id === g.id)?.name;
   await waitFor(async () => (await nameOn(carol)) === "Rig Guild renamed", { message: "profile never propagated" });
+  // Bob and Carol must hold a connection of their own before the owner goes:
+  // joined through Alice, they may know each other only through her, and on a
+  // loaded runner finding each other after she stops took longer than the
+  // rename's wait. What this spec is about is the owner's return, not that.
+  await waitFor(async () => (await bob.rpc("NetworkStats")).memberPeers >= 2, {
+    timeout: 60000,
+    message: "Bob to be connected to Carol as well as Alice",
+  });
   await alice.stop();
 
   step("Bob renames while Alice is away");

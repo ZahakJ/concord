@@ -173,9 +173,19 @@ func TestBotAccessLanes(t *testing.T) {
 	if err := member.store.PurgeChannel(ch); err != nil {
 		t.Fatal(err)
 	}
-	mustSync(t, member, guildID, owner)
-	if !holds(t, member, ch, secret) {
-		t.Fatal("the member did not get the gated channel back through sync")
+	// One catch-up runs per guild and peer at a time: under load the
+	// member's own background catch-up can be the one in flight, and this
+	// call then returns without having asked. Ask until the rows are in.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		mustSync(t, member, guildID, owner)
+		if holds(t, member, ch, secret) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the member did not get the gated channel back through sync")
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	// The one-answer key is not kept by either side.
 	if n, _ := member.chanKeyCount(a1); n > 1 {
