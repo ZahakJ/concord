@@ -72,10 +72,10 @@ Every line is one JSON object with a `type`.
 | `type` | When | Fields |
 |---|---|---|
 | `ready` | Once, at start | `fingerprint`, `peerId`, `name`, `guilds` (see `list`) |
-| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint; `guest:…` for a meeting guest), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `relayedBy`?, `dm`?, `mentionsMe`, `mentionReasons`?, `unverified`?, `mirrored`? |
-| `edit` | A message the bot saw was edited | `guildId`, `channelId`, `channel`, `messageId`, `sender`, `content` |
-| `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `dm` |
-| `delete` | A message the bot saw was deleted | `guildId`, `channelId`, `channel`, `messageId` |
+| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint; `guest:…` for a meeting guest), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `relayedBy`?, `dm`?, `group`?, `mentionsMe`, `mentionReasons`?, `unverified`?, `mirrored`? |
+| `edit` | A message the bot saw was edited | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender`, `content`, `dm`, `group` |
+| `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `guild`, `dm`, `group` |
+| `delete` | A message the bot saw was deleted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `dm`, `group` |
 | `member` | Someone joined or left a guild the bot is in | `action` (`join`/`leave`), `guildId`, `guild`, `fingerprint`, `name` |
 | `guild` | The bot joined or left a guild | `action`, `guildId`, `guild` |
 | replies | Answer to a command | see below; carries the command's `id` |
@@ -85,6 +85,11 @@ Notes:
 
 - The bot never receives its own messages, from this process or any other
   device of its account.
+- Every event about a message says where it is the same way: `guild` (the
+  guild's name, or the group DM's name, empty for an unnamed one-to-one
+  DM), `dm` (a direct conversation, one-to-one or group) and `group` (a
+  direct conversation with more than two people). A group DM's one channel
+  is called `dm`; read `group` to tell it from a private conversation.
 - `kind` is absent for ordinary chat. `system` is a notice such as "has joined
   the guild"; filter on `kind` if you only want what people typed.
 - History is not reported: neither what arrives by sync nor anything sent more

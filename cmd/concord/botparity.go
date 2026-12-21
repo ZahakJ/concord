@@ -105,10 +105,10 @@ func (b *bot) view(g domain.Guild, c domain.Channel, m domain.Message) botMessag
 		Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 		MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
 		ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
-		DM: g.Kind == "dm", Edited: m.Edited, Pinned: m.Pinned,
+		Edited: m.Edited, Pinned: m.Pinned,
 		MentionsMe: len(why) > 0, MentionReasons: why,
 		Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
-	}
+	}.at(b.place(g))
 }
 
 // visible drops what a person's view drops: deleted and expired rows and the

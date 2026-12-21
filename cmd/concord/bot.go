@@ -322,6 +322,9 @@ type botMessageEvent struct {
 	// may be authorized by it.
 	RelayedBy string `json:"relayedBy,omitempty"`
 	DM        bool   `json:"dm,omitempty"`
+	// Group: the direct conversation has more than two people in it (a
+	// group DM). Only ever set alongside DM.
+	Group bool `json:"group,omitempty"`
 	// MentionsMe says the message addresses this bot; MentionReasons says
 	// how: "user" (an @mention of it), "role:<id>" (a role it holds),
 	// "everyone", "here". Judged against the bot's roles when it is reported.
@@ -546,6 +549,7 @@ func (b *bot) onMessage(m domain.Message) {
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
 		return
 	}
+	where := b.place(g)
 	switch {
 	case first && fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(since) && !m.Sent.After(time.Now().Add(newsSlack)):
 		// History is not news, whether it arrives by sync or as a re-emit of
@@ -558,19 +562,19 @@ func (b *bot) onMessage(m domain.Message) {
 			Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
 			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
-			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
+			MentionsMe: len(why) > 0, MentionReasons: why,
 			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
-		})
+		}.at(where))
 	case first || fresh:
 		// First sight of history, or a re-emit of a message whose contents
 		// the memory has let go: there is nothing to compare it with.
 	case m.Deleted:
 		if prev != deletedMark {
 			b.remember(m.ID, deletedMark)
-			b.emit(map[string]any{"type": "delete", "guildId": g.ID, "channelId": c.ID, "channel": c.Name, "messageId": m.ID})
+			b.emit(where.on(map[string]any{"type": "delete", "channelId": c.ID, "channel": c.Name, "messageId": m.ID}))
 		}
 	case m.Edited && m.Content != prev:
-		b.emit(map[string]any{"type": "edit", "guildId": g.ID, "channelId": c.ID, "channel": c.Name, "messageId": m.ID, "sender": sender, "content": m.Content})
+		b.emit(where.on(map[string]any{"type": "edit", "channelId": c.ID, "channel": c.Name, "messageId": m.ID, "sender": sender, "content": m.Content}))
 	}
 }
 
@@ -1250,18 +1254,19 @@ func (b *bot) diffReactions(g domain.Guild, c domain.Channel, m domain.Message, 
 		return
 	}
 	sort.Strings(keys)
+	where := b.place(g)
 	for _, k := range keys {
 		parts := strings.SplitN(k, "\x00", 3)
 		action, emoji, who := parts[0], parts[1], parts[2]
 		if who == b.self {
 			continue
 		}
-		b.emit(map[string]any{
+		b.emit(where.on(map[string]any{
 			"type": "reaction", "action": action, "emoji": emoji,
-			"guildId": g.ID, "channelId": c.ID, "channel": c.Name, "messageId": m.ID,
+			"channelId": c.ID, "channel": c.Name, "messageId": m.ID,
 			"sender": who, "senderName": b.memberName(g.ID, who),
-			"messageSender": sender, "onOwnMessage": sender == b.self, "dm": g.Kind == "dm",
-		})
+			"messageSender": sender, "onOwnMessage": sender == b.self,
+		}))
 	}
 }
 

@@ -717,6 +717,20 @@ func (s *Service) LeaveGuild(guildID string) error {
 	return s.deleteGuildLocal(guildID)
 }
 
+// IsGroupDM reports whether guildID is a direct conversation with more than
+// two people in it, as isGroupDM counts them. A guild is never one. The bot
+// API labels its events with it, so a script can tell a group DM from a
+// private one.
+func (s *Service) IsGroupDM(guildID string) bool {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	s.mu.RUnlock()
+	if !ok || (g.Kind != "dm" && g.Kind != "group") {
+		return false
+	}
+	return s.isGroupDM(guildID)
+}
+
 // isGroupDM reports whether a DM has (or is gathering, counting pending
 // invitees) more than one other person — accounts, not device leaves. When
 // membership can't be resolved it answers false, which steers LeaveGuild to
