@@ -14,7 +14,8 @@
 // might type for the same thing ("dark mode" for Theme). They are search
 // terms, never shown. `when` marks a row only some installs draw ("mobile":
 // a phone; "native": an app with the OS notifier), so a search never offers a
-// row the page will not have.
+// row the page will not have. `or` names the row to land on instead when the
+// page draws the entry's own row only in some states.
 import { settingsItem } from "./settingsnav.js";
 
 export const SETTINGS_INDEX = [
@@ -99,7 +100,9 @@ export const SETTINGS_INDEX = [
   { kind: "connection", title: "Fixed port", keys: "port firewall nat" },
   { kind: "connection", title: "Use public DHT nodes", keys: "dht discovery fallback" },
   { kind: "connection", title: "Stats & diagnostics", keys: "stats peers network storage health" },
-  { kind: "offgrid", title: "Read a file", keys: "off-grid offline usb stick import bundles carried no internet blackout" },
+  // Drawn only once the file link is on (the core reads no file before), so
+  // until then the search lands on that link's own switch.
+  { kind: "offgrid", title: "Read a file", or: "File / USB", keys: "off-grid offline usb stick import bundles carried no internet blackout" },
 
   // ---- Your devices ----
   { kind: "linkDevice", title: "Link a new device", keys: "add phone laptop qr pair" },
@@ -160,7 +163,7 @@ export function searchSettings(query, { limit = 12, has = () => true } = {}) {
 let pending = null;
 
 export function requestJump(entry) {
-  pending = { kind: entry.kind, title: entry.title };
+  pending = { kind: entry.kind, title: entry.title, or: entry.or || "" };
 }
 
 export function takeJump(kind) {
@@ -234,10 +237,11 @@ export function landOn(el, { reduced = false } = {}) {
 // runJump waits for a freshly mounted page to draw the row (pages fill in
 // asynchronously — devices are enumerated, prefs are read) and then lands on
 // it. Gives up quietly after about two seconds: the page is open either way.
-export function runJump(getRoot, title, opts) {
+// `or` is the entry's stand-in row, taken only when its own row is absent.
+export function runJump(getRoot, title, opts, or = "") {
   const t0 = Date.now();
   const tick = () => {
-    const el = findTarget(getRoot(), title);
+    const el = findTarget(getRoot(), title) || (or && Date.now() - t0 > 300 ? findTarget(getRoot(), or) : null);
     if (el) return void landOn(el, opts);
     if (Date.now() - t0 < 2000) setTimeout(tick, 60);
   };

@@ -70,7 +70,7 @@
   onMount(() => {
     if (hub || !here) return;
     const j = takeJump(here);
-    if (j) runJump(topSettingsRoot, j.title, { reduced: document.documentElement.dataset.motion === "reduced" });
+    if (j) runJump(topSettingsRoot, j.title, { reduced: document.documentElement.dataset.motion === "reduced" }, j.or);
   });
 </script>
 

@@ -59,7 +59,7 @@
       // Already standing on the page: nothing will mount to collect the
       // wish, so land now.
       const j = takeJump(r.kind);
-      if (j) runJump(topSettingsRoot, j.title, { reduced: reduced() });
+      if (j) runJump(topSettingsRoot, j.title, { reduced: reduced() }, j.or);
     } else if (S.isMobile) {
       openPanel(r.kind, "settings");
     } else {
