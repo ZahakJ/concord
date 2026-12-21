@@ -96,6 +96,26 @@ export function heldBack(r, seen = new Set()) {
   return { files, expired };
 }
 
+// The reasons a session ends (api.js sessionEnded, Login's endedReason) after
+// which the shares held for a tap belong to nobody: the device was unlinked
+// or erased, or the account signed out. "1" is what older builds stored for
+// unlinked. A restart or an update keeps them: the same account comes back.
+const ENDS_HELD = new Set(["unlinked", "unlinked-not-erased", "unlinked-replaced", "wiped", "signed-out", "1"]);
+
+// endHeldShares forgets every held share on the native side, in memory and on
+// disk, when the session ended for one of those reasons. Never throws and
+// never waits long: the page reloads onto the lock screen whatever happens.
+export async function endHeldShares(reason, core) {
+  if (!ENDS_HELD.has(reason)) return;
+  try {
+    // Bounded: a bridge that never answers must not keep the page from
+    // reloading.
+    await Promise.race([core?.clearHeldShares?.(), new Promise((r) => setTimeout(r, 1500))]);
+  } catch {
+    /* an old native side, or none: nothing held to clear */
+  }
+}
+
 // expiredNote says, once, that a share waiting for a tap was lost when
 // Concord was closed: Android lets an app read what was shared to it only
 // while the screen that took the share lives, so it has to be shared again.

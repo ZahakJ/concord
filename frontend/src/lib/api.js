@@ -13,6 +13,7 @@
 import { setLazyGate } from "./lazygate.js";
 import { showKeyChanged } from "./launch.js";
 import { allowDeviceKey } from "./pagestore.js";
+import { endHeldShares } from "./sharein.js";
 
 // Mobile transport configuration. Empty base/token means the desktop behavior
 // (relative URLs, no auth) — the webview origin IS the API origin there.
@@ -262,6 +263,11 @@ async function sessionEnded() {
   } catch {
     /* private mode: the reload is still right, it just arrives unexplained */
   }
+  // Shares from other apps still waiting for a tap name files and point at
+  // them. After an unlink, an erase or a sign-out nobody here owns them; the
+  // native side would otherwise offer them to the next account at its first
+  // load (ShareIntake's held file outlives the page and the core).
+  await endHeldShares(reason, globalThis.window?.Capacitor?.Plugins?.ConcordCore);
   location.reload();
 }
 

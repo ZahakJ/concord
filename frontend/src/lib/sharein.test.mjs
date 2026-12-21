@@ -1,7 +1,7 @@
 // Tests the page's reading of an Android "shareIn" event: what gets staged,
 // what is reported as not attached, and that nothing malformed slips through
 // as a file the composer would then try to fetch.
-import { parseShare, fileSrc, skippedNote, heldBack, expiredNote, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
+import { parseShare, fileSrc, skippedNote, heldBack, expiredNote, endHeldShares, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -129,6 +129,28 @@ eq(skippedNote([{ reason: "room" }]), "Not attached: 1 file too big for the spac
   eq(expiredNote(["clip.mp4"]), "clip.mp4 was not attached before Concord closed, and can no longer be read. Share it again to attach it.", "one named");
   eq(expiredNote(["clip.mp4", ""]), "2 shared files were not attached before Concord closed, and can no longer be read. Share again to attach.", "several");
   eq(expiredNote([""]), "A shared file was not attached before Concord closed, and can no longer be read. Share again to attach.", "one unnamed");
+}
+
+// --- an unlinked or erased device forgets what it held ------------------------
+// The held-share file names files and points at them. A device unlinked from
+// elsewhere (its node erases itself) reloaded onto the lock screen with that
+// file intact, and the next account on the phone was offered the last one's
+// shares.
+{
+  const ended = async (reason) => {
+    let cleared = 0;
+    await endHeldShares(reason, { clearHeldShares: async () => { cleared++; } });
+    return cleared;
+  };
+  for (const reason of ["unlinked", "unlinked-not-erased", "unlinked-replaced", "wiped", "signed-out", "1"]) {
+    eq(await ended(reason), 1, `session ended (${reason}): held shares cleared`);
+  }
+  for (const reason of ["restarted", "updated:123", "", undefined]) {
+    eq(await ended(reason), 0, `session ended (${reason}): held shares kept`);
+  }
+  // No native side (desktop, browser), or one that fails: never throws.
+  await endHeldShares("unlinked", undefined);
+  await endHeldShares("unlinked", { clearHeldShares: async () => { throw new Error("gone"); } });
 }
 
 if (failures) {
