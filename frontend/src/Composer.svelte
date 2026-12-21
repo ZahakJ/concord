@@ -73,7 +73,8 @@
   import { openSystemSettings } from "./lib/notify.js";
   import { deferredLine } from "./lib/chips.js";
   import { cachedAttachment } from "./lib/attachments.js";
-  import { voiceMembersFor, startDM } from "./lib/state.svelte.js";
+  import { voiceMembersFor, startDM, saveEdit } from "./lib/state.svelte.js";
+  import { editSeed, editSave } from "./lib/editbody.js";
   import {
     recentStrip,
     recentRequest,
@@ -580,6 +581,8 @@
   const draftKey = (id) => `concord.draft.${id}`;
   function saveDraft(id, text) {
     if (!id) return;
+    // The edit's words are not a draft (the draft is held aside, below).
+    if (phoneEdit && id === phoneEdit.held.ch) return;
     // The sidebar reads the index, not storage — but it must be told here, on
     // the one path every save already goes through, or a mark and a draft can
     // disagree about whether there is anything unsent.
@@ -1064,6 +1067,61 @@
     else S.editing = own;
   }
 
+  // ---- editing a sent message, on a phone ----
+  //
+  // On a phone the edit happens here, in the box at the bottom of the screen,
+  // and not in a second box inside the message row trailed by Cancel and Save
+  // buttons. The words of the message (lib/editbody.js: tokens stay out of the
+  // box) replace the draft while the edit lasts; an "Editing" bar quotes the
+  // original and is the way out, with Back; the send button saves. Whatever
+  // was being written before comes back afterwards, and is never overwritten
+  // in storage by the edit's words. Leaving the box does nothing, as before:
+  // only the check saves.
+  let phoneEdit = $state(null); // { id, seed, held: {ch, draft, dirMode, linkAbove} }
+  const editingHere = $derived(mobile && !!S.editing);
+  $effect.pre(() => {
+    const m = mobile ? S.editing : null;
+    const id = m?.id || "";
+    untrack(() => {
+      if (id && phoneEdit?.id !== id) beginPhoneEdit(m);
+      else if (!id && phoneEdit) endPhoneEdit();
+    });
+  });
+  function beginPhoneEdit(m) {
+    const held = phoneEdit?.held || { ch: S.activeChannelId, draft, dirMode, linkAbove };
+    if (lastTypingSent && S.activeChannelId) api.stopTyping(S.activeChannelId).catch(() => {});
+    lastTypingSent = 0;
+    const seed = editSeed(m.content);
+    phoneEdit = { id: m.id, seed, dir: m.dir || "", held };
+    draft = seed.text;
+    dirMode = m.dir || "";
+    linkAbove = false;
+    suggest = null;
+    wrapOffer = null;
+    queueAutosize();
+  }
+  function endPhoneEdit() {
+    const { held } = phoneEdit;
+    phoneEdit = null;
+    draft = held.draft;
+    dirMode = held.dirMode;
+    linkAbove = held.linkAbove;
+    suggest = null;
+    wrapOffer = null;
+    queueAutosize();
+  }
+  function commitPhoneEdit() {
+    const m = S.editing;
+    if (!m || !phoneEdit) return;
+    const body = editSave(replaceShortcodes(draft), phoneEdit.seed);
+    const dir = dirMode === phoneEdit.dir ? "" : dirMode === "" ? "auto" : dirMode;
+    // saveEdit closes the edit (and offers to delete a message left empty).
+    saveEdit(m, body, dir);
+  }
+  function cancelPhoneEdit() {
+    S.editing = null;
+  }
+
   function onKeydown(e) {
     // Formatting shortcuts first — they all carry Ctrl/Cmd, so they can't
     // collide with autocomplete nav, Enter-send, or ArrowUp-edit below.
@@ -1157,7 +1215,7 @@
     }
     // What this edit tells the channel (lib/typing.js): insertions start the
     // line, emptying the draft ends it, deleting alone says nothing.
-    const signal = S.activeChannelId
+    const signal = S.activeChannelId && !phoneEdit
       ? typingSignal({ inputType: e?.inputType || "", draft, sentAt: lastTypingSent })
       : null;
     if (signal === "start") {
@@ -1187,6 +1245,10 @@
 
   async function send(e) {
     e?.preventDefault();
+    if (phoneEdit) {
+      commitPhoneEdit();
+      return;
+    }
     const raw = draft.trim();
     if (raw.startsWith("/") && S.activeChannelId && (await runAction(raw))) {
       draft = "";
@@ -2782,7 +2844,29 @@
         </span>
       </div>
     {/if}
-    {#if S.replyingTo}
+    {#if editingHere}
+      <!-- The edit, said once over the box it is happening in: what is being
+           changed, quoted as the feed quotes it, and the way out. Back cancels
+           too (App.svelte's "edit" layer). -->
+      <div class="reply-banner edit-banner">
+        <span class="rb-label">
+          <span class="rb-icon"><Icon name="edit" size={14} /></span>
+          <span class="rb-to eb-to">Editing</span>
+          <!-- Your own message: the words, without your name and face. -->
+          <span class="eb-quote" dir="auto">{plainSnippet(S.editing.content)}</span>
+        </span>
+        <button
+          type="button"
+          class="eb-cancel"
+          aria-label="Cancel edit"
+          onpointerdown={(e) => e.preventDefault()}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={cancelPhoneEdit}
+        >
+          <Icon name="close" size={18} />
+        </button>
+      </div>
+    {:else if S.replyingTo}
       <div
         class="reply-banner"
         style={memberByFpr(S.replyingTo.sender)?.color ? `--spine:${memberByFpr(S.replyingTo.sender).color}` : ""}
@@ -2819,7 +2903,7 @@
         {/if}
       </div>
     {/if}
-    {#if pending.length || uploading > 0 || pickStaging.length}
+    {#if !editingHere && (pending.length || uploading > 0 || pickStaging.length)}
       {#if mobile}
         <!-- The phone: one row of chips, the picture itself with a cross at
              its corner; a tap opens the options below (att-edit). -->
@@ -3206,7 +3290,10 @@
              one line, at any width from 360px up — and the fourth slot is always
              occupied, so the composer no longer changed height on the first
              keystroke as the mic dropped out from under the text. -->
-        <!-- Turns into a cross while the Attach panel is open, and closes it. -->
+        <!-- Turns into a cross while the Attach panel is open, and closes it.
+             Gone while an edit is open: an edit changes words, and the box
+             takes the room. -->
+        {#if !editingHere}
         <button
           type="button"
           class="iconbtn morebtn"
@@ -3222,6 +3309,7 @@
         >
           <span class="morebtn-ic"><Icon name="plus" size={22} /></span>
         </button>
+        {/if}
         {@render draftBox()}
         <!-- While Express is open this is the way back to the keyboard, and
              says so with its glyph. Neither it nor "+" takes focus from the
@@ -3243,7 +3331,19 @@
             <span class="xbtn-ic"><Icon name={isExpress(dock) ? "keyboard" : "smile"} size={22} /></span>
           {/key}
         </button>
-        {#if canRecord && !hasDraft}
+        {#if editingHere}
+          <!-- An edit saves; it does not send. Always there, empty or not: an
+               emptied edit offers to delete the message (saveEdit). -->
+          <button
+            type="submit"
+            class="sendbtn savebtn"
+            aria-label="Save edit"
+            onpointerdown={(e) => e.preventDefault()}
+            onmousedown={(e) => e.preventDefault()}
+          >
+            <Icon name="check" size={22} />
+          </button>
+        {:else if canRecord && !hasDraft}
           <!-- Mic and send share one slot, the way every phone messenger does
                it: nothing to send means the thing you'd want is the mic. A
                slow-mode wait is not "nothing to send" — the draft is right
@@ -3710,6 +3810,54 @@
       opacity: 0;
       transform: translateY(4px);
     }
+  }
+  /* The edit's bar: the reply bar's shape, the accent's spine, and a cross
+     at full tap size, because it is the only way out on a screen without an
+     Escape key. */
+  .edit-banner {
+    padding-inline-end: 0;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+  .edit-banner .rb-icon,
+  .edit-banner .eb-to {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  /* The one action while editing, drawn as one: the accent, solid. */
+  .sendbtn.savebtn {
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+  @media (max-width: 420px) {
+    .edit-banner .eb-to {
+      display: inline;
+    }
+  }
+  .eb-quote {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-faint);
+    font-size: var(--fs-small);
+  }
+  .eb-cancel {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 40px;
+    height: 36px;
+    margin: -5px 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: color-mix(in srgb, var(--text) 80%, transparent);
+    border-radius: var(--radius-sm);
+  }
+  .eb-cancel:active {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
   }
   .rb-label {
     display: flex;

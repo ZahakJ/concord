@@ -51,20 +51,22 @@ test("phone: the composer, the edit box and Select text leave long-press to the 
   assert.equal(await sheetOpen(), 0, "a long-press in the composer opened an app menu");
   assert.ok(!(await contextMenus()).includes(true), "the composer's contextmenu was cancelled");
 
-  step("the edit box");
+  step("the composer while editing");
+  // A phone edits in the composer, which keeps the system's long-press.
   await a.composer().fill("");
   await a.longPress(a.message("a line of mine"));
   await p.getByRole("menuitem", { name: "Edit", exact: true }).tap();
-  const edit = p.locator(".edit-input");
-  await edit.waitFor();
+  await p.locator(".edit-banner").waitFor();
+  const edit = a.composer();
+  assert.equal(await edit.inputValue(), "a line of mine to edit");
   await sleep(300);
   await contextMenus();
-  assert.notEqual(await userSelect(edit), "none", "the edit box is select-none");
+  assert.notEqual(await userSelect(edit), "none", "the composer is select-none while editing");
   await a.longPress(edit, { at: { x: 40, y: 15 } });
-  assert.equal(await sheetOpen(), 0, "a long-press in the edit box opened the message sheet");
-  assert.ok(!(await contextMenus()).includes(true), "the edit box's contextmenu was cancelled");
-  assert.equal(await edit.count(), 1, "the edit box is still open");
-  await edit.press("Escape");
+  assert.equal(await sheetOpen(), 0, "a long-press in the edit opened the message sheet");
+  assert.ok(!(await contextMenus()).includes(true), "the composer's contextmenu was cancelled while editing");
+  assert.equal(await p.locator(".edit-banner").count(), 1, "the edit is still open");
+  await p.getByRole("button", { name: "Cancel edit", exact: true }).tap();
 
   step("part of a received message, through Select text");
   const body = a.message("copy just the middle word");

@@ -1439,6 +1439,9 @@
   // that visibly covers or claims the screen and that back should take away
   // before it starts leaving places.
   syncLayer("reply", () => !!S.replyingTo, () => (S.replyingTo = null));
+  // A phone edits in the composer (Composer.svelte), and Back cancels it. On a
+  // desktop the edit box is in the row and Escape is its own.
+  syncLayer("edit", () => S.isMobile && !!S.editing, () => (S.editing = null));
   syncLayer("call-invite", () => !!S.callInvite, () => (S.callInvite = null));
   syncLayer("knock", () => !!S.knocking, () => (S.knocking = ""));
   syncLayer("call-stage", () => S.callStage, () => closeCallStage());

@@ -888,6 +888,20 @@
       return;
     }
     S.editing = m;
+    if (S.isMobile) {
+      // A phone edits in the composer (Composer.svelte). It takes the words
+      // now, inside the tap, so the keyboard comes up with the caret at their
+      // end, as Reply's does.
+      flushSync();
+      const box = document.querySelector("textarea.draft");
+      if (box) {
+        holdKeyboard(box);
+        const end = box.value.length;
+        box.setSelectionRange(end, end);
+      }
+      keepInView(rowEl());
+      return;
+    }
     if (!coarse) return;
     // On a phone the keyboard comes up only for a focus made inside the tap,
     // so the box is mounted now and focused now, not by the effect above a
@@ -1505,6 +1519,7 @@
   class:enter={entering}
   class:mentions-me={mentionsMe}
   class:alerts-me={!mentionsMe && !!alertHit}
+  class:being-edited={S.isMobile && S.editing?.id === m.id}
   style:--av="{avSize}px"
   data-msg-id={m.id}
   data-selecting={selecting || undefined}
@@ -1746,7 +1761,7 @@
           {/if}
         {/if}
       </div>
-    {:else if S.editing?.id === m.id}
+    {:else if S.editing?.id === m.id && !S.isMobile}
       <div class="edit-wrap" class:pick-below={editPickerBelow}>
         <!-- A plain box: no toolbar over an inline edit. The format chords work
              here exactly as in the composer (applyEditFormat), and so does the
@@ -1814,20 +1829,15 @@
            published a half-finished edit to everyone — the opposite of what a
            box that says "escape to cancel" promises. The window pins the row
            being edited, so scrolling away cannot unmount it either. -->
-      <!-- One quiet line on a desktop: the two words in it are the buttons,
-           so the pointer path stays and the box is not trailed by a Cancel /
-           Save pair heavier than the message. A phone has no Escape key, so
-           there they are buttons at full tap size. -->
+      <!-- One quiet line: the two words in it are the buttons, so the pointer
+           path stays and the box is not trailed by a Cancel / Save pair heavier
+           than the message. A phone never gets here: it edits in the composer,
+           whose Editing bar and check are its way out and in. -->
       <div class="edit-actions">
-        {#if S.isMobile}
-          <button type="button" class="edit-btn" onmousedown={(e) => e.preventDefault()} onclick={cancelEdit}>Cancel</button>
-          <button type="button" class="edit-btn save" onmousedown={(e) => e.preventDefault()} onclick={saveAndClose}>Save</button>
-        {:else}
-          <span class="edit-hint"
-            >Esc to <button type="button" class="link edit-link" onmousedown={(e) => e.preventDefault()} onclick={cancelEdit}>cancel</button>
-            · Enter to <button type="button" class="link edit-link" onmousedown={(e) => e.preventDefault()} onclick={saveAndClose}>save</button></span
-          >
-        {/if}
+        <span class="edit-hint"
+          >Esc to <button type="button" class="link edit-link" onmousedown={(e) => e.preventDefault()} onclick={cancelEdit}>cancel</button>
+          · Enter to <button type="button" class="link edit-link" onmousedown={(e) => e.preventDefault()} onclick={saveAndClose}>save</button></span
+        >
       </div>
     {:else if eventTok}
       <EventPost token={eventTok} />
@@ -2259,6 +2269,17 @@
     :global(:root[data-theme]) .msg.alerts-me:hover {
       background: color-mix(in srgb, var(--accent) 12%, transparent);
     }
+  }
+  /* The message a phone is editing in the composer: lit, so the words in the
+     box below can be matched to the row they will replace. */
+  .msg.being-edited {
+    background: color-mix(in srgb, var(--accent) 6%, transparent);
+    box-shadow: inset 3px 0 0 var(--accent);
+    transition: background var(--dur-standard) ease-out;
+    margin-left: calc(-1 * var(--sp-2));
+    padding-left: var(--sp-2);
+    margin-right: calc(-1 * var(--sp-2));
+    padding-right: var(--sp-2);
   }
   .msg.mentions-me::before,
   .msg.alerts-me::before {
@@ -2862,29 +2883,6 @@
     gap: 6px;
     margin-top: 5px;
   }
-  .edit-btn {
-    padding: 3px 10px;
-    font-size: var(--fs-small);
-    font-weight: 600;
-    border-radius: var(--radius-sm);
-    background: var(--bg-3);
-    color: var(--text-muted);
-    border: 1px solid transparent;
-    transition:
-      background var(--dur-quick),
-      color var(--dur-quick);
-  }
-  .edit-btn:hover {
-    background: color-mix(in srgb, var(--text) 14%, var(--bg-3));
-    color: var(--text);
-  }
-  .edit-btn.save {
-    background: var(--accent);
-    color: var(--accent-fg);
-  }
-  .edit-btn.save:hover {
-    background: var(--accent-hover);
-  }
   .edit-hint {
     font-size: var(--fs-small);
     color: var(--text-faint);
@@ -2894,24 +2892,9 @@
     padding: 0;
     font-size: inherit;
   }
-  /* The shortcut hint is the redundant half once there are buttons — keep it
-     where there is room, drop it on a phone where the row would wrap. (There is
-     no Escape key there either, so the hint would be a lie as well as a wrap.)
-     With it gone the two buttons are the ONLY way out of an edit, which is why
-     they get the full tap minimum and a real gap: Cancel discards what you
-     typed and it used to sit 6px from Save. */
+  /* A narrow window that is not a phone still edits in the row (a phone
+     edits in the composer): a finger-sized emoji button and room for it. */
   @media (max-width: 768px) {
-    .edit-hint {
-      display: none;
-    }
-    .edit-actions {
-      gap: var(--sp-3);
-    }
-    .edit-btn {
-      min-height: var(--tap-min);
-      padding: 10px 20px;
-      font-size: var(--fs-ui);
-    }
     .edit-emoji {
       top: 5px;
       width: 40px;

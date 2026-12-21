@@ -76,8 +76,10 @@ test("phone: Reply and Edit focus a text box inside the tap, and the replied-to 
   await a.longPress(a.message("mine to fix"));
   await armTapProbe(p);
   await p.getByRole("menuitem", { name: "Edit", exact: true }).first().tap();
-  assert.match(String(await tapFocus(p)), /^textarea\..*edit-input/, `focus at the end of the Edit tap: ${await tapFocus(p)}`);
-  const caret = await p.locator(".edit-input").evaluate((el) => [el.selectionStart, el.value.length]);
+  // A phone edits in the composer (phone-edit-in-composer.spec.mjs).
+  assert.match(String(await tapFocus(p)), /^textarea\..*draft/, `focus at the end of the Edit tap: ${await tapFocus(p)}`);
+  assert.equal(await a.composer().inputValue(), "mine to fix");
+  const caret = await a.composer().evaluate((el) => [el.selectionStart, el.value.length]);
   assert.equal(caret[0], caret[1], "the caret waits at the end of the text");
   assert.deepEqual(a.errors, [], a.errors.join("\n"));
 });
