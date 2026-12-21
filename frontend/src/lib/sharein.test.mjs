@@ -1,7 +1,7 @@
 // Tests the page's reading of an Android "shareIn" event: what gets staged,
 // what is reported as not attached, and that nothing malformed slips through
 // as a file the composer would then try to fetch.
-import { parseShare, fileSrc, skippedNote, heldBack, expiredNote, endHeldShares, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
+import { parseShare, fileSrc, skippedNote, heldBack, expiredNote, chipHome, endHeldShares, SHARE_MAX_BYTES, SHARE_LARGE_MAX } from "./sharein.js";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -129,6 +129,30 @@ eq(skippedNote([{ reason: "room" }]), "Not attached: 1 file too big for the spac
   eq(expiredNote(["clip.mp4"]), "clip.mp4 was not attached before Concord closed, and can no longer be read. Share it again to attach it.", "one named");
   eq(expiredNote(["clip.mp4", ""]), "2 shared files were not attached before Concord closed, and can no longer be read. Share again to attach.", "several");
   eq(expiredNote([""]), "A shared file was not attached before Concord closed, and can no longer be read. Share again to attach.", "one unnamed");
+}
+
+// --- a held share comes back to the conversation it was attached in ----------
+// Its chip was in one conversation's tray when the app went; the native side
+// kept which one. A restart that opened another conversation put the chip
+// there instead, where a tap would have sent the file to the wrong people.
+{
+  const GB = 1024 ** 3;
+  const r = heldBack({
+    files: [
+      { deferred: "Df8_q2-LmZ01", name: "trip.mp4", type: "video/mp4", size: 3 * GB, channel: "c-family" },
+      { deferred: "Df8_q2-LmZ02", name: "new.mp4", type: "video/mp4", size: 2 * GB },
+      { deferred: "Df8_q2-LmZ03", name: "odd.mp4", type: "video/mp4", size: GB, channel: "../x y" },
+    ],
+  });
+  eq(r.files.map((f) => f.channel), ["c-family", undefined, undefined], "the conversation a chip was in comes back with it; a malformed one does not");
+  const guilds = [
+    { id: "g1", name: "Tavern", kind: "", channels: [{ id: "c-general", name: "general" }, { id: "c-dice", name: "dice" }] },
+    { id: "g2", name: "Family", kind: "dm", channels: [{ id: "c-family", name: "dm" }] },
+  ];
+  eq(chipHome(r.files[0], "c-general", guilds), { channel: "c-family", away: true, where: "Family" }, "its own conversation, not the open one");
+  eq(chipHome(r.files[0], "c-family", guilds), { channel: "c-family", away: false, where: "Family" }, "already open: nothing to say");
+  eq(chipHome(r.files[1], "c-dice", guilds), { channel: "c-dice", away: false, where: "Tavern › #dice" }, "never placed: the open conversation, as a fresh share");
+  eq(chipHome({ ...r.files[0], channel: "c-gone" }, "c-dice", guilds), { channel: "c-dice", away: false, where: "Tavern › #dice" }, "a conversation no longer here: the open one");
 }
 
 // --- an unlinked or erased device forgets what it held ------------------------

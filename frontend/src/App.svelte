@@ -366,7 +366,7 @@
   import { startScheduler } from "./lib/scheduled.svelte.js";
   import { startEventRadar, markCalendarSeen, markAllCalendarsSeen } from "./lib/radar.svelte.js";
   import { startEphemeralSweep } from "./lib/ephemeral.svelte.js";
-  import { parseShare, fileSrc, skippedNote, heldBack, expiredNote } from "./lib/sharein.js";
+  import { parseShare, fileSrc, skippedNote, heldBack, expiredNote, chipHome } from "./lib/sharein.js";
   import { deferredLine } from "./lib/chips.js";
   import { backStep, makeTrail, installWebBack } from "./lib/webback.js";
   import { reducedMotion } from "./lib/motion.js";
@@ -1777,6 +1777,8 @@
     pendingShareFiles = [];
     let staged = 0;
     const waiting = [];
+    // Chips that went back to a conversation other than the open one.
+    const away = [];
     try {
       for (const f of batch) {
         // Over 25 MB: already streamed into the core by the native side,
@@ -1792,9 +1794,14 @@
         if (f.deferred) {
           const take = (token) => shareCore()?.takeDeferredShare({ token });
           const drop = (token) => shareCore()?.dropDeferredShare?.({ token }).catch(() => {});
-          if (composer?.attachDeferred(f, take, drop) === true) {
+          const place = (token, channel) => shareCore()?.placeDeferredShare?.({ token, channel }).catch(() => {});
+          // Restored after a restart: back into the conversation it was in,
+          // not whichever one is open now (sharein.chipHome).
+          const home = chipHome(f, S.activeChannelId, S.guilds);
+          if (composer?.attachDeferred(f, take, drop, home.channel, place) === true) {
             staged++;
-            waiting.push(f);
+            if (home.away) away.push({ f, where: home.where });
+            else waiting.push(f);
           }
           continue;
         }
@@ -1815,7 +1822,9 @@
     if (staged < batch.length) {
       flash(skippedNote(Array(batch.length - staged).fill({ reason: "unreadable" })), "error");
     }
-    if (waiting.length) flash(waiting.length === 1 ? deferredLine({ name: waiting[0].name, bytes: waiting[0].size }) : `${waiting.length} large files: tap each to attach`, "info");
+    if (away.length && !waiting.length && staged === away.length) {
+      flash(away.length === 1 ? `${away[0].f.name} is waiting in ${away[0].where || "the conversation it was shared to"}` : `${away.length} shared files are waiting in the conversations they were shared to`, "info");
+    } else if (waiting.length) flash(waiting.length === 1 ? deferredLine({ name: waiting[0].name, bytes: waiting[0].size }) : `${waiting.length} large files: tap each to attach`, "info");
     else if (staged) flash(`Attached to ${shareWhere()} — add a message or send`, "success");
     if (pendingShareFiles.length) stageSharedFiles();
   }

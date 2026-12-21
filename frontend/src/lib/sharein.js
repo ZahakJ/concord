@@ -31,6 +31,10 @@ const MEDIA = /^(image|video)\//;
 // A token for a share held for a tap (ShareIntake.deferred).
 const DEFERRED_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
+// A conversation's channel id, as the native side kept it for a held share
+// (ShareIntake.placeDeferred).
+const CHANNEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 // parseShare reads an event into { text, files, skipped }, dropping anything
 // malformed. A file entry must name a path or a staged id, and a media type
 // the composer can stage; anything else is reported as skipped rather than
@@ -52,7 +56,10 @@ export function parseShare(ev) {
         out.skipped.push({ name, reason: "type" });
         continue;
       }
-      out.files.push({ deferred: f.deferred, name, type, size: Math.max(0, size) });
+      const held = { deferred: f.deferred, name, type, size: Math.max(0, size) };
+      // Where its chip was when the app went, if it had one.
+      if (typeof f.channel === "string" && CHANNEL_ID.test(f.channel)) held.channel = f.channel;
+      out.files.push(held);
       continue;
     }
     if (typeof f.staged === "string" && STAGED_ID.test(f.staged)) {
@@ -94,6 +101,26 @@ export function heldBack(r, seen = new Set()) {
     if (e && typeof e === "object") expired.push(typeof e.name === "string" && e.name.trim() ? e.name.trim() : "");
   }
   return { files, expired };
+}
+
+// chipHome says which conversation a held share's chip goes back into: the
+// one it was attached in (its `channel`, kept by the native side), while this
+// account still has that conversation; otherwise the open one, as for a share
+// that has just arrived. `away` is true when that is not the open one, and
+// `where` names the conversation for the line that says where it went.
+export function chipHome(file, activeId, guilds) {
+  const find = (id) => {
+    for (const g of Array.isArray(guilds) ? guilds : []) {
+      const c = (g?.channels || []).find((x) => x?.id === id);
+      if (c) return { g, c };
+    }
+    return null;
+  };
+  const own = file?.channel ? find(file.channel) : null;
+  const channel = own ? file.channel : activeId;
+  const at = own || find(activeId);
+  const where = !at ? "" : at.g.kind === "dm" ? at.g.name || "a conversation" : `${at.g.name} › #${at.c.name}`;
+  return { channel, away: channel !== activeId, where };
 }
 
 // The reasons a session ends (api.js sessionEnded, Login's endedReason) after

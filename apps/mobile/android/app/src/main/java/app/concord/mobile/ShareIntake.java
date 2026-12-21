@@ -472,14 +472,30 @@ final class ShareIntake {
         final String name;
         final String type;
         final long size;
+        /**
+         * The conversation whose tray its chip went into (placeDeferred), or
+         * "" before the page placed it. A restart gives the chip back to that
+         * conversation, not to whichever one happens to be open.
+         */
+        final String channel;
 
         Held(Uri uri, String intentType, String name, String type, long size) {
+            this(uri, intentType, name, type, size, "");
+        }
+
+        Held(Uri uri, String intentType, String name, String type, long size, String channel) {
             this.uri = uri;
             this.intentType = intentType;
             this.name = name;
             this.type = type;
             this.size = size;
+            this.channel = channel == null ? "" : channel;
         }
+    }
+
+    /** A channel id as the page names one; anything else is not kept. */
+    static boolean channelId(String c) {
+        return c != null && c.matches("[A-Za-z0-9_-]{1,128}");
     }
 
     private static final java.util.LinkedHashMap<String, Held> held = new java.util.LinkedHashMap<>();
@@ -500,12 +516,33 @@ final class ShareIntake {
     }
 
     private static JSObject heldEntry(String token, String name, String type, long size) {
+        return heldEntry(token, name, type, size, "");
+    }
+
+    private static JSObject heldEntry(String token, String name, String type, long size, String channel) {
         JSObject o = new JSObject();
         o.put("deferred", token);
         o.put("name", name);
         o.put("type", type);
         o.put("size", size);
+        if (!channel.isEmpty()) o.put("channel", channel);
         return o;
+    }
+
+    /**
+     * The page put a held share's chip into a conversation's tray: keep
+     * which, so a restart puts it back there. An unknown token or a
+     * malformed id changes nothing.
+     */
+    static void placeDeferred(String token, String channel) {
+        if (token == null || !channelId(channel)) return;
+        synchronized (held) {
+            Held h = held.get(token);
+            if (h == null || channel.equals(h.channel)) return;
+            // Same key: the map keeps its order, so the oldest still goes first.
+            held.put(token, new Held(h.uri, h.intentType, h.name, h.type, h.size, channel));
+            saveHeld();
+        }
     }
 
     /**
@@ -599,6 +636,7 @@ final class ShareIntake {
                 o.put("name", h.name == null ? "" : h.name);
                 o.put("type", h.type == null ? "" : h.type);
                 o.put("size", h.size);
+                if (!h.channel.isEmpty()) o.put("channel", h.channel);
                 a.put(o);
             } catch (Exception ignored) {
                 // a record that will not encode is not kept
@@ -626,15 +664,17 @@ final class ShareIntake {
             String type = o.optString("type", "");
             if (!isMedia(type)) continue;
             String intentType = o.optString("intentType", "");
+            String channel = o.optString("channel", "");
             m.put(token, new Held(Uri.parse(uri), intentType.isEmpty() ? null : intentType,
-                o.optString("name", "shared"), type, o.optLong("size", -1)));
+                o.optString("name", "shared"), type, o.optLong("size", -1), channelId(channel) ? channel : ""));
         }
         return m;
     }
 
     /**
      * What is held for a tap, for a page that has just loaded: {files} the
-     * page shows as chips again, each {deferred, name, type, size}, and
+     * page shows as chips again, each {deferred, name, type, size, channel?}
+     * (channel: the conversation the chip was in, placeDeferred), and
      * {expired}, each {name}, for a share whose read grant did not outlive
      * the process. An expired share is forgotten here once it is reported,
      * so the page says so once.
@@ -654,7 +694,7 @@ final class ShareIntake {
                 Held h = e.getValue();
                 // Never this app's own provider, as copy() refuses it too.
                 if (!ownAuthority(app, h.uri.getAuthority()) && stillReads(cr, h.uri)) {
-                    files.put(heldEntry(e.getKey(), h.name, h.type, h.size));
+                    files.put(heldEntry(e.getKey(), h.name, h.type, h.size, h.channel));
                 } else {
                     gone.add(e.getKey());
                     JSObject o = new JSObject();

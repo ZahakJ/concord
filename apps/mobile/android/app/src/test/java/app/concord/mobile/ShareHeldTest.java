@@ -144,6 +144,51 @@ public class ShareHeldTest {
         assertEquals(0, held(ctx).getJSONArray("files").length());
     }
 
+    /**
+     * A held share's chip goes back to the conversation it was in, not the
+     * one open after the restart: the native side keeps which, and says so.
+     */
+    @Test
+    public void aHeldShareKeepsTheConversationItsChipWasIn() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        File f = new File(ctx.getNoBackupFilesDir(), ShareIntake.HELD_FILE);
+        // What a process wrote after the page placed the chip.
+        String raw = "[{\"token\":\"" + KEPT + "\",\"uri\":\"content://test.gallery/video/trip.mp4\","
+            + "\"intentType\":\"video/*\",\"name\":\"trip.mp4\",\"type\":\"video/mp4\",\"size\":1,"
+            + "\"channel\":\"c-family\"}]";
+        Files.write(f.toPath(), raw.getBytes(StandardCharsets.UTF_8));
+        ShareIntake.loadHeld(ctx);
+        JSONArray files = held(ctx).getJSONArray("files");
+        assertEquals(1, files.length());
+        assertEquals("c-family", files.getJSONObject(0).optString("channel"));
+        ShareIntake.clearHeld();
+    }
+
+    @Test
+    public void placingAChipIsWrittenForTheNextProcess() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        String token = ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1).getString("deferred");
+        String other = ShareIntake.deferred(Uri.parse("content://test.gallery/video/quiet.mp4"), "video/*", "quiet.mp4", "video/mp4", 1).getString("deferred");
+        ShareIntake.placeDeferred(token, "c-family");
+        ShareIntake.placeDeferred(other, "../not an id");
+        ShareIntake.placeDeferred("ffffffffffffffffffffffffffffffff", "c-family");
+
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        JSONArray files = held(ctx).getJSONArray("files");
+        assertEquals(2, files.length());
+        // Placing keeps the order (the oldest still goes first when full).
+        assertEquals(token, files.getJSONObject(0).getString("deferred"));
+        assertEquals("c-family", files.getJSONObject(0).optString("channel"));
+        assertFalse(files.getJSONObject(1).has("channel"));
+        ShareIntake.clearHeld();
+    }
+
     @Test
     public void aDamagedFileIsDroppedNotThrown() {
         assertTrue(ShareIntake.decodeHeld("not json").isEmpty());

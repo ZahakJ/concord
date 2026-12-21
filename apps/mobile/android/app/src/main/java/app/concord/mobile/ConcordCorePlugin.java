@@ -325,6 +325,13 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
+    /** The page put a held share's chip into a conversation's tray. */
+    @PluginMethod
+    public void placeDeferredShare(PluginCall call) {
+        ShareIntake.placeDeferred(call.getString("token"), call.getString("channel"));
+        call.resolve();
+    }
+
     /** The person removed the chip of a share held for a tap. */
     @PluginMethod
     public void dropDeferredShare(PluginCall call) {

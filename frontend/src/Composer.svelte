@@ -1648,8 +1648,11 @@
   // attached or removed. drop(token) tells the native side the chip was
   // removed, so the share is not offered again after a restart. One turned
   // away by a full tray stays held there, and comes back at the next load.
-  export function attachDeferred(entry, take, drop = () => {}) {
-    const into = S.activeChannelId;
+  // `into` is the conversation whose tray takes the chip (the open one unless
+  // said: a held share restored after a restart goes back where it was), and
+  // place(token, channel) tells the native side which, so the next restart
+  // does the same.
+  export function attachDeferred(entry, take, drop = () => {}, into = S.activeChannelId, place = () => {}) {
     if (!into || !entry?.deferred || typeof take !== "function") return false;
     if (trayCount(into) >= ALBUM_MAX) {
       trayFull(into);
@@ -1658,6 +1661,7 @@
     const ls = { pct: 0, stagedId: "", route: "", err: "", deferred: entry.deferred, take, busy: false, done: new Promise(() => {}), abort: () => drop(entry.deferred) };
     const name = displayFileName(entry.name) || "file";
     stageInto(into, { id: uid(), large: true, ls, name, isImage: false, isVideo: String(entry.type || "").startsWith("video/"), asIs: false, bytes: entry.size });
+    place(entry.deferred, into);
     return true;
   }
   async function tapDeferred(id) {
