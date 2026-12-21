@@ -349,7 +349,13 @@ func (t *turnServer) isSelf(ip net.IP) bool {
 // itself, the day's budget is not spent, and it is advertised or the asker
 // wants the staged relay.
 func (t *turnServer) listed(staged bool) bool {
-	return t.secret != "" && t.healthy.Load() && (t.sw == nil || !t.sw.OverBudget()) && (t.advertise || staged)
+	return t.offered(staged) && t.healthy.Load() && (t.sw == nil || !t.sw.OverBudget())
+}
+
+// offered reports whether this node runs a relay the asker may be given at
+// all, whether or not it can hand one out right now.
+func (t *turnServer) offered(staged bool) bool {
+	return t.secret != "" && (t.advertise || staged)
 }
 
 // A room token is 128 random bits in lowercase hex. The offerer draws one per
@@ -554,10 +560,18 @@ func (t *turnServer) handleTURNCreds(w http.ResponseWriter, r *http.Request) {
 	}
 	// A credential with no room comes out of a second, smaller budget; past
 	// it the answer still lists the STUN responder and leaves the relay out.
-	listed := t.listed(q.Get("staged") == "1")
+	staged := q.Get("staged") == "1"
+	listed := t.listed(staged)
 	if listed && room == "" && !t.unscoped.allow(ip, turnUnscopedCredsRate, turnUnscopedCredsBurst) {
 		resp.Relay = "busy"
 		listed = false
+	}
+	// A relay this node offers but holds back right now (the day's budget is
+	// spent, or it failed its last health probe) is busy too, not absent: a
+	// client told "no relay here" would go direct and hand its address to the
+	// other end, and anyone able to spend the budget could make it do so.
+	if !listed && t.offered(staged) {
+		resp.Relay = "busy"
 	}
 	if listed {
 		if room == "" {

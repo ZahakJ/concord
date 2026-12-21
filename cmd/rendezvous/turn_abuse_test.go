@@ -611,3 +611,35 @@ func TestMeetingHostAndGuestBehindOneAddress(t *testing.T) {
 		t.Fatalf("a guest behind the host's address got %d allocations, want %d", n, turnUnscopedAllocs)
 	}
 }
+
+// A relay the node offers but holds back for a while (it failed its health
+// probe, or the day's budget is spent) is busy, not absent. An answer without
+// the relay and without saying so reads as a node that runs none, and a guest
+// page or a meeting's host then joins directly, handing over its address; and
+// whoever can spend the day's budget could make every meeting on the node do
+// that.
+func TestHeldBackRelaySaysBusy(t *testing.T) {
+	r := newRelayRig(t, true)
+	r.ts.stunPort = "3479"
+	ask := func() turnCredsResponse {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/turn?room="+randomRoom(), nil)
+		req.RemoteAddr = "198.51.100.21:4000"
+		r.ts.handleTURNCreds(w, req)
+		var out turnCredsResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+	if out := ask(); len(out.IceServers) != 2 || out.Relay != "" {
+		t.Fatalf("a healthy relay: %+v", out)
+	}
+	r.ts.healthy.Store(false)
+	if out := ask(); len(out.IceServers) != 1 || out.Relay != "busy" {
+		t.Fatalf("a relay that failed its probe: relay %q with %d servers, want busy with the STUN server alone", out.Relay, len(out.IceServers))
+	}
+	r.ts.healthy.Store(true)
+	r.ts.advertise = false
+	if out := ask(); len(out.IceServers) != 1 || out.Relay != "" {
+		t.Fatalf("an unadvertised relay asked for without staged: %+v, want no relay and no busy", out)
+	}
+}

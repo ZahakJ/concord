@@ -118,3 +118,27 @@ func TestFetchIceStagedSwitch(t *testing.T) {
 		t.Fatalf("the staged switch asked %v", got)
 	}
 }
+
+// A gateway that holds its relay back says busy. That is not a node without a
+// relay: read as one, a meeting's host or a member who hides their address
+// starts the call with direct paths allowed, and anyone who can spend the
+// address's credentials (a guest toggling Join) decides when that happens.
+// The busy answer is asked again, and if it holds, reported as busy.
+func TestFetchIceReportsABusyRelay(t *testing.T) {
+	old := iceFetchPause
+	iceFetchPause = time.Millisecond
+	defer func() { iceFetchPause = old }()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		_, _ = w.Write([]byte(`{"iceServers":[{"urls":["stun:rv.example:3478"]}],"ttl":300,"relay":"busy"}`))
+	}))
+	defer srv.Close()
+	cfg := fetchIce(context.Background(), srv.URL)
+	if cfg.RelayAvailable || !cfg.RelayBusy || cfg.Status != IceOK {
+		t.Fatalf("a busy relay: relay %v busy %v status %q; want false, true, ok", cfg.RelayAvailable, cfg.RelayBusy, cfg.Status)
+	}
+	if got := n.Load(); got != int32(iceFetchTries) {
+		t.Fatalf("asked %d times, want %d: a busy answer is worth asking again", got, iceFetchTries)
+	}
+}

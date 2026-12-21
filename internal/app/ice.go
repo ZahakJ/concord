@@ -41,6 +41,11 @@ type IceConfig struct {
 	// crosses it. Set only by CONCORD_E2E_PEER_RELAY_ONLY=1 in the core's
 	// environment, which the e2e harness alone sets.
 	PeerRelayOnly bool `json:"peerRelayOnly,omitempty"`
+	// RelayBusy: the rendezvous runs a relay and held it back from this
+	// answer (this address's credentials are spent for now, or the relay is
+	// over its day or failed its probe). Not the same as no relay: a call
+	// that must hide its address waits for one rather than going direct.
+	RelayBusy bool `json:"relayBusy,omitempty"`
 	// Status says what the rendezvous answered: IceOK, or why IceServers is
 	// empty (IceNoRendezvous, IceNotOffered, IceUnreachable). A client shows
 	// the last three; a call started without saying so looks like one that is
@@ -108,7 +113,10 @@ func fetchIce(ctx context.Context, base string) IceConfig {
 			case <-time.After(iceFetchPause):
 			}
 		}
-		servers, final, ok := fetchIceOnce(ctx, base)
+		servers, busy, final, ok := fetchIceOnce(ctx, base)
+		if ok && busy && try < iceFetchTries-1 {
+			continue // a credential may free up a moment later
+		}
 		if !ok {
 			if final {
 				return none(IceNotOffered)
@@ -124,7 +132,7 @@ func fetchIce(ctx context.Context, base string) IceConfig {
 				}
 			}
 		}
-		return IceConfig{IceServers: servers, RelayAvailable: relay, Status: IceOK}
+		return IceConfig{IceServers: servers, RelayAvailable: relay, RelayBusy: busy && !relay, Status: IceOK}
 	}
 	return none(IceUnreachable)
 }
@@ -156,32 +164,34 @@ func icePath() string {
 // fetchIceOnce is one request. ok: servers is the gateway's list. Otherwise
 // final says whether the answer was the gateway's own (it offers none) or
 // trouble that another try may get past.
-func fetchIceOnce(ctx context.Context, base string) (servers []IceServer, final, ok bool) {
+// busy: the gateway said it held its relay back from this answer.
+func fetchIceOnce(ctx context.Context, base string) (servers []IceServer, busy, final, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, iceFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+icePath(), nil)
 	if err != nil {
-		return nil, true, false
+		return nil, false, true, false
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, true, false
+		return nil, false, true, false
 	case resp.StatusCode != http.StatusOK:
-		return nil, false, false
+		return nil, false, false, false
 	}
 	var out struct {
 		IceServers []IceServer `json:"iceServers"`
+		Relay      string      `json:"relay"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	if len(out.IceServers) == 0 {
-		return nil, true, false
+		return nil, false, true, false
 	}
-	return out.IceServers, false, true
+	return out.IceServers, out.Relay == "busy", false, true
 }

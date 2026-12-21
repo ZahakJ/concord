@@ -1979,8 +1979,14 @@
       // relay, no candidate that is not relayed.
       peerRelayOnly = cfg?.peerRelayOnly === true;
       const wantRelay = kind === "meeting" || S.prefs.hideCallIp === true;
-      forceRelay = wantRelay && cfg?.relayAvailable === true;
-      if (S.prefs.hideCallIp === true && !cfg?.relayAvailable && !hidIpNotice) {
+      // A relay that is there but busy is still a relay: a call that must hide
+      // its address stays relay-only and waits for a credential (the refresh
+      // in lib/voice.js asks again) rather than going direct.
+      const relayBusy = cfg?.relayBusy === true;
+      forceRelay = wantRelay && (cfg?.relayAvailable === true || relayBusy);
+      if (wantRelay && relayBusy) {
+        flash("The call relay is busy for a moment. Your IP stays hidden; the call connects when it frees up.", "info");
+      } else if (S.prefs.hideCallIp === true && !cfg?.relayAvailable && !hidIpNotice) {
         hidIpNotice = true;
         flash(
           "Can't hide your IP — this rendezvous isn't running a media relay. The call still connects.",
