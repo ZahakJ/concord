@@ -598,6 +598,11 @@ func (s *Service) reconcileInviteRoles(guildID string) error {
 				continue
 			}
 			for _, id := range want {
+				// Looked at again right before it is given: a role that took a
+				// power since the list was drawn is the owner's tap, never this.
+				if !s.stillCosmetic(guildID, id) {
+					continue
+				}
 				if err = s.pinvAssign(guildID, fpr, id, true); err != nil {
 					break
 				}
