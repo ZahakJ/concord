@@ -93,6 +93,24 @@ type pageRecord struct {
 	// their births; only between two unused (or two used) pages does the
 	// earlier birth win.
 	Used bool `json:"used,omitempty"`
+	// Keys is the token key id each of the account's devices took for a
+	// store (slice 4b, a deviation from 4a's record): the page's doors
+	// name them to its contacts. Sorted by node, then key, no duplicate,
+	// at most pages.MaxNoticeStores. Two keys for one node mean two of the
+	// account's devices were given different keys there: both are named,
+	// and the token waits (PageWarnKeyMismatch).
+	Keys []pageKey `json:"keys,omitempty"`
+}
+
+// pageKey is one store's token key id: the store's node id (peer id,
+// as a string) and the full 32-byte key id. At, in the record, is when a
+// device of the account named it (fix round 4b, L1: the newest key of a
+// store is the one kept when the record is full); two copies of one key
+// keep the later.
+type pageKey struct {
+	Node string `json:"n"`
+	Key  []byte `json:"k"`
+	At   int64  `json:"t,omitempty"`
 }
 
 // equal says two records are the same, field by field.
@@ -111,6 +129,14 @@ const (
 func (r *pageRecord) valid() bool {
 	if r == nil || len(r.O) != pages.KeySize || r.Born <= 0 || len(r.Rings) != len(pageRings) || len(r.Stores) > maxPageStores {
 		return false
+	}
+	if len(r.Keys) > pages.MaxNoticeStores {
+		return false
+	}
+	for _, k := range r.Keys {
+		if !pageNodeOK(k.Node) || len(k.Key) != pages.TokenKeyIDSize || k.At < 0 {
+			return false
+		}
 	}
 	for i, rr := range r.Rings {
 		if rr.Ring != pageRings[i] || rr.Start < 0 || len(rr.Replaced) > maxPageReplaced {
@@ -134,6 +160,10 @@ func (r pageRecord) clone() pageRecord {
 	out := r
 	out.O = bytes.Clone(r.O)
 	out.Stores = slices.Clone(r.Stores)
+	out.Keys = canonKeys(r.Keys)
+	if r.Keys == nil {
+		out.Keys = nil
+	}
 	out.Rings = make([]pageRingRecord, len(r.Rings))
 	for i, rr := range r.Rings {
 		rr.Removed = bytes.Clone(rr.Removed)
@@ -234,6 +264,7 @@ func (r *pageRecord) canon() {
 		r.Rings[i].Replaced = canonReplaced(r.Rings[i].Replaced)
 	}
 	r.Stores = canonStores(r.Stores)
+	r.Keys = fitKeys(r.Keys, r.Stores)
 }
 
 // pagePost is a post as this device keeps it: the item and its revision.
@@ -305,6 +336,7 @@ type pageLocal struct {
 	gone     map[string]*pageGone
 	contacts map[string]pages.OwnerContact // by OwnerContact.ID
 	stores   map[string]*pageStore         // by store id (peer id)
+	claims   map[string]*pageClaim         // what each contact's door names, by contact id (slice 4b)
 	lost     map[string]*pageRecord        // records of pages that lost to this one, by hex O
 }
 
@@ -354,6 +386,9 @@ type pageRuntime struct {
 	// notes, when set (tests), is handed every record this device would put
 	// in Notes, instead of Notes.
 	notes func(pageRecord)
+	// tokenWay, when set (tests), opens the token way's gate before slice
+	// 5 does (pageTokenWayOffered, fix round 4b, L6).
+	tokenWay bool
 }
 
 func (s *Service) socialOn() bool {
@@ -409,7 +444,8 @@ const (
 	pkGone    = "gone"
 	pkContact = "contact"
 	pkStore   = "store"
-	pkLost    = "lost" // a page's record that lost to this one (M3)
+	pkLost    = "lost"  // a page's record that lost to this one (M3)
+	pkClaim   = "claim" // the stores a contact's door names (slice 4b)
 )
 
 // pageLoad reads the page table once. Callers hold pg.mu.
@@ -421,7 +457,7 @@ func (s *Service) pageLoad() error {
 	if err != nil {
 		return err
 	}
-	st := &pageLocal{posts: map[string]*pagePost{}, gone: map[string]*pageGone{}, contacts: map[string]pages.OwnerContact{}, stores: map[string]*pageStore{}, lost: map[string]*pageRecord{}}
+	st := &pageLocal{posts: map[string]*pagePost{}, gone: map[string]*pageGone{}, contacts: map[string]pages.OwnerContact{}, stores: map[string]*pageStore{}, lost: map[string]*pageRecord{}, claims: map[string]*pageClaim{}}
 	for _, r := range rows {
 		switch r.Kind {
 		case pkSelf:
@@ -455,6 +491,12 @@ func (s *Service) pageLoad() error {
 			}
 			v.norm()
 			st.stores[r.ID] = &v
+		case pkClaim:
+			var v pageClaim
+			if err := json.Unmarshal(r.Body, &v); err != nil {
+				return fmt.Errorf("app: page contact's stores: %w", err)
+			}
+			st.claims[r.ID] = &v
 		case pkLost:
 			var v pageRecord
 			if err := json.Unmarshal(r.Body, &v); err != nil {
@@ -936,6 +978,12 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 		changed = true
 	}
 	if s.pageAddStores(in.Stores) {
+		changed = true
+	}
+	// The keys, united, tied to the stores the record names now (fix
+	// round 4b, L1).
+	if keys := fitKeys(append(slices.Clone(cur.Keys), in.Keys...), cur.Stores); !pageKeysSame(keys, cur.Keys) {
+		cur.Keys = keys
 		changed = true
 	}
 	if changed {

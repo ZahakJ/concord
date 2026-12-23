@@ -59,6 +59,10 @@ type pageDevice interface {
 	OpenWrite(ctx context.Context) (pageConn, error)
 	StartToken(code string, contactKey []byte) error
 	TokenStep(ctx context.Context, a ed25519.PrivateKey, version, renewVersion uint64) (time.Time, bool, error)
+	// TokenKeyID is the full id of the token key the way holds (slice 4b):
+	// compared with the contacts' before every step.
+	TokenKeyID() ([32]byte, bool, error)
+	CancelToken() error
 }
 
 // netDevice is pagenet.Device as a pageDevice.
@@ -77,6 +81,10 @@ func (n netDevice) StartToken(code string, key []byte) error { return n.d.StartT
 func (n netDevice) TokenStep(ctx context.Context, a ed25519.PrivateKey, v, rv uint64) (time.Time, bool, error) {
 	return n.d.TokenStep(ctx, a, v, rv)
 }
+
+func (n netDevice) TokenKeyID() ([32]byte, bool, error) { return n.d.TokenKeyID() }
+
+func (n netDevice) CancelToken() error { return n.d.CancelToken() }
 
 // pageDev is the device for a store: through the device's own rendezvous
 // relays only (pagenet.New refuses a path through any other, slice 3a F4,
@@ -127,9 +135,23 @@ type pageStore struct {
 	NeedCode bool   `json:"needCode,omitempty"`
 	Removed  bool   `json:"removed,omitempty"`
 	// Token: the token's way is under way (pagenet.StartToken); TokenNext
-	// is its next step. Not offered to people until slice 4b.
+	// is its next step. Offered from slice 4b, behind the Social switch.
 	Token     bool  `json:"token,omitempty"`
 	TokenNext int64 `json:"tokenNext,omitempty"`
+	// Key is the full id of the token key this device took for the store
+	// (slice 4b), from the token's way; KeyOK is a key the person chose to
+	// go on with although a contact or a sibling names another; Held is
+	// why the token's way waits (a PageWarning kind), empty when it does
+	// not.
+	Key   []byte `json:"key,omitempty"`
+	KeyOK []byte `json:"keyOK,omitempty"`
+	Held  string `json:"held,omitempty"`
+	// KeyOKWith is the other key ids named when the person went on: a key
+	// named later holds the way again (fix round 4b, L5). KeyAt is when
+	// Key is to be named in the doors, at a refresh brought to it (M4);
+	// zero once named.
+	KeyOKWith [][]byte `json:"keyOKWith,omitempty"`
+	KeyAt     int64    `json:"keyAt,omitempty"`
 	// Seq is the last counter sent: the allocation's and every slot's
 	// (rising). SeqOK: the store has taken a write at it; until then a write
 	// refused `expired` drops the seed (fix round 4a r3, P5).
@@ -226,7 +248,9 @@ type PageStoreView struct {
 	Admitted bool   `json:"admitted"`
 	NeedCode bool   `json:"needCode"`
 	Removed  bool   `json:"removed"`
-	Rollback bool   `json:"rollback"` // showed a head below one this device put there, not yet read back healed
+	Rollback bool   `json:"rollback"`       // showed a head below one this device put there, not yet read back healed
+	Token    bool   `json:"token"`          // the token's way is under way
+	Held     string `json:"held,omitempty"` // why it waits: a PageWarning kind
 }
 
 // PageStores lists the page's stores.
@@ -238,7 +262,7 @@ func (s *Service) PageStores() ([]PageStoreView, error) {
 	defer done()
 	var out []PageStoreView
 	for id, ps := range s.pg.st.stores {
-		out = append(out, PageStoreView{ID: id, Path: ps.Path, Admitted: ps.Admitted, NeedCode: ps.NeedCode, Removed: ps.Removed, Rollback: ps.Rollback})
+		out = append(out, PageStoreView{ID: id, Path: ps.Path, Admitted: ps.Admitted, NeedCode: ps.NeedCode, Removed: ps.Removed, Rollback: ps.Rollback, Token: ps.Token, Held: ps.Held})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -248,12 +272,19 @@ func (s *Service) PageStores() ([]PageStoreView, error) {
 // and puts the page there. A store the page already uses takes a code too:
 // it opens the allocation again after a wipe. With no code, a store
 // another device of the account opened is confirmed by renewing under A.
+// A CS2 code (a store whose token is on) starts the token's way instead
+// (slice 4b): nothing is dialled now; the daily timer takes its steps,
+// each only while no contact or sibling names another key for the store,
+// and the page goes there once the allocation is open.
 func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 	done, err := s.pageReady()
 	if err != nil {
 		return err
 	}
 	defer done()
+	if _, ok := pagestore.CodeKeyID(code); ok && !s.pageTokenWayOpen() {
+		return ErrPageTokenNotYet // fix round 4b, L6
+	}
 	if err := s.pageEnsure(); err != nil {
 		return err
 	}
@@ -274,6 +305,11 @@ func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 			return err
 		}
 		s.pageTellNotes()
+	}
+	if _, ok := pagestore.CodeKeyID(code); ok {
+		// A CS2 code: the token's way (slice 4b), which opens the
+		// allocation days later and puts the page there then.
+		return s.pageStartToken(id, code)
 	}
 	err = s.pagePublishTo(ctx, id, ps, false, code)
 	_ = s.pageSave(pageOp(pkStore, id, ps))
@@ -1325,13 +1361,18 @@ func (w *pageWriter) putObj(ctx context.Context, k ed25519.PrivateKey, obj []byt
 }
 
 // doorSame says the door read holds what this device would write: the
-// epoch, the removed set, the members, the expiry, no notice (L10).
-func (w *pageWriter) doorSame(ring pages.Ring, e uint32, T pages.Removed, mHash [32]byte, expiry uint32) bool {
+// epoch, the removed set, the members, the expiry, no notes, and the same
+// notice, the page's stores (L10; slice 4b).
+func (w *pageWriter) doorSame(ring pages.Ring, e uint32, T pages.Removed, mHash [32]byte, expiry uint32, notice []byte) bool {
 	d := w.doors[ring]
 	if d == nil || d.Epoch != e || d.Expiry != expiry || d.Notes != nil {
 		return false
 	}
-	return d.THead == pages.HeadOf(w.O, ring, e, T.Hash()) && d.MHead == pages.MembersHeadOf(w.O, ring, e, T.Hash(), d.Version, mHash)
+	if d.THead != pages.HeadOf(w.O, ring, e, T.Hash()) || d.MHead != pages.MembersHeadOf(w.O, ring, e, T.Hash(), d.Version, mHash) {
+		return false
+	}
+	got, err := d.Notice(pages.RingSecret(w.O, ring, e, T.Hash()))
+	return err == nil && bytes.Equal(got, notice)
 }
 
 // put writes what the store lacks: pictures, each ring's older chunks and
@@ -1424,15 +1465,16 @@ func (w *pageWriter) put(ctx context.Context, refresh bool) error {
 		members := s.pageMembers()
 		mHash := pages.MembersHash(members)
 		expiry := uint32(rr.Start + pageDoorDays*86400)
-		dd := digest([]byte{byte(ring)}, binary.BigEndian.AppendUint32(nil, rr.Epoch), rr.Removed, mHash[:], binary.BigEndian.AppendUint32(nil, expiry))
+		notice := s.pageNotice()
+		dd := digest([]byte{byte(ring)}, binary.BigEndian.AppendUint32(nil, rr.Epoch), rr.Removed, mHash[:], binary.BigEndian.AppendUint32(nil, expiry), notice)
 		dsl := slotHex(dw)
-		if !w.due(dsl, dd, w.doorSame(ring, rr.Epoch, T, mHash, expiry), refresh) {
+		if !w.due(dsl, dd, w.doorSame(ring, rr.Epoch, T, mHash, expiry, notice), refresh) {
 			doorsAt[ring] = true
 			continue
 		}
 		build := func(v uint64) ([]byte, error) {
 			return pages.BuildDoor(pages.DoorInput{Owner: w.O, Ring: ring, Epoch: rr.Epoch, Removed: T, Members: members,
-				Version: v, Expiry: expiry, Replaced: rr.replaced()})
+				Version: v, Expiry: expiry, Notice: notice, Replaced: rr.replaced()})
 		}
 		v := w.headVersion(dsl, st.self.doorHigh(ring))
 		door, err := build(v)
@@ -1936,12 +1978,13 @@ func (s *Service) pageDue(ctx context.Context) {
 	}
 	now := s.pageNow()
 	for id, ps := range st.stores {
-		if ps.Token && now.Unix() >= ps.TokenNext {
+		if ps.Token && s.pageTokenWayOpen() && now.Unix() >= ps.TokenNext && !s.pageTokenHeld(id, ps) {
 			s.pageTokenStep(ctx, id, ps)
 		}
 	}
 	if st.self.NextRefresh == 0 {
 		st.self.NextRefresh = pageNextRefresh(now)
+		s.pageKeyRefreshAt()
 		_ = s.pageSave()
 		return
 	}
@@ -1950,6 +1993,8 @@ func (s *Service) pageDue(ctx context.Context) {
 	}
 	st.self.NextRefresh = pageNextRefresh(now)
 	_ = s.pageRefresh(ctx)
+	s.pageKeyRefreshAt() // a way's key still to be named, sooner
+	_ = s.pageSave()
 }
 
 // pageRefresh is the daily refresh (§3.3): posts past their life go, a
@@ -1961,7 +2006,8 @@ func (s *Service) pageRefresh(ctx context.Context) error {
 		return err
 	}
 	s.pageTurnClock()
-	if err := s.pageSave(); err != nil {
+	s.pageNameKeys() // the ways' keys whose time has come (fix round 4b, M4)
+	if err := s.pageSave(s.pageStoreOps()...); err != nil {
 		return err
 	}
 	s.pageTellNotes()
@@ -1969,7 +2015,7 @@ func (s *Service) pageRefresh(ctx context.Context) error {
 }
 
 // pageStartToken takes a store's code into the token's way (pagenet,
-// slice 3a item 4). Not offered to people until slice 4b's checks land.
+// slice 3a item 4), from PageAddStore (slice 4b).
 func (s *Service) pageStartToken(id, code string) error {
 	ps := s.pg.st.stores[id]
 	if ps == nil {
@@ -1983,6 +2029,7 @@ func (s *Service) pageStartToken(id, code string) error {
 		return err
 	}
 	ps.Token, ps.TokenNext = true, s.pageNow().Unix()
+	ps.Key, ps.KeyOK, ps.KeyOKWith, ps.KeyAt, ps.Held = nil, nil, nil, 0, ""
 	return s.pageSave(pageOp(pkStore, id, ps))
 }
 
@@ -2006,14 +2053,21 @@ func (s *Service) pageTokenStep(ctx context.Context, id string, ps *pageStore) {
 	switch {
 	case done:
 		ps.Token, ps.Admitted, ps.NeedCode = false, true, false
+		ps.KeyAt = 0
+		s.pageKeyTaken(id, ps.Key)
 		_ = s.pagePublishTo(ctx, id, ps, false, "")
 	case err != nil && next.IsZero():
-		ps.Token = false // the way ended (a lapsed or refused token, a refused code)
+		ps.Token, ps.Held, ps.KeyAt = false, "", 0 // the way ended (a lapsed or refused token, a refused code)
 	default:
 		if next.IsZero() {
 			next = s.pageNow().Add(time.Hour)
 		}
 		ps.TokenNext = next.Unix()
+		// The key fetched by this step is named at a refresh soon after
+		// (fix round 4b, M4), not at the spend.
+		if k, ok, kerr := dev.TokenKeyID(); kerr == nil && ok {
+			s.pageWayKey(ps, k[:])
+		}
 	}
 	_ = s.pageSave(pageOp(pkStore, id, ps))
 }

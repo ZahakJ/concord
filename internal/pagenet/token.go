@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -163,9 +164,14 @@ type tokenState struct {
 	ClockAsks   int    `json:"clock_asks,omitempty"`
 	ClockPaused bool   `json:"clock_paused,omitempty"`
 	Token       []byte `json:"token,omitempty"`
-	Period      uint32 `json:"period,omitempty"`
-	SpendAt     int64  `json:"spend_at,omitempty"`
-	Refused     int    `json:"refused,omitempty"`
+	// KeyID is the full id of the token key (pagestore.TokenKeyID), kept
+	// from the issue with the token until it is spent (slice 4b): the
+	// token does not carry it, and the app compares it with its contacts'
+	// before every step (TokenKeyID).
+	KeyID   []byte `json:"key_id,omitempty"`
+	Period  uint32 `json:"period,omitempty"`
+	SpendAt int64  `json:"spend_at,omitempty"`
+	Refused int    `json:"refused,omitempty"`
 }
 
 func (d *Device) statePath() string {
@@ -415,6 +421,38 @@ func (d *Device) CancelToken() error {
 	return d.dropState()
 }
 
+// TokenKeyID is the full id of the token key this store's way holds
+// (slice 4b; SOCIAL §10, "Required before the token switch"): known once
+// the key is taken, from the store or from a contact, and kept with the
+// token until it is spent. ok is false before the key is taken, and when
+// no way is under way. A state that holds a token and no key id (one
+// written before 4b) is ErrStateDamaged: the app compares the id with its
+// contacts' before every step, and a token it cannot compare is not spent.
+func (d *Device) TokenKeyID() (id [32]byte, ok bool, err error) {
+	unlock, err := d.lock()
+	if err != nil {
+		return id, false, err
+	}
+	defer unlock()
+	st, err := d.loadState()
+	if err != nil || st == nil {
+		return id, false, err
+	}
+	switch {
+	case st.Token != nil && len(st.KeyID) != len(id):
+		return id, false, ErrStateDamaged
+	case st.Token != nil:
+		return [32]byte(st.KeyID), true, nil
+	case st.Key != nil:
+		pk, err := blindrsa.ParsePublicKey(st.Key)
+		if err != nil {
+			return id, false, ErrStateDamaged
+		}
+		return pagestore.TokenKeyID(pk), true, nil
+	}
+	return id, false, nil
+}
+
 func keyMatches(pk *blindrsa.PublicKey, want [16]byte) bool {
 	id := pagestore.TokenKeyID(pk)
 	return subtle.ConstantTimeCompare(id[:len(want)], want[:]) == 1
@@ -463,6 +501,13 @@ func (d *Device) TokenStep(ctx context.Context, a ed25519.PrivateKey, version, r
 			return d.fetchKey(ctx, st, now)
 		}
 		return d.issue(ctx, st, now)
+	}
+	if len(st.KeyID) != sha256.Size {
+		// A token whose key id is not kept (a state written before 4b) is
+		// never spent here either: the app compares the id before every
+		// step, and this is the same rule, kept by the way itself (fix
+		// round 4b, L4). CancelToken removes it.
+		return time.Time{}, false, ErrStateDamaged
 	}
 	if now.Unix() < st.SpendAt {
 		return time.Unix(st.SpendAt, 0), false, nil
@@ -615,7 +660,8 @@ func (d *Device) issue(ctx context.Context, st *tokenState, now time.Time) (time
 		// another key, or signed nothing: the code is spent there.
 		return d.ended(fmt.Errorf("%w: %w", ErrCodeRefused, err))
 	}
-	*st = tokenState{Store: st.Store, Token: tok, Period: period, SpendAt: spendAt.Unix()}
+	kid := pagestore.TokenKeyID(pk)
+	*st = tokenState{Store: st.Store, Token: tok, KeyID: kid[:], Period: period, SpendAt: spendAt.Unix()}
 	if err := d.saveState(st); err != nil {
 		return time.Time{}, false, err
 	}

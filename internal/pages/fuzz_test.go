@@ -15,18 +15,37 @@ import (
 // plaintext under the real key. So the fields, the row order, the padding and
 // the parsers behind them are what is fuzzed (review test gap 2).
 
+// FuzzParseDoor fuzzes a door as a patch over a real one (fix round 4b):
+// base picks one of two real doors (the second's notice is a store list,
+// slice 4b, so ParseNotice is reached through Door.Stores), size one of
+// DoorSizes (the door cut or padded to it), and patch is written over it
+// at at. The door is then re-signed. A door is 5.8 to 37 KiB and parses
+// only at those sizes: fuzzing it whole, the fuzzer minimized each new
+// input for its whole -fuzzminimizetime (60 s) at a signature per try, and
+// showed 0 execs/s from about 2,000 runs on (the stall). A patch stays
+// small, and any door of a listed size is still one patch away.
 func FuzzParseDoor(f *testing.F) {
 	O := newKey()
 	ms := members(3)
 	W, slot := DoorSigner(O, RingPage), doorSlot(O, RingPage)
 	b, _ := BuildDoor(DoorInput{Owner: O, Ring: RingPage, Epoch: 5, Members: ms, Version: 7, Expiry: 99, Notice: []byte("x")})
-	f.Add(b)
-	f.Add(b[:100])
-	sw := bytes.Clone(b)
-	copy(sw[doorHeader:], b[doorHeader+RowSize:doorHeader+2*RowSize])
-	copy(sw[doorHeader+RowSize:], b[doorHeader:doorHeader+RowSize])
-	f.Add(sw)
-	f.Fuzz(func(t *testing.T, b []byte) {
+	nb, _ := EncodeNotice([]StoreClaim{{Node: []byte("node"), Key: [TokenKeyIDSize]byte(rep(1, 32))}})
+	b2, _ := BuildDoor(DoorInput{Owner: O, Ring: RingPage, Epoch: 5, Members: ms, Version: 8, Expiry: 99, Notice: nb})
+	bases := [][]byte{b, b2}
+	f.Add(uint8(0), uint8(0), uint16(0), []byte(nil))
+	f.Add(uint8(1), uint8(0), uint16(0), []byte(nil))
+	f.Add(uint8(0), uint8(1), uint16(0), []byte(nil))
+	// Two rows swapped.
+	sw := append(bytes.Clone(b[doorHeader+RowSize:doorHeader+2*RowSize]), b[doorHeader:doorHeader+RowSize]...)
+	f.Add(uint8(0), uint8(0), uint16(doorHeader), sw)
+	f.Add(uint8(1), uint8(0), uint16(0), b[:100])
+	f.Fuzz(func(t *testing.T, base, size uint8, at uint16, patch []byte) {
+		d0 := bases[int(base)%len(bases)]
+		b := make([]byte, DoorSizes[int(size)%len(DoorSizes)])
+		copy(b, d0)
+		if off := int(at) % len(b); len(patch) > 0 {
+			copy(b[off:], patch)
+		}
 		b = resignDoor(b, W)
 		d, err := ParseDoor(b, slot)
 		if err != nil {
@@ -41,6 +60,13 @@ func FuzzParseDoor(f *testing.F) {
 		for _, m := range ms {
 			if e, ok := d.Open(m.Pair); ok {
 				d.Notice(e.S)
+				if cs, err := d.Stores(e.S); err == nil {
+					if again, err := EncodeNotice(cs); err != nil || len(cs) > MaxNoticeStores {
+						t.Fatalf("a store list was read that does not encode: %v", err)
+					} else if n, _ := d.Notice(e.S); !bytes.Equal(again, n) {
+						t.Fatal("a store list was read that is not its one encoding")
+					}
+				}
 			}
 		}
 	})

@@ -381,7 +381,8 @@ being functions of the same inputs as `k` (3.6). Slice 1 has a test that no
 `k` is ever used for a second plaintext.
 
 A door also carries, after the rows, a **notice** of at most 1 KiB sealed
-under `HKDF(S, "notice")` (the owner's current stores and reach), and may
+under `HKDF(S, "notice")` (the owner's current stores and reach; its format
+from slice 4b: §10, "Slice 4b as built", item 1), and may
 name one object of **sealed notes** (3.8).
 
 **A picture** is a sealed blob named by the hash of its ciphertext, padded to
@@ -2030,7 +2031,11 @@ contacts (fix check 2b, F1):
   page hides in may be one.
 
 (Slices 4 and 8: the fields in the sealed door or card, the comparisons,
-the warnings; slice 3: the key fetched in a session unrelated to `issue`.)
+the warnings; slice 3: the key fetched in a session unrelated to `issue`.
+Slice 4b built the fields, the comparisons and the warnings: §10, "Slice
+4b as built"; slice 8 shows them. The 4b fix round gates the token's
+way in code until slice 5 reads contacts' doors: "Slice 4b fix round",
+F5.)
 Tests: two people given codes that name different keys for one store are
 both warned, and so are two keys whose ids share their first 16 bytes; the
 same key warns nobody; a person whose store no contact names is told; no
@@ -3175,6 +3180,293 @@ is what the code does. The decisions are the lead's; each says why.
   session with an own head missing, one with a head not read, and one that
   read no head (`TestPageR4RollbackFlagHolds`). No code change: these
   were test gaps.
+
+**Slice 4b as built: the store's key id and node id in every door, what a
+contact compares, the warnings, the token's way offered.** Written by the
+builder of slice 4b. Where this list and the text above differ (the block
+"Required before the token switch is offered to people", 3.3, 3.4, 5 and
+8), this list is what the code does, and why. Items marked **deviation**
+change a format of an earlier slice.
+
+1. *The notice has a format* (**deviation, slice 1**; `internal/pages/notice.go`).
+   Slice 1 sealed the notice and gave it no content; 3.4 said it holds "the
+   owner's current stores and reach". Version 1 is the stores: `0x01 ‖
+   count 1 ‖ (node length 1 ‖ node ‖ token key id 32) × count`, the claims
+   sorted by node then key id, strictly rising, at most 8, a node id of 1 to
+   64 bytes (a libp2p peer id's bytes), a key id of zeros for a store that
+   admitted the page by code. One list has one encoding (`EncodeNotice`,
+   `ParseNotice`, `Door.Stores`), so two devices with one record seal one
+   door. The door's layout, sizes, labels and nonce are unchanged. **Old
+   notices:** an empty notice names no store (every door slice 4a wrote);
+   any other body that does not start with version 1 is refused,
+   `ErrNotice`, because slice 1 defined no content, so the only other
+   notices ever built are test vectors, and reading one as stores would be
+   a guess. The slice-1 door vector (notice `"stores: alpha, beta"`) still
+   builds, parses and opens byte for byte; only its notice is refused as a
+   store list (`TestNoticeOldVectorRefused`). New vectors in
+   `testdata/vectors.py` (`notice_v1`, `door_v1_sha256`,
+   `notice_v1_nonce`: one node named twice with two key ids that share their
+   first 16 bytes, one with zeros), computed apart from the Go
+   (`TestNoticeVectors`); `TestNoticeOneEncoding`; `FuzzParseNotice` (what
+   parses re-encodes to itself) and `FuzzParseDoor` now reaches
+   `Door.Stores`. Reach (rendezvous, device keys) is not in version 1;
+   slice 7 adds it as version 2. Why a notice and not the `Card`: 3.4 puts
+   the stores in the notice; both rings' doors carry it, and the card
+   ring's door has a row for every contact, so "the door or the card" of
+   the block above is the card ring's door. The `Card` JSON is what a
+   person shows of themselves, and a second copy there could disagree with
+   the door's and would need comparing too.
+2. *Both doors name the record's stores* (`pageNotice`). Every door names
+   each store of the Notes record with every token key id the record holds
+   for it, or zeros. A sibling that holds the same record seals the same
+   notice and writes no door over it: the door's digest and `doorSame` take
+   the notice (`TestPageDoorNamesStores`). The key ids and node ids are
+   only in the sealed notice: no head on the store holds either, nor half
+   of either (`TestPageDoorNamesNoKeyInClear`, `TestNoticeNamesNothingInClear`).
+3. *The record carries the key ids* (**deviation, 4a record**): `keys`, a
+   list of `{"n": node id, "k": 32-byte key id}`, canonical (sorted by node
+   then key, no duplicate, at most 8), united between devices like the
+   stores (G3: a record that adds nothing gets no answer). The device whose
+   token way opens the allocation puts its key id in (`pageKeyTaken`;
+   **changed in the fix round, F4:** it is named at a refresh soon after
+   the fetch, before the spend; and F6: keys are tied to the record's
+   stores, each with its time, the newest kept). Two
+   keys for one node are kept and both named: two of the account's devices
+   were given different keys there, and the notice says so rather than pick
+   one (`TestPageRecordKeysMerge`). A record with a key that is not a node
+   id and 32 bytes, or more than 8, is refused whole
+   (`TestPageRecordKeysRefused`).
+4. *A contact's door* (`PageContactDoor(contact, slot, door)`; slice 5's
+   reader calls it with each door it fetches). The door is parsed (its
+   signature by the slot's key), refused past its expiry, opened with the
+   pair key held for that contact (`ErrNoRow` otherwise), its notice read,
+   and the stores it names replace what that contact's doors named. **"A
+   node id must not change without the owner's signed record," decided:**
+   a contact's stores change only by a door signed for that contact's door
+   slot, opened with the pair key, at a version above the last taken from
+   that slot. An older door, which a store can serve again, changes nothing
+   (`ErrPageOldDoor`); so do an altered door, a door under another slot, a
+   door with no row for the pair key, and an expired one
+   (`TestPageOldDoorChangesNothing`). On the owner's side a store's node id
+   is its id in the page's tables and comes only from the Notes record; the
+   token is bound to that node id and the session authenticates it (3a
+   item 2). **Changed in the fix round (F1, F2):** this item first said up
+   to 4 door slots a contact are remembered, each with its own floor, and
+   that only that contact can make a door that opens with the pair key. The
+   pair key is held by the contact and by this account, so this page's own
+   doors opened with it too. Now they are refused, a contact's door slots
+   are bound at its first two doors, and the version floor is per contact,
+   across both slots; with that, only the contact can make a door that is
+   taken.
+5. *The comparisons and the warnings* (`PageWarnings`, `PageWarning{Kind,
+   Store, Text, Contacts}`). Over the record's keys, this device's token
+   ways (`pageStore.Key`) and each contact's latest door (contacts in the
+   table and not gone). Full 32-byte ids are compared, never 16 bytes. Each
+   kind has one fixed text:
+   - `key-mismatch`: a store of this page is named with another key id, by
+     a contact's door or by another of the account's devices. "Another page
+     names a different token key for one of your stores. Its operator may be
+     giving each person a key of their own, and could then tell which page
+     is yours. Your token for this store waits until you go on or cancel
+     it." Both people are warned, each when it reads the other's door, and
+     so are two keys whose ids share their first 16 bytes; the same key
+     warns nobody (`TestPageKeyMismatchBothWarned`).
+   - `key-split`: two contacts' doors name different key ids for a store
+     this page holds no key for. "Two of your contacts were given different
+     token keys for one store. Its operator may be giving each person a key
+     of their own, and could then tell their pages apart."
+     (`TestPageKeySplitWarned`)
+   - `key-changed`: a contact's later door names another key id for a
+     store than an earlier one did. "A contact's store changed its token
+     key. Stores do not change keys yet, so its operator may be giving out
+     keys one person at a time." Kept while the contact names that store
+     (`TestPageKeyChangedWarned`). Rotation is not built (2b item 9); when
+     it is, this warning needs the rotation's signed notice to tell the two
+     apart.
+   - `store-alone`: no contact's door names a store this page holds a token
+     key for. "None of your contacts names this store. There, your page may
+     hide among no other pages at all." (`TestPageStoreAloneTold`.)
+     **Changed in the fix round (F3):** this item first counted a contact
+     admitted there by code as naming the store. It names no key, so it no
+     longer counts, and the text now says nobody can check the key.
+   - `key-unknown`: the token's way holds a token whose key id it cannot
+     say (a state written before 4b). "This store's token cannot be checked
+     against your contacts, so it is not used. Cancel it and ask the store's
+     operator for a new code." (`TestPageTokenKeyUnknownHeld`)
+6. *No silent use of a token on a mismatch.* Before every step of a
+   store's token way, the timer asks the way for its key id
+   (`pagenet.Device.TokenKeyID`). Before the key is fetched there is
+   nothing to compare (the fetch spends nothing). Once it is known, a
+   `key-mismatch` holds the way: no step is taken, so neither the issue nor
+   the spend, and `PageStoreView.Held` says why
+   (`TestPageTokenHeldOnMismatch`). The person may go on with that key
+   (`PageTokenGo`; another key later, of the way's or named by anyone,
+   holds it again: fix round F9) or cancel the way
+   (`PageCancelToken`). `store-alone` and `key-split` hold nothing: they
+   tell. Cost, stated: a contact that lies in its own door can hold this
+   device's token way on that store; the person sees the warning, the
+   contact who caused it, and decides.
+7. *The token path export, decided.* The block above and 4a item 13 say
+   the token way is not offered until these checks land, and name no
+   call. It is offered as `PageAddStore(path, code)`: a CS2 code (a store
+   whose token is on) starts the token's way (`pagenet.StartToken`) and
+   dials nothing; the timer takes each step when due and while nothing
+   holds it, and the page goes on the store once the allocation is open
+   (`TestPageTokenStepsWithoutMismatch`). A CS1 code admits by code as
+   before. Not offered: a key taken from a contact (`StartToken`'s
+   `contactKey`), which needs the key in the grant (3.7, slice 5).
+8. *pagenet keeps the key id with the token* (**deviation, slice 3a token
+   state**): the token does not carry its key's id, and the key was
+   forgotten at the issue, so the state now keeps `key_id` from the issue
+   to the spend. A state that holds a token and no key id is
+   `ErrStateDamaged` to `TokenKeyID`, and the app holds that way
+   (`TestTokenKeyIDKept`).
+9. *Behind the Social switch.* `PageAddStore`, `PageContactDoor`,
+   `PageWarnings`, `PageTokenGo` and `PageCancelToken` refuse with Social
+   off, and the timer steps no token and dials nothing
+   (`TestPageSocialOffToken`, the switch given as a getenv func).
+10. *What a seized device holds, added* (item 14 above): each contact's
+    stores as its last door named them (node ids and key ids), the version
+    last taken from each of its door slots, and the key ids that changed;
+    the record's key ids. All under the profile's store key; kept across a
+    restart, and a contact marked gone is neither compared nor read
+    (`TestPageClaimsKept`).
+11. *Not closed.* The comparisons need contacts' doors, which slice 5
+    reads; until it calls `PageContactDoor`, every token store is
+    `store-alone`, which is true. A node id given to each person (3.3's
+    second operator trick) is caught only as `store-alone`: nobody else
+    names that node. An operator that gives every person both their own
+    key and their own node id is told to each person as `store-alone`,
+    never as a mismatch. Slice 8 must show these warnings before the switch
+    is offered to people; until then `CONCORD_STORE_TOKEN` stays the
+    operator's private switch, as the block above says.
+
+**Slice 4b fix round: what the blind review found, and the fixes.**
+Review: `REVIEW-4b.md` (0 high, 4 medium, 6 low). Where this list and items
+1-11 above differ, this list is what the code does. Each item: the finding,
+the decision, why, and the test.
+
+- **F1 (M1). The rollback floor is per contact, across every slot.** A
+  contact has two doors (card and page ring) with two version counters, and
+  what the contact names is one list, replaced by whichever door was taken
+  last. With a floor per slot, a store could serve the older door of the
+  ring the reader had not read yet (a door stays good up to 36 days) and
+  move the contact's stores back, which erased a `key-mismatch` or a
+  `key-changed`. Now a door is taken only if its version is above the
+  highest this device took for that contact from any slot; a door at or
+  below it, from either slot, changes nothing (`ErrPageOldDoor`), and the
+  same door again is no news. Cost: a contact's door of the lower-numbered
+  ring is not taken until its version climbs past the other; both doors
+  carry the same notice (item 2), so the higher one says all of it.
+  `TestPageCrossSlotRollback` (the review's probe, plus the other ring's
+  door at the same version).
+- **F2 (M2). A door is taken as a contact's only if it is the contact's.**
+  The row key has no direction and both sides hold one pair key, so this
+  page's own card or page door opened as a contact's, and the contact then
+  "named" this page's own stores and keys, which silenced `store-alone` and
+  any `key-mismatch` from it. Now: a slot that is a door slot of this page,
+  of either ring, or of a page that lost to it (`lost`), is refused
+  (`ErrPageOwnDoor`). The contact record (`pageClaim.Doors`) holds the
+  contact's door slots, bound at the first two doors of the contact's that
+  open with the pair key (card and page ring; a slot is bound even when
+  its door is not above the floor). A door that opens with the pair key
+  from a third slot is a different signer: it changes nothing
+  (`ErrPageDoorMoved`) and the contact is shown as `key-changed`, with an
+  empty `Store` (`pageClaim.Moved`, kept). Since only the contact and this
+  account hold the pair key, and this account's doors are refused, only
+  the contact can make a door that is taken: the sentence in item 4 is now
+  true. A contact that makes a new page (a new owner secret) shows as
+  `key-changed` until slice 5 gives a way to bind its new slots.
+  `TestPageOwnDoorRefused`, `TestPageDoorSignerPinned`.
+- **F3 (M3). A zeros entry does not count as naming the store.** A contact
+  admitted to the store by code names no key id; detecting a per-person
+  key needs at least one real key id to compare with. With none, a store
+  this page holds a token key for is `store-alone`, and its text says so:
+  "None of your contacts names this store with its token key, so nobody can
+  check yours. There, your page may hide among no other pages at all." A
+  by-code contact still never holds the way (zeros are not another key).
+  `TestPageStoreAloneTold`, `TestPageTokenStepsWithByCodeContact`.
+- **F4 (M4). A way's key is named before the spend, not at the fetch.**
+  Item 3 named the key only when the way opened the allocation (the
+  spend), so two people whose ways ran at once both spent unwarned. Now,
+  when this device's way first says its key id (after the fetch step, or
+  before any step), the key is given a time a random 10 to 70 minutes
+  later (`pageKeyNameAfter`, `pageKeyNameSpread`), the page's next refresh
+  is brought to that time if it is later, and that refresh puts the key in
+  the record, and so in every door it writes. Why this window: not at the
+  fetch, so a door rewrite is not the token session's moment at the store;
+  before the earliest spend (the issue is at least 10 minutes after the
+  fetch and the spend at least an hour after the issue), so contacts whose
+  ways run at the same time see each other's key before either spends, and
+  each one's hold fires on a mismatch. The refresh is the ordinary refresh,
+  brought forward. A way that ends before its time names nothing; the
+  spend still names the key if the refresh has not. Stated cost: a store
+  operator who watches both the token sessions and door rewrites sees a
+  rewrite within the hour after a fetch; the doors go to every store the
+  page uses, and a page does not publish to a store whose token way is
+  under way. `TestPageInFlightKeysNamed`. The review's probe for M4
+  publishes the door at the fetch, which this decision rules out; it still
+  fails, by design.
+- **F5 (L6, and store-alone and the per-person node id).** `store-alone`
+  does not hold the token: holding on it would make tokens unusable for
+  every early user. Instead the token's way is behind a code gate,
+  `pageTokenWayOffered` (false), which slice 5 sets once this build reads
+  contacts' doors: until then `PageAddStore` with a CS2 code is refused
+  (`ErrPageTokenNotYet`) and no step of a way already under way is taken.
+  `store-alone` stays a warning that tells, shown for as long as it holds.
+  What it protects: it tells a person that nobody can check their store's
+  key, so a per-person key, or a per-person node id (nobody else names that
+  node), is not taken as checked. What it does not: it holds nothing, and
+  a person whose store no contact names is told exactly what a person given
+  their own key and node id is told. `TestPageTokenWayGate`.
+- **F6 (L1). The record's keys are tied to its stores.** A key for a store
+  the record does not name is dropped (`fitKeys`), so a record of keys for
+  stores the page does not use cannot evict this page's key. Each key
+  carries when it was named (`pageKey.At`, `"t"` in the record; two copies
+  keep the later), and past 8 the newest key of each store is kept first,
+  then the newest of the rest, never the lowest by sort. A record that
+  names more than 8 is still refused whole on input. `TestPageRecordKeysFitted`
+  (the review's probe, and an overflow).
+- **F7 (L2). The notice's claims are sorted before the cut**, so the cut is
+  the first 8 in the one order on every device. With F6 and at most three
+  stores, it cuts only when the keys fill the notice and a store has none.
+  `TestPageNoticeSortedBeforeCut`.
+- **F8 (L3). Claims age.** What a contact's door named counts for 35 days
+  after it was taken (`pageClaimLife`; a page writes a new door at least
+  every epoch, 30 days). A contact whose doors stopped coming, or whose
+  newer doors a store withholds, then names nothing: it no longer silences
+  `store-alone` nor holds a way. The signer warning (F2) stays.
+  `TestPageClaimsAge`.
+- **F9 (L5). After `PageTokenGo`, a key named later holds again.** The
+  person goes on past the keys named then (`pageStore.KeyOKWith`); a third
+  key, from any contact or sibling, holds the way again, and so does a new
+  way (`pageStartToken` clears the choice). `TestPageTokenGoThenNewKeyHolds`,
+  `TestPageTokenNewWayHoldsAgain`.
+- **F10 (L4). pagenet does not spend a token whose key id it cannot say.**
+  `TokenStep` refuses a token with no 32-byte key id (`ErrStateDamaged`)
+  and keeps the state for `CancelToken`: the app's hold is no longer the
+  only guard. `TestTokenStepNoKeyIDRefused` (no key id, and 16 bytes).
+  The key id also survives fetch, issue and spend with the device made
+  again from its directory before each step, against a real store over
+  loopback (`TestTokenKeyIDAcrossRestarts`).
+- **F11. Tests for the review's surviving mutants:** a hold from a
+  sibling's key in the record (`TestPageTokenHeldBySiblingKey`), a by-code
+  contact while a way is pending (F3's test), a stale choice when a new way
+  starts (F9's), a door at exactly its expiry (`TestPageDoorExpiryNow`),
+  the notice parser with a claim twice and with nine well-formed claims
+  (`TestNoticeOneEncoding`), and a key id of the wrong length (F10's).
+- **F12. FuzzParseDoor stalled after about 2,000 runs** (also on eabad6f7).
+  Cause: the fuzz target, not the parser. The target fuzzed a whole door,
+  which parses only at the four `DoorSizes` (5.8 to 37 KiB). Each input
+  that found new coverage was handed to Go's minimizer, which removes
+  bytes; every removal moved the input off a door size, lost the coverage,
+  and cost a signature, so each minimization ran its whole
+  `-fuzzminimizetime` (60 s), during which the fuzzer shows 0 execs/s.
+  (With `-fuzzminimizetime 50x` the same target ran at ~12,000 execs/s.)
+  The target now fuzzes a patch over a real door (which door, which size,
+  where, what bytes), so inputs stay small and minimize; every door of a
+  listed size is still one patch away. `ParseDoor` and the door format are
+  unchanged. 90 s: about 1.07 million execs, no stall.
 
 **5. Connecting and reading.**
 Tests: the pair key matches on both sides and differs with any changed frame;

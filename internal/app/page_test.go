@@ -145,6 +145,8 @@ func (d pgDev) StartToken(string, []byte) error { return errors.New("no token he
 func (d pgDev) TokenStep(context.Context, ed25519.PrivateKey, uint64, uint64) (time.Time, bool, error) {
 	return time.Time{}, false, errors.New("no token here")
 }
+func (d pgDev) TokenKeyID() ([32]byte, bool, error) { return [32]byte{}, false, nil }
+func (d pgDev) CancelToken() error                  { return nil }
 
 // pgConn is a write session as pagestore.Client signs it.
 type pgConn struct{ srv *pgSrv }

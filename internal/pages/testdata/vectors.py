@@ -147,6 +147,16 @@ def build_door(members, expiry, notice, notes):
 door_members = [(b"\x02" * 32, bytes(range(96, 128))), (b"\x03" * 32, P)]
 door_notice = b"stores: alpha, beta"
 door_bytes, notice_nonce = build_door(door_members, 1234567, door_notice, b"\x33" * 32)
+# Slice 4b: the notice's version-1 body (SOCIAL §10, "Slice 4b as built",
+# item 1), a list of the owner's stores: version 1 ‖ count 1 ‖ (node length 1
+# ‖ node ‖ token key id 32) for each, sorted by node then key id. The first
+# node is named twice, with two key ids that share their first 16 bytes; the
+# second has no token key (zeros). The door is the one above with this notice.
+notice_node_a = bytes([0x00, 0x24, 0x08, 0x01, 0x12, 0x20]) + b"\x71" * 32
+notice_node_b = bytes([0x00, 0x24, 0x08, 0x01, 0x12, 0x20]) + b"\x72" * 32
+notice_claims = [(notice_node_b, b"\0" * 32), (notice_node_a, b"\x81" * 16 + b"\x82" * 16), (notice_node_a, b"\x81" * 32)]
+notice_v1 = bytes([1, len(notice_claims)]) + b"".join(bytes([len(n)]) + n + k for n, k in sorted(notice_claims))
+door_v1_bytes, notice_v1_nonce = build_door(door_members, 1234567, notice_v1, b"\x33" * 32)
 mhash = members_hash(door_members)
 mhead = members_head(mhash)
 mhash_empty = members_hash([])
@@ -223,6 +233,10 @@ v = {
     "chunk_json": older_json.decode(), "chunk_obj": chunk_obj.hex(), "chunk_name": hashlib.sha256(chunk_obj).hexdigest(),
     "picture_key": picture_key.hex(), "picture_nonce": picture_nonce.hex(), "picture_data": picture_data.hex(),
     "picture_sha256": hashlib.sha256(picture_blob).hexdigest(), "picture_size": len(picture_blob),
+    "notice_v1_claims": [[n.hex(), k.hex()] for n, k in notice_claims],
+    "notice_v1": notice_v1.hex(),
+    "door_v1_sha256": hashlib.sha256(door_v1_bytes).hexdigest(),
+    "notice_v1_nonce": notice_v1_nonce.hex(),
     "kid": hashlib.sha256(b"concord-page-code-id\0" + code_secret).digest()[:8].hex(),
     "issuer_proof": proof(code_secret, "concord-page-issuer", *proof_parts).hex(),
     "scanner_proof": proof(code_secret, "concord-page-scanner", *proof_parts).hex(),
