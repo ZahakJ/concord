@@ -3370,6 +3370,7 @@ func (s *Service) closeNow() {
 	s.waitBeats()
 	s.stopOfferGaps()
 	s.stopGreetRetries()
+	s.pageScreenDrop()
 	s.closeLargeFiles()
 	s.stopMediaRelay()
 	if s.offgrid != nil {

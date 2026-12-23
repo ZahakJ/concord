@@ -393,6 +393,11 @@ type pageRuntime struct {
 	// Slice 5: connecting (page_connect.go) and reading (page_read.go).
 	pair pagePairState
 	rd   pageReadState
+
+	// The screen's feed (page_feed.go); feedStart (tests) is how long a
+	// round goes on starting contacts, zero is pageFeedStartWithin.
+	feed      pageFeedState
+	feedStart time.Duration
 }
 
 func (s *Service) socialOn() bool {

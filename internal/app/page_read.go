@@ -139,6 +139,12 @@ type PageContactView struct {
 	Cached  bool         `json:"cached,omitempty"`
 }
 
+// pageDueCmp is a compare a close found due.
+type pageDueCmp struct {
+	contact string
+	c       *pageCmp
+}
+
 // PageScreenOpen is the Social screen opening: reads may be made until
 // PageScreenClose. Nothing is dialled here.
 func (s *Service) PageScreenOpen() error {
@@ -161,13 +167,46 @@ func (s *Service) PageScreenOpen() error {
 // visit, which this close leaves open; a second close of the same visit
 // returns at once and leaves the first to end it.
 func (s *Service) PageScreenClose() error {
+	if rest := s.pageScreenShut(); rest != nil {
+		rest()
+	}
+	return nil
+}
+
+// PageScreenCloseStart is PageScreenClose for a caller that must not wait:
+// the close has begun when it returns, so a screen opened after it is
+// another visit, and the rest runs on its own.
+func (s *Service) PageScreenCloseStart() {
+	if rest := s.pageScreenShut(); rest != nil {
+		go rest()
+	}
+}
+
+// pageScreenDrop ends the screen with no compare run, for a service that is
+// closing: no read session outlives it and no timer of it fires later.
+func (s *Service) pageScreenDrop() {
+	rd := &s.pg.rd
+	rd.mu.Lock()
+	sess := rd.sess
+	rd.sess, rd.open = nil, false
+	rd.visit++
+	for _, c := range rd.cmp {
+		c.fired = true
+		if c.stop != nil {
+			c.stop()
+		}
+	}
+	rd.cmp = nil
+	rd.mu.Unlock()
+	pageSessionsClose(sess)
+}
+
+// pageScreenShut marks this visit closing and returns what is left of the
+// close, nil if there is nothing to close.
+func (s *Service) pageScreenShut() (rest func()) {
 	rd := &s.pg.rd
 	day := dayStart(s.pageNow())
-	type due struct {
-		contact string
-		c       *pageCmp
-	}
-	var run []due
+	var run []pageDueCmp
 	rd.mu.Lock()
 	if !rd.open || rd.shut == rd.visit {
 		rd.mu.Unlock()
@@ -185,9 +224,17 @@ func (s *Service) PageScreenClose() error {
 		if c.stop != nil {
 			c.stop()
 		}
-		run = append(run, due{cid, c})
+		run = append(run, pageDueCmp{cid, c})
 	}
 	rd.mu.Unlock()
+	return func() { s.pageScreenShutRest(visit, sess, run) }
+}
+
+// pageScreenShutRest is the slow part of a close: the sessions taken at its
+// start end, the compares it found due run, and the screen shuts unless it
+// was opened again meanwhile.
+func (s *Service) pageScreenShutRest(visit int64, sess map[string]pageReader, run []pageDueCmp) {
+	rd := &s.pg.rd
 	pageSessionsClose(sess)
 	if len(run) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -204,7 +251,7 @@ func (s *Service) PageScreenClose() error {
 			}
 		}
 		rd.mu.Unlock()
-		return nil
+		return
 	}
 	sess = rd.sess // a read in flight at the close may have opened one
 	rd.sess, rd.open = nil, false
@@ -218,7 +265,6 @@ func (s *Service) PageScreenClose() error {
 	}
 	rd.mu.Unlock()
 	pageSessionsClose(sess)
-	return nil
 }
 
 func pageSessionsClose(sess map[string]pageReader) {
