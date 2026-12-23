@@ -164,7 +164,7 @@ func TestIdleCloseNeedsARequest(t *testing.T) {
 			_, _ = s.Write([]byte{1, 2}) // part of a header, then gone
 			_ = s.Reset()
 		}
-		if _, err := c.Get(ctx(t), slot, HeadName, 1<<10); err != ErrRefused {
+		if _, err := c.Get(ctx(t), slot, HeadName, 1<<10); !getRefused(err) {
 			t.Fatalf("the asker's get: %v", err)
 		}
 		time.Sleep(relayedIdle / 2)
@@ -196,7 +196,7 @@ func TestUsedSessionStaysThenGoes(t *testing.T) {
 	c := &Client{H: ch, Node: w.id, Now: w.clk.Now}
 	var slot pages.Slot
 	for i := 0; i < 6; i++ {
-		if _, err := c.Get(ctx(t), slot, HeadName, 1<<10); err != ErrRefused {
+		if _, err := c.Get(ctx(t), slot, HeadName, 1<<10); !getRefused(err) {
 			t.Fatalf("get %d: %v", i, err)
 		}
 		time.Sleep(relayedIdle / 2)

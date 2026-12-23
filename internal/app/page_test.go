@@ -53,19 +53,22 @@ func pgOn(k string) string {
 
 // pgSrv is one store, in process: what a device's write session reaches.
 type pgSrv struct {
-	t     *testing.T
-	clk   *pgClock
-	node  peer.ID
-	path  string
-	mu    sync.Mutex
-	st    *pagestore.Store
-	down  bool                                                // unreachable
-	lie   func(slot pages.Slot, name string) []byte           // a store that serves what it likes
-	busy  func(slot pages.Slot, name string) bool             // an own read the store will not answer now
-	gets  func(slot pages.Slot, name string, max int64)       // every own read, with its max
-	seen  func(verb string, k ed25519.PublicKey, body []byte) // every write, before the store
-	opens int                                                 // write sessions
-	verbs []string
+	t        *testing.T
+	clk      *pgClock
+	node     peer.ID
+	path     string
+	mu       sync.Mutex
+	st       *pagestore.Store
+	down     bool                                                // unreachable
+	lie      func(slot pages.Slot, name string) []byte           // a store that serves what it likes
+	busy     func(slot pages.Slot, name string) bool             // an own read the store will not answer now
+	gets     func(slot pages.Slot, name string, max int64)       // every own read, with its max
+	seen     func(verb string, k ed25519.PublicKey, body []byte) // every write, before the store
+	opens    int                                                 // write sessions
+	reads    int                                                 // read sessions (slice 5)
+	readGets int                                                 // gets in read sessions
+	sent     int64                                               // bytes read sessions were sent
+	verbs    []string
 }
 
 func newPgID(t *testing.T) peer.ID {
@@ -147,6 +150,61 @@ func (d pgDev) TokenStep(context.Context, ed25519.PrivateKey, uint64, uint64) (t
 }
 func (d pgDev) TokenKeyID() ([32]byte, bool, error) { return [32]byte{}, false, nil }
 func (d pgDev) CancelToken() error                  { return nil }
+func (d pgDev) TokenKey() ([]byte, bool, error)     { return nil, false, nil }
+func (d pgDev) TokenSpendNext() (bool, error)       { return false, nil }
+
+// SocialScreenOpened is a read session to the store (slice 5).
+func (d pgDev) SocialScreenOpened(context.Context) (pageReader, error) {
+	d.srv.mu.Lock()
+	defer d.srv.mu.Unlock()
+	if d.srv.down {
+		return nil, errors.New("the store is not reachable")
+	}
+	d.srv.reads++
+	return pgReader{d.srv}, nil
+}
+
+// pgReader is a read session: gets with no signature, as anyone reads.
+type pgReader struct{ srv *pgSrv }
+
+func (r pgReader) Get(_ context.Context, slot pages.Slot, name string, max int64) ([]byte, error) {
+	r.srv.mu.Lock()
+	down, lie := r.srv.down, r.srv.lie
+	r.srv.readGets++
+	r.srv.mu.Unlock()
+	if down {
+		return nil, errors.New("the store is not reachable")
+	}
+	if lie != nil {
+		if b := lie(slot, name); b != nil {
+			if int64(len(b)) > max {
+				return nil, pagestore.ErrTooBig
+			}
+			r.srv.mu.Lock()
+			r.srv.sent += int64(len(b))
+			r.srv.mu.Unlock()
+			// As pagestore.Client.Get: an object whose hash is not its
+			// name is read, then refused (fix round 5, H1).
+			if name != pagestore.HeadName && pagestore.ObjectName(b) != name {
+				return nil, &pagestore.ReadError{N: int64(len(b)), Err: pagestore.ErrMismatch}
+			}
+			return b, nil
+		}
+	}
+	resp, out := r.srv.handle(pagestore.Request{Verb: pagestore.VerbGet, Slot: slot[:], Name: name, Max: max}, nil)
+	switch {
+	case !resp.OK:
+		return nil, &pagestore.ReadError{Err: pagestore.ErrRefused}
+	case !resp.Body:
+		return nil, pagestore.ErrTooBig
+	}
+	r.srv.mu.Lock()
+	r.srv.sent += int64(len(out))
+	r.srv.mu.Unlock()
+	return out, nil
+}
+
+func (r pgReader) Close() error { return nil }
 
 // pgConn is a write session as pagestore.Client signs it.
 type pgConn struct{ srv *pgSrv }
@@ -240,8 +298,9 @@ type pgDevice struct {
 	mu     sync.Mutex
 	outbox []pageRecord
 	dials  int
-	key    string // its leaf, as Notes names it
-	gone   bool   // unlinked: no longer a sibling
+	key    string   // its leaf, as Notes names it
+	gone   bool     // unlinked: no longer a sibling
+	cmps   []func() // daily compares armed (slice 5 fix round, M4), run by the test
 }
 
 type pgWorld struct {
@@ -275,6 +334,12 @@ func (w *pgWorld) device() *pgDevice {
 	d.s = &Service{store: st, ctx: context.Background()}
 	d.s.pg.getenv = pgOn
 	d.s.pg.now = w.clk.Now
+	d.s.pg.rd.after = func(_ time.Duration, f func()) func() bool {
+		d.mu.Lock()
+		d.cmps = append(d.cmps, f)
+		d.mu.Unlock()
+		return func() bool { return true }
+	}
 	d.s.pg.notes = func(r pageRecord) {
 		d.mu.Lock()
 		d.outbox = append(d.outbox, r)
@@ -1185,11 +1250,14 @@ func TestPageOffDoesNothing(t *testing.T) {
 
 // TestPageAppOpensNoReadSession: the owner's side of a page reaches
 // stores through write sessions and the token's steps only (§3.5). No
-// non-test file of the app opens a read session or asks for the heads.
+// non-test file of the app opens a read session or asks for the heads,
+// but the reader's (page_read.go, opened only from the Social screen, and
+// page_store.go's interface naming it): TestPageReadOnlyFromScreen holds
+// those two.
 func TestPageAppOpensNoReadSession(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
+		if strings.HasSuffix(f, "_test.go") || f == "page_read.go" || f == "page_store.go" {
 			continue
 		}
 		b, err := os.ReadFile(f)

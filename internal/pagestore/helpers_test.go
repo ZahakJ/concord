@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -213,6 +214,20 @@ func wantCode(t *testing.T, err error, code string) {
 	we, ok := err.(*WriterError)
 	if !ok || we.Code != code {
 		t.Fatalf("got %v, want writer refusal %q", err, code)
+	}
+}
+
+// getRefused says err is a reader's plain refusal from Get: no body read
+// (review 5, H1: Get says what it read).
+func getRefused(err error) bool {
+	n, ok := ReadCount(err)
+	return ok && n == 0 && errors.Is(err, ErrRefused)
+}
+
+func wantGetRefused(t *testing.T, err error) {
+	t.Helper()
+	if !getRefused(err) {
+		t.Fatalf("got %v, want the plain refusal", err)
 	}
 }
 

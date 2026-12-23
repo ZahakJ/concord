@@ -95,7 +95,7 @@ func TestVerbsRefuseWrongKey(t *testing.T) {
 	if err := c.PutHead(ctx(t), o.W, newOwner(t, nil).room(t, 1), 1); err == nil {
 		t.Fatal("a head signed by another key was taken")
 	}
-	if _, err := c.Get(ctx(t), o.slot(), HeadName, 1<<20); err != ErrRefused {
+	if _, err := c.Get(ctx(t), o.slot(), HeadName, 1<<20); !getRefused(err) {
 		t.Fatalf("after refusals the slot has a head: %v", err)
 	}
 }
@@ -377,7 +377,7 @@ func TestBlockedHashRefused(t *testing.T) {
 	if err := n.st.Block(ObjectName(obj)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Get(ctx(t), o.slot(), ObjectName(obj), 1<<20); err != ErrRefused {
+	if _, err := c.Get(ctx(t), o.slot(), ObjectName(obj), 1<<20); !getRefused(err) {
 		t.Fatalf("a blocked object was served: %v", err)
 	}
 	wantCode(t, c.Put(ctx(t), o.W, obj, 11), CodeBlocked)
@@ -390,7 +390,7 @@ func TestBlockedHashRefused(t *testing.T) {
 	if err := n.st.Block(ObjectName(h)); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, func() error { _, err := c.Get(ctx(t), o.slot(), HeadName, 1<<20); return err }())
+	wantGetRefused(t, func() error { _, err := c.Get(ctx(t), o.slot(), HeadName, 1<<20); return err }())
 	es, err := c.Heads(ctx(t), "all", 1<<20)
 	if err != nil || len(es) != 0 {
 		t.Fatalf("the table of heads lists a blocked head: %v %v", es, err)
@@ -431,7 +431,7 @@ func TestRemoveReportedToWriterOnly(t *testing.T) {
 	reader := n.client(clk)
 	_, errRemoved := reader.Get(ctx(t), o.slot(), HeadName, 1<<20)
 	_, errUnknown := reader.Get(ctx(t), pages.Slot{9}, HeadName, 1<<20)
-	if errRemoved != ErrRefused || errUnknown != ErrRefused {
+	if !getRefused(errRemoved) || !getRefused(errUnknown) {
 		t.Fatalf("reader refusals differ: %v / %v", errRemoved, errUnknown)
 	}
 	rawRemoved, _ := n.st.Handle(Request{Verb: VerbGet, Slot: sb(o.slot()), Name: HeadName, Max: 1 << 20}, nil, "x")
@@ -480,7 +480,7 @@ func TestEgressCapKeepsFloors(t *testing.T) {
 	got := 0
 	for range 100 {
 		if _, err := reader.Get(ctx(t), hot.slot(), ObjectName(hotObj), 1<<20); err != nil {
-			wantRefused(t, err)
+			wantGetRefused(t, err)
 			break
 		}
 		got++
@@ -494,7 +494,7 @@ func TestEgressCapKeepsFloors(t *testing.T) {
 			t.Fatalf("quiet page lost its floor at read %d: %v", i, err)
 		}
 	}
-	if _, err := reader.Get(ctx(t), quiet.slot(), ObjectName(quietObj), 1<<20); err != ErrRefused {
+	if _, err := reader.Get(ctx(t), quiet.slot(), ObjectName(quietObj), 1<<20); !getRefused(err) {
 		t.Fatalf("quiet page read past its floor: %v", err)
 	}
 	// heads has its own tenth: still there.
@@ -529,7 +529,7 @@ func TestNothingSurvives35Days(t *testing.T) {
 	}
 	clk.Add(15*24*time.Hour + time.Second) // old: 35 days and a second
 	for _, name := range []string{ObjectName(old), HeadName} {
-		if _, err := c.Get(ctx(t), o.slot(), name, 1<<20); err != ErrRefused {
+		if _, err := c.Get(ctx(t), o.slot(), name, 1<<20); !getRefused(err) {
 			t.Fatalf("%s served after 35 days: %v", name, err)
 		}
 	}
@@ -537,7 +537,7 @@ func TestNothingSurvives35Days(t *testing.T) {
 		t.Fatalf("an object put 15 days ago is gone: %v", err)
 	}
 	clk.Add(20 * 24 * time.Hour) // everything: 35 days since the last touch
-	if _, err := c.Get(ctx(t), o.slot(), ObjectName(kept), 1<<20); err != ErrRefused {
+	if _, err := c.Get(ctx(t), o.slot(), ObjectName(kept), 1<<20); !getRefused(err) {
 		t.Fatalf("served after 35 days untouched: %v", err)
 	}
 	wantCode(t, c.Renew(ctx(t), o.A, 99), CodeRefused)

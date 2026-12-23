@@ -60,6 +60,10 @@ type pgTok struct {
 	code  string
 	err   error // what TokenKeyID says, if set
 	steps int
+	pub   []byte   // the key itself, for TokenKey (slice 5)
+	given [][]byte // every contactKey StartToken was handed (slice 5)
+	wrong bool     // StartToken refuses a contactKey (ErrWrongKey)
+	spend bool     // TokenSpendNext says the step is the spend (fix round 5)
 }
 
 type pgTokDev struct {
@@ -67,11 +71,33 @@ type pgTokDev struct {
 	tk *pgTok
 }
 
-func (d pgTokDev) StartToken(code string, _ []byte) error {
+func (d pgTokDev) StartToken(code string, key []byte) error {
 	d.tk.mu.Lock()
 	defer d.tk.mu.Unlock()
+	d.tk.given = append(d.tk.given, key)
+	if key != nil && d.tk.wrong {
+		return pagestore.ErrWrongKey
+	}
 	d.tk.code = code
 	return nil
+}
+
+func (d pgTokDev) TokenKey() ([]byte, bool, error) {
+	d.tk.mu.Lock()
+	defer d.tk.mu.Unlock()
+	if d.tk.code == "" || d.tk.pub == nil {
+		return nil, false, nil
+	}
+	return d.tk.pub, true, nil
+}
+
+// TokenSpendNext: the fake's one step opens the allocation; it says it
+// is the spend only when spend is set (fix round 5, L7), so the tests of
+// the holds before it see a step that is not held for the spend.
+func (d pgTokDev) TokenSpendNext() (bool, error) {
+	d.tk.mu.Lock()
+	defer d.tk.mu.Unlock()
+	return d.tk.spend && d.tk.code != "" && d.tk.key != nil, nil
 }
 
 func (d pgTokDev) TokenKeyID() ([32]byte, bool, error) {
@@ -107,15 +133,29 @@ func (d pgTokDev) CancelToken() error {
 	return nil
 }
 
-// withTok gives d the token way tk on srv, with the token way's gate open
-// (pageTokenWayOffered is false until slice 5: fix round 4b, L6).
-func withTok(d *pgDevice, srv *pgSrv, tk *pgTok) {
-	d.s.pg.tokenWay = true
+// withTok gives d the token way tk on srv. Slice 5 (N2): a token's way
+// is begun only beside another store that holds the page, so d is given
+// one, home, admitted by an ordinary code (and the page made).
+func withTok(d *pgDevice, srv *pgSrv, tk *pgTok) *pgSrv {
+	home := newPgSrv(srv.t, srv.clk)
 	d.s.pg.device = func(path string) (pageDevice, error) {
 		d.mu.Lock()
 		d.dials++
 		d.mu.Unlock()
+		if path == home.path {
+			return pgDev{home}, nil
+		}
 		return pgTokDev{pgDev{srv}, tk}, nil
+	}
+	pgHome(srv.t, d, home)
+	return home
+}
+
+// pgHome admits d's page on home by an ordinary code.
+func pgHome(t *testing.T, d *pgDevice, home *pgSrv) {
+	t.Helper()
+	if err := d.s.PageAddStore(context.Background(), home.path, home.code()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -579,7 +619,8 @@ func TestPageTokenHeldOnMismatch(t *testing.T) {
 		t.Fatal("a step was taken on a mismatch")
 	}
 	sv, _ := a.s.PageStores()
-	if len(sv) != 1 || !sv[0].Token || sv[0].Held != PageWarnKeyMismatch {
+	i := slices.IndexFunc(sv, func(v PageStoreView) bool { return v.ID == srv.node.String() })
+	if len(sv) != 2 || i < 0 || !sv[i].Token || sv[i].Held != PageWarnKeyMismatch {
 		t.Fatalf("%+v", sv)
 	}
 	if ws, _ := a.s.PageWarnings(); !slices.Contains(pgKinds(ws), PageWarnKeyMismatch) {

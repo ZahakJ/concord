@@ -495,8 +495,10 @@ func TestClientChecksHash(t *testing.T) {
 	ch.Peerstore().AddAddrs(liar.ID(), liar.Addrs(), peerstore.PermanentAddrTTL)
 	c := &Client{H: ch, Node: liar.ID()}
 	var slot pages.Slot
-	if _, err := c.Get(ctx(t), slot, ObjectName(blob(t, 1000)), 1<<20); err != ErrRefused {
+	if b, err := c.Get(ctx(t), slot, ObjectName(blob(t, 1000)), 1<<20); b != nil || !errors.Is(err, ErrMismatch) {
 		t.Fatalf("bytes that do not match their name: %v", err)
+	} else if n, ok := ReadCount(err); !ok || n != int64(len(other)) {
+		t.Fatalf("a mismatch says it read %d (%v), not the %d bytes sent", n, ok, len(other))
 	}
 	if got, err := c.Get(ctx(t), slot, ObjectName(other), 1<<20); err != nil || !bytes.Equal(got, other) {
 		t.Fatalf("bytes that match: %v", err)
@@ -528,7 +530,7 @@ func TestGetServesOnlyTheObjectItSized(t *testing.T) {
 	if r := <-replaced; !r.OK {
 		t.Fatalf("the replacing put: %+v", r)
 	}
-	if err != ErrRefused {
+	if !getRefused(err) {
 		t.Fatalf("a head replaced under the read was served: %v", err)
 	}
 	if _, sh, _ := n.st.Spent(idHex(o)); sh != 0 {

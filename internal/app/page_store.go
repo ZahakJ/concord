@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -62,7 +63,18 @@ type pageDevice interface {
 	// TokenKeyID is the full id of the token key the way holds (slice 4b):
 	// compared with the contacts' before every step.
 	TokenKeyID() ([32]byte, bool, error)
+	// TokenSpendNext says whether the way holds a token, so its next step
+	// is the spend (fix round 5, L7: the spend waits for the key to be
+	// shown).
+	TokenSpendNext() (bool, error)
+	// TokenKey is the token key itself, in its blind RSA encoding, once the
+	// way holds it (slice 5: the grant carries it, §3.7).
+	TokenKey() ([]byte, bool, error)
 	CancelToken() error
+	// SocialScreenOpened opens a read session (slice 5). Only
+	// PageContactPage calls it, and only while the Social screen is open
+	// (page_read.go).
+	SocialScreenOpened(ctx context.Context) (pageReader, error)
 }
 
 // netDevice is pagenet.Device as a pageDevice.
@@ -85,6 +97,9 @@ func (n netDevice) TokenStep(ctx context.Context, a ed25519.PrivateKey, v, rv ui
 func (n netDevice) TokenKeyID() ([32]byte, bool, error) { return n.d.TokenKeyID() }
 
 func (n netDevice) CancelToken() error { return n.d.CancelToken() }
+
+func (n netDevice) TokenKey() ([]byte, bool, error) { return n.d.TokenKey() }
+func (n netDevice) TokenSpendNext() (bool, error)   { return n.d.TokenSpendNext() }
 
 // pageDev is the device for a store: through the device's own rendezvous
 // relays only (pagenet.New refuses a path through any other, slice 3a F4,
@@ -152,6 +167,12 @@ type pageStore struct {
 	// zero once named.
 	KeyOKWith [][]byte `json:"keyOKWith,omitempty"`
 	KeyAt     int64    `json:"keyAt,omitempty"`
+	// KeyShown is the way's key once a door this page put on another of
+	// its stores named it (slice 5, N2): until then, after its naming
+	// time, no step is taken. KeyPub is the token key itself (blind RSA
+	// encoding), kept for the grant (§3.7, contactKey).
+	KeyShown []byte `json:"keyShown,omitempty"`
+	KeyPub   []byte `json:"keyPub,omitempty"`
 	// Seq is the last counter sent: the allocation's and every slot's
 	// (rising). SeqOK: the store has taken a write at it; until then a write
 	// refused `expired` drops the seed (fix round 4a r3, P5).
@@ -282,7 +303,8 @@ func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 		return err
 	}
 	defer done()
-	if _, ok := pagestore.CodeKeyID(code); ok && !s.pageTokenWayOpen() {
+	_, cs2 := pagestore.CodeKeyID(code)
+	if cs2 && !s.pageTokenWayOpen() {
 		return ErrPageTokenNotYet // fix round 4b, L6
 	}
 	if err := s.pageEnsure(); err != nil {
@@ -293,6 +315,9 @@ func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 		return err
 	}
 	st := s.pg.st
+	if cs2 && !s.pageHasOtherStore(id) {
+		return ErrPageTokenAlone // slice 5, N2
+	}
 	ps := st.stores[id]
 	if ps == nil {
 		if len(st.stores) >= maxPageStores {
@@ -306,7 +331,7 @@ func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 		}
 		s.pageTellNotes()
 	}
-	if _, ok := pagestore.CodeKeyID(code); ok {
+	if cs2 {
 		// A CS2 code: the token's way (slice 4b), which opens the
 		// allocation days later and puts the page there then.
 		return s.pageStartToken(id, code)
@@ -339,6 +364,8 @@ func (s *Service) pagePublish(ctx context.Context, refresh bool) error {
 		if ps.Removed || ps.NeedCode || ps.Token {
 			continue
 		}
+		// A store written to has its doors read back for the ways' keys
+		// (keysReadBack, N2 and L7).
 		if err := s.pagePublishTo(ctx, id, ps, refresh, ""); err != nil {
 			errs = append(errs, fmt.Errorf("store %s: %w", id, err))
 		}
@@ -533,10 +560,63 @@ func (s *Service) pagePublishTo(ctx context.Context, id string, ps *pageStore, r
 		}
 		err = w.put(ctx, refresh)
 		if !errors.Is(err, errPageStale) && !errors.Is(err, errPageAgain) {
-			return err
+			break
 		}
 	}
+	if err == nil && !ps.Token && s.pageKeysUnshown() {
+		w.keysReadBack(ctx)
+	}
 	return err
+}
+
+// pageKeysUnshown says whether a token's way holds a key not yet shown
+// (pageStore.KeyShown).
+func (s *Service) pageKeysUnshown() bool {
+	for _, ps := range s.pg.st.stores {
+		if ps.Token && len(ps.Key) == pages.TokenKeyIDSize && !bytes.Equal(ps.KeyShown, ps.Key) {
+			return true
+		}
+	}
+	return false
+}
+
+// keysReadBack reads this page's card door back from the store just
+// written, a store not under a token's way, and takes each way's key its
+// notice names as shown (slice 5, N2; fix round 5, L7): a contact reading
+// that store sees the key, and only then may the way spend. The door
+// read is the store's, not what this device meant to put.
+func (w *pageWriter) keysReadBack(ctx context.Context) {
+	s := w.s
+	st := s.pg.st
+	dw := pages.DoorSigner(w.O, pages.RingCard)
+	b, err := w.c.GetOwn(ctx, dw, pagestore.HeadName, maxDoorHead)
+	if err != nil {
+		return
+	}
+	d, err := pages.ParseDoor(b, pages.SlotOf(dw.Public().(ed25519.PublicKey)))
+	rr := st.self.Rec.ring(pages.RingCard)
+	if err != nil || d.Epoch != rr.Epoch {
+		return
+	}
+	claims, err := d.Stores(pages.RingSecret(w.O, pages.RingCard, rr.Epoch, rr.removed().Hash()))
+	if err != nil {
+		return
+	}
+	for id, ps := range st.stores {
+		if !ps.Token || len(ps.Key) != pages.TokenKeyIDSize || bytes.Equal(ps.KeyShown, ps.Key) {
+			continue
+		}
+		node, err := peer.Decode(id)
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(claims, func(c pages.StoreClaim) bool {
+			return bytes.Equal(c.Node, []byte(node)) && bytes.Equal(c.Key[:], ps.Key)
+		}) {
+			ps.KeyShown = bytes.Clone(ps.Key)
+			_ = s.pageSave(pageOp(pkStore, id, ps))
+		}
+	}
 }
 
 // pageWriter is one write session's work on one store.
@@ -1977,24 +2057,50 @@ func (s *Service) pageDue(ctx context.Context) {
 		return
 	}
 	now := s.pageNow()
-	for id, ps := range st.stores {
+	// The refresh first (slice 5, N5): a device that slept through a
+	// way's naming time and its spend time names the key, and puts it in
+	// its doors, before the step that may spend.
+	switch {
+	case st.self.NextRefresh == 0:
+		st.self.NextRefresh = pageNextRefresh(now)
+		s.pageKeyRefreshAt()
+		_ = s.pageSave()
+	case now.Unix() >= st.self.NextRefresh:
+		st.self.NextRefresh = pageNextRefresh(now)
+		_ = s.pageRefresh(ctx)
+		_ = s.pageSave()
+	}
+	ids := make([]string, 0, len(st.stores))
+	for id := range st.stores {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		ps := st.stores[id]
 		if ps.Token && s.pageTokenWayOpen() && now.Unix() >= ps.TokenNext && !s.pageTokenHeld(id, ps) {
 			s.pageTokenStep(ctx, id, ps)
 		}
 	}
-	if st.self.NextRefresh == 0 {
-		st.self.NextRefresh = pageNextRefresh(now)
-		s.pageKeyRefreshAt()
+	// A way's key still to be named, sooner; a way held until its key is
+	// in a door (N2), within the hour.
+	next := st.self.NextRefresh
+	s.pageKeyRefreshAt() // a way's key or a held way brings the refresh
+	if st.self.NextRefresh != next {
 		_ = s.pageSave()
-		return
 	}
-	if now.Unix() < st.self.NextRefresh {
-		return
+}
+
+// pageHasOtherStore says whether the page has a store other than id that
+// holds it now: admitted, not removed, not waiting for a code or a token
+// (slice 5, N2). A token's way is begun only beside one, so the way's key
+// can be in a door before the spend.
+func (s *Service) pageHasOtherStore(id string) bool {
+	for oid, ps := range s.pg.st.stores {
+		if oid != id && ps.Admitted && !ps.Removed && !ps.NeedCode && !ps.Token {
+			return true
+		}
 	}
-	st.self.NextRefresh = pageNextRefresh(now)
-	_ = s.pageRefresh(ctx)
-	s.pageKeyRefreshAt() // a way's key still to be named, sooner
-	_ = s.pageSave()
+	return false
 }
 
 // pageRefresh is the daily refresh (§3.3): posts past their life go, a
@@ -2025,11 +2131,20 @@ func (s *Service) pageStartToken(id, code string) error {
 	if err != nil {
 		return err
 	}
-	if err := dev.StartToken(code, nil); err != nil {
+	// contactKey (slice 5): a contact's grant gave the store's token key;
+	// it is taken if its id is the code's, and then no key is fetched. A
+	// key whose id is not the code's is not used, and the key is fetched.
+	key := s.pageContactTokenKey(id)
+	err = dev.StartToken(code, key)
+	if key != nil && errors.Is(err, pagestore.ErrWrongKey) {
+		err = dev.StartToken(code, nil)
+	}
+	if err != nil {
 		return err
 	}
 	ps.Token, ps.TokenNext = true, s.pageNow().Unix()
 	ps.Key, ps.KeyOK, ps.KeyOKWith, ps.KeyAt, ps.Held = nil, nil, nil, 0, ""
+	ps.KeyShown, ps.KeyPub = nil, nil
 	return s.pageSave(pageOp(pkStore, id, ps))
 }
 
@@ -2067,6 +2182,7 @@ func (s *Service) pageTokenStep(ctx context.Context, id string, ps *pageStore) {
 		// (fix round 4b, M4), not at the spend.
 		if k, ok, kerr := dev.TokenKeyID(); kerr == nil && ok {
 			s.pageWayKey(ps, k[:])
+			s.pageWayPub(dev, ps)
 		}
 	}
 	_ = s.pageSave(pageOp(pkStore, id, ps))

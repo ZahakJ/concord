@@ -28,6 +28,32 @@ var ErrRefused = errors.New("pagestore: refused")
 // cap. Nothing after the header is read.
 var ErrTooBig = errors.New("pagestore: reply over the cap")
 
+// ErrMismatch is an object a store sent whose hash is not the name it was
+// asked by: the store lied, and the body is dropped (review 5, H1).
+var ErrMismatch = errors.New("pagestore: the object's hash is not its name")
+
+// ReadError is a get that ended after the store's reply header, with N
+// the bytes of body that crossed the wire for it: 0 for a refusal, the
+// whole body for an object refused by its hash (ErrMismatch). A reader
+// that meters what it fetches counts N (review 5, H1); errors.Is sees Err.
+type ReadError struct {
+	N   int64
+	Err error
+}
+
+func (e *ReadError) Error() string { return e.Err.Error() }
+func (e *ReadError) Unwrap() error { return e.Err }
+
+// ReadCount is the bytes of body a get's error says crossed the wire, and
+// whether it says at all.
+func ReadCount(err error) (int64, bool) {
+	var re *ReadError
+	if errors.As(err, &re) {
+		return re.N, true
+	}
+	return 0, false
+}
+
 // WriterError is a refusal a writer is told the reason for.
 type WriterError struct {
 	Code    string
@@ -96,9 +122,17 @@ func (c *Client) exchange(ctx context.Context, req Request, body []byte, max int
 // sent only if first says nil; else the stream is reset and first's error
 // returned, the body unsent.
 func (c *Client) exchangeFirst(ctx context.Context, req Request, body []byte, max int64, first func(Response) error) (Response, []byte, error) {
+	resp, out, _, err := c.exchangeSent(ctx, req, body, max, first)
+	return resp, out, err
+}
+
+// exchangeSent is exchangeFirst that also says whether the request's
+// header was written: a failure before it (no stream, no protocol, the
+// header not taken) can have carried no body back (fix round 5 r2, L-c).
+func (c *Client) exchangeSent(ctx context.Context, req Request, body []byte, max int64, first func(Response) error) (Response, []byte, bool, error) {
 	st, err := c.H.Network().NewStream(network.WithAllowLimitedConn(ctx, "pagestore"), c.Node)
 	if err != nil {
-		return Response{}, nil, err
+		return Response{}, nil, false, err
 	}
 	defer st.Close()
 	stop := context.AfterFunc(ctx, func() { _ = st.Reset() })
@@ -110,14 +144,14 @@ func (c *Client) exchangeFirst(ctx context.Context, req Request, body []byte, ma
 	}
 	if _, err := mstream.SelectOneOf([]protocol.ID{Protocol}, st); err != nil {
 		_ = st.Reset()
-		return Response{}, nil, ctxErr(ctx, err)
+		return Response{}, nil, false, ctxErr(ctx, err)
 	}
 	if err := st.SetProtocol(Protocol); err != nil {
 		_ = st.Reset()
-		return Response{}, nil, err
+		return Response{}, nil, false, err
 	}
-	resp, out, err := c.talk(st, req, body, max, first)
-	return resp, out, ctxErr(ctx, err)
+	resp, out, sent, err := c.talk(st, req, body, max, first)
+	return resp, out, sent, ctxErr(ctx, err)
 }
 
 // ctxErr is ctx's error when ctx has ended, else err.
@@ -128,44 +162,44 @@ func ctxErr(ctx context.Context, err error) error {
 	return err
 }
 
-func (c *Client) talk(st network.Stream, req Request, body []byte, max int64, first func(Response) error) (Response, []byte, error) {
+func (c *Client) talk(st network.Stream, req Request, body []byte, max int64, first func(Response) error) (Response, []byte, bool, error) {
 	req.Size = int64(len(body))
 	if err := writeHeader(st, req); err != nil {
-		return Response{}, nil, err
+		return Response{}, nil, false, err
 	}
 	if first != nil {
 		var fr Response
 		if err := readHeader(st, &fr); err != nil {
 			_ = st.Reset()
-			return Response{}, nil, err
+			return Response{}, nil, true, err
 		}
 		if err := first(fr); err != nil {
 			_ = st.Reset()
-			return Response{}, nil, err
+			return Response{}, nil, true, err
 		}
 	}
 	if _, err := st.Write(body); err != nil {
-		return Response{}, nil, err
+		return Response{}, nil, true, err
 	}
 	_ = st.CloseWrite()
 	var resp Response
 	if err := readHeader(st, &resp); err != nil {
-		return Response{}, nil, err
+		return Response{}, nil, true, err
 	}
 	if !resp.OK || !resp.Body {
-		return resp, nil, nil
+		return resp, nil, true, nil
 	}
 	if resp.Size < 0 || resp.Size > max {
 		// Refused from the header: a store that says more than the cap is
 		// not read past it, whatever it then sends.
 		_ = st.Reset()
-		return resp, nil, ErrTooBig
+		return resp, nil, true, ErrTooBig
 	}
 	out := make([]byte, resp.Size)
 	if _, err := io.ReadFull(st, out); err != nil {
-		return resp, nil, err
+		return resp, nil, true, err
 	}
-	return resp, out, nil
+	return resp, out, true, nil
 }
 
 func (c *Client) signed(ctx context.Context, req Request, priv ed25519.PrivateKey, body []byte) error {
@@ -236,20 +270,29 @@ func (c *Client) Drop(ctx context.Context, w ed25519.PrivateKey, version uint64)
 }
 
 // Get reads one object, at most max bytes. An object named by its hash is
-// checked against its name; a head is the caller's to verify.
+// checked against its name; a head is the caller's to verify. A refusal
+// or an object whose hash is not its name comes as a *ReadError, which
+// says how much body was read for it (review 5, H1): 0 for a refusal
+// (ErrRefused), the whole body for a mismatch (ErrMismatch), and 0 for a
+// get that failed before its request was written (fix round 5 r2, L-c:
+// no body can have come for it). Any other failure says nothing: what
+// crossed is not known.
 func (c *Client) Get(ctx context.Context, slot pages.Slot, name string, max int64) ([]byte, error) {
-	resp, out, err := c.exchange(ctx, Request{Verb: VerbGet, Slot: slot[:], Name: name, Max: max}, nil, max)
+	resp, out, sent, err := c.exchangeSent(ctx, Request{Verb: VerbGet, Slot: slot[:], Name: name, Max: max}, nil, max, nil)
+	if err != nil && !sent {
+		return nil, &ReadError{Err: err}
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !resp.OK {
-		return nil, ErrRefused
+		return nil, &ReadError{Err: ErrRefused}
 	}
 	if !resp.Body {
 		return nil, ErrTooBig
 	}
 	if name != HeadName && ObjectName(out) != name {
-		return nil, ErrRefused
+		return nil, &ReadError{N: int64(len(out)), Err: ErrMismatch}
 	}
 	return out, nil
 }

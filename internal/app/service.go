@@ -1873,6 +1873,10 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Auto-redeem direct-message invitations pushed by a peer.
 	host.HandleDMInvites(s.handleDMInvite)
 
+	// Social's connecting (slice 5): the issuer's side of a page code is
+	// registered only while the switch is on and this device holds a live
+	// code (pagePairSync, fix round 5), not here.
+
 	// The call media relay: serve it (desktop, switch on) and use it.
 	s.startMediaRelay()
 

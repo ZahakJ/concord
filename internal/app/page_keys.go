@@ -56,6 +56,10 @@ const (
 	// PageWarnKeyUnknown: the token's way holds a token whose key id it
 	// cannot say (a state written before 4b). It is not spent.
 	PageWarnKeyUnknown = "key-unknown"
+	// PageWarnKeyUnnamed: the token's way waits until a door this page
+	// put on another of its stores names the way's key (slice 5, N2), so
+	// contacts can compare it before the token is spent.
+	PageWarnKeyUnnamed = "key-unnamed"
 )
 
 var pageWarnText = map[string]string{
@@ -70,6 +74,8 @@ var pageWarnText = map[string]string{
 		"There, your page may hide among no other pages at all.",
 	PageWarnKeyUnknown: "This store's token cannot be checked against your contacts, so it is not used. " +
 		"Cancel it and ask the store's operator for a new code.",
+	PageWarnKeyUnnamed: "This store's token waits until your page on another store names its key, so your contacts can check it. " +
+		"It goes on once one of your other stores takes your page.",
 }
 
 // PageWarning is one warning for the Social screen: its kind, the store
@@ -106,16 +112,21 @@ var (
 	// reads contacts' doors (fix round 4b, L6): until slice 5, nothing
 	// could compare its key.
 	ErrPageTokenNotYet = errors.New("a store's token cannot be used yet: this version does not read your contacts' doors")
+	// ErrPageTokenAlone is a CS2 code for a page with no other store that
+	// holds it (slice 5, N2): the way's key would be in no door before the
+	// token is spent, so no contact could check it. Add a store by an
+	// ordinary code first.
+	ErrPageTokenAlone = errors.New("a store's token needs another store that already holds your page, so your contacts can check its key first")
 )
 
 // pageTokenWayOffered is the gate on the token's way (fix round 4b, L6):
 // false refuses PageAddStore with a CS2 code and every step of a way.
-// Until slice 5 reads contacts' doors (PageContactDoor), every token
-// store is store-alone and no comparison can hold anything, so the way is
-// not offered. Slice 5 sets it true.
-const pageTokenWayOffered = false
+// Slice 5 reads contacts' doors (PageContactPage hands each to
+// PageContactDoor) and holds the conditions SOCIAL §10 set for it (N1,
+// N2, N3, N5 and the rest of L2: "Slice 5 as built"), so it is true.
+const pageTokenWayOffered = true
 
-func (s *Service) pageTokenWayOpen() bool { return pageTokenWayOffered || s.pg.tokenWay }
+func (s *Service) pageTokenWayOpen() bool { return pageTokenWayOffered && !s.pg.tokenWayShut }
 
 // pageClaimLife is how long what a contact's door named counts (fix round
 // 4b, L3): a little past an epoch, after which every page writes a new
@@ -142,12 +153,48 @@ const (
 // between two of its doors, with the key id before, when the last door
 // was taken, and Moved: a door that opened with the pair key came from a
 // slot not bound (M2).
+//
+// Slice 5: Stores is a union (N1). Each non-zero key a door named is kept,
+// with the time of the last door that named it, until pageClaimLife after
+// that, whatever later doors name; zeros are what the last door named.
+// So a store that serves an older door, of any slot and from any store,
+// cannot clear a key-mismatch within the claim's life. Grant is what the
+// contact sent when the two connected (§3.7): its door slots, which bind
+// the claim from the start (N4), its stores, token keys and reach. Seen
+// is the last page taken from each ring (pages.Seen, by ring), and
+// Meter/MeterDay what this device fetched for the contact today.
 type pageClaim struct {
-	Doors   map[string]uint64 `json:"doors"`
-	Stores  []pageKey         `json:"stores,omitempty"`
-	Changed []pageKey         `json:"changed,omitempty"`
-	At      int64             `json:"at"`
-	Moved   bool              `json:"moved,omitempty"`
+	Doors    map[string]uint64     `json:"doors"`
+	Stores   []pageKey             `json:"stores,omitempty"`
+	Changed  []pageKey             `json:"changed,omitempty"`
+	At       int64                 `json:"at"`
+	Moved    bool                  `json:"moved,omitempty"`
+	Grant    *pages.Grant          `json:"grant,omitempty"`
+	Seen     map[string]pages.Seen `json:"seen,omitempty"`
+	Meter    int64                 `json:"meter,omitempty"`
+	MeterDay int64                 `json:"meterDay,omitempty"`
+	// Sticky/StickyDay is the store this device reads the contact from
+	// that UTC day, CmpDay the day its daily compare ran (fix round 5 r2,
+	// M-3): kept so a restart neither draws another store nor compares
+	// again that day.
+	Sticky    string `json:"sticky,omitempty"`
+	StickyDay int64  `json:"stickyDay,omitempty"`
+	CmpDay    int64  `json:"cmpDay,omitempty"`
+}
+
+// bound is the contact's door slots its grant gave (hex), or nil for a
+// contact connected before slice 5, whose slots are bound at its first
+// doors (4b, M2).
+func (cl *pageClaim) bound() []string {
+	if cl.Grant == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range pageRings {
+		sl := cl.Grant.Door(r)
+		out = append(out, hex.EncodeToString(sl[:]))
+	}
+	return out
 }
 
 // maxClaimDoors is how many door slots a contact is bound to: its two
@@ -167,9 +214,24 @@ func (cl *pageClaim) high() (uint64, bool) {
 	return h, len(cl.Doors) > 0
 }
 
-// fresh says whether what the claim names still counts (L3).
-func (s *Service) claimFresh(cl *pageClaim) bool {
-	return cl.At > s.pageNow().Add(-pageClaimLife).Unix()
+// pageFresh says whether something a contact's door named at at still
+// counts (L3).
+func (s *Service) pageFresh(at int64) bool {
+	return at > s.pageNow().Add(-pageClaimLife).Unix()
+}
+
+// claimFresh says whether the claim's last door still counts (L3).
+func (s *Service) claimFresh(cl *pageClaim) bool { return s.pageFresh(cl.At) }
+
+// claimKeyFresh says whether one key the contact named still counts: each
+// key ages from the last door that named it (slice 5, N1). A key with no
+// time of its own (a claim from 4b) ages with the claim.
+func (s *Service) claimKeyFresh(cl *pageClaim, k pageKey) bool {
+	at := k.At
+	if at == 0 {
+		at = cl.At
+	}
+	return s.pageFresh(at)
 }
 
 var zeroKey = make([]byte, pages.TokenKeyIDSize)
@@ -261,9 +323,19 @@ func fitKeys(keys []pageKey, stores []string) []pageKey {
 // pageNotice is the notice every door of this page carries: the record's
 // stores, each with every token key id the record holds for it, or zeros
 // for a store with none (admitted by code, or a token still on its way).
+//
+// Past pages.MaxNoticeStores the cut is fair (slice 5, the rest of L2):
+// each store's newest key (or its zeros) goes in first, then the newest of
+// the rest, so one store with seven or more keys cannot push another store
+// out. Then the claims are sorted, so the notice is the same on every
+// device whatever the record's order.
 func (s *Service) pageNotice() []byte {
 	rec := &s.pg.st.self.Rec
-	var cs []pages.StoreClaim
+	type cand struct {
+		c  pages.StoreClaim
+		at int64
+	}
+	var first, rest []cand
 	for _, p := range rec.Stores {
 		id, err := pageStoreID(p)
 		if err != nil {
@@ -273,30 +345,47 @@ func (s *Service) pageNotice() []byte {
 		if err != nil {
 			continue
 		}
-		named := false
+		var mine []cand
 		for _, k := range rec.Keys {
 			if k.Node == id {
-				cs = append(cs, pages.StoreClaim{Node: []byte(node), Key: [pages.TokenKeyIDSize]byte(k.Key)})
-				named = true
+				mine = append(mine, cand{pages.StoreClaim{Node: []byte(node), Key: [pages.TokenKeyIDSize]byte(k.Key)}, k.At})
 			}
 		}
-		if !named {
-			cs = append(cs, pages.StoreClaim{Node: []byte(node)})
+		if len(mine) == 0 {
+			first = append(first, cand{c: pages.StoreClaim{Node: []byte(node)}})
+			continue
 		}
+		slices.SortStableFunc(mine, func(a, b cand) int {
+			if a.at != b.at {
+				return cmp.Compare(b.at, a.at)
+			}
+			return bytes.Compare(a.c.Key[:], b.c.Key[:])
+		})
+		first = append(first, mine[0])
+		rest = append(rest, mine[1:]...)
 	}
-	// Sorted before the cut (fix round 4b, L2), so the cut is the same on
-	// every device whatever the record's order. With the record's keys
-	// fitted (fitKeys) and at most maxPageStores stores, it cuts only a
-	// record whose keys fill the notice and a store with none.
+	slices.SortStableFunc(rest, func(a, b cand) int {
+		if a.at != b.at {
+			return cmp.Compare(b.at, a.at)
+		}
+		if c := bytes.Compare(a.c.Node, b.c.Node); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.c.Key[:], b.c.Key[:])
+	})
+	var cs []pages.StoreClaim
+	for _, c := range append(first, rest...) {
+		if len(cs) == pages.MaxNoticeStores {
+			break
+		}
+		cs = append(cs, c.c)
+	}
 	slices.SortFunc(cs, func(a, b pages.StoreClaim) int {
 		if c := bytes.Compare(a.Node, b.Node); c != 0 {
 			return c
 		}
 		return bytes.Compare(a.Key[:], b.Key[:])
 	})
-	if len(cs) > pages.MaxNoticeStores {
-		cs = cs[:pages.MaxNoticeStores]
-	}
 	b, err := pages.EncodeNotice(cs)
 	if err != nil {
 		return nil
@@ -350,12 +439,36 @@ func (s *Service) pageWayKey(ps *pageStore, k []byte) {
 
 // pageKeyRefreshAt brings the next refresh to the earliest time a way's
 // key is to be named, if that is sooner.
+//
+// A way held until its key is in a door (PageWarnKeyUnnamed, N2) brings
+// it to within pageUnnamedRetry, so the doors go out again soon.
 func (s *Service) pageKeyRefreshAt() {
 	self := s.pg.st.self
-	for _, ps := range s.pg.st.stores {
-		if ps.KeyAt > 0 && (self.NextRefresh == 0 || ps.KeyAt < self.NextRefresh) {
-			self.NextRefresh = ps.KeyAt
+	bring := func(at int64) {
+		if self.NextRefresh == 0 || at < self.NextRefresh {
+			self.NextRefresh = at
 		}
+	}
+	for _, ps := range s.pg.st.stores {
+		if ps.KeyAt > 0 {
+			bring(ps.KeyAt)
+		}
+		if ps.Token && ps.Held == PageWarnKeyUnnamed {
+			bring(s.pageNow().Add(pageUnnamedRetry).Unix())
+		}
+	}
+}
+
+// pageUnnamedRetry is how soon the doors go out again while a way waits
+// for its key to be in one (N2).
+const pageUnnamedRetry = time.Hour
+
+// pageWayPub keeps the token key the way holds, in its blind RSA
+// encoding, for the grant (§3.7): a contact given a code for the store
+// takes it from there instead of fetching it (contactKey).
+func (s *Service) pageWayPub(dev pageDevice, ps *pageStore) {
+	if kp, ok, err := dev.TokenKey(); err == nil && ok && len(kp) <= pages.MaxGrantKey {
+		ps.KeyPub = bytes.Clone(kp)
 	}
 }
 
@@ -392,11 +505,13 @@ func (s *Service) pageKeyOthers(id string, key []byte) [][]byte {
 		add(k)
 	}
 	for cid, cl := range st.claims {
-		if c, ok := st.contacts[cid]; !ok || c.Gone || !s.claimFresh(cl) {
+		if c, ok := st.contacts[cid]; !ok || c.Gone {
 			continue
 		}
 		for _, k := range cl.Stores {
-			add(k)
+			if s.claimKeyFresh(cl, k) {
+				add(k)
+			}
 		}
 	}
 	slices.SortFunc(out, bytes.Compare)
@@ -427,7 +542,11 @@ func (s *Service) pageKeyMismatch(id string, key []byte, ps *pageStore) bool {
 // fetch spends nothing. A key named otherwise holds it, unless the person
 // chose to go on with that key past those keys (PageTokenGo); a key named
 // since holds it again. A token whose key id cannot be said holds it for
-// good (PageWarnKeyUnknown).
+// good (PageWarnKeyUnknown). Slice 5 (N2, N5): once the key's naming
+// time has come, the way also waits until a door on another of the
+// page's stores names it (PageWarnKeyUnnamed); before that time the
+// way's steps run (the fetch and the issue: the spend comes at least
+// pagenet.IssueGap+SpendFloor after the fetch, past the naming time).
 func (s *Service) pageTokenHeld(id string, ps *pageStore) bool {
 	dev, err := s.pageDev(ps.Path)
 	if err != nil {
@@ -443,13 +562,41 @@ func (s *Service) pageTokenHeld(id string, ps *pageStore) bool {
 	case !ok:
 	default:
 		s.pageWayKey(ps, k[:])
-		if s.pageKeyMismatch(id, k[:], ps) {
+		s.pageWayPub(dev, ps)
+		now := s.pageNow().Unix()
+		switch {
+		case s.pageKeyMismatch(id, k[:], ps):
 			held = PageWarnKeyMismatch
+		case ps.KeyAt > 0 && now >= ps.KeyAt:
+			// Its naming is due and not done (slice 5, N5): the refresh
+			// that names it comes before any step.
+			held = PageWarnKeyUnnamed
+		case ps.KeyAt == 0 && !bytes.Equal(ps.KeyShown, k[:]):
+			// Named in the record, and in no door this page put on
+			// another store yet (N2): no step until one is.
+			held = PageWarnKeyUnnamed
+		case !bytes.Equal(ps.KeyShown, k[:]) && s.pageSpendNext(dev):
+			// The spend waits until a door read back from another store
+			// names the key (fix round 5, L7), however soon the issue
+			// came (a contact's key skips the fetch): a naming time still
+			// ahead is brought to now.
+			if ps.KeyAt > now {
+				ps.KeyAt = now
+				s.pageKeyRefreshAt()
+			}
+			held = PageWarnKeyUnnamed
 		}
 	}
 	ps.Held = held
 	_ = s.pageSave(pageOp(pkStore, id, ps))
 	return held != ""
+}
+
+// pageSpendNext says whether the way's next step is the spend; a way
+// that cannot say is taken as spending.
+func (s *Service) pageSpendNext(dev pageDevice) bool {
+	spend, err := dev.TokenSpendNext()
+	return spend || err != nil
 }
 
 // pageWarnings compares what this page's record and token ways hold with
@@ -486,10 +633,10 @@ func (s *Service) pageWarnings() []PageWarning {
 		if cl.Moved {
 			moved = append(moved, cid)
 		}
-		if !s.claimFresh(cl) {
-			continue
-		}
 		for _, k := range cl.Stores {
+			if !s.claimKeyFresh(cl, k) {
+				continue
+			}
 			if bytes.Equal(k.Key, zeroKey) {
 				// Admitted by code: names no key to compare (M3).
 				continue
@@ -500,6 +647,9 @@ func (s *Service) pageWarnings() []PageWarning {
 			}
 			h := hex.EncodeToString(k.Key)
 			keys[k.Node][h] = append(keys[k.Node][h], cid)
+		}
+		if !s.claimFresh(cl) {
+			continue
 		}
 		for _, k := range cl.Changed {
 			changed[k.Node] = append(changed[k.Node], cid)
@@ -533,6 +683,12 @@ func (s *Service) pageWarnings() []PageWarning {
 		for _, cs := range ks {
 			who = append(who, cs...)
 		}
+		// One contact's two keys (kept by the union, N1) are its change,
+		// told as key-changed; a split is between contacts.
+		sort.Strings(who)
+		if len(slices.Compact(who)) < 2 {
+			continue
+		}
 		warn(PageWarnKeySplit, node, who)
 	}
 	for node, who := range changed {
@@ -542,8 +698,9 @@ func (s *Service) pageWarnings() []PageWarning {
 		warn(PageWarnKeyChanged, "", moved)
 	}
 	for id, ps := range st.stores {
-		if ps.Held == PageWarnKeyUnknown {
-			warn(PageWarnKeyUnknown, id, nil)
+		switch ps.Held {
+		case PageWarnKeyUnknown, PageWarnKeyUnnamed:
+			warn(ps.Held, id, nil)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -625,10 +782,11 @@ func (s *Service) PageContactDoor(contact string, slot pages.Slot, door []byte) 
 	last, bound := cl.Doors[sl]
 	high, taken := cl.high()
 	if !bound {
-		if len(cl.Doors) >= maxClaimDoors {
+		if b := cl.bound(); (b != nil && !slices.Contains(b, sl)) || len(cl.Doors) >= maxClaimDoors {
 			// A door that opens with the pair key from a slot the contact
 			// is not bound to: another page of the contact's. It changes
-			// nothing.
+			// nothing. A contact connected in slice 5 is bound to the
+			// slots its grant gave from the start (N4).
 			if !cl.Moved {
 				cl.Moved = true
 				st.claims[contact] = cl
@@ -657,7 +815,7 @@ func (s *Service) PageContactDoor(contact string, slot pages.Slot, door []byte) 
 	var named []pageKey
 	for _, c := range claims {
 		if p, err := peer.IDFromBytes(c.Node); err == nil {
-			named = append(named, pageKey{Node: p.String(), Key: bytes.Clone(c.Key[:])})
+			named = append(named, pageKey{Node: p.String(), Key: bytes.Clone(c.Key[:]), At: now})
 		}
 	}
 	named = canonKeys(named)
@@ -678,7 +836,19 @@ func (s *Service) PageContactDoor(contact string, slot pages.Slot, door []byte) 
 		}
 	}
 	cl.Changed = canonKeys(changed)
-	cl.Stores = named
+	// The union (slice 5, N1): a non-zero key named before and still
+	// within its life stays, whatever this door names, so an older door
+	// served by any store cannot take a key out.
+	keep := named
+	for _, old := range cl.Stores {
+		if !bytes.Equal(old.Key, zeroKey) && s.claimKeyFresh(cl, old) {
+			if old.At == 0 {
+				old.At = cl.At
+			}
+			keep = append(keep, old)
+		}
+	}
+	cl.Stores = capClaimKeys(canonKeys(keep), now)
 	cl.At = now
 	cl.Doors[sl] = d.Version
 	st.claims[contact] = cl
@@ -686,6 +856,48 @@ func (s *Service) PageContactDoor(contact string, slot pages.Slot, door []byte) 
 		return nil, err
 	}
 	return s.pageWarnings(), nil
+}
+
+// maxClaimKeys bounds a contact's union of named keys (fix round 5, L3):
+// a door's notice names at most pages.MaxNoticeStores claims, and all of
+// the latest door's are kept; as many again are kept from earlier doors,
+// at most maxClaimKeysOld for any one store, newest first. One other key
+// for a store is enough for a mismatch, and two for a change, so the cap
+// loses no warning an honest contact could give, and a hostile contact
+// naming eight new keys in every door cannot grow the claim (or
+// pageWarnings) past 16 keys.
+const (
+	maxClaimKeys    = 2 * pages.MaxNoticeStores
+	maxClaimKeysOld = 2
+)
+
+// capClaimKeys cuts a canonical union to maxClaimKeys: the keys the latest
+// door (at now) named, then the older ones newest first, at most
+// maxClaimKeysOld a store. The result is canonical.
+func capClaimKeys(keys []pageKey, now int64) []pageKey {
+	if len(keys) <= maxClaimKeys {
+		return keys
+	}
+	var out, old []pageKey
+	for _, k := range keys {
+		if k.At == now {
+			out = append(out, k)
+		} else {
+			old = append(old, k)
+		}
+	}
+	slices.SortStableFunc(old, func(a, b pageKey) int { return cmp.Compare(b.At, a.At) })
+	per := map[string]int{}
+	for _, k := range old {
+		if len(out) >= maxClaimKeys {
+			break
+		}
+		if per[k.Node] < maxClaimKeysOld {
+			per[k.Node]++
+			out = append(out, k)
+		}
+	}
+	return canonKeys(out)
 }
 
 // pageOwnDoor says whether slot is a door slot of this page's, or of a
@@ -706,6 +918,30 @@ func (s *Service) pageOwnDoor(slot pages.Slot) bool {
 		}
 	}
 	return false
+}
+
+// pageContactTokenKey is the token key a contact's grant gave for the
+// store id (§3.7), for StartToken's contactKey: the first, by contact id,
+// of the contacts still in the table. Nil if none gave one.
+func (s *Service) pageContactTokenKey(id string) []byte {
+	st := s.pg.st
+	cids := make([]string, 0, len(st.claims))
+	for cid := range st.claims {
+		cids = append(cids, cid)
+	}
+	sort.Strings(cids)
+	for _, cid := range cids {
+		cl := st.claims[cid]
+		if c, ok := st.contacts[cid]; !ok || c.Gone || cl.Grant == nil {
+			continue
+		}
+		for _, k := range cl.Grant.Keys {
+			if k.Node == id {
+				return bytes.Clone(k.Key)
+			}
+		}
+	}
+	return nil
 }
 
 // PageTokenGo is the person going on with a store's token although

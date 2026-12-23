@@ -1,6 +1,7 @@
 package pagenet
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -451,6 +452,42 @@ func (d *Device) TokenKeyID() (id [32]byte, ok bool, err error) {
 		return pagestore.TokenKeyID(pk), true, nil
 	}
 	return id, false, nil
+}
+
+// TokenKey is the token key the way holds, in its blind RSA encoding
+// (slice 5): what the grant carries to contacts, so one given a code for
+// the store passes it to StartToken as contactKey. ok is false before the
+// key is taken and when no way is under way.
+func (d *Device) TokenKey() (key []byte, ok bool, err error) {
+	unlock, err := d.lock()
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	st, err := d.loadState()
+	if err != nil || st == nil || st.Key == nil {
+		return nil, false, err
+	}
+	if _, err := blindrsa.ParsePublicKey(st.Key); err != nil {
+		return nil, false, ErrStateDamaged
+	}
+	return bytes.Clone(st.Key), true, nil
+}
+
+// TokenSpendNext says whether the way holds a token, so that its next
+// step is the spend (fix round 5, L7: the app holds the spend until the
+// key is shown in a door read back from another store).
+func (d *Device) TokenSpendNext() (bool, error) {
+	unlock, err := d.lock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	st, err := d.loadState()
+	if err != nil || st == nil {
+		return false, err
+	}
+	return st.Token != nil, nil
 }
 
 func keyMatches(pk *blindrsa.PublicKey, want [16]byte) bool {

@@ -730,6 +730,30 @@ run them.
    own allocation, so the store is not shown which page that device owns. It
    can still guess, on a small store, from a write session and a read session
    that keep arriving close together.
+   As built (slice 5 fix round, M4): a device reads a contact's page from
+   one of the contact's stores, its store of the day, drawn at random and
+   kept until the UTC day turns; another store is asked only when that one
+   fails. So, **per read**, one operator learns it: that store sees the
+   door, the room head, the older chunks and pictures read, when, and
+   their sizes. **Per day**, each other store of the contact learns at most
+   one get of one door for that contact (the daily compare, so 4b's
+   cross-store key compares still run), and every store learns of a read
+   that failed over to it. The compare comes at a random time within five
+   minutes of the day's first read of that contact, or at the screen's
+   close if the screen closes first: so the other stores learn the time of
+   that read to within five minutes, or the time of the close. Each
+   compare get is made over a read session of its own, under a throwaway
+   identity opened for that one get and closed after it, never over the
+   screen's read session to that store. The compares of a short visit
+   run together at its close, so a store that serves several of the
+   reader's contacts can link their gets by the moment, though not by the
+   session. Over a screen visit, the store of
+   the day sees the part of the reader's follow set whose store of the day
+   it is; a store that only gets a compare's door get learns nothing else of
+   who the reader reads. The store of the day and the day's
+   compare are kept across a restart (in the contact's claim), so a phone
+   that restarts the app often still uses one store a day and compares
+   once.
 4. **Whom it admitted.** A member who runs a store gave each code to a person
    it knows. The blind token hides which of its N allocations is whose, and
    no more: with N pages it is one among N, and the operator can narrow it by
@@ -750,7 +774,10 @@ cryptography, any content, card or name, or who is shut out.
 **The relay's operator (the rendezvous) learns:** the address of each device
 that opens a store circuit, to which store, when, and how many bytes each
 way. So it knows who uses Social, which store they use, and roughly when
-someone posted a picture. It does not learn any slot. It learned every
+someone posted a picture. A read is one circuit, to the store of the day;
+the daily compare adds one short circuit a day to each other store of the
+contact, at a random time within five minutes of a read or at the
+screen's close. It does not learn any slot. It learned every
 device's address already: a device opens a store's circuit only through a
 relay on its own rendezvous list, never one a path or a contact names, and
 dials that relay only at the addresses its list gives, never at one a path
@@ -809,11 +836,20 @@ price of byte-identical doors. A contact is not the only one who sees it: a
 store offered both racing doors (it reads the one it refuses), and a former
 contact who still knows the door's name, see the same bit and nothing more.
 
+**Connecting (slice 5 fix round, L9).** A code's scanner dials the issuer
+as its real peer id, at the addresses the code gives, so any relay carrying
+that circuit (normally the issuer's rendezvous) sees the two peer ids pair,
+once, at connect: as a DM invite does. The issuer names the page-pair
+protocol (identify) only while it holds a live code, so any peer it is
+connected to then learns that it uses Social; with no live code the node
+names no Social protocol, and a stream for it gets libp2p's stock
+"protocol not supported" (the page-pair leak, closed).
+
 **Against today.** A DM deposit names both peer ids to the rendezvous
 (DM-METADATA §1.4). Khwarizmi's design names both peer ids to any relay
 carrying the pair and tells the owner who read. Here no single operator holds
-a pair while a store is alive, and the owner is told nothing, except on the
-direct path of 3.10.
+a pair from reading while a store is alive (connecting shows one, above), and
+the owner is told nothing, except on the direct path of 3.10.
 
 ---
 
@@ -3475,6 +3511,375 @@ code redeems once; an older head is refused after a newer one; per-contact
 meters hold against a hostile publisher (the branch's red-team cases).
 Measured: opening a page, and a day's bytes, on a phone over a shaped link,
 against section 7.
+
+**Slice 5 as built: connecting and reading.** Written by the builder of
+slice 5. App-level API and tests; no UI (slice 8).
+
+*Connecting* (`internal/app/page_connect.go`, `internal/pages/grant.go`,
+`internal/net/pagepair.go`).
+
+1. *The exchange.* `PageCodeMake(mode)` mints a page code (Khwarizmi's CP1
+   codes, kept); `PageCodeRedeem(ctx, code, camera)` dials the minting
+   device (the code's peer id and addresses) on a new libp2p protocol,
+   `/concord/page-pair/1.0.0`, and runs four framed JSON messages on one
+   stream (each at most 24 KiB, one minute in all): (1) the scanner's KID,
+   mode, challenge, ML-KEM-768 encapsulation key and X25519 key; (2) the
+   issuer's challenge and proof, the ciphertext, its X25519 key and its
+   grant sealed under `P`; (3) the scanner's proof and grant; (4)
+   `PairAck(P)` once the issuer has added the contact. `P =
+   pages.PairKey` over every value of messages 1 and 2, both peer ids,
+   the ML-KEM secret, the X25519 secret and the code's secret. Messages
+   decode strictly (unknown fields refused, one encoding). The protocol is
+   registered only while Social is on (`TestPagePairOffNotRegistered`); no
+   new listener (it rides the host's). Tests: `TestPairKeyMatchesAndBindsEveryFrame`,
+   `TestPairRecordedX25519Revealed`, `TestPairRefusesBadKeys`,
+   `TestPagePairKeyBothSides`, `TestPagePairStream`.
+2. *A code redeems once.* The issuer spends the code when the scanner's
+   proof checks, whatever follows; a code in an exchange is not given to a
+   second scanner (`ErrPairBusy`); past its life it is refused by the
+   issuer's clock. Codes live in memory only (at most 8; a restart forgets
+   them). `TestPageCodeRedeemsOnce`.
+3. *Who.* Each grant carries its sender's credential (the bare account key
+   or a device certificate); it must belong to the device at the other
+   end of the stream (`credentialBoundToPeer`), else `ErrPairCred`. The
+   contact's id is SHA-256 of its account key. One's own code is refused.
+   "Met" holds only for a meet code, and on the scanner's side only when
+   read by camera (§10 item 18). `TestPageConnectRefusesOthersCred`,
+   `TestPageConnectMet`.
+4. *The grant* (a new format; no slice-1 format changes): JSON, padded to
+   8 KiB, sealed under a key from `P` and the sender's role. It holds the
+   credential, both door slots, the pictures' slot, at most 3 stores (the
+   record's paths), the token keys the sender's ways hold for them (each a
+   store's node id and its blind-RSA key, at most 1 KiB), and the reach (at
+   most 8 rendezvous nodes; no PQ advert yet: slice 7). `TestGrantSealOpen`,
+   `FuzzOpenGrant`.
+5. *contactKey.* `pageStartToken` hands a contact's copy of the store's
+   key (from any live contact's grant) to `pagenet.StartToken`; a key whose
+   id is not the code's is dropped (`ErrWrongKey`) and the way fetches its
+   own. `pagenet.Device.TokenKey` gives the key a way took, for one's own
+   grant. `TestPageTokenContactKey`, `TestTokenKeyForTheGrant`.
+6. *Connecting again is a re-pair* (N3). A contact already in the table
+   that connects by code again gets the new pair key and grant
+   (`pageRepairWith`); the claim is made anew (its bound slots, `Moved`
+   and `Seen` go; the keys it named, their ages and the meter stay), and the
+   read cache forgets it. `TestPageConnectAgainRebinds`, `TestPageRepairRebinds`.
+7. *Slots bound from the grant* (N4). A contact connected by code is bound
+   to the slots its grant gave from the start; a door from any other slot
+   (a stale page made with the same pair key) is `ErrPageDoorMoved`.
+   `TestPageGrantBindsSlots`.
+
+*Reading* (`internal/app/page_read.go`).
+
+8. *Only from the screen.* `PageScreenOpen`/`PageScreenClose` are the
+   screen's calls; `PageContactPage(ctx, contact, ring)` and
+   `PageContactPicture` refuse while it is shut (`ErrPageScreenShut`).
+   Read sessions (`pagenet.SocialScreenOpened`, throwaway identity) are
+   opened lazily by the first read of a store while the screen is open, one
+   per store, and closed with the screen. No timer, refresh or publish opens
+   one, and no other app file names one. `TestPageReadOnlyFromScreen`.
+9. *The highest across stores.* (As first built: every store's door and
+   room head on every read. The fix round replaced it with one store per
+   read and a daily compare: see "Slice 5 fix round", M4 and L1.) Every
+   door read goes to `PageContactDoor` (so 4b's comparisons run on real
+   reads), with the page last taken as `Last`: an older room is
+   `pages.ErrStale`. A failing store is passed over for the next. `Seen`
+   is kept per ring in the claim. `TestPageReadHighestAcrossStores`,
+   `TestPageReadDoorsCompared`, `TestPageReadPicture`.
+10. *Through one's own relay.* A store a contact names through the
+    contact's relay is read through each of this device's own rendezvous
+    relays in turn (the store's id kept): a device never dials a relay a
+    path names (§5). `TestPageReadThroughOwnRelay`.
+11. *The meter.* Every byte fetched for a contact counts against that
+    contact's day, 64 MiB (`pageReadDaily`); each get asks the store for
+    at most what is left, and a store sends nothing above the max asked,
+    so a hostile publisher costs at most its day (as first built a body
+    refused by its hash was not counted: fix round, H1). Past it, no get is made
+    (`ErrPageMeter`) until the next day; other contacts read as before. The
+    meter is kept in the claim. `TestPageReadMeterHoldsAgainstHostilePublisher`.
+12. *The cache* is the last page read per contact and ring, in memory only
+    (`PageContactCached`).
+
+*The conditions before the token's way, and the gate.*
+`pageTokenWayOffered` is now **true**: every condition below is built and
+tested. `pageRuntime.tokenWayShut` remains for tests.
+
+13. **N1.** A claim keeps a union of the non-zero keys its doors named,
+    each with its own age (`pageKey.At`, the last door that named it): a
+    door served by any store, older or newer, cannot take a key out within
+    its 35 days. `TestPageCrossStoreRollbackKeepsKey`, `TestPageClaimKeyAgesAlone`.
+    One contact naming two keys for one store is `key-changed`, not
+    `key-split` (a split is between contacts).
+14. **N2, the choice.** A CS2 code is refused while the page has no other
+    store that holds it now (`ErrPageTokenAlone`), and a way's step is held
+    (`key-unnamed`, told) until a publish has put a door naming the way's
+    key on another store (`pageStore.KeyShown`; since the fix round, L7,
+    only once that door is read back from the store and names the key). While held, the refresh
+    comes within the hour (`pageUnnamedRetry`). `TestPageTokenAloneRefused`,
+    `TestPageTokenWaitsForDoor`.
+15. **N5.** In `pageDue` the refresh (which names due keys and publishes)
+    comes before the token steps; a step whose naming is due and not done
+    is held. The naming window (10 to 70 min after the fetch) ends before
+    the earliest spend (`IssueGap + SpendFloor`), tied by a test.
+    `TestPageSpendAfterNameAfterSleep`, `TestPageNameWindowBeforeSpend`.
+16. **L2, the rest.** The notice takes each store's newest key (or zeros)
+    first, then the newest of the rest, cut to 8, then sorted.
+    `TestPageNoticeFairCut`.
+17. **The fix check's survivors**: m07 `TestPageClaimLifeBoundary`, m15
+    `TestPageFitKeysKeepsEachStore`, m16 `TestPageCanonKeysKeepsLaterAt`,
+    m19 `TestPageStartTokenClearsStale`, m24 `TestPageNamedAtExactlyKeyAt`,
+    m26 `TestPageSecondWayBroughtAfterRefresh`, m29
+    `TestPageEndedWayNamesNothing`. pageDue's re-bring of the refresh now
+    runs once, after the steps (the one after the refresh was redundant
+    with it, which is why m26 survived).
+18. **N6.** `FuzzParseRoom` fuzzes a patch over a real room, as
+    `FuzzParseDoor` does. No parser or format change.
+
+*Deviations, with the why.*
+
+- D1. *The grant is kept on the device that connected, not in the owner
+  slot.* The owner slot's class has no room for one 8 KiB grant per
+  contact. Until slice 7 carries grants to siblings over Notes, only the
+  connecting device reads that contact's page; a sibling's read is
+  `ErrPageNoGrant`, and so is a contact added before this build ("connect
+  again by code").
+- D2. *Codes and the read cache are in memory only.* A restart forgets
+  codes not yet redeemed and pages read; nothing secret about a code is
+  written down.
+- D3. *The scanner adds the contact only after the issuer's ack*, so a
+  failed exchange leaves the issuer with a contact the scanner lacks; the
+  next connect by code is a re-pair and mends it.
+- D4. *No PQ advert in the reach yet* (slice 7, with the direct path).
+- D5. *Held-chunk batching is not built.* The check is one `has` round
+  trip per held chunk per publish; batching needs a store verb for many
+  names, a store protocol change, so it is left for a store round.
+- D6. *Each read fetches every store's room head* (one metered get each,
+  at most 3) before choosing, so equal doors do not hide a newer room.
+  **Withdrawn in the fix round (M4):** one store per read.
+- D7. *Residual of N2*: a store whose code leaves under ~20 min may see
+  its spend before the key's naming time; the hold covers the key being
+  in no door, not its age. **Closed in the fix round (L7):** the spend
+  waits for the key in a door read back from another store.
+- D8. *4a leftovers stay open.* H4 (the winning device cannot drop the
+  losing page: only a holder of the loser's `A` can, and carrying `A` in
+  the Notes record is a record format change) and H1 (erases of endless
+  posts past the owner slot's 1,536 items live only on devices). Slice 5's
+  design gives no clean way to either; slice 7 (Notes) is where `A` can
+  travel.
+- D9. *Not measured*: opening a page and a day's bytes on a phone over a
+  shaped link (§7). It needs a phone; it is in NEEDS-5.
+
+*Who learns what during a read* (against §5; rewritten in the fix
+round). **Per read**, one store learns it: the contact's store of the day
+(drawn at random among the contact's stores not benched, kept until the
+UTC day turns), from a read session under a throwaway identity, sees which
+slots were read (the contact's door, room, older chunks, pictures), when,
+and their sizes. A second store learns of a read only when the first failed
+for it. **Per day**, each other store of the contact sees at most one get
+of the contact's door (the daily compare), over a session of its own, at a
+random time within five minutes of the day's first read or at the screen's
+close (see "Slice 5 fix round 2"). Over a screen visit a store sees the
+part of the reader's follow set whose store of the day it is. The **relay** learns
+that this device opened a circuit to that store, when and how many bytes
+(§5, unchanged): one circuit per read, plus one short one a day per other
+store; only this device's own relays are used. The **contact** learns
+nothing from a read. **At connect** the contact learns this device's peer
+id and credential, the grant (door slots, pictures' slot, stores, token
+keys, reach) and whether the code was met in person; the relay carrying
+the code's circuit sees the two peer ids pair (§5, "Connecting").
+
+*Slice 5 fix round (review 5), the decisions and the why.*
+
+- **H1. Charge what was read.** `pagestore.Client.Get` now says how much
+  body crossed the wire for a get it refuses: a `*pagestore.ReadError`
+  with `N` (0 for a refusal, the whole body for an object whose hash is
+  not its name, which is now `pagestore.ErrMismatch`, not `ErrRefused`).
+  `pageGet` charges a reply its length, an `ErrTooBig` nothing (refused
+  from the header, no body sent), a `ReadError` its `N`, and any other
+  error all it asked (`min(max, left)`), since the bytes it cost cannot be
+  known. Why: the meter counted `len(nil)` for a body read and refused,
+  so a lying store was never metered. `TestRV5MeterCountsRefusedBodies`
+  and `TestRV5ClientReportsRefusedBody` (the review's probes),
+  `TestPageReadMeterCountsRefusedBody`, `TestPageGetCharges`,
+  `TestClientChecksHash`.
+- **M2. Ask for the kind's size; bench a store that lies.** A door get
+  asks at most the largest door size (`maxDoorHead`, about 37 KiB), a
+  room head or older chunk the largest room size (64 KiB), a picture 5
+  MiB. A store whose reply this device refuses (a hash mismatch, a reply
+  larger than its kind can be, a door or room that does not parse or
+  open) is benched for that contact until the UTC day turns, and the
+  contact's other stores are read. Why: one store's junk spent the
+  contact's whole day, so its honest stores went unread too.
+  the review's `TestRV5OneStoreBurnsContactsDay`, `TestPageReadJunkStoreDoesNotBurnDay`,
+  `TestPageReadHighestAcrossStores`.
+  The bench is in memory: a restart lets a benched store be asked again,
+  bounded by the meter, which is kept.
+- **M3. Revoked credentials are refused.** `pageGrantAccount` refuses a
+  grant whose credential is a device certificate revoked by anything this
+  device has seen (`leafRevoked`), on both sides: the issuer on the
+  scanner's grant, the scanner on the issuer's (`ErrPairCred`). Why: §3.8
+  takes a re-pair only from a device not revoked, and slice 5 made
+  connecting again a re-pair. The review's `TestRV5RevokedDeviceRepairs`,
+  `TestPageConnectRefusesRevoked`. Not built: showing a re-pair to the
+  person (slice 8's screen).
+- **M4. One store per read.** As in "Who learns what during a read"
+  above. A read tries the store of the day, then the others not benched
+  in a random order, only on failure; a read that a second store served
+  makes it the store of the day. 4b's cross-store compares still need the
+  other stores' doors: once a day per contact, at a random time within
+  five minutes of a read while the screen stays open
+  (`pageCompareSpread`), the ring's door is fetched from each other store
+  not benched and handed to `PageContactDoor` (`pageCompare`); nothing is
+  assembled; a screen closed first leaves it for the next visit. Never
+  every read. What it costs: a store of the day that serves the newest
+  door with an older room (it withholds a post) is shown until it fails or
+  the day turns, which is no worse than that store withholding alone.
+  `TestPageReadOneStorePerRead`, `TestPageReadDailyCompareCatchesMismatch`,
+  the review's `TestRV5ReadTouchesOneStore`.
+- **L1. Failover keeps the newest door this read verified.** A door that
+  parses under the contact's door key and that `PageContactDoor` takes (or
+  that has no row for this device) raises the read's floor; a store tried
+  after it is not shown below it (`pages.ErrStale`), and a shut-out door
+  seen now shows nothing older. `TestPageReadFailoverKeepsVerifiedFloor`
+  (the review's probe with the store of the day set; the probe as written
+  depends on which store is drawn: with the older store drawn, the read
+  verifies no newer door and shows the older page, which is M4's
+  withholding case, not L1).
+- **L2. The page-pair leak.** The handler is registered only while the
+  switch is on and this device holds a live code (`pagePairSync`): at
+  `PageCodeMake`, and removed when the last code is redeemed or passes its
+  life (a timer at the next code's end). With no live code identify names
+  no Social protocol and a stream for it gets libp2p's stock "protocol not
+  supported"; the scanner then says the code is no longer open
+  (`ErrPairNoCode`). An unknown KID while a code lives still answers
+  `unknown`: stated in §5. `TestPagePairListensOnlyWithLiveCode`,
+  `TestPagePairUnhandled` (internal/net), `TestPagePairOffNotRegistered`.
+- **L3. The union is capped** at 16 keys a contact (`maxClaimKeys`): all
+  the latest door's (a notice names at most 8) and as many again from
+  earlier doors, newest first, at most 2 a store. One other key for a
+  store is enough for a mismatch and two for a change, so no warning an
+  honest contact can give is lost, and a contact naming 8 new keys in
+  every door cannot grow its claim or `pageWarnings`. `TestPageClaimKeysCapped`.
+- **L4. A refused door is not shown.** A door `PageContactDoor` refuses,
+  other than `ErrPageOldDoor` (a door of the other ring may be older than
+  one taken and still this ring's newest), is skipped; a grant naming this
+  page's own door slots or pictures' slot is refused at connect
+  (`ErrPairOwnSlots`). `TestPageReadSkipsRefusedDoor`,
+  `TestPageConnectRefusesOwnSlots`.
+- **L5. Reads follow the notice.** A contact's stores are those its latest
+  door taken names (by the grant's path for a store the grant names, else
+  through the grant's relay, falling to this device's own); before any
+  door, the grant's. `TestPageReadFollowsNotice`. Relocation itself
+  (mailbox, every store dead) stays slice 7.
+- **L6.** `TestPageNoticeSortedBeforeCut` asserts the fair cut, and is the
+  same for six orders of the record's stores. Passes 20 of 20.
+- **L7. The spend waits until the key is shown.** No spend until a door
+  read back from another store names the way's key: after a publish to a
+  store not under a token's way, the card door is read back (an owner
+  read) and its notice opened, and only a key it names is `KeyShown`. The
+  hold is on the spend alone (`TokenSpendNext`, new in pagenet): the fetch
+  and the issue run as before, so the door's rewrite is still not the
+  token session's moment (4b M4). A spend that comes before the naming
+  time (a contact's key skips the fetch, so the issue is at once) brings
+  the naming to now. This closes D7. `TestPageSpendWaitsForKeyShown`.
+- **L8. Parallel reads reserve.** `pageGet` takes what a get may cost
+  from the meter before it, and gives back what it did not cost after.
+  `TestPageGetReservesMeter`. A re-pair or a removal keeps the meter in
+  memory (`pageReadForget` drops the pages shown, the store of the day and
+  the bench, not the meter): a get in flight charges the meter it
+  reserved from, and a meter taken again from the claim would lose that.
+  `TestPageForgetKeepsMeterInFlight`.
+- **L9.** "Connecting" in §5 states what the connect step shows a relay.
+- **Mutant gaps** (review 5): m03 `TestPageSeenKeepsNewer`; m04 and m10
+  `TestPageRepairForgetsAndKeepsMeter` (a re-pair drops the pages shown
+  and keeps the meter, in the claim and in memory); m05
+  `TestPageReadDropsDeadSession`; m12 `TestPageClaimLegacyKeyAgesWithClaim`;
+  m15 `TestPageContactTokenKeySkipsGone`.
+
+*Slice 5 fix round 2 (fix check 5), the decisions and the why.*
+
+- **M-1. A short visit does not lose the compare.** At `PageScreenClose`
+  a daily compare set and not yet run runs before the screen shuts and
+  its sessions close; it is marked as fired, so its timer firing later
+  runs nothing. Why: with one store a read, the cross-store check (N1)
+  that the token gate rests on ran only from the compare, and a visit
+  shorter than its 0 to 5 minute delay dropped it; on 68f702cf the read
+  itself caught it. What it costs: the other stores learn the time of the
+  close instead of a random time near a read (§5 says so). The close may
+  take up to a minute (one get per other store, each over its own
+  circuit). `TestPageCompareRunsAtClose`, the check's
+  `TestFC5CompareLostOnShortVisit`.
+- **M-2. The compare has its own session.** Each compare get opens a read
+  session to its store (`pageReadOpen`), under its own throwaway identity,
+  and closes it after that one get. It never rides the screen's read
+  session. Why: on the shared session a store that is one contact's store
+  of the day linked that read to every other contact whose compare it
+  served, so over a day every store saw the whole part of the follow set
+  it hosts, which §5 said it did not. §5 is rewritten to what is built.
+  `TestPageCompareOwnSession`, the check's `TestFC5CompareSharesReadSession`.
+- **M-3. The day's choice is kept across a restart.** The store of the
+  day (`Sticky`, `StickyDay`) and the day the compare ran (`CmpDay`) are
+  in the contact's claim, written by `pageMeterSave` with the meter, and
+  read back when the read state has none. The bench stays in memory, as
+  documented in the fix round. A re-pair starts a new claim and drops
+  both, as it drops them in memory. Why: phones restart apps often, and
+  each restart drew another store and re-armed the compare, so "kept until
+  the UTC day turns" and "one get a day" did not hold.
+  `TestPageStickyKeptAcrossRestart`, the check's `TestFC5StickyLostOnRestart`.
+- **L-a. No partial get.** A get asks its kind's size or is not made: with
+  less than that left of the contact's day, `ErrPageMeter` and no get. A
+  reply refused from its header (`ErrTooBig`) is charged all it asked, and
+  the store is benched. Why: a store may push up to a stream window of
+  body before the reset (112 KiB against a 64 KiB ask, the check's
+  `TestFC5TooBigInFlight`), and at the meter's end a too-big store was
+  asked again on every read, uncharged and never benched. Under one kind's
+  size of a day may go unused. The wire window itself is the transport's,
+  so `TestFC5TooBigInFlight` still shows the bytes; they are now charged
+  the ask and come at most once a store a day. `TestPageGetNoPartial`,
+  `TestPageGetCharges`, `TestPageGetReservesMeter`, the check's
+  `TestFC5TooBigAtMeterEnd`.
+- **L-b. The floor outlives the read.** A read starts its floor at the
+  door version taken for the ring's slot (the claim's `Doors`), as well as
+  the ring's `Seen`: a door below it is `ErrStale`. Why: after a read
+  refused below the newest door it verified, the next read showed the
+  older store's page (against §6.2). `TestPageReadFloorFromTakenDoor`, the
+  check's `TestFC5FloorForgottenNextRead`; `TestPageReadStaleBeforeRoom`
+  (a door of the floor's version from an older epoch is refused before its
+  room is asked).
+- **L-c. A get that never left costs nothing.** `pagestore.Client.Get`
+  returns a `ReadError` with `N` 0 when it fails before its request is
+  written (no stream, the protocol refused, the header not taken). A
+  failure after the request still says nothing, so it is charged the ask.
+  Why: a picture whose stream could not even open cost 5 MiB of the day.
+  `TestClientGetUnsentCountsZero`.
+- **L-d. Switching Social off takes page-pair down.** `pagePairServe`'s
+  switch-off branch calls `pagePairSync`, so the handler goes at the next
+  exchange, not at the code's end. In production the switch is fixed for
+  the life of the process. `TestPagePairOffUnregisters`.
+- **L-e. Mutant gaps.** f07, f16, f17, f18 `TestPageReadBenchesBadReply`;
+  f09 `TestPageBenchedNotKeptAsStore` (with M-3 a benched store kept as
+  the store of the day would be the first store asked after a restart);
+  f14 `TestPageReadStaleBeforeRoom`; f22 `TestPageCompareRunsAtClose`;
+  f24, f25 `TestPageRepairDropsStoreAndBench`; f28, f29
+  `TestPageClaimKeysCapOldPerStore`; f32 `TestPageGetRefundSameDay`.
+  This round's own: a compare that refuses a door benches its store
+  (`TestPageCompareBenchesBadReply`); a claim's store of another day is
+  not taken after a restart (`TestPageStickyKeptAcrossRestart`).
+- **A close ends only its own visit.** The compares at a close may take up
+  to a minute, and a person can open Social again before that. The visit's
+  read sessions end at once, the compares run, and the screen is shut only
+  if it was not opened again; a second close of the same visit leaves the
+  first to finish. `TestPageCloseLeavesReopenedScreen`.
+- **A compare that reached no other store has not run.** Nor has one whose
+  minute ran out. With the day now kept in the claim, counting it would
+  leave the whole day without the check the token spend rests on. The next
+  visit runs it again, so a store can see more than one door get a day when
+  another was out of reach. `TestPageCompareReachedNoneRunsAgain`.
+- **What a close still shows.** A visit shorter than five minutes runs all
+  its compares together at the close. Each is its own session, but a store
+  that serves several of the reader's contacts sees their door gets seconds
+  apart, through one relay, and can guess they are one reader. Spreading
+  them would need the device to work after the screen is shut, which it
+  does not do.
 
 **6. Epochs.**
 Tests: after a shut-out the removed contact's keys open nothing sealed later,

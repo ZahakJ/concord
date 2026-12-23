@@ -35,7 +35,7 @@ func TestGetOwn(t *testing.T) {
 		t.Fatalf("a key with no slot: %v, want ErrAbsent", err)
 	}
 	_, err = c.Get(ctx(t), o.slot(), "00", 1<<20)
-	wantRefused(t, err)
+	wantGetRefused(t, err)
 
 	// Readers spent the day's egress: the owner still reads.
 	e := n.st.eg

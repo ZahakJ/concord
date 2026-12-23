@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -78,18 +80,35 @@ func FuzzParseRoom(f *testing.F) {
 	W, slot := RoomSigner(O, RingPage, 0, T.Hash()), roomSlot(O, RingPage, 0, T)
 	S := RingSecret(O, RingPage, 0, T.Hash())
 	b, _ := BuildRoom(RoomInput{Owner: O, Ring: RingPage, Removed: T, First: Chunk{Items: someItems(2, 10)}})
+	b2, _ := BuildRoom(RoomInput{Owner: O, Ring: RingPage, Removed: T, Version: 9, First: Chunk{Items: someItems(30, 400)}})
+	bases := [][]byte{b, b2}
 	body, _ := pad(append([]byte{0}, `{"items":[]}`...), 100)
-	f.Add(b, body)
-	f.Add(b[:64], []byte{})
-	f.Fuzz(func(t *testing.T, b, body []byte) {
-		// 1: a mutated head, re-signed, so the header fields are reached.
-		if r, err := ParseRoom(resignRoom(b, W), slot); err == nil {
+	f.Add(uint8(0), uint8(0), uint16(0), []byte(nil), uint8(0), body)
+	f.Add(uint8(1), uint8(1), uint16(40), []byte{1, 2, 3}, uint8(1), []byte{})
+	f.Add(uint8(0), uint8(2), uint16(0), b[:64], uint8(2), []byte{0, 0, 0, 1, 0})
+	// The target fuzzes a patch over a real room, and the room's size as a
+	// number of its own (SOCIAL §10, slice 5, N6): an earlier target took
+	// the size from the input's length, so every byte the minimizer took
+	// away moved the input off a room size, lost the coverage and cost a
+	// signature, and the fuzzer stalled in minimization (4b fix round F12,
+	// the same cause in FuzzParseDoor). ParseRoom and the format are
+	// unchanged.
+	f.Fuzz(func(t *testing.T, base, size uint8, at uint16, patch []byte, bodySize uint8, body []byte) {
+		// 1: a real room, patched, re-signed, so the header fields, the seal
+		// and the padding are reached.
+		r0 := bases[int(base)%len(bases)]
+		mb := make([]byte, RoomSizes[int(size)%len(RoomSizes)])
+		copy(mb, r0)
+		if off := int(at) % len(mb); len(patch) > 0 {
+			copy(mb[off:], patch)
+		}
+		if r, err := ParseRoom(resignRoom(mb, W), slot); err == nil {
 			r.Open(S)
 		}
 		// 2: fuzzed plaintext sealed and signed correctly, so the padding and
 		// the body parser are reached through Open.
-		size := RoomSizes[len(body)%len(RoomSizes)]
-		pt := make([]byte, size-roomOverhead)
+		rs := RoomSizes[int(bodySize)%len(RoomSizes)]
+		pt := make([]byte, rs-roomOverhead)
 		copy(pt, body)
 		key := RoomKey(S)
 		out := append([]byte(nil), W.Public().(ed25519.PublicKey)...)
@@ -104,6 +123,48 @@ func FuzzParseRoom(f *testing.F) {
 		}
 		if rb, err := r.Open(S); err == nil && (len(rb.Older) > maxOlder || !rb.First.valid()) {
 			t.Fatal("accepted an invalid body")
+		}
+	})
+}
+
+// FuzzOpenGrant: a grant opens only as SealGrant writes it (one size, one
+// encoding), and what opens is valid and seals again to an equal grant.
+// The target patches a real sealed grant's plaintext, then seals it right,
+// so the padding and the parser are reached past the AEAD.
+func FuzzOpenGrant(f *testing.F) {
+	P := newKey()
+	g := Grant{Cred: rep(3, 32), Doors: [][]byte{rep(1, SlotSize), rep(2, SlotSize)}, Blob: rep(4, SlotSize),
+		Stores: []string{"/p2p/a/p2p-circuit/p2p/b"}, Keys: []GrantKey{{Node: "b", Key: rep(5, 300)}},
+		Reach: GrantReach{Rendezvous: []string{"/dns4/x/tcp/1/p2p/y"}, Devices: [][]byte{rep(6, 32)}}}
+	js, _ := json.Marshal(g)
+	f.Add(uint16(0), []byte(nil), false)
+	f.Add(uint16(8), []byte(`"cred":"AAAA"`), false)
+	f.Add(uint16(4), js[:20], true)
+	f.Fuzz(func(t *testing.T, at uint16, patch []byte, raw bool) {
+		pt, _ := pad(js, GrantSize)
+		if raw {
+			pt = make([]byte, GrantSize)
+		}
+		if off := int(at) % len(pt); len(patch) > 0 {
+			copy(pt[off:], patch)
+		}
+		k := grantKey(P, RoleScanner)
+		nonce := randomNonce()
+		b := append(nonce, aead(k[:]).Seal(nil, nonce, pt, []byte(labelGrant+string([]byte{RoleScanner})))...)
+		got, err := OpenGrant(P, RoleScanner, b)
+		if err != nil {
+			return
+		}
+		again, err := SealGrant(P, RoleScanner, *got)
+		if err != nil {
+			t.Fatalf("an opened grant does not seal again: %v", err)
+		}
+		back, err := OpenGrant(P, RoleScanner, again)
+		if err != nil || !reflect.DeepEqual(back, got) {
+			t.Fatal("a grant is not its one encoding")
+		}
+		if _, err := OpenGrant(P, RoleIssuer, b); err == nil {
+			t.Fatal("a scanner's grant opened as the issuer's")
 		}
 	})
 }

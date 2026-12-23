@@ -386,9 +386,13 @@ type pageRuntime struct {
 	// notes, when set (tests), is handed every record this device would put
 	// in Notes, instead of Notes.
 	notes func(pageRecord)
-	// tokenWay, when set (tests), opens the token way's gate before slice
-	// 5 does (pageTokenWayOffered, fix round 4b, L6).
-	tokenWay bool
+	// tokenWayShut, when set (tests), shuts the token way's gate
+	// (pageTokenWayOffered, fix round 4b, L6), as a build before slice 5.
+	tokenWayShut bool
+
+	// Slice 5: connecting (page_connect.go) and reading (page_read.go).
+	pair pagePairState
+	rd   pageReadState
 }
 
 func (s *Service) socialOn() bool {
@@ -1386,7 +1390,18 @@ func (s *Service) pageAddContact(id pages.ContactID, P [pages.KeySize]byte, met 
 // MemberKeyID goes into each ring's record, both rings start a new epoch,
 // and the record goes to Notes before anything is published, so no device
 // of the account writes a door of the new epoch with the old key.
+//
+// The contact's door slots bound before are let go (slice 5, N3): a
+// contact who re-pairs because it made a new page is read again, from
+// the slots its new grant gives (g, when the re-pair came by code) or, with
+// none, the first two whose doors open with the new pair key. A re-pair
+// is authenticated (the pair key), so this does not open M2 again. What
+// its doors named stays, each key to its own age (N1).
 func (s *Service) pageRepair(ctx context.Context, id pages.ContactID, newP [pages.KeySize]byte) error {
+	return s.pageRepairWith(ctx, id, newP, nil)
+}
+
+func (s *Service) pageRepairWith(ctx context.Context, id pages.ContactID, newP [pages.KeySize]byte, g *pages.Grant) error {
 	st := s.pg.st
 	c, ok := st.contacts[contactKey(id)]
 	if !ok {
@@ -1414,10 +1429,17 @@ func (s *Service) pageRepair(ctx context.Context, id pages.ContactID, newP [page
 		rr.Epoch++
 		rr.Start = today
 	}
-	if err := s.pageSave(pageOp(pkContact, c.ID, c)); err != nil {
+	cl := &pageClaim{Grant: g}
+	if old := st.claims[c.ID]; old != nil {
+		cl.Stores, cl.Changed, cl.At = old.Stores, old.Changed, old.At
+		cl.Meter, cl.MeterDay = old.Meter, old.MeterDay
+	}
+	if err := s.pageSave(pageOp(pkContact, c.ID, c), pageOp(pkClaim, c.ID, cl)); err != nil {
 		return err
 	}
 	st.contacts[c.ID] = c
+	st.claims[c.ID] = cl
+	s.pageReadForget(c.ID)
 	s.pageTellNotes()
 	return s.pagePublish(ctx, false)
 }

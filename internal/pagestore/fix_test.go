@@ -271,7 +271,7 @@ func TestInflightAccountBoundsMemory(t *testing.T) {
 	n.st.mem.mu.Lock()
 	n.st.mem.max, n.st.mem.caps = 150<<10, [3]int64{150 << 10, 150 << 10, 150 << 10}
 	n.st.mem.mu.Unlock()
-	if _, err := c.Get(ctx(t), o.slot(), ObjectName(big), 1<<20); err != ErrRefused {
+	if _, err := c.Get(ctx(t), o.slot(), ObjectName(big), 1<<20); !getRefused(err) {
 		t.Fatalf("a reply larger than the account: %v", err)
 	}
 	if got, err := c.Get(ctx(t), o.slot(), ObjectName(small), 1<<20); err != nil || !bytes.Equal(got, small) {
@@ -554,7 +554,7 @@ func TestErasedBytesLeaveTheDisk(t *testing.T) {
 	if !onDisk(disk, keptObj) {
 		t.Fatal("the live object is not on the disk")
 	}
-	if _, err := c.Get(ctx(t), o.slot(), ObjectName(delObj), 1<<20); err != ErrRefused {
+	if _, err := c.Get(ctx(t), o.slot(), ObjectName(delObj), 1<<20); !getRefused(err) {
 		t.Fatalf("a deleted object was served: %v", err)
 	}
 }

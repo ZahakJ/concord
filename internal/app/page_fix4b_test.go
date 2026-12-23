@@ -30,10 +30,15 @@ func (d pgWayTok) TokenStep(context.Context, ed25519.PrivateKey, uint64, uint64)
 	return d.srv.clk.Now().Add(3 * time.Hour), false, nil
 }
 
-// withWay gives d the token way tk on srv, whose spend waits, with the
-// gate open; other stores are reached as before.
+// withWay gives d the token way tk on srv, whose spend waits; other
+// stores are reached as before. The caller admits one of them before the
+// way begins (slice 5, N2); with no other store given, a home store is
+// made and admitted here.
 func withWay(d *pgDevice, srv *pgSrv, tk *pgTok, others ...*pgSrv) {
-	d.s.pg.tokenWay = true
+	auto := len(others) == 0
+	if auto {
+		others = []*pgSrv{newPgSrv(srv.t, srv.clk)}
+	}
 	d.s.pg.device = func(path string) (pageDevice, error) {
 		for _, o := range others {
 			if o.path == path {
@@ -41,6 +46,9 @@ func withWay(d *pgDevice, srv *pgSrv, tk *pgTok, others ...*pgSrv) {
 			}
 		}
 		return pgWayTok{pgTokDev{pgDev{srv}, tk}}, nil
+	}
+	if auto {
+		pgHome(srv.t, d, others[0])
 	}
 }
 
@@ -329,9 +337,11 @@ func TestPageRecordKeysFitted(t *testing.T) {
 	}
 }
 
-// TestPageNoticeSortedBeforeCut (L2): a notice past MaxNoticeStores
-// claims keeps the first in the one order, whatever the record's order of
-// stores.
+// TestPageNoticeSortedBeforeCut (L2; fix round 5, L6: to slice 5's fair
+// cut): a notice past MaxNoticeStores claims is the same whatever the
+// record's order of stores, in the one order, and cut fairly: every store
+// is in it, and what goes is the last of the store with the most keys
+// (keys of one time ranked by their bytes), not a whole store.
 func TestPageNoticeSortedBeforeCut(t *testing.T) {
 	w := newPgWorld(t)
 	a := w.device()
@@ -349,56 +359,43 @@ func TestPageNoticeSortedBeforeCut(t *testing.T) {
 		}
 		return bytes.Compare(x.Key[:], y.Key[:])
 	}
-	for try := 0; ; try++ {
-		if try == 50 {
-			t.Fatal("no store order that tells the two cuts apart")
+	var srvs []*pgSrv
+	for range maxPageStores {
+		srvs = append(srvs, newPgSrv(t, w.clk))
+	}
+	rec := &a.s.pg.st.self.Rec
+	// Seven keys for one store, none for the other two: nine claims.
+	rec.Keys = nil
+	for i := range 7 {
+		rec.Keys = append(rec.Keys, pageKey{Node: srvs[0].node.String(), Key: pgKey(byte(1+i), 1)})
+	}
+	rec.Keys = canonKeys(rec.Keys)
+	var want []pages.StoreClaim
+	for i, s := range srvs {
+		if i == 0 {
+			for k := range 6 { // the seventh (pgKey(7, 1)) is cut
+				want = append(want, pages.StoreClaim{Node: []byte(s.node), Key: [32]byte(pgKey(byte(1+k), 1))})
+			}
+			continue
 		}
-		var srvs []*pgSrv
-		for range maxPageStores {
-			srvs = append(srvs, newPgSrv(t, w.clk))
-		}
-		rec := &a.s.pg.st.self.Rec
+		want = append(want, pages.StoreClaim{Node: []byte(s.node)})
+	}
+	slices.SortFunc(want, cmpClaim)
+	for try := range 6 {
 		rec.Stores = nil
-		for _, s := range srvs {
-			rec.Stores = append(rec.Stores, s.path)
+		for i := range srvs {
+			rec.Stores = append(rec.Stores, srvs[(i+try)%len(srvs)].path)
 		}
-		rec.Stores = canonStores(rec.Stores)
-		// Seven keys for one store, none for the other two: nine claims.
-		rec.Keys = nil
-		for i := range 7 {
-			rec.Keys = append(rec.Keys, pageKey{Node: srvs[0].node.String(), Key: pgKey(byte(1+i), 1)})
-		}
-		rec.Keys = canonKeys(rec.Keys)
-		var all, byRecord []pages.StoreClaim
-		for _, p := range rec.Stores {
-			id, _ := pageStoreID(p)
-			var n []pages.StoreClaim
-			for _, k := range rec.Keys {
-				if k.Node == id {
-					n = append(n, pages.StoreClaim{Node: []byte(srvByID(srvs, id).node), Key: [32]byte(k.Key)})
-				}
-			}
-			if n == nil {
-				n = []pages.StoreClaim{{Node: []byte(srvByID(srvs, id).node)}}
-			}
-			byRecord = append(byRecord, n...)
-		}
-		all = slices.Clone(byRecord)
-		slices.SortFunc(all, cmpClaim)
-		want := all[:pages.MaxNoticeStores]
-		unsorted := slices.Clone(byRecord[:pages.MaxNoticeStores])
-		slices.SortFunc(unsorted, cmpClaim)
-		if slices.EqualFunc(want, unsorted, func(x, y pages.StoreClaim) bool { return cmpClaim(x, y) == 0 }) {
-			continue // this order cuts the same either way
+		if try%2 == 1 {
+			slices.Reverse(rec.Stores)
 		}
 		got, err := pages.ParseNotice(a.s.pageNotice())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.EqualFunc(got, want, func(x, y pages.StoreClaim) bool { return cmpClaim(x, y) == 0 }) {
-			t.Fatalf("the cut is not the first %d in the one order", pages.MaxNoticeStores)
+			t.Fatalf("store order %d: the notice is not the fair cut in the one order", try)
 		}
-		return
 	}
 }
 
@@ -487,18 +484,20 @@ func TestPageTokenGoThenNewKeyHolds(t *testing.T) {
 	}
 }
 
-// TestPageTokenWayGate (L6): until slice 5 reads contacts' doors, a CS2
-// code is refused with a typed error and no way under way is stepped.
+// TestPageTokenWayGate (L6): slice 5 holds the conditions and offers the
+// token's way (pageTokenWayOffered). With the gate shut, as in a build
+// before slice 5, a CS2 code is refused with a typed error and no way
+// under way is stepped.
 func TestPageTokenWayGate(t *testing.T) {
-	if pageTokenWayOffered {
-		t.Fatal("the token's way is offered before slice 5 reads contacts' doors")
+	if !pageTokenWayOffered {
+		t.Fatal("slice 5 holds the conditions, and the token's way is not offered")
 	}
 	w := newPgWorld(t)
 	srv := w.store()
 	a := w.device()
 	tk := &pgTok{key: pgKey(5, 5)}
 	withTok(a, srv, tk)
-	a.s.pg.tokenWay = false
+	a.s.pg.tokenWayShut = true
 	ctx := context.Background()
 	if err := a.s.PageAddStore(ctx, srv.path, pgCS2(t, tk.key, w.clk.Now())); !errors.Is(err, ErrPageTokenNotYet) {
 		t.Fatalf("a CS2 code with the gate shut: %v", err)
@@ -506,16 +505,16 @@ func TestPageTokenWayGate(t *testing.T) {
 	if tk.code != "" || a.s.pg.st.stores[srv.node.String()] != nil {
 		t.Fatal("the way started, or the store was added")
 	}
-	a.s.pg.tokenWay = true
+	a.s.pg.tokenWayShut = false
 	if err := a.s.PageAddStore(ctx, srv.path, pgCS2(t, tk.key, w.clk.Now())); err != nil {
 		t.Fatal(err)
 	}
-	a.s.pg.tokenWay = false
+	a.s.pg.tokenWayShut = true
 	pgDue(a)
 	if pgSteps(tk) != 0 {
 		t.Fatal("a way was stepped with the gate shut")
 	}
-	a.s.pg.tokenWay = true
+	a.s.pg.tokenWayShut = false
 	pgDue(a)
 	if pgSteps(tk) != 1 {
 		t.Fatal("the control: no step with the gate open")
