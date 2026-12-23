@@ -15,6 +15,7 @@
   import { S } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
+  import { pushLayer } from "../lib/navstack.svelte.js";
   import { plural } from "../lib/plural.js";
   import { keysOf, nameOf, offlineNow, postKey, postsBy, visiblePosts, whyLine } from "../lib/social.js";
 
@@ -34,8 +35,17 @@
   // {kind: "connect"}, {kind: "stores"} or {kind: "picture", post, n}.
   let trail = $state([]);
   const view = $derived(trail.at(-1) || { kind: "feed" });
-  const open = (v) => (trail = [...trail, v]);
-  const back = () => (trail = trail.slice(0, -1));
+  // Each view is a layer of its own, so Escape and the system back take one
+  // step at a time and the dialog stays on the stack under them.
+  const layers = [];
+  function open(v) {
+    trail = [...trail, v];
+    layers.push(pushLayer("social-view", back));
+  }
+  function back() {
+    trail = trail.slice(0, -1);
+    layers.pop()?.();
+  }
 
   const people = $derived(new Map((feed?.people || []).map((p) => [p.id, p])));
   const contacts = $derived((feed?.people || []).filter((p) => p.id));
@@ -125,6 +135,7 @@
   });
   onDestroy(() => {
     gone = true;
+    for (const remove of layers.splice(0)) remove();
     api.socialScreenClose().catch(() => {});
   });
 
@@ -238,7 +249,8 @@
           Offline. Showing what is already on this device.
         {:else if !feed}
           {problem ? "" : "Loading…"}
-        {:else if refreshing}
+        {:else if refreshing && !shown}
+          <!-- The first one only: said every minute it is noise. -->
           Refreshing…
         {/if}
       </p>
@@ -254,12 +266,6 @@
                 <span class="mark" aria-hidden="true"><Icon name="alert" size={14} /></span>
                 <div>
                   <span>{w.line}</span>
-                  {#if w.detail && w.detail !== w.line}
-                    <details>
-                      <summary>More</summary>
-                      <p>{w.detail}</p>
-                    </details>
-                  {/if}
                   {#if w.token}
                     <div class="row">
                       {#if cancelling === w.store}
@@ -273,6 +279,12 @@
                         <button type="button" class="link" onclick={() => (cancelling = w.store)}>Cancel the code…</button>
                       {/if}
                     </div>
+                  {/if}
+                  {#if w.detail && w.detail !== w.line}
+                    <details>
+                      <summary>More</summary>
+                      <p>{w.detail}</p>
+                    </details>
                   {/if}
                 </div>
               </li>
@@ -369,6 +381,9 @@
   .social {
     display: flex;
     flex-direction: column;
+    /* The dialog scrolls; squeezed, this would put its bottom fade over the
+       middle of the feed. */
+    flex: none;
     min-height: 320px;
   }
   .connect {
@@ -423,7 +438,7 @@
   summary {
     cursor: pointer;
     color: var(--text-muted);
-    min-height: 24px;
+    line-height: 24px;
   }
   details p {
     margin: 0;
@@ -496,14 +511,21 @@
     margin-top: var(--sp-4);
     min-height: 32px;
   }
+  @media (max-width: 768px) {
+    .connect {
+      margin-inline-end: var(--sp-3);
+    }
+  }
   @media (pointer: coarse) {
     .connect,
     .row button,
     .held,
     .stores,
-    .store button,
-    summary {
+    .store button {
       min-height: 44px;
+    }
+    summary {
+      line-height: 44px;
     }
   }
 </style>

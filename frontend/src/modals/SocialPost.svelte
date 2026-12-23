@@ -9,6 +9,7 @@
   import { highlightCode } from "../lib/highlight.js";
   import { relTime, absTime } from "../lib/forum.js";
   import { humanError } from "../lib/errors.js";
+  import { pushLayer } from "../lib/navstack.svelte.js";
   import { pictures } from "../lib/socialpics.js";
   import { MAX_TEXT, bytesOf, nameOf, postText } from "../lib/social.js";
 
@@ -22,6 +23,10 @@
   let draft = $state("");
   let busy = $state(false);
   let failed = $state("");
+  // Escape and the system back give up the edit or the erase, not the screen.
+  $effect(() => {
+    if (mode) return pushLayer("social-post", () => (mode = ""));
+  });
 
   function menu(e) {
     openContextMenu(
@@ -75,7 +80,11 @@
   }
   const revealKey = (e) => (e.key === "Enter" || e.key === " ") && reveal(e);
 
-  const focus = (node) => node.focus();
+  const focus = (node) => {
+    node.focus();
+    // The buttons under what was just opened come into view with it.
+    node.closest("form, .confirm")?.scrollIntoView?.({ block: "nearest" });
+  };
 </script>
 
 <article class="post" aria-label="Post by {own ? 'you' : name}">
