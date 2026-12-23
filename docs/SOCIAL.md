@@ -266,25 +266,33 @@ and below the stored version.
 |---|---|---|
 | `open(A.pub, token)` | the allocation key `A` | the token verifies and was not spent this period |
 | `renew(A.pub)` | `A` | the allocation exists; the store has room |
-| `slot(A.pub, W.pub)` | `A` | at most 12 slots in an allocation |
+| `slot(A.pub, W.pub)` | `A`, and `W` for its claim (slice 2a item 5) | at most 12 slots in an allocation |
 | `put(W.pub, name, …)` | `W` | the slot is in a live allocation; for `head`, version is the stored one plus one and the epoch does not fall; quota; the hash is not blocked |
 | `del(W.pub, name, …)`, `drop(W.pub, …)` | `W` | as above |
-| `get(slot, name)` | nobody | the egress account; answers with the size first |
-| `heads(since)` | nobody | `since` is one of six fixed spans; one a minute per session, from its own tenth of the cap |
+| `get(slot, name)` | nobody; the reader must hold the slot itself (3.4: the table of heads does not give it) | the egress account, charged for what is sent; answers with the size first |
+| `heads(since)` | nobody | `since` is one of six fixed spans; one a minute per session, from its own tenth of the cap; slots are named by a hash a reader can compute and `get` does not take (3.4) |
 
 **Admission.** A token is a blind signature by the store's operator over a
 random value and a period (RFC 9474; one period is 35 days). The operator
 hands a person a code. The device asks for the token through the relay, under
 a throwaway identity used for nothing else, and presents the code. It spends
-the token under a different throwaway identity after a random delay of up to
-two days; until then the page is served device to device. The operator
+the token under a different throwaway identity (a write session's, §10, slice
+3a as built, item 3) after a random delay of up to two days; until then the page is served device to device. The operator
 knows which code it honoured, so which person, and not that person's address.
-It cannot tell by cryptography which allocation that person opened. On a
-store of N pages that hides one among N, and section 5 says how little that is
-when N is small.
+An operator that runs the stock store, and anyone who takes its disk, cannot
+tell by cryptography which allocation that person opened. An operator that
+changes its store can: blindness hides which token a signature became, not
+which key made it, so a store that hands each person a key of their own
+knows at `open` whose token it is. Only people comparing the key they were
+given with each other catches that, and that check is not built yet (slice
+2b as built, item 9; a requirement on slices 3, 4 and 8 before the token is
+offered to people). On a store of N pages the stock store hides one among N,
+and section 5 says how little that is when N is small.
 
 Until the token scheme has had its review, a private build admits by the code
-alone: the store then knows which person opened which allocation.
+alone: the store then knows which person opened which allocation. (Slice 2b
+built the token; it is off by default until that review. As built: §10,
+"Slice 2b as built".)
 
 Without a token an account has no allocation, and its page is served device
 to device only (3.10).
@@ -331,16 +339,42 @@ The first chunk is the card, or the newest posts (Khwarizmi's `Item` and
 most 500 posts in at most 32 chunks, so the hash list is at most 1 KiB. Older
 chunks are objects named by their hash.
 
-**A door head** (5.7, 10.3, 19.5 or 38 KiB for 64, 128, 256 or 512 rows, with its notice):
+**A door head** (5.7, 10.2, 19.2 or 37.2 KiB for 64, 128, 256 or 512 rows, with its notice; the exact layout and sizes are in section 10, "Slice 1 as built"):
 
-    W.pub 32 ‖ epoch 4 ‖ SHA-256(T)[:16] ‖ version 8 ‖ expiry 4 ‖
-    rows ‖ sig 64
-    row  = tag 8 ‖ AEAD(k, S ‖ room slot)            8 + 48 + 16 = 72 bytes
-    tag  = HKDF(P, "row"  ‖ door ‖ e ‖ SHA-256(T))[:8]
-    k    = HKDF(P, "wrap" ‖ door ‖ e ‖ SHA-256(T))
+    W.pub 32 ‖ epoch 4 ‖ removed head 16 ‖ members head 16 ‖ version 8 ‖
+    expiry 4 ‖ notes 32 ‖ rows ‖ notice nonce 24 ‖ notice 1,040 ‖ sig 64
+    row   = tag 8 ‖ AEAD(k, S ‖ room slot)           8 + 48 + 16 = 72 bytes
+    head  = HKDF(O, "removed head" ‖ ring ‖ e ‖ SHA-256(T))[:16]
+    mhead = HKDF(O, "members head" ‖ ring ‖ e ‖ SHA-256(T) ‖ version ‖ SHA-256(M))[:16]
+    tag   = HKDF(P, "row"  ‖ door ‖ e ‖ head ‖ mhead ‖ version)[:8]
+    k     = HKDF(P, "wrap" ‖ door ‖ e ‖ head ‖ mhead ‖ version)
 
-Rows are sorted by tag and filled to the class with filler rows derived
-from `O`, the ring, `e` and `T`, which look random to everyone else. A row is
+`M` is the set of contacts with a row, sorted, each with a value derived
+from its pair key `P`, so a contact re-paired on one device and not yet on
+another makes another member set. Such a device must not write the door at
+all once the re-pair's epoch has started; 3.8 says how it knows. The members head is keyed by `O` for the
+same reason as the head, and takes the version so that it is new with every
+version and two doors do not show whether the members changed between them.
+It takes `T`, so the two branches of a fork carry different members heads
+whether or not their audiences match. A reader copies it, as it copies the
+head.
+
+The head is keyed by `O`. An unkeyed `SHA-256(T)[:16]` (this section's first
+draft) could be tested against a candidate list: `T` is a few entries, each the
+hash of a public account key and a small counter, and a store or any former
+contact recovered a shut-out in milliseconds (review F1). It also gave every
+door of an owner who never removed anyone one constant, and told a removal from
+a clock epoch. Keyed, and bound to the ring and `e`, the same bytes come only
+from the same `(O, ring, e, T)`, so devices of one account still agree and a
+fork (one `e`, two `T`) still shows as two values, and nobody without `O` can
+test a guess. A reader never computes it; it copies the 16 bytes.
+
+Rows are filled to the class with filler rows derived from `O`, the ring,
+`e`, `T`, `M`, the version and the row's index, which look random to everyone
+else, and then sorted as whole 72-byte rows. Every row changes with every
+version and with every member set, so two doors of one epoch do not show
+which contacts were added between them, and two doors of one version built
+with different members (two devices racing) share no row. A row is
 the one exception to the random nonce: its nonce is fixed at zero, which is
 sound because each `k` seals exactly one plaintext, `S` and the room slot
 being functions of the same inputs as `k` (3.6). Slice 1 has a test that no
@@ -355,8 +389,17 @@ a multiple of 64 KiB, in a blob slot that has no head. Pictures go through
 the existing cleaner, scaler and previewer unchanged.
 
 **The table of changed heads.** One entry per slot whose head changed in the
-span asked for: `slot 16 ‖ version 8 ‖ SHA-256(head)[:16]`, 40 bytes. A device
-always asks for the whole table. `since` is one of 1 hour, 6 hours, 1 day,
+span asked for: `hid 16 ‖ version 8 ‖ SHA-256(head)[:16]`, 40 bytes, where
+`hid = SHA-256("concord store heads v1" 0x00 ‖ slot)[:16]`, sorted by `hid`.
+A device always asks for the whole table, and finds the slots it reads by
+hashing them. **Changed in review 2a (F3a):** the table first listed slots
+themselves. `get` needs nothing but a slot and a name, and `head` is a fixed
+name, so anyone who fetched the table could read every door and room head on
+the store: every page's size class, every sealed head kept for the day a key
+leaks, and every page's floor of egress spent by a loop (3.3 says a looping
+reader reaches only the floors of pages it knows). A reader is meant to hold
+a slot because a door or a pairing gave it (3.6, 3.7); the hash keeps that
+true, since nobody can go from `hid` back to the slot. `since` is one of 1 hour, 6 hours, 1 day,
 3 days, 7 days or everything, so a cursor cannot mark a device.
 
 **Round trips,** each through the relay:
@@ -388,12 +431,19 @@ A device never speaks to a store as itself or from its own address.
   inside the circuit is between the throwaway key and the store's key.
 - **The relay rule.** A rendezvous may list store nodes it will hold a
   reservation for. Circuits to them come from a pool of their own, so they
-  never take one of the 64 circuits that carry people behind NAT. Each
-  client address (a /64 for IPv6) has a daily byte budget for store circuits,
-  and the relay has a daily total; the per-circuit allowance is set well
-  above a session's needs so an honest session is not cut. A stranger looping
-  `heads` spends its own address's budget at the relay and the `heads` tenth
-  at the store, and nothing else.
+  never take one of the 64 circuits that carry people behind NAT, and the
+  pool is held to a quarter of the relay resources both share, so it never
+  starves them. Each client address (a /64 for IPv6) has a daily byte budget
+  for store circuits, counted again at its /56 and /48 (an IPv4 address at
+  its /24) with a small multiple of it, and the relay has a daily total; the
+  per-circuit allowance is set well above a session's needs so an honest
+  session is not cut. A full pool, or a full share, does not just refuse: a
+  newcomer that holds less takes the place of the biggest holder's oldest
+  circuit, so no handful of addresses keeps everybody else out. A stranger looping `heads` spends its own address's
+  budget at the relay and the `heads` tenth at the store. Whoever holds many
+  /48s still holds many budgets, and whoever spends the relay's daily total
+  first closes the pool for everybody until the UTC day turns (slice 3b as
+  built, item 11).
   This is the third of the asks in Khwarizmi's boards study, narrowed: the
   destination is a listed store, not an arbitrary host, and nothing reaches a
   user's device through it.
@@ -404,7 +454,7 @@ the relay, and slots. Section 5 is exact about each.
 
 If a device's rendezvous and its store are run by the same person, the app
 does not pretend. It says, in Social's settings: "One operator can see who reads
-whose page." DM-METADATA §2 sets the same rule for its second node.
+whose page." (How the device knows: §10, slice 3a as built, item 8.) DM-METADATA §2 sets the same rule for its second node.
 
 A circuit is a Noise session (POST-QUANTUM row 6), so the names of slots, not
 their content, would be open to a recorder with a future quantum computer.
@@ -429,7 +479,7 @@ the content under the new `S` and put the new room, then put the door with
 one row per current member. Readers see the door change in the table of
 heads, fetch it, open their row, and read the new room. The old room is
 dropped. Every member does one extra request. The owner uploads the door (at
-most 37 KiB) and the ring's text.
+most 37.2 KiB) and the ring's text.
 
 It happens every 30 days, at a removal, at a re-admission, and at a re-pair
 (3.8).
@@ -449,10 +499,12 @@ and does not pass through a store. A device applies three rules:
 **Forks.** Two devices that hold the same `(e, T)` derive the same secret
 and the same room, and for the same contacts the same door, byte for byte, so
 racing to publish an epoch on different stores cannot diverge. If one of them
-has a newer contact, its door has one more row and the higher version. Two devices that hold different `T` for the
+has a newer contact, its door has one more row and the higher version; if
+both race to one version with different contacts, their doors share no row
+(the members head, 3.4), so neither shows the other's contact. Two devices that hold different `T` for the
 same `e` derive different secrets and different rooms. A reader that meets two
-doors with one epoch and two different `SHA-256(T)` knows it is a fork, reads
-both, and waits. Each owner device, on learning the other's record, moves to
+doors with one epoch and two different removed heads knows it is a fork, reads
+both, and waits (`AssemblePage` returns `ErrFork`). Each owner device, on learning the other's record, moves to
 `e + 1` with the two sets merged contact by contact, the higher counter
 winning, and both doors are replaced. So a contact shut out on one device and
 let back in later on another ends as the later act says, and a heal neither
@@ -474,7 +526,7 @@ about, and asks whether to post anyway.
 
 Khwarizmi's codes and proofs stand (`internal/pages/code.go`): a 128-bit
 one-time secret, HMAC proofs bound to both peer ids, redeem once, "met" for a
-code shown in person. Two additions to the same two frames. The scanner sends
+code shown in person (and only a code that arrives by camera or NFC counts: item 18 of §10). Two additions to the same two frames. The scanner sends
 an ephemeral ML-KEM-768 encapsulation key and an X25519 key; the issuer
 answers with the ciphertext and its own X25519 key.
 
@@ -513,7 +565,35 @@ Three notes exist in the first version:
   takes it only from a device whose certificate verifies and is not revoked
   by anything it has seen, replaces `P`, and starts a new epoch. The unlinked
   device held the old `P` but not the owner's keys, so it cannot read the new
-  one and has no row from then on.
+  one and has no row from then on, provided no owner device writes a door of
+  the new epoch with the old `P` (below).
+
+**A door after a re-pair.** `(e, T)` reaches the owner's other devices in
+Notes (3.6), the contact table with `P` in the owner slot (3.9), so a device
+can hold `e + 1` and the contact's old `P`. Its door would have a row under
+the old `P`, and that row holds the same `S` and room slot as the new key's
+row in the door of the device that took the re-pair: `S` and the room depend
+on `(O, ring, e, T)`, never on `P`. The unlinked device knows the door's name
+and holds the old `P`, so from that one door it reads the whole epoch, and
+the contact's good device finds no row there and takes itself as removed.
+The rule:
+
+- The Notes record that starts a re-pair epoch carries, beside `(e, T)`, the
+  `MemberKeyID` of the pair key it replaced (sealed in Notes like the rest;
+  the key id is the same on both sides of the pair, so it never leaves a
+  device in the clear).
+- Before it writes a door, a device passes every replaced key id it holds
+  for the ring as `DoorInput.Replaced`. `BuildDoor` refuses a member that is
+  not shut out and is still listed with one (`ErrReplacedKey`).
+- On that error the device puts no door. It reads the owner slot, takes the
+  new `P`, and builds again; until it has the new `P` it writes nothing for
+  that ring, as with rule 1 of 3.6.
+
+The core enforces the check once it is given the list; carrying the list in
+Notes, passing it, and not writing on `ErrReplacedKey` are slices 4, 6 and
+7's duty. A re-pair key already in the table, sent by two contacts or by one
+person from two accounts, is refused at the re-pair (slice 7); `BuildDoor`
+names it `ErrSamePair` if it gets that far.
 - **New owner secret.** When the owner unlinks a device, the account draws a
   new `O`, which changes every door. The old doors, on each store, get a last
   notes object with an entry per contact: the new doors and a new pair key,
@@ -619,7 +699,7 @@ gets one right outside pages: its DM invite skips the Requests tray.
 | Evict the longest-idle slot when full | Favours whoever writes constantly |
 | A read ticket per reader device | The store counts and follows each reader |
 | Records signed by the account key | A transferable proof in every reader's hands |
-| A key tree for O(log N) rows | At 512 the whole table is 37 KiB |
+| A key tree for O(log N) rows | At 512 the whole table is 37.2 KiB |
 | A reference store run by the project | A new party that sees metadata for everyone, and a host of content the project answers for. A member's node is neither |
 | Relocation by mailbox as the normal path (revision 2) | A thousand deposits from one address to a thousand tags is the contact list, to the rendezvous |
 | One throwaway session for everything (revision 2) | The store sees the owner of one page read the others |
@@ -650,8 +730,15 @@ run them.
    it knows. The blind token hides which of its N allocations is whose, and
    no more: with N pages it is one among N, and the operator can narrow it by
    when a page first appeared (hence the delay before spending), by its size
-   class, and by when it is written. On a store of five friends this is close
-   to knowing. A person who needs it not to be known runs their own store.
+   class, and by when it is written. The set a page hides in is the codes
+   redeemed in the same two days, not N, and on a friends' store that is
+   often one. On a store of five friends this is close to knowing. A person
+   who needs it not to be known runs their own store.
+   This holds against an operator that runs the stock store. One that
+   changes its store to give each person a key of its own learns whose
+   token each `open` spends, and nothing the person sees differs, until
+   contacts compare the key ids they were given (slice 2b as built, item 9:
+   required, not built).
 
 It does not learn any address of a user, any account or device key by
 cryptography, any content, card or name, or who is shut out.
@@ -660,7 +747,19 @@ cryptography, any content, card or name, or who is shut out.
 that opens a store circuit, to which store, when, and how many bytes each
 way. So it knows who uses Social, which store they use, and roughly when
 someone posted a picture. It does not learn any slot. It learned every
-device's address already.
+device's address already: a device opens a store's circuit only through a
+relay on its own rendezvous list, never one a path or a contact names, and
+dials that relay only at the addresses its list gives, never at one a path
+names (slice 3a fix round, item F4; fix round 2, item R1).
+
+**One relay per device, stated.** A device reaches a store through one
+relay for all its sessions, token, write and read alike (`pagenet.Device`).
+A store that reserves at more than one relay sees which relay each session
+came through, so with several relays the relay id splits the store's users
+into groups and joins one device's sessions across kinds within its group.
+With the one relay a store has in 3b, this shows nothing; a store with
+more must expect it, and choosing the relay per session among the store's
+is left until a store has more than one (review 3a, L6).
 
 **Together,** a relay and a store that compare logs match a circuit's time
 and size on both sides and get the address that reads and the address that
@@ -680,7 +779,8 @@ reconnect by code. A re-pair or a bye by mailbox is a handful of deposits,
 and shows the rendezvous one pair, as a DM deposit does today.
 
 **The other reader of the table of heads.** Anyone may fetch it. It shows
-that opaque slots changed and when. A former contact knows the door it used
+that opaque entries changed and when; an entry is a hash of a slot (3.4), so
+a stranger learns no slot it can read. A former contact knows the door it used
 to read, so it sees when that ring starts an epoch, and on a store with few
 pages it can guess which new slot is the new room and from then on see when,
 not what, the owner posts. A busy store hides it among others. Stated, not
@@ -689,6 +789,21 @@ fixed.
 **A contact learns** the owner's device keys and rendezvous nodes (in the
 reach), the audience's size class from the door, and that the owner has a
 note for somebody when a notes object appears.
+It also reads each ring's epoch in the clear. A ring starts at a random epoch
+below 2^31 (§10 item 20), so the number counts nothing; a change between two
+doors it has seen shows that something happened (a clock epoch, a shut-out, a
+re-pair) and not which. The door's removed head is keyed by `O` (§3.4), so it
+shows only whether two doors agree, never who is in the set. The members
+head is keyed by `O` and bound to the ring, `e`, `T` and the version (§3.4).
+It shows one thing: for two doors of one ring, epoch, `T` and version (two
+devices racing), whether they were built for the same members with the same
+pair keys. It never shows who the members are, how many, or who differs;
+doors that differ in ring, epoch, `T` or version carry unrelated values, so
+across versions and across the two branches of a fork it shows nothing. In
+a race the rows show the same bit (all equal or none shared), which is the
+price of byte-identical doors. A contact is not the only one who sees it: a
+store offered both racing doors (it reads the one it refuses), and a former
+contact who still knows the door's name, see the same bit and nothing more.
 
 **Against today.** A DM deposit names both peer ids to the rendezvous
 (DM-METADATA §1.4). Khwarizmi's design names both peer ids to any relay
@@ -741,7 +856,30 @@ neither is a proof. The 35-day ceiling bounds it.
 For each live allocation: the current room of each ring, the previous one for
 at most its remaining days, the doors, and the sealed pictures of posts not
 yet expired or erased. Nothing older than 35 days past its owner's last
-touch. Whatever logs the operator chose to keep.
+touch. Whatever logs the operator chose to keep. Besides, as bookkeeping
+(slice 2a item 13): each slot's public key and counters, a dropped slot's for
+35 days after the drop; the ids of allocations and slots the operator removed,
+for good, so their keys stay refused; blocked hashes; the hashes of unspent
+codes; with the token on, a hash of each token spent this period and the
+last (slice 2b item 6), dropped a period after its own ends, and the lowest
+period a token may still name, for each token key the store has taken a token
+of, with that key's id; the day's three egress totals; and the time
+of the last GC. No table gives the order its rows were written in to SQL:
+each is keyed by a hash with no row id, except the objects, whose row ids are
+random (slice 2b item 6). The file is another matter: a page of a table
+keeps its rows where they were written, so a forensic reader of the raw file
+could read the order of opening from it. The GC therefore writes the tables
+and indexes that hold a row per page, per code or per spent token again in
+key order every ten minutes, when something was written, and at a clean
+stop; what is written since the last GC lies in order until the next. An
+object put again is written on new pages, so where its bytes lie in the file
+follows its last put, not its first (but on a full store, which writes it
+over in place); and the few rows that share a leaf lie in the order they were
+last put (slice 2b item 6). The sorter's temporary files stay in the store's
+directory. A
+running store checkpoints its write-ahead log after every erasure, within a
+second unless a reader holds the log, so what was erased is not on the disk
+of a store seized while it runs.
 
 What opens it: a current ring secret, which is on the devices of the owner
 and of each current reader. So a store's disk together with one reader's
@@ -752,7 +890,11 @@ only. A kept picture's ciphertext stays while it is kept; its key is only in
 the current room.
 
 The disk does not hold: any key, any account or device key, any address of a
-user (those were at the relay), or the contact list. The owner slot holds the
+user (those were at the relay), or the contact list. It holds the node's own
+keys: `node.key`, and with the token on the operator's token key
+(`token.key`). Seizing the token key lets the seizer mint tokens, that is
+admit itself; it does not link any token to the code that bought it, which
+the blind signature hides from the key's holder too (slice 2b item 8). The owner slot holds the
 contact table sealed under `O`.
 
 ### 6.5 Takedown
@@ -802,7 +944,7 @@ sizes in 3.4.
 |---|---|---|---|
 | A text post, per store | 4 to 16 KiB | the same | the same |
 | A picture post, per store | picture (0.3 to 0.8 MiB typical) + preview (about 40 KiB) + head | the same | the same |
-| A new epoch (monthly, or a removal) | 5.7 KiB door + the ring's text | 10.3 KiB + text | 38 KiB + text |
+| A new epoch (monthly, or a removal) | 5.7 KiB door + the ring's text | 10.2 KiB + text | 37.2 KiB + text |
 | CPU for a new epoch | 64 wraps, under 1 ms | 128 | 512, about 1 ms |
 | A new contact | about 8 KiB of handshake; the door again | the same | the same |
 | Moving stores | the doors again | the same | the same |
@@ -820,7 +962,7 @@ in a day (about 400 entries) and each page's four heads are refreshed weekly
 |---|---|---|---|
 | Table of heads on open, once a day | 40 KiB | the same | the same |
 | Feed, first screen: 20 rooms and 20 previews | about 1 MiB | the same | the same |
-| A followed ring's new epoch | one door, 5.7 to 38 KiB | the same | the same |
+| A followed ring's new epoch | one door, 5.7 to 37.2 KiB | the same | the same |
 | State | 3 KiB | 30 KiB | 150 KiB |
 | Background radio for Social | none | none | none |
 
@@ -866,7 +1008,7 @@ own store. That is a different feature, and it is not designed here.
 | Writes or defaces the page | Fails. It holds `S`, not `W` |
 | With a store, forges a post to other readers | Fails. The head is signed, and `W.pub` hashes to the slot the door gave each reader |
 | Learns who the other contacts are | Fails. Rows are tags under keys it does not hold. It learns the size class |
-| Reads in a loop | Spends the shared egress and then that page's floor on that store, for that day. Other pages keep theirs; this page has its other stores and the direct path; removal ends it |
+| Reads in a loop | Spends the shared egress and then that page's floor on that store, for that day. Other pages keep theirs; this page has its other stores and the direct path. **Removal does not end it** (review 2a F3d; this row first said it did): the door's key is fixed for the life of `O`, so a removed contact knows the door's slot for good and can spend that page's floor on every store, every day. It reads only the door, which shows it nothing new (6.2) |
 | Forwards a link code | The first redeemer gets in, marked not met; the owner sees a new contact |
 | As a publisher: oversized pictures | Refused from the stated size, then from the reply's first bytes; decode bounded from the header by `imgscale`; decoded once |
 | As a publisher: a flood of posts | 500 posts and 32 chunks; a reader fetches what it scrolls to, within a per-contact daily meter |
@@ -884,7 +1026,7 @@ own store. That is a different feature, and it is not designed here.
 | Keeps erased ciphertext | Works; useless without a reader's key |
 | Removes a row from a door | Fails: the door is signed whole |
 | Links a read session to a person | Needs the relay's logs |
-| Links a page to the person it admitted | One among the N it admitted, narrowed by timing; section 5 |
+| Links a page to the person it admitted | Running the stock store: one among the N it admitted, narrowed by timing; section 5. Changing its store to give each person a key of its own: **works, unseen**, until contacts compare key ids (slice 2b as built, item 9; required before the token is offered to people) |
 | Links a page's owner to what that device reads | The write and read sessions are separate; it can guess from their timing on a small store |
 
 **A malicious relay.** Sees who uses the store and how much. Cannot read or
@@ -895,6 +1037,22 @@ names for. Can fetch the table of heads, which is opaque, once a minute a
 session, until its address's budget at the relay is spent; that spends the
 `heads` tenth at the store and no page's floor. Gets silence from a device on
 the direct path.
+
+**A stranger with many identities** (slice 2a as built, item 2; fix check 2a
+r2, findings 1 and 3). Peer ids are free. On a 1 GB store: 16 ids, or 8
+direct addresses, that keep opening silent streams keep the transient scope
+full, and every new stream, the owner's included, is refused while they
+do; 13 ids that each know a different page's slot (contacts or former
+contacts), or 4 IPv4 addresses that do, hold the whole 128 MiB of request
+and reply memory, so a 14th page's reads are refused. Nothing is read,
+written or kept on the disk; it is an outage for as long as they keep at
+it. The per-peer and per-address caps make it take that many; they cannot
+make it take more, because a store that lets strangers read cannot count
+people. Slice 2b does not close it (this entry first said it did): reading
+takes no token, and writing already took a code. Slice 3 is what closes it
+(the relay's per-address budgets bound how many ids one client brings
+through, and the store takes circuits only from its relays). Until then: a
+public listener on a small box is the operator's risk.
 
 **Someone with tokens to spend.** Gets one 16 MiB allocation per token for 35
 days, with a floor of egress. Bounded by the operator's issuance; removed by
@@ -940,11 +1098,15 @@ classical, which matters only to a forger who is present.
    contact graph, the class of fact DESIGN §6.4 says a node cannot learn. The
    argument against: DMs already show the rendezvous who leaves mail for
    whom. True, and not a reason to add to it.
-2. **Which blind signature.** There is no implementation in `go.mod`.
-   *Recommend RFC 9474* (blind RSA): it needs only `crypto/rsa` arithmetic
-   and has test vectors. It is new cryptographic code and gets its own review
-   before a public release. Private builds admit by code alone until then.
-   **Open.**
+2. **Which blind signature.** *RFC 9474, RSABSSA-SHA384-PSS-Randomized,*
+   built in slice 2b (`internal/pagestore/blindrsa`; §10, "Slice 2b as
+   built"). It is not `crypto/rsa` arithmetic alone, as this item first
+   said: `crypto/rsa` has no raw private-key operation, so the arithmetic is
+   `filippo.io/bigmod`, the constant-time library `crypto/rsa` itself is
+   built on, which was already in `go.mod`; `crypto/rsa` verifies. All four
+   Appendix A vectors pass. It is new cryptographic code and gets its own
+   review before a public release; the switch stays off and private builds
+   admit by code alone until then. **Open until that review.**
 3. **How a person gets a store.** *Recommend:* run `concord --node` yourself,
    or take a code from a friend or a guild that runs one. With none, a page
    is device to device. Whether the guild screens should offer "host pages
@@ -991,6 +1153,232 @@ later secret; a reader accepts only heads the owner signed; a re-pair from a
 revoked device is not accepted; a device never publishes below an epoch it
 has received.
 
+**Slice 1 as built: exact encodings and deviations.** Written by the
+builder of `internal/pages`, in the branch that builds it. Where this list and
+3.4, 3.6 or 3.7 differ, this list is what the code does, and why.
+
+1. *Row tag and row key take the door's removed head, not the hash of `T`.* A
+   reader cannot compute anything from `T`, only from the 16 bytes the door's
+   header carries, so `tag = HKDF(P, "row" ‖ door slot ‖ e ‖ head ‖
+   members head ‖ version 8)[:8]` and `k` likewise (the version: item 12; the
+   members head: item 4), where `head =
+   HKDF(O, "concord page removed head v1" ‖ ring 1 ‖ e 4 ‖ SHA-256(T))[:16]`,
+   keyed by `O` so the header does not let anyone test a guess at `T` (§3.4,
+   review F1). The row key takes 16 bytes of a PRF output under
+   `O`, not 16 bytes of an unkeyed hash, so nobody outside can search for two
+   removed sets that share it (review F11). `S`, `W_room` and the filler rows keep the full hash, under `O`.
+   "door" is the door's 16-byte slot.
+2. *The code secret enters the pair key as 32 bytes.* `hybrid.Derive` takes
+   only 32-byte secrets and the code secret is 16, so the third secret is
+   `HKDF(code secret, "concord page code v1")`. The salt is
+   `hybrid.Transcript` of, in this order: the label, the code id, the code's
+   mode (one byte, item 18), the scanner's challenge, the issuer's challenge, the issuer's device id, the
+   scanner's device id, the scanner's ML-KEM encapsulation key, the
+   scanner's X25519 key, the issuer's ML-KEM ciphertext, the issuer's X25519
+   key. Each is length-prefixed by `hybrid.Transcript`.
+3. *The notice has a synthetic nonce.* A random nonce would make two
+   devices' doors differ and break "byte for byte". Its nonce is
+   `HKDF(S, "concord page notice nonce v1" ‖ SHA-256(header ‖ padded
+   notice))[:24]`, from `S` under its own label rather than from the notice
+   key, so it repeats only where the whole sealed notice repeats. The
+   notice's associated data is the 112-byte header (everything before the
+   rows). This is the second exception to
+   the random-nonce rule, after the row.
+4. *Byte-identical doors need the same version and expiry; one version
+   names one member set.* Both are inputs. The version is the stored one plus
+   one (3.3: the store takes a door head only at that version, and
+   `AssemblePage` refuses one below the last seen, across epochs too), so it
+   is a counter, never a hash: a hash is not monotone and would be refused
+   or roll back at random, and a notice-only change at the same members needs
+   a new version too (review N1). The expiry must come from the epoch, not
+   the device's clock, or two racing devices sign different bytes. This
+   holds for doors only: a room head and an older chunk have a random nonce,
+   so slice 6's "two devices leave identical bytes" means identical doors,
+   and identical room *contents*, not room bytes.
+   Since the version is a counter, two devices can reach one version with
+   different members. Were the rows a function of the version alone, their
+   doors would share every row but the differing contacts', and anyone who
+   holds both would see who differs (measured: one row of 64). So the core
+   mixes the member set into every row: the header carries a **members
+   head**, `HKDF(O, "concord page members head v1" ‖ ring 1 ‖ e 4 ‖
+   SHA-256(T) 32 ‖ version 8 ‖ SHA-256(M))[:16]`, which the row tag and row
+   key take after the removed head, and the filler rows take `SHA-256(M)`
+   itself. `M` is the members with a row (not out in `T`), sorted by id,
+   each as its id and `HKDF(P, "concord page member key v1")`, hashed as
+   `SHA-256("concord page members v1" ‖ count 4 ‖ (id 32 ‖ key id 32) ...)`.
+   The pair key is in it, so a contact re-paired on one device and not yet
+   on another gives doors that share no row, not all rows but one (review
+   N123 finding 1). Keyed by `O`, nobody without `O` can test a guess at
+   `M`; with the version in it, it is new with every version, so it does not
+   show whether the members changed; with `T` in it, the two branches of a
+   fork do not show whether they have the same audience (review N123
+   finding 2).
+   One version with the same members gives the same bytes on every device;
+   with different members, doors that share no row
+   (`TestDoorRowsChangeWithMembers`, `TestDoorRaceSharesNoTagOrBody`,
+   `TestDoorRepairSharesNoRow`). Callers keep the version as stored + 1.
+   That is not the whole rule after a re-pair. The core keeps the two doors
+   of a re-pair race unlinkable, but the stale device's door still gives the
+   old pair key a row with the new epoch's `S`, since `S` does not depend on
+   `P`. So a device passes the replaced key ids from Notes as
+   `DoorInput.Replaced`, `BuildDoor` refuses a member still holding one
+   (`ErrReplacedKey`, `TestDoorRefusesReplacedKey`), and the device then
+   syncs its contact table before it writes (§3.8, "A door after a
+   re-pair"). Two members with one pair key give `ErrSamePair`
+   (`TestDoorRefusesSamePair`).
+5. *The door's exact layout:* `W.pub 32 ‖ epoch 4 ‖ removed head 16 ‖
+   members head 16 ‖ version 8 ‖ expiry 4 ‖ notes 32 ‖ rows ‖ notice nonce 24
+   ‖ notice 1,040 ‖ sig 64`. `notes` names the sealed-notes object (zeros for none) in the
+   clear, since the store sees the object anyway. The notice is a 1,024-byte
+   padded plaintext (1,020 bytes of content). Real rows come first, then
+   filler row `i` for `i` from the number of real rows up to the class:
+   `HKDF(O, "filler" ‖ ring 1 ‖ e 4 ‖ SHA-256(T) ‖ SHA-256(M) ‖ version 8 ‖
+   i 4)`, 72 bytes.
+   All rows are then sorted bytewise as whole 72-byte rows, not by tag, and
+   a parser refuses any door whose rows are not in strictly rising order (so
+   two equal rows are refused too). Sizes: 5,848, 10,456, 19,672
+   and 38,104 bytes (the 512-row door is 37.2 KiB).
+6. *The room's exact layout:* as 3.4; the sealed body is `count 1 ‖ SHA-256
+   of each older chunk ‖ the first chunk (JSON)`, padded, with the 48-byte
+   header as associated data. At most 31 older chunks (32 with the first).
+   Older chunks are `nonce ‖ seal` padded to the same three classes, with
+   `"concord page chunk v1" ‖ 0x00 ‖ W.pub` (the room's key) as associated
+   data, named by the hash of the object.
+7. *Head signatures carry a label* (`concord page door head v1`,
+   `concord page room head v1`, each followed by one 0x00 byte), so a door
+   can never pass as a room. The signed message is that label ‖ every byte
+   of the head before the signature.
+8. *Three derivations 3.6 implied and did not name:* `W_blob = Ed25519(HKDF(O,
+   "blob sign"))`, `W_owner = Ed25519(HKDF(O, "owner sign"))` and the owner
+   slot's seal key `HKDF(O, "owner seal")`.
+9. *HKDF encoding.* HKDF-SHA256, `O`, `S` or `P` as input keying material, no
+   salt, info = label ‖ each field as a 4-byte length and its bytes. Labels
+   are `concord page <name> v1`. `T` is hashed as SHA-256("concord page removed
+   v1" ‖ count 4 ‖ (contact 32 ‖ counter 4) sorted by contact, zero counters
+   left out); the hash is an input under `O`, never published (item 1). A
+   contact is named in `T` by SHA-256 of its account key.
+   The label itself is not length-prefixed, so no label may be a prefix of
+   another; `TestLabelsPrefixFree` checks every `concord page` string in the
+   package. Padding everywhere is `length 4 (big-endian) ‖ body ‖ zeros` to
+   the class size, and a parser refuses a length past the end or any
+   non-zero filler.
+   Vectors: `internal/pages/testdata/vectors.py`, computed apart from the Go.
+   Besides every key, it builds one whole door from fixed inputs, with its
+   own XChaCha20-Poly1305 (HChaCha20 over the `cryptography` package's
+   ChaCha20-Poly1305) and Ed25519, and pins its SHA-256; it also pins the
+   notice nonce, the code id (`KID`) and both code proofs (with the mode,
+   item 18). It also builds a room head, an older chunk and a picture blob
+   with fixed nonces: Go opens the first two, and seals the third with the same
+   nonce and compares the hash, so the layouts, labels and associated data of
+   the objects whose real nonces are random are pinned too
+   (`TestSealedObjectVectors`). The fuzz targets for the parsers re-sign or
+   re-name what they mutate, so they reach past the signature and hash checks.
+10. *A picture's `Media` carries a 32-byte key;* the nonce is in the blob.
+    The blob is `nonce ‖ seal(length ‖ picture ‖ zeros)`, a multiple of
+    64 KiB, at most 5 MiB, with `"concord page picture v1"` as associated
+    data.
+11. *The Tamarin model is `docs/formal/pages.spthy`,* run by `scripts/formal.sh`
+    with the lemma lists `docs/formal/pages.lemmas` and `docs/formal/pages.device.lemmas`
+    (the second with `-DDEVICE`). Every lemma is verified; `docs/formal/README.md`
+    lists them. Lemma 3 is `repair_accepted_only_as_sent`: the refusal of a
+    revoked device is the rule `not_after_revocation`, and the lemma shows
+    what is accepted is what the named device sent.
+12. *The version is in every row.* Row tag, row key and filler all take the
+    door's version (and the member set, item 4). Without it, rows depend on `(P, door, e, T)` only, so
+    within an epoch they stay put, and the store, any contact or any former
+    contact who keeps two doors sees one row appear for each contact added
+    between them, and counts the adds (section 5 promises the size class
+    only). With it, every row of every version is new, and an add looks like
+    a notice change. A row key still seals one plaintext: `S ‖ room slot` is
+    the same for every version of an epoch.
+13. *The removed set is capped where it grows.* `T` is never pruned: an
+    entry dropped on one device would lose to any copy that kept it. So
+    `ShutOut` refuses a new contact once `T` holds `MaxRemoved` (1,024)
+    entries, and `Merge` refuses a result past it, both with
+    `ErrRemovedFull`. A refused shut-out is not made, and so it **fails open
+    for that contact**: they keep their row (`TestRemovedFullFailsOpen`; an
+    earlier draft said "fails closed", which was wrong, review F5). The
+    caller's duty on `ErrRemovedFull` from a shut-out: leave the contact out
+    of `Members`, start an epoch, and tell the owner the set is full;
+    `BuildDoor` cannot do it, since it never sees who was refused. A device
+    whose merge is refused must stop publishing on its old `T` (slice 6
+    shows it as the stale-device case) until the owner resolves it. No
+    device can make a set the others refuse to decode.
+14. *A reader's checks live in the core, and it does the opening itself.*
+    `AssemblePage` takes the parsed door, the reader's pair key `P`, the raw
+    room head, the raw older-chunk objects by name, a clock, and what the
+    reader last accepted (`Seen`: door version, epoch, removed head, room
+    version). It opens the row, parses the room at the slot the row names,
+    opens the room, and opens each listed chunk against its name, so a
+    caller cannot hand it content opened under another key or an older chunk
+    that is not the one named (review F4: an earlier shape took opened
+    structs on trust while its doc claimed a hash check). It refuses: a clock
+    before `MinClock`, 2026-01-01 UTC, before the format existed (`ErrPage`;
+    `time.Time{}` is near year 1, an unset clock is 1970, and a dead one
+    reads 1970 plus its uptime, so nothing would ever expire; review N3, N123
+    finding 3 and its round 2); a door
+    or room past its expiry; a door with no row for `P` (`ErrNoRow`); a door
+    of the last epoch with another removed head (`ErrFork`, checked before
+    any version, because the two branches are different rooms and their
+    versions mean nothing to each other, review F3; the reader keeps what it
+    shows and waits for the heal at `e + 1`, as §3.6 says); a door version or
+    epoch below the last accepted, or a room version below the last in the
+    same epoch; a room not at the row's slot, not opening under the row's
+    secret, or of another epoch than the door; a chunk that is missing, not
+    the object its name hashes, or that does not open, or a name listed twice;
+    posts in the card ring, a card in the page ring or outside the first
+    chunk; more than 500 posts across all chunks, or one id twice. It drops
+    expired posts. Slice 5 calls it and stores `Seen`.
+15. *A chunk has one encoding.* `ParseChunk` accepts only the bytes the
+    encoder would write for what it parsed: no unknown fields, other key
+    case, duplicate keys, `null`, extra whitespace or trailing data. Text
+    (name, note, post) must be valid UTF-8, checked on write too, so the
+    encoder never rewrites it. Base64 (a picture key, a code) is strict:
+    no stray trailing bits, no CR or LF.
+16. *Parsed heads own their bytes.* `ParseDoor` and `ParseRoom` copy the
+    head (38 KiB at most), so a caller may reuse its buffer.
+17. *Keys are `[32]byte` (the code secret `[16]byte`), so the compiler holds
+    the length.* `O`, `S`, `P`, the KEM and X25519 secrets and the code secret
+    are fixed arrays in every exported signature (`DoorInput.Owner`,
+    `Member.Pair`, `Door.Open`, `Room.Open`, `SealChunk`, `PairKey`, ...).
+    Before, a 31-byte key panicked on reader paths too (review F9), and §3.8
+    delivers pair keys over the wire, so one unchecked length in slice 5 or 7
+    would have been a crash a contact could cause. A wire value goes in
+    through one explicit conversion (`[32]byte(b)`, which panics only if the
+    caller skipped the length check it needs for a slice anyway; use
+    `[32]byte(b[:32])` after checking `len(b)`, or `copy`). Everything else
+    that takes bytes (`ParseDoor`, `ParseRoom`, `OpenChunk`, `OpenPicture`,
+    `DecodeCode`, `DecodeRemoved`, `ParseChunk`, a zero `Door` or `Room`)
+    returns an error and never panics; `TestNoInputPanics`.
+18. *The code's mode is in both proofs and in the transcript.* A code's first
+    byte says "met" or "link" and was in the clear, outside every proof, so a
+    link code could be re-shown with the byte flipped and the scanner would
+    record "met" while the issuer recorded "link" (review F2). Now both
+    proofs take the mode as their first part, and `PairFrames.Transcript`
+    carries it right after the code id. The issuer uses the mode it minted
+    the code with, the scanner the byte it decoded, so a mismatch fails the
+    handshake on both sides. This does not stop a hostile issuer who mints a
+    "met" code and sends it as a link: the scanner cannot tell. So slice 4
+    marks a contact "met" only when the code arrived by camera or NFC, never
+    from a pasted string or a link, whatever the byte says.
+19. *A lost shut-out is reported, not prevented.* Highest-counter-wins is what
+    §3.1 says and what makes merges commute, but it can undo a concurrent
+    act: device A shuts a contact out and lets them back (counter 2); device
+    B, not having heard, shuts them out (counter 1); the merge says "in", and
+    the later human act was "out" (review F6). The rule stays, with no format
+    change. `Flipped(own, merged)` lists the contacts whose in or out differs
+    between a device's own set and the merge, so slice 6 shows the owner,
+    on the device whose act lost, "Sam is in again: shut them out again?".
+    A new shut-out is counter 3, which wins.
+20. *A ring starts at a random epoch below 2^31* (`StartEpoch`). The epoch is
+    in the clear in every door and room, so from zero it counts removals,
+    let-backs and re-pairs for anyone who joined today, and the gap between
+    the card ring's and the page ring's epochs counts the shut-outs and
+    let-backs between them (review F8). Each ring draws its own; §3.6 rule 1
+    only needs order. The 30-day clock epochs and each heal add to it as
+    before, but the start is unknown to a reader, so a difference between
+    two doors a reader saw is still visible, a count since the start is not.
+
 **2. The store** (`concord --node`, role `store`; blind tokens; the issuer).
 Tests: every verb with a wrong key, node id, stale version or past expiry is
 refused, including a `del` replayed from a second store; a spent token is
@@ -1003,16 +1391,1223 @@ floor; the RFC's vectors for the token; admission by code alone works with
 the token switched off. Measured:
 requests a second and memory on the machine it will run on.
 
+**Slice 2a as built: the store with no token.** Written by the builder of
+`internal/pagestore`, in the branch that builds it. Where this list and 3.3,
+3.4, 6.4 or 6.5 differ, this list is what the code does, and why. The blind
+token and its issuer are slice 2b.
+
+1. *Where.* `internal/pagestore` is the role; `concord --node` runs it
+   (`--role store`, the only role built; `--dir`, default `node/` in the
+   profile; `--listen`, default `/ip4/127.0.0.1/tcp/4002`, loopback, because
+   a device reaches a store through a relay (3.5) and a public listener is
+   something the operator must ask for (review 2a F3c; it was all
+   interfaces); `--max-disk` in GB, default 16). The operator's verbs are
+   `concord --node store code | list | find <slot or hash> | rm <allocation>
+   | block <hash>` (`find` maps the slot or object hash a takedown report
+   names to its allocation, review F11); they act on the disk, which a running
+   node reads for every request. The node has no account and asks for no
+   passphrase. **Social is off unless `CONCORD_SOCIAL=1`** (`pages.SocialEnv`,
+   new here): without it every form of `--node` refuses to start
+   (`TestNodeRefusesWithoutSocial`).
+2. *The host.* A libp2p blank host over the swarm: TCP, Noise and yamux on
+   the listen addresses given, and nothing else: no identify (so no peer is
+   told the store's addresses or any build string, and the store serves no
+   protocol but its own), no relay client or service, DHT, mDNS, ping, QUIC
+   or WebRTC. `libp2p.New` and the basic host were not used: the first brings
+   all of those in, the second always runs identify (review 2a F7; this item
+   first said "nothing else" of a host that ran identify). One stream
+   protocol, `/concord/store/1.0.0`: a request header (4-byte length, JSON, at
+   most 4 KiB), then the body, raw; a reply header, then the body, raw. One
+   request a stream. Slice 3 adds the relay reservation to the same host.
+   **Streams** (fix check 2a, finding 1, and its second round; the blank
+   host dropped the basic host's negotiation limit): a stream the store
+   accepts must name its protocol within 3 s and send its whole request
+   header within 5 s more, or is reset. One peer may hold at most 8
+   inbound streams, and one direct address prefix (an IPv4 address, an
+   IPv6 /56) at most 16 that have not yet sent a whole header; past that a
+   new one is reset at once. On the smallest box (1 GB: the resource
+   manager's base table) the transient scope every new stream waits in
+   takes 128 inbound streams, so silent streams fill it from 16 peer ids,
+   or from 8 direct addresses, and no fewer (`TestStreamCapsOnTheSmallestBox`,
+   `TestUnreadyStreamsPerAddress`, `TestIdleNegotiationIsCut`,
+   `TestHeaderWaitIsShort`). Round 1 said "one idle connection cannot fill
+   the scope"; true, and eight could, so round 2 halved the per-peer cap
+   (it was 16) and added the per-address count. What is left is said
+   under *What a stranger with many identities can still do*, below. The
+   client negotiates under its context's deadline the same way, so a
+   silent store does not hold a caller (finding 3).
+   **Memory** (review F1, F2; this item first claimed a 128 MiB bound the
+   code did not keep): a body's length must fit its verb (none for `get`,
+   `heads`, `renew`, `del`, `drop`; at most 1 KiB for `open`; exactly 32 for
+   `slot`; at most 5 MiB for `put`), or the stream is reset before a byte of
+   body is read. A `put` header carries `SHA-256(body)`, which its
+   signature covers, so the store checks the signature, the expiry and the
+   slot before it holds a byte of the body; a put that fails is read and
+   dropped at the minimum rate, holding nothing, and gets the answer it
+   would have had (fix check 2a, finding 2). A body is held in the account
+   as it arrives, at most twice what has arrived; a reply is held at the
+   object's real size, after the lookup and before its bytes are read. The
+   account is 128 MiB in all, and every hold is under up to three keys:
+   the peer (10 MiB), what it is for (10 MiB: what an allocation's owner
+   writes, what its readers read, or the small bodies of `open` and
+   `slot`), and, for a direct connection, its address (an IPv4 address or
+   IPv6 /56, 32 MiB). The owner's writes and the readers' reads of one
+   page are two keys (fix check 2a r2, finding 2: round 2 held them under
+   one, and one reader who knew a slot held its 10 MiB and stopped the
+   owner's puts; `TestReadersCannotStopTheOwner`). The table of heads has
+   no key of its own; it is held under the asking peer (round 2 held every
+   table under one store-wide key, and 21 strangers stalling theirs
+   blocked everyone's `heads`; `TestStrangersCannotBlockHeads`). The
+   address key is tested from a direct address (`TestAddressKeyIsAttached`).
+   A stream that finds no room waits 3 s, then is reset. Peer ids
+   are free; allocations are not: this item first bounded only the peer,
+   and 13 throwaway identities held the whole account for 3 minutes (fix
+   check, measured). Now filling it takes the slots of 13 pages. The
+   relayed pool has no key of its own: every session comes through a
+   relay, so a bound on the pool would only be a smaller account; the
+   relay's per-address budget (3.5) is what holds one client.
+   **Time** (F2, F15, fix check finding 2): each step (the header, each
+   read of a body, each write of a reply) must move within 15 s; a body
+   or a reply must also keep a minimum rate, byte k due 15 s + k ÷ 64 KiB/s
+   after it began, so 5 MiB is due within 95 s and one byte per step no
+   longer holds a stream; and a whole exchange ends at 3 minutes. So a
+   peer pays for what it holds byte for byte, and one that stops or
+   crawls is cut off (`TestSlowBodyIsCut`, `TestReplyMinimumRate`,
+   `TestDrainMinimumRate`). What a contact who knows a slot can still do:
+   ask for an object and read it at the minimum rate, holding its size for
+   at most about a minute and a half, within that page's readers' 10 MiB;
+   its owner writes through a key of its own. With the 15 s grace a whole
+   5 MiB object needs about 54 KiB/s each way.
+   **What a stranger with many identities can still do** (fix check 2a r2,
+   findings 1 and 3; not closed in this slice, and said here as it is).
+   Peer ids cost nothing, and a store that admits strangers to read cannot
+   tell one person's ids apart. On the smallest box (1 GB): 16 ids, or 8
+   direct addresses, opening silent streams and opening them again as they
+   are cut, keep the transient scope full, and while they do a new stream
+   from anyone, the owner's included, is refused; 13 ids that each know a
+   different page's slot, or 4 IPv4 addresses (a /48 of IPv6) that do,
+   hold the 128 MiB account for up to a minute and a half a round, and
+   then a read of a 14th page waits 3 s and is refused. Neither leaves
+   anything on the disk or reads anything. Through relays, which is how
+   every device reaches a store (3.5), the store sees no address, so only
+   the per-peer caps apply. What closes it: not slice 2b's tokens (reading
+   takes none; this item first said they did), but slice 3's relay budgets (circuits and bytes per client
+   address, at the relay) bound how many ids one address can bring
+   through; until then an operator who opens a public listener on a small
+   box accepts this.
+3. *The signed message* is `"concord store request v1" 0x00 ‖ verb ‖ node
+   id ‖ slot 16 ‖ name ‖ version 8 ‖ expiry 8 ‖ SHA-256(body)`, verb, node
+   id (the libp2p peer id's bytes) and name each with a 4-byte length; slot
+   is `SHA-256(signer's key)[:16]`. The body is the credential for `open`,
+   `W.pub` for `slot`, the object for `put`, and empty otherwise. The expiry
+   must be in the future and at most 15 minutes ahead, so a recorded request
+   is dead within 15 minutes wherever it is replayed.
+4. *Versions: three counters, as the verb's target has.* The allocation's
+   counter: set by `open`, and `renew` and `slot` must carry a version above
+   it. A slot's head version: a `head` is taken only at the stored version
+   plus one (any version for a slot that never had one), at the head's own
+   version, and never at a lower epoch than the stored head. A slot's
+   counter for everything else (`put` of a named object, `del`, `drop`): the
+   version must be above it, not equal to it; 3.3 says "below the stored
+   version", and an equal one would be the replay itself. A writer uses the
+   clock in milliseconds; a writer refused as stale is told the stored value.
+   A deleted head keeps its version, so no older head can come back.
+5. **Deviation: `slot` is signed by `W` as well as `A`.** 3.3 has `slot`
+   signed by `A` only. Then anyone with an allocation could take a slot whose
+   `W.pub` it merely knows (every contact knows its owner's door slots) on a
+   store the owner has not yet written to, and hold it. So the request also
+   carries `W`'s signature over `"concord store slot claim v1" 0x00 ‖ node id
+   ‖ W's slot ‖ A's slot ‖ version ‖ expiry`.
+6. *Names.* An object is `head` or the hex SHA-256 of its bytes; anything
+   else is refused. A `head` must parse as a door or a room (`ParseDoor`,
+   `ParseRoom`) at the slot it is put in, so it is signed by that slot's key.
+   **Gap:** the owner slot's head has no format yet (slice 4); the store will
+   take it once `internal/pages` can parse it.
+7. *Life.* An object lives 35 days from its last put; putting the same
+   named object again is its touch (the daily refresh). A head is different
+   (review F14; this item first said the same of heads, which is false): a
+   head is taken only at the stored version plus one, so the same head again
+   is `stale`, and the daily refresh must sign a new version of an unchanged
+   head, on every store, or the stores drift apart. Versions above 2^62 are
+   refused by rule, so no counter is pushed to where it cannot be followed;
+   a client takes the next head version from the signed head it reads,
+   never from the number in a `stale` reply, which nothing signs. An allocation lives 35
+   days from the last signed verb on it or any of its slots; `renew` touches
+   the allocation only. Expired things are refused at once and deleted by
+   the GC, at start and every ten minutes. An unspent code lives 30 days.
+8. *Admission (slice 2a).* The operator mints a code (`store code`,
+   `CS1-` and 26 base32 characters, 128 bits), good once and for 30 days.
+   The disk keeps `SHA-256(label ‖ secret)` until it is spent, and nothing
+   that links a code to the allocation it opened. The code is checked before
+   the store says it is full, so only a code's holder learns that (review
+   F10); a full store then returns without committing, so the code's spend
+   is rolled back and nobody's code is spent. The
+   admission is one interface (`Admission`), called inside the transaction
+   that makes the allocation. **The token switch** is `CONCORD_STORE_TOKEN=1`
+   (`Config.Token`), off by default; on, the store takes only `open` of kind
+   `token`, through `Config.Tokens`, which slice 2b provides (below; until
+   2b a store with the switch on refused to start). With the token on, the code
+   door is closed: a code links a person to an allocation, which is what the
+   token exists to stop.
+9. *Disk and full.* Each allocation reserves 16 MiB of `--max-disk`, so a
+   store holds `max-disk ÷ 16 MiB` allocations. Each object and each slot
+   row, a dropped one included, counts 512 bytes against its allocation's
+   16 MiB besides its bytes: SQLite's overhead is about 285 bytes a row, so
+   16 MiB of tiny objects is at most about twice that on disk (review F5;
+   this item first left the overhead out, and 16 MiB of 3-byte objects was
+   about 1.5 GiB). A dropped slot's row goes 35 days after the drop.
+   `max_page_count` is set from `--max-disk` as the backstop. A full store
+   refuses `open` and evicts nothing.
+10. *Egress,* as the TURN budget: a UTC day. A `get` is charged before its
+    bytes go, to the shared half while it has room, else to the floor of the
+    allocation read, else refused, and what is not sent (the reader hung up
+    or stopped reading) is given back, so a reader spends what it received
+    (review F3b). A floor is the floor pool divided by the allocations live
+    at the time of the read, and the floors together never pass the pool,
+    so allocations that open and close during a day cannot take more than
+    the cap (F4). The cost: a page that opens after a loop has drained the
+    pool gets no floor until the next day. `heads` is charged to its tenth
+    only. A reply over the reader's cap is a header with the size and no
+    body, and costs nothing. **The day survives a restart** (F4; this item
+    first kept it in memory, and F1 let a stranger force the restart). A
+    clean stop writes the day's three totals exactly, refunds included, so
+    any number of restarts count what was served and nothing more
+    (`TestEgressExactAcrossRestarts`: 100 restarts). While the store runs,
+    the disk holds for each total a mark a step above what is spent (a
+    hundredth of its part, never past the part), raised only for the total
+    that passed its mark, so the disk sees about a hundred writes a day. A
+    store that dies without a clean stop starts from the marks: it counts
+    up to a step a total more than it served, toward refusing, and only for
+    a run that spent past its loaded mark; a start that serves nothing
+    writes nothing. (This item first said a restart "gives back at most a
+    hundredth". It took instead: every start raised all three marks, and 97
+    restarts of one read each closed the day; fix check 2a, finding 4.)
+    Each page's own floor spending is not kept: after a restart a page's
+    floor is whole again, and the pool's total holds. Only a store that
+    served something writes its totals when it closes, so an operator's
+    command (`store rm`, `store list`…) run beside a running node never
+    writes its stale totals over the node's mark; and the node closes its
+    host before its store, and the store waits for the streams in flight,
+    so a reply cut by the stop is given back before the totals are written
+    (fix check 2a r2, finding 5: a command's close put the node's mark
+    back, and a get in flight at stop was written as charged in full;
+    `TestOperatorCloseKeepsTheNodeMark`, `TestStopClosesTheHostFirst`).
+11. *`heads`.* A session is a connection's peer id (a throwaway identity in
+    slice 3); one `heads` a minute each, remembered for at most 65,536
+    sessions at once; past that the oldest is forgotten, so a flood of
+    identities thins the rate and never refuses an honest reader (review
+    F9). A request refused for its size is still counted: it ran the query.
+    The table names each slot by its `hid` (3.4, review F3a) and is sorted
+    by it, so its order says nothing about when slots were written. `since`
+    takes exactly `1h`, `6h`, `1d`, `3d`, `7d`, `all`.
+12. *Refusals.* A reader, and anyone whose signature does not verify, gets
+    one reply, the empty header, for everything. A writer whose signature
+    verifies is told `removed`, `stale` (with the stored value), `full`,
+    `quota`, `blocked`, `expired` (with the store's clock, so a device with a
+    slow clock can say why; review F12) or `refused`. `store rm` keeps the ids of the
+    allocation and of its slots for ever, to refuse them and to tell a writer
+    who proves the key; the table of heads and readers see only absence.
+13. *What a seized store holds,* checked by `TestSeizedStoreHoldsOnlyListed`
+    against 6.4, on the disk of a store that is running and again after it
+    stops: per allocation `A.pub`, its id, counter and last touch; per slot
+    (a dropped one for 35 days after the drop) `W.pub`, its id, allocation,
+    counters, the time of a drop, and the version, epoch, time of change and
+    16 bytes of the hash of its head; the sealed objects with their hash,
+    size and last put; the removed ids, for good; the blocked hashes; the
+    hashes of unspent codes; the day's three egress totals; the time of the
+    last GC; and the node's
+    own key (`node.key`, 0600 in a 0700 directory), which is the node's, not
+    any user's. **Erased bytes:** this item first held only for a store
+    stopped cleanly (review F8): SQLite's `secure_delete` zeroes freed pages
+    in the database file, not the old frames in the write-ahead log, and a
+    seizure is not a clean stop. Now every `del`, `drop`, `store rm`,
+    `store block` and GC, an `open` (which deletes the spent code and any
+    expired allocation under the same key), a head replaced by a newer one
+    and a slot taken over from an expired allocation are followed by
+    `wal_checkpoint(TRUNCATE)`, as Concord's own store does after deletes.
+    The checkpoint runs outside the store's write lock, one at a time, and
+    one run covers every erasure asked for while the last one ran (fix
+    check 2a r2, finding 4: it ran under the lock, and every head put
+    waited up to a second behind any reader; `TestCheckpointOffTheWriteLock`).
+    It waits at most 100 ms for readers, so a writer waits at most that
+    long behind it; with no reader on the log an erasure leaves the disk
+    within a second. When a reader holds it up it is tried again every
+    quarter second for a minute, and again at the next erasure or GC
+    (`TestErasedBytesLeaveTheDisk`, `TestReplacedHeadAndSpentCodeLeaveTheDisk`;
+    the head, the code and the take-over waited for the next GC, up to ten
+    minutes, until fix check 2a, finding 6). `A.pub` and `W.pub` are public keys derived
+    from `O`: nobody without `O` can tie them to an account. It holds no
+    secret key of any user, no account or device key, no address, no session
+    or peer id, no code, and no plaintext. SQLite runs with
+    `secure_delete`. The operator's own logs are outside this list, as 6.4
+    says.
+14. *Measured,* before the review 2a fixes, on the builder's PC, not the machine a store will run on
+    (the hand-in note has the method): a store alone in its process idles at
+    19 MB resident and peaks at 78 MB serving 64 sessions; it serves about
+    3,000 room heads (4 KiB) a second to one session and 8,000 to 9,000 to
+    16 or 64; 64 KiB pictures at 1,800 a second to one session and about
+    7,000 a second (450 to 490 MB/s) to 16 or 64.
+15. *Reached through a relay (review 2a F6, done ahead of slice 3).* The
+    resource manager limits connections by the first IP of the remote
+    address, which for a circuit is the relay's: every session through one
+    relay would have shared one address's 8 connections and its rate. A
+    relayed connection is counted instead under one pool of its own, and a
+    session is then held to the limits per peer (the resource manager's, 16
+    inbound streams, and the memory account's keys, item 2). The pool's
+    ceiling is the system scope's inbound connections, which bounds it
+    anyway: about 64 on a 1 GB box and 320 on 32 GB (this item first said
+    1,024, which no box reached; fix check 2a, finding 7;
+    `TestRelayedPoolIsTheSystemScope`). There is no idle reaping yet: a
+    session held open stays until its peer or the relay closes it. The
+    store cannot see a client's address by design; the relay's budget per
+    address (3.5) is what holds one client. Direct connections keep the
+    per-address limits (8 connections an address). Pool membership is the
+    `/p2p-circuit` in the remote address, which the transport sets, not
+    the peer. Still for slice 3: a connection manager that reaps idle
+    sessions; the circuit client accepts a STOP from any peer, so the store
+    must take circuits only from its own relays; the throwaway client host
+    refuses any dial that is not a circuit through a listed relay, and the
+    store announces only circuit addresses.
+16. *The switch and the clock* (review F16, closed in fix 2 of 2a).
+    `Open` and `RunNode` check the Social switch themselves, before they
+    touch the disk or the network, as `Command` does first
+    (`TestOpenAndRunNodeRefuseWithoutSocial`). A clock that moves more than
+    an hour between two GC runs (ten minutes apart) holds the GC for six
+    hours, deleting nothing and saying why each run, so a clock set ahead by
+    mistake does not delete every page before its operator can look; then
+    the GC trusts the clock, since a machine that slept for days was not
+    wrong (`TestClockJumpHoldsGC`). The time of the last GC is kept on the
+    disk (one row), so a store that starts with its clock ahead holds its
+    first GC the same way (fix check 2a r2, finding 6: the hold was in
+    memory only, and a wrong clock is likeliest just after a boot;
+    `TestClockHoldSurvivesRestart`). A restart after a real absence of more
+    than an hour holds the GC six hours too, which deletes nothing early.
+    Readers and writers use the clock as it is meanwhile, so the pages look
+    expired while it is wrong and are there when it is fixed.
+
+**Slice 2b as built: the blind token and its issuer.** Written by the
+builder of the token, in the branch that builds it. Where this list and 3.3,
+3.5, 5, 6.4 or 9 differ, this list is what the code does, and why.
+
+1. *The scheme.* RSABSSA-SHA384-PSS-Randomized (RFC 9474 §5): SHA-384,
+   MGF1-SHA-384, a 48-byte salt, a 32-byte random prefix, in
+   `internal/pagestore/blindrsa` (Prepare, Blind, Finalize for the device;
+   BlindSign for the issuer; Verify for the store). A public key is refused
+   under 2,048 bits or over 4,096, with an even `n`, a padded `n`, or `e`
+   even, below 3 or from 2^31. A store makes a 2,048-bit key (Privacy
+   Pass's size) on first use, as `token.key` (PKCS #1, 0600) in `--dir`.
+   Every vector of RFC 9474 Appendix A passes: A.1 is this variant, end to
+   end; A.2 to A.4 share its key and run through the same code with their
+   salt and preparation (`TestRFC9474Vectors`).
+2. *Constant time.* Every operation on a secret is `filippo.io/bigmod`
+   (constant time; already in `go.mod` at the same version, now a direct
+   requirement; `go.sum` unchanged). BlindSign is RSASP1 by the CRT exactly
+   as `crypto/internal/fips140/rsa` does it, then the check `m = s^e mod n`
+   of §4.3 before anything is returned. The blind's inverse: bigmod's
+   inverse is variable time, so the device draws `inv` uniformly, and
+   `r = inv^-1` is computed as `(inv·u)^-1·u` for a fresh uniform unit `u`,
+   so the variable-time step sees only a value independent of `inv`.
+   Unblinding is a bigmod multiplication. `math/big` touches public values
+   only (the modulus `crypto/rsa.VerifyPSS` takes) and the key's values
+   once, at load, when they cross from `crypto/rsa` as fixed-length bytes.
+   The coprimality check in Blind is variable time, and runs on the
+   blinded message `z = m·r^e`, which is what the issuer is sent anyway
+   (gcd(z, n) = gcd(m, n), as `r` is a unit), never on the encoded message
+   (review 2b F6). A test sees the values both variable-time steps run on,
+   not only their names (`TestVarTimeValues`).
+3. *The token.* The device signs, blind, `"concord store token v1" 0x00 ‖
+   key id 32 ‖ SHA-256(node id) 32 ‖ period 4 ‖ nonce 32`, with the RFC's
+   prefix in front; the key id is `SHA-256("concord store token key v1"
+   0x00 ‖ e 4 ‖ n)`, so a token is for one key, and the node id binds it to
+   one store (review 2b F8). The `open` credential of kind `token` is `period 4 ‖
+   prefix 32 ‖ nonce 32 ‖ signature` (324 bytes at 2,048 bits).
+4. *The period* is `floor(unix time / 35 days)`. The store takes a token
+   only in the period it names. **Deviation:** 3.3 has the operator sign
+   "over a random value and a period", which reads as if the issuer chose
+   or saw the period. It cannot: the message is blind. So the period does
+   not limit issuance; a code buys exactly one token, whatever period it
+   names, and the period's work is to bound the spent set. **The device
+   names the period from its own clock** (fix check 2b, N1): every value in
+   a token that the operator could choose is one more place to put a
+   number of its own, and a store that named each person's period would
+   name the person behind each page at `open`, where the period is sent in
+   clear, with one key for everyone. `tokenkey` returns the store's time
+   only as a check: `Client.TokenKey` refuses a store whose clock is more
+   than five minutes from the device's (`ErrStoreClock`), before `issue`,
+   so nothing is spent, and returns the device's own period
+   (`TestStoreCannotNamePeriod`: a store one, seven or a thousand periods
+   ahead, or six minutes off, is refused; a store two minutes past a
+   boundary the device has not reached yet gets the device's period in the
+   token). The device draws its delay first and names `Period(its clock +
+   the delay)`; a store whose clock is right takes it in that period only,
+   so slice 3 draws the delay so the spend does not fall within the five
+   minutes either side of a boundary. **Not closed:** a token for a far
+   period can be bought now and spent then: nothing at `issue` can see the
+   period, which is blind. A key per period is the fix, and it is a design
+   choice for later (with rotation, item 9).
+5. *Issue* is its own verb, `issue`. With the token on, `store code` prints
+   a **CS2** code: `"CS2-"` then base32 of secret 16 ‖ the first 16 bytes of
+   the token key id ‖ expiry 4 (unix seconds); with it off, a CS1 code
+   (secret only), as in 2a. `issue`'s body is the CS2 code's 36 bytes ‖ the
+   blinded message; reply = the blind signature. A code that names another
+   key, carries an expiry other than the one it was minted with, or is past
+   it, is refused and spends nothing (review 2b F1, F9). No key signs it,
+   every refusal is the same empty answer, and nothing is learnt but whether
+   the code was good. The code is spent in the transaction that signs, so a
+   blinded message that is out of range or a signature that fails its check
+   spends nothing (`TestIssueSpendsCodeOnce`). **A lost reply** (review 2b
+   F5): for an hour after it spent a code, the store answers the same code
+   with the same blinded message again, at most three times, with the
+   answer it gave, kept in memory, and no new signature (fix check 2b, N3:
+   repeats were unlimited, and each was a new RSA signature under the
+   store's write lock; `TestIssueRepeatsCapped`). Any other blinded
+   message is refused, and so is a request that carries another expiry than
+   the one the code was minted with, so nothing is answered past the
+   minted expiry. Every answer, first or repeat, is paid from a budget of
+   its own, a thousandth of the daily cap, apart from the key's. It keeps,
+   in memory only, the code's hash, SHA-256 of the blinded message (a hash
+   of a uniformly random value, which links nothing), the minted expiry,
+   the count, and the answer (a blind signature, uniformly random to anyone
+   without the device's inverse); a restart forgets it. A device killed before
+   `Finalize` has lost its inverse (`TokenRequest` cannot be saved yet) and
+   needs another code. `tokenkey` returns the public key and the store's
+   time. It is one a minute per session, as `heads` is, and paid from a
+   budget of its own, a thousandth of the daily cap (about 115,000 keys a
+   day at the default), kept in memory only, never from the `heads` tenth
+   (review 2b F2: it was paid from that tenth at no rate, and one identity
+   emptied it, and so stopped every reader's `heads`, in minutes;
+   `TestTokenKeyFloodStarvesNobody`, `TestTokenKeyOwnBudget`). The key
+   budget is shared out by address (fix check 2b, F2: one host with a new
+   identity for each fetch emptied it in about three minutes): each direct
+   address (an IPv4 address, an IPv6 /56) takes at most a 64th of it, and
+   every request with no address the store can key on (relayed, or
+   loopback) together at most half (`TestKeyBudgetSharedByAddress`); each
+   at least one key a day, while the budget lasts (fix check 2b r2, I2: at
+   a `CONCORD_STORE_DAILY_GB` of 0.016 or less the 64th rounded below one
+   key, and no direct address got any; `TestKeyShareSmallCap`). **What
+   still empties it:** 64 direct addresses, or prefixes, with a new identity
+   for each fetch; and any one client through relays empties the relayed
+   half, which stops relayed fetches of the key for the rest of the UTC
+   day. Slice 3's relay budgets bound what one client brings through one
+   relay, not through many, and not on a direct dial. What that stops is
+   new devices fetching the key from this store that day, and nothing else:
+   `issue` is paid from its own budget and does not need `tokenkey`, so a
+   device that holds the key, from before or from a contact (checked
+   against the code's id), still buys its token, and reading is untouched.
+   A device keeps the key once it has it. With the switch
+   off, both are refused and codes admit at `open` as in 2a
+   (`TestTokenOffNoIssuer`); with it on, a code alone opens nothing, under
+   either kind, and is not spent by trying (`TestTokenOnCodeAloneRefused`).
+   Issue and open run on one node, so one operator is both issuer and store
+   in this build, as 3.3 assumes.
+6. *Spent.* Table `spent (hash, period)`, `WITHOUT ROWID` so the disk keeps
+   no order of spending to lay beside the allocations; the hash is
+   `SHA-256("concord store token spent v1" 0x00 ‖ prefix ‖ message)`. The
+   GC keeps a period's rows a period after it ends, and records in
+   `tokenfloor` the lowest period whose rows it still has; a token below it
+   is refused whatever the clock says. So a clock stepped back across a
+   boundary finds the rows still there, and no clock reopens a period whose
+   rows are gone (review 2b F4: the rows went as the period ended, and a
+   clock six minutes fast, then stepped back, let every token of the period
+   open again; `TestClockStepNoDoubleSpend`, `TestTokenPeriod`). A clock set
+   ahead by more than a period, and left so past the GC's six-hour hold,
+   raises the floor with it, and tokens are refused until real time catches
+   up; such a clock deletes the pages anyway. The floor is the token key's
+   (fix check 2b, F4): it never falls for one key, and a new `token.key`
+   starts it again, which voids every token of the old key anyway; so an
+   operator whose clock raised it puts the clock right and makes a new key
+   (`TestFloorNeverFallsAndFollowsKey`). Each key the store has taken a
+   token of keeps a floor of its own (`keyfloor`), and every GC that drops
+   spent rows raises the floor of every such key, since the rows dropped
+   may be any key's; so a key put back after another finds its floor where
+   it was (fix check 2b r2, I1: key A, then B, then A again, and a token
+   spent under A at the start opened a second page; `TestFloorKeyABA`,
+   `TestFloorRaisedForEveryKey`). A key never seen before still starts
+   from nothing, which is the way back. The floor is raised before the
+   rows below it are dropped, in one transaction.
+   **No order on the disk** (review 2b F3): `alloc`'s row id was the order
+   in which allocations were opened, so the order tokens were spent in, for
+   the life of each allocation. Every table that holds a row per page, per
+   code or per operator act (`alloc`, `slot`, `removed`, `blocked`, `code`,
+   `spent`) is now `WITHOUT ROWID`, keyed by a hash; `obj`, which holds
+   blobs of up to 5 MiB and keeps its row id, is given a random one at each
+   insert. **In the file** (fix check 2b, F3): a b-tree page keeps its rows
+   where they were written, from the end of the page down, and a row that
+   is updated at the same size stays where it is; so the raw bytes of a
+   page gave the exact order of opening of every allocation on a store of
+   up to about 45 pages, after a month of use, though no SQL can see it.
+   So the GC, every ten minutes, held or not, writes `alloc`, `slot`,
+   `removed`, `blocked`, `code` and `spent` again in one transaction, each
+   read in key order, emptied and written back in that order, and rebuilds
+   the indexes on `slot` and `obj` (`REINDEX`); `secure_delete`, on for
+   every connection, zeroes the pages that held the old order, and a
+   checkpoint follows. It does so only when something was written since
+   the last (fix check 2b r2, R3: it ran on an idle store too, 144 times a
+   day, under the write lock, 8 s on 120,000 objects in a race build); the
+   first GC after a start always does; and `Close` does it for what its own
+   process wrote, so an operator's command (`store rm`, `block`, `code`)
+   leaves no order behind, and a store shut down cleanly keeps no last
+   window (fix check 2b r2, I5; `TestReorderOnlyAfterWrites`). A store
+   that stops without `Close` keeps its last window until its next start.
+   `TestSeizedPagesInKeyOrder` reads those tables and indexes out of the
+   raw file: a b-tree of one page must lie wholly in key order; on several
+   pages SQLite's rebalance leaves some pages not strictly in key order
+   whatever the order of writing, so there at most 65 % of the rows that
+   share a page may lie in their order of writing, where 50 % is chance
+   (fix check 2b r2, I4; `TestKeyOrderManyPages`). The cost is one pass
+   over the small tables and over `obj`'s indexes (about a hundred bytes
+   an object) a GC. `REINDEX` sorts, and past its memory (from about a
+   thousand objects) SQLite's sorter writes runs of object names, slot ids
+   and hashes to temporary files. They go to `--dir/tmp` (0700), unlinked
+   by SQLite as they are made, and not to `SQLITE_TMPDIR`, `TMPDIR` or
+   `/var/tmp` (fix check 2b r2, R2: they went there at every GC, outside
+   `--dir`; `TestReorderTempInsideDir`). Kept in memory instead they took
+   74 MiB more for 120,000 objects (measured), so a directory it is. They
+   are still not zeroed by `secure_delete` and not counted by
+   `--max-disk` (about 22 MiB at 120,000 objects, for the length of a
+   reorder); what they held is in free blocks of the volume `--dir` is on.
+   The directory is SQLite's, one for the process: a node or a command
+   opens one store. SQLite looks at it at each sort and, if it cannot use
+   it, goes on to `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp` without a word
+   (box run 2b r3, D2: with `--dir/tmp` removed or made read-only while the
+   node ran, the sort files went there and the GC said nothing). So before
+   each reorder the store makes `--dir/tmp` again if it is gone and sets it
+   0700 again,
+   checks a file can be made in it, and names it to SQLite again; after
+   the sort it checks the directory is the same one and still writable.
+   If either check fails the reorder is rolled back, `dirty` stays set,
+   the GC returns the error (the node prints it), and the next GC tries
+   again; it never goes on in `$TMPDIR` (`TestTmpBroken`,
+   `TestTmpGoneDuringReorder`, `TestTmpTwoStores`). Not closed: the checks
+   bracket the sort, they do not hold the directory during it; a
+   directory removed and made again within one sort, with the same inode,
+   is not seen; and only the reorder is checked, not any other sort. **Where a row's bytes lie** (fix check 2b r2, R1): a
+   head is 4 KiB or more, so its bytes are on overflow pages, which a
+   growing file takes from its end; written over in place, a head put
+   again, and a named object touched each day, kept the pages of its first
+   put, and the first overflow page of each head gave the order of
+   opening, exactly (100 % of the pairs on stores of 20 to 150 pages after
+   30 to 80 days; the row id, the control, about 50 %). Now a row put
+   again is written as a new row first, on new pages and under a new
+   random row id, and the old row is deleted after, so where a row's bytes
+   lie follows its last put, which `put` in SQL shows anyway
+   (`TestReputMovesRows`: about 50 % for heads and for pictures touched
+   daily). The cost: every put again, a new head or a daily touch, writes
+   about twice what an overwrite did (the new pages, and the old ones
+   zeroed by `secure_delete`), and needs room for a second copy of the
+   object for the moment. A store at `max_page_count` (`--max-disk`) has
+   no such room; there, and only there, the row is written over in place
+   as before, and keeps the place of its previous put (`TestReputWhenFull`).
+   **Not closed:** the rows written since the last GC lie in their order of
+   writing until the next, a window of ten minutes; a row of `obj` lies
+   where its last put left it, and the few rows that share a leaf lie in
+   the order they were last put. **One format, no upgrade.** A
+   `store.db` in the shape of an earlier build (slice 2a, or 2b before its
+   fix round: tables with a row id in the order of writing, or a
+   `tokenfloor` without its key) is refused at open with "store.db is from
+   an earlier unreleased build; delete it", read as immutable on its own
+   connection before anything is made, so the refused open writes nothing
+   and makes no table, `-wal`, `-shm` or `tmp` (`TestOldShapeRefused`). No
+   store of those shapes was ever released (Social is off by default and
+   2a was never pushed), so the one-time upgrade there was (box run 2b r3,
+   D1 and D3: it left the heads' overflow pages in the order of opening,
+   and a store with too little disk for it did not start) is gone with
+   them, not repaired (`TestNoOrderOnDisk`, `TestObjRowidsRandom`, and
+   `TestSeizedStoreHoldsOnlyListed` over every table). No `VACUUM` is run: it writes a temporary copy that
+   `secure_delete` does not cover. A full store refuses the open and
+   rolls the spend back, as it does a code's (`TestFullStoreKeepsToken`).
+   A spent token is refused, across a restart and after its allocation is
+   gone (`TestSpentTokenRefused`); a token of another period or another key
+   is refused and not spent (`TestTokenPeriod`, `TestTokenOtherKeyRefused`).
+7. *What the issuer and the store see.* The issuer sees a code and a
+   blinded message, which is uniformly random whatever the token, and
+   returns a blind signature; the store sees the token. They share no byte
+   (`TestIssuerSeesNoToken`, which also reads a seized store's disk for the
+   code, the blinded message, the blind signature and the token's parts and
+   finds none). What links them is time and the identity used, which is
+   slice 3's.
+8. *Seizure.* A seized store also holds the spent hashes of the current
+   period and the last, the floor period, and the token key. The key lets its holder mint tokens; it does
+   not unblind: blindness holds against the key's holder by construction.
+9. *Not closed: one key per person* (review 2b F1, High). Blindness hides
+   which token a signature became, not which key made it. An operator that
+   changes its store (about thirty lines) can give each person a key of its
+   own, sign each code's token with it, and learn at `open` whose token it
+   is; nothing the device or the person sees differs. **This build does not
+   prevent it.** What is built: the stock store holds exactly one key
+   (`token.key`, one PEM block; a file of two is refused); every CS2 code
+   names its id; and `Client.TokenKey(ctx, want)` refuses any other key
+   (`ErrWrongKey`), so nobody compares 64 hex characters by hand and a
+   device may take the key from anyone. That does not stop a dishonest
+   operator, who puts a different id in each code. **Required before the
+   token switch is offered to people** (§10, slices 3, 4 and 8): contacts
+   compare the store's key id automatically, and the key is fetched in a
+   session unrelated to issue. Until then the token hides the link from a
+   seized disk and from an operator running the stock binary, not from an
+   operator who hands out a key per person (3.3, 5 and 8 say so).
+   **Rotation** is not built: a new `token.key` refuses every unspent token
+   of the old one, and every outstanding CS2 code, which names the old key.
+10. *What slice 3 must call.* First, the key, in a session unrelated to
+    the one that issues (another throwaway identity and circuit, at another
+    time; or a key the device already holds, or a contact's):
+    `want, _ := CodeKeyID(code)`, then
+    `pk, period, err := Client.TokenKey(ctx, want)`, which refuses any key
+    but the one the code names, and a store whose clock is more than five
+    minutes from the device's (`ErrStoreClock`); `period` is the device's
+    own current period, by its own clock, never the store's. Then, under a
+    throwaway identity used only for this:
+    `NewTokenRequest(pk, nodeID, spendPeriod)` (`Period(the device's clock
+    + its drawn delay)`, worked out by the device, item 4),
+    `Client.Issue(code, blinded)`, `TokenRequest.Finalize(blindSig)`; keep
+    the token, not the request. If `Issue`'s reply is lost, the same call
+    with the same blinded message within the hour gets the same answer, up
+    to three times. A device refused at `tokenkey` (its budget spent for
+    the day) takes the key from a contact and checks its id against the
+    code, as above, and issues all the same.
+    After the random delay of up to two days, under the write identity:
+    `Client.Open(A, "token", token, version)`. On `full` the token is not
+    spent, and it can open on that store later in its period, and on no
+    other store. **On `refused` the token is not always spent:** `refused`
+    is also the answer when the allocation already exists (an earlier
+    `open` committed and its `OK` was lost: the page is open), when the
+    store could not write, when the store has gone back to codes, and for
+    version 0. So on `refused` the device tries `renew` under `A`: if that
+    works the page is open. Otherwise it keeps the token and may try `open`
+    again later in its period, and drops it when the period ends.
+11. *Measured* on the builder's PC (i9-12900K, one core, `go test -bench`
+    in `blindrsa`): at 2,048 bits Blind about 1,000 a second, BlindSign
+    1,760, Finalize 42,000, Verify 48,700; at 4,096 bits (the RFC's key)
+    170, 260, 4,800 and 4,700.
+
 **3. Reaching a store** (`internal/net`; the relay rule in `cmd/rendezvous`).
 Tests: the store's record of a session holds no key or address of the
 account; the relay's holds no slot; the throwaway host has no listen address
 and no DHT; the relay refuses a circuit to anything not on its list and stops
 at an address's budget; store circuits never take one of the 64 ordinary
 circuits; the token, write and read identities are three keys and never share
-a session; the token is asked for through the relay and spent after the
-delay; no read session opens until the Social screen does; `since` takes only
+a session; the token key is fetched in a session unrelated to the one that
+issues, and taken only if its id is the one the code names; the token is
+asked for through the relay and spent after the delay; no read session opens until the Social screen does; `since` takes only
 the six spans; with one operator for both, the setting says so. Measured: session-open time and memory on a
 phone.
+
+**Required before the token switch is offered to people** (review 2b F1;
+slice 2b as built, item 9). Contacts compare a store's token key id
+automatically. Every value in a token that the operator supplies is
+either checked against something the device knows or compared among
+contacts (fix check 2b, F1):
+
+- *The key.* The owner's sealed door or card, which names its stores to its
+  contacts, carries next to each store the full 32-byte token key id the
+  device took (not the 16 bytes its code named: the operator makes the
+  keys, and two keys whose ids share 16 bytes cost about 2^64 hashes to
+  find, which splits people into two groups unseen); a contact that holds
+  a token for the same store compares the two and is warned on a
+  mismatch, as is the owner when a contact's door names another id for one
+  of its stores.
+- *The period.* Named by the device from its own clock, the store's only
+  checked (built, item 4).
+- *The node id.* The token is bound to SHA-256(node id), and the device
+  dials the node id it was given; an operator can give each person a node
+  id of its own (one store identity per person, or one listener under
+  many), with the stock binary and one key, and then no two people hold
+  the same store and no key comparison fires. The door or card carries
+  the store's node id too, and contacts compare which stores they share;
+  a device none of whose contacts names its store is told that the set its
+  page hides in may be one.
+
+(Slices 4 and 8: the fields in the sealed door or card, the comparisons,
+the warnings; slice 3: the key fetched in a session unrelated to `issue`.)
+Tests: two people given codes that name different keys for one store are
+both warned, and so are two keys whose ids share their first 16 bytes; the
+same key warns nobody; a person whose store no contact names is told; no
+door names a key id or node id in the clear. Until these land,
+`CONCORD_STORE_TOKEN` stays an operator's private switch, and the app does
+not offer it.
+
+**Slice 3a as built: the device's side of reaching a store.** Written by
+the builder of `internal/pagenet`, in the branch that builds it. Where this
+list and 3.3, 3.5, 5 or the slice 2b list differ, this list is what the code
+does, and why. The relay's rule (a pool for store circuits, budgets per
+address) is slice 3b; the tests here use the stock libp2p relay with
+unlimited circuits, as the rendezvous runs it today.
+
+1. *A package of its own,* `internal/pagenet`, not a part of `internal/net`.
+   `internal/net` holds the account's host, its key, the DHT and identify;
+   a package that imports none of them cannot hand a session any of them by
+   mistake. The only key a session has is the one it made.
+2. *The throwaway host.* Each session is a new host with a new Ed25519 key,
+   made for that session and closed after it: a blank host over the swarm
+   (as the store's own, 2a item 1), TCP to reach the relay, the circuit
+   transport to reach the store through it, Noise and yamux. It listens on
+   nothing: the circuit transport is added to dial only (`client.New` and
+   `AddTransport`, not `client.AddTransport`, which would listen on
+   `/p2p-circuit` and serve the stop protocol). It serves no protocol at
+   all, so it runs no identify (no address pushed, no build string), no
+   ping and no DHT (`TestThrowawayHostDialOnly`: no listen address, no
+   address, no protocol, the relay learns no agent and no protocol; two
+   sessions, two keys). Its connection gate takes the relay only directly
+   and the store only through a circuit, nobody else, and nothing inbound;
+   each of its checks holds alone (`TestGate`). A store is named to the
+   device only as `/<relay address>/p2p/<relay>/p2p-circuit/p2p/<store>`
+   (`ParsePath`); a direct address, a circuit with no way to the relay, two
+   hops, or a relay that is the store itself is `ErrNotRelayed`, and a
+   session host given the store's direct address anyway refuses the dial
+   at its gate, unseen by the store (`TestDirectDialRefused`).
+3. *Three kinds, a key a session.* Token, write and read (`Kind`). 3.5 has
+   one identity per purpose; the build is stricter: every session has a
+   key of its own, whatever its kind, so two sessions of one kind are not
+   linked by key either. The kinds are types: a `WriteSession` has open,
+   renew, slot, put, del and drop and no read; a `ReadSession` has get and
+   heads and signs nothing; the token's two sessions are internal, one with
+   `tokenkey` alone and one with `issue` alone. **Decided: the token is
+   spent in a write session, not under a fourth kind.** `open` is signed by
+   `A`, and every later write to the allocation is signed by `A` or by a
+   `W` that `A` added, so the store links the spend to the page by
+   cryptography whatever session carries it; a fourth kind would hide
+   nothing and cost a session. What must not carry it is a token session
+   (the issue and the spend would then be one moment at the store) or a
+   read session (the page's owner would be shown reading). The spend's
+   write session is a new key like any other, opened only for it
+   (`TestThreeKindsNeverShare`: the whole way from code to reading, five
+   sessions, five keys, each kind only its verbs, the store sees exactly
+   those keys and each through the circuit).
+4. *The token's way* (`StartToken`, `TokenStep`). The code is taken and
+   written down; nothing is dialled. The key is fetched in a token session
+   used for that alone (`Client.TokenKey`: the code's key id and the clock
+   checked), or taken from a contact if its id is the code's
+   (`ErrWrongKey` otherwise, at `StartToken`). (The fix round, F3, F8 and
+   F10, adds a wait before the fetch, ends every state, and bounds the
+   retries.) The issue is put at a random
+   time 10 minutes to 3 hours 10 minutes after the fetch, so the fetch and
+   the issue are not one moment at the store, and is done in another token
+   session with another key; the key's session is closed at the store
+   before the issue's opens (`TestKeyFetchUnrelatedToIssue`; a contact's
+   key makes no key session at all). A key whose id is not the code's
+   stops the way before `issue`, and the code is kept (`TestKeyIDChecked`).
+   At the issue the device draws the spend's delay, uniform below two days
+   and drawn again while it falls within five minutes of a period boundary
+   (2b item 4), names `Period(now + delay)` by its own clock, and spends
+   the code. A reply lost on the way is asked for again with the same
+   blinded message, each try a session of its own, up to three. The token,
+   its period and the spend's time are then written down and the code
+   forgotten. Before the spend's time nothing is dialled; a device made
+   again from its directory keeps the time (`TestSpendAfterDelay`). At it,
+   a write session spends the token at `open`. On `refused` it tries
+   `renew` under `A` (2b item 10) and a page found open, or a stale
+   counter, is done (`TestSpendRefusedThenRenew`); on `full` or any other
+   failure the token is kept and tried again within six hours; past its
+   period it is dropped (`ErrTokenLapsed`); on `removed` it is dropped.
+   **The state on disk:** one file per store, `token-<store id>.json`,
+   0600 in a 0700 directory, replaced whole (written, synced, renamed, the
+   directory synced). It holds the code from `StartToken` until the issue
+   (at most about 3 h 10 min when the store answers), the key until the
+   issue, then the token until the spend (at most two days and the
+   retries). A device's disk taken in that window gives the code, or an
+   unspent token, to whoever takes it. The allocation key `A` is not kept
+   here; slice 4 holds it and passes it to each step.
+5. *The clock on every path* (fix check 2b r2, I3). Superseded by the fix
+   round, F2: the store states its clock first at `issue` and the device
+   checks it before it sends the code; nothing in `issue` carries the
+   device's clock. So a device that took the key from a contact, and never
+   called `TokenKey`, still has its clock checked before its code is
+   spent. `TokenKey` keeps its own check unchanged.
+6. *No read before the screen.* A read session is made only by
+   `Device.SocialScreenOpened`, the call the Social screen makes when it is
+   opened (slice 8); nothing in the package calls it, and making a
+   `Device` dials nothing (`TestNoReadBeforeScreen`: a device made, then
+   buying its token, opening its page and publishing, opens no read
+   session, and the relay sees no connection from it until its first
+   step).
+7. *`since`.* `Client.Heads` refuses any `since` but the six with
+   `ErrSpan` before it dials, so no device request carries a cursor; the
+   store still refuses them too (`TestSinceSpans`,
+   `TestHeadsSpanRefusedByClient`, and `TestHeadsRateAndBudget` now sends the bad
+   spans past the client to see the store's refusal).
+8. *One operator.* The text is `OneOperatorText`, "One operator can see
+   who reads whose page." **How the device knows:** it cannot learn it by
+   cryptography, only by what it is told. `OneOperator(relayOperator,
+   storeOperator)` gives the text when the relay's operator, as the
+   device's rendezvous list names it, and the store's operator, as the
+   store's listing or the person names it, are one non-empty name (case
+   and spaces aside); the person may set either (slice 8). A relay that is
+   the store itself never gets that far (item 2). An operator who runs both
+   under two names is not caught (`TestOneOperatorSetting`).
+9. *The store's side, added for these tests and for 3b.* (Changed by the
+   fix round, F6, F7, F11.)
+   `pagestore.AcceptRelayed(h, relays)` gives the store's host the circuit
+   transport and the stop protocol, so it takes relayed sessions (counted
+   in its relayed pool, 2a item 15); `pagestore.KeepReservation(ctx, h,
+   relay)` holds a reservation and renews it before it expires.
+   **Neither is wired into `concord --node` yet:** which relays a store
+   uses is the operator's setting, and that is 3b's with the relay rule.
+   `Store.Held` lists what the store holds in memory about sessions (the
+   sessions whose last `heads` and `tokenkey` it remembers, the memory
+   accounts, the key budget's address keys, the issue answers kept); the
+   test of item 10 reads it.
+10. *What the store records of a session* (`TestStoreRecordHoldsNoAccount`).
+    A device whose account has a key and a host of its own, with an
+    address and a connection to the same relay, goes the whole way: token,
+    open, publish, read. Then nothing the store holds, in `Held`, in its
+    peerstore, on its connections or anywhere in its directory, holds the
+    account's key (bytes or hex), the account host's peer id or port, the
+    ports the sessions used, or (on disk) any session's peer id; every
+    connection at the store but the relay's came through the circuit.
+11. *Measured on this PC* (i9-12900K, loopback, no race detector;
+    `TestMeasureSessionOpen` with `CONCORD_PAGENET_MEASURE=1`): from
+    nothing to a session's first answer (a new key, TCP and Noise to the
+    relay, the circuit, Noise inside it, one `heads`), over 40 sessions in
+    three runs, median 4.3 to 4.7 ms, p90 4.9 to 5.4 ms, the slowest 6.0
+    ms. Heap per open session, device, relay and store sides together (so
+    an upper bound for the device): 50 to 95 KiB over three runs of eight.
+    A phone's figure over a real link is master's to take.
+12. **Not closed, and found here for 3b.** *A store behind one relay holds
+    at most eight sessions at once.* Every circuit reaches the store as a
+    stop stream from the relay's peer id, held open for the circuit's
+    life, and the store holds every peer to `peerStreams` (8) inbound
+    streams (2a item 2); a ninth session through that relay fails with
+    `CONNECTION_FAILED` (measured: eight open, the ninth refused). 3b must
+    let a listed relay's peer carry more (the store's limits per peer for
+    the relays it reserves at) and test 64. The stock relay also allows
+    only 16 circuits per peer (`MaxCircuits`) and, by default, 128 KiB and
+    two minutes a circuit, which would cut a session's `get`; the rendezvous
+    runs with no limit, and 3b's pool must set its own. *Timing.* The
+    fetch, the issue, the spend, the write sessions and the read sessions
+    of one device are separate keys, and still arrive through one relay
+    from one address; the relay's operator links them by address, and on
+    a small store the store's operator can guess by time (5, item 3). The
+    random gap and delay blur the token's steps, nothing else.
+
+**Slice 3a fix round** (REVIEW-3a-fable). Where this list and the 3a list
+above differ, this list is what the code does.
+
+- F1. *A session takes nothing inbound* (H1). A session's host had the null
+  resource manager and yamux's unlimited inbound streams, and the blank
+  host negotiates each inbound stream with no deadline, so a relay or a
+  store could open streams toward it until the device ran out of memory.
+  Now the session's yamux takes no inbound stream (each is reset by the
+  muxer), its resource manager blocks inbound streams and connections at
+  every scope and holds outbound to 4 connections, 32 streams and 64 MiB,
+  and any stream that still reached the host would be reset at once
+  (`TestInboundStreamsReset`: 3,000 streams from the relay and 64 from the
+  store, the session holds none and the goroutines do not move, and it
+  still answers; `TestSessionLimits`, each layer alone).
+- F2. *Nothing in `issue` carries the device's clock* (M1, decided). The
+  3a `Request.Clock` is gone: with `open`'s expiry (the device's clock plus
+  five minutes, signed by `A`) it showed the store the same offset in the
+  session that spends the code and the one that spends the token. Now the
+  store speaks first at `issue`: after the header it sends a reply header
+  whose `Time` is its clock; the device checks it within `TokenSkew` and
+  only then sends the code, else resets the stream with the code unsent and
+  unspent (`ErrStoreClock`). Every path still checks the clock (item 5,
+  I3): `Client.Issue` cannot send a code without it
+  (`TestIssueChecksClock`; `TestIssueShowsNoClock`: the request's only
+  fields are the verb and the length, and a store that states a clock six
+  minutes off, or none, receives not a byte of the body). `open`'s expiry
+  still carries the device's clock, to the second; it is no longer matched
+  by anything in `issue`.
+- F3. *The token's way has a way out of every state* (M2). `StartToken`
+  refuses a code past its own expiry (`ErrCodeExpired`), and while the code
+  is held the state ends at that expiry, with nothing dialled. The key's
+  fetch waits a random minute to hour after the code is typed (L4). The
+  issue is put before the code's expiry. A code the store refuses at
+  `issue` ends the way (`ErrCodeRefused`), and so does a key whose id is
+  not the code's at the fetch or at the issue (`ErrWrongKey`): each is said
+  once, the state is gone and the next step is `ErrNoToken`; neither is
+  shown to the store again (a store that keeps a key per person gets one
+  guess, not one per step). A refused code is not burnt on the device's
+  side: the person may give it again. Any other failure of a fetch or an
+  issue (no route, the store's clock) keeps the code and backs off: a
+  minute, doubled for each failure in a row up to six hours, its second
+  half drawn at random. A state file that is damaged, of another store,
+  open to others, owned by another user, or a link is reported
+  (`ErrStateDamaged`, `ErrStateNotOwned`) and `CancelToken` removes it, as
+  it removes any state (`TestRefusedCodeEnds`, the reviewer's 40-day case;
+  `TestIssueBeforeCodeEnds`; `TestFailedStepsBackOff`; `TestStateFile`).
+  The seizure window of item 4 is now bounded whether or not the store
+  answers: the code at most until its own expiry, the token at most until
+  its period's deadline.
+- F4. *The relay is the device's own* (M4). `New` takes the device's
+  rendezvous relays (the caller passes its list) and refuses a path through
+  any other (`ErrUnknownRelay`); slices 4 and 5 must pass their list, never
+  a relay a path names. A relay is dialled only at `/ip4|ip6/<address>/tcp/
+  <port>` at a public unicast address: no DNS name (decided: no resolver is
+  asked at a session), no loopback, private, shared (100.64/10), link-local,
+  unspecified or multicast address, no other transport, nothing after the
+  port (`ErrRelayAddr`). Loopback is allowed only by a variable the
+  package's tests set (`TestRelayIsTheDevicesOwn`, `FuzzParsePath`).
+- F5. *A session leaves nothing behind* (M5). Closing a session, a failed
+  dial, and every error return while a host is made close its peerstore
+  and resource manager as well as its swarm (`TestSessionsLeakNothing`: 40
+  sessions and 20 failed dials, no goroutine and no address book left).
+  A session also ends by itself `SessionLife` (10 minutes) after it opened
+  (L8, `TestSessionLife`). Opening a session gives up after `openWait`
+  (10 s) all told: hop negotiation, the relay's answer and the store's
+  handshake (fix round 3b r2, from the 3a box runs, where a silent relay
+  held a device go-libp2p's own minute). go-libp2p's circuit client does
+  not stop on the context, so past the wait the session's host is closed.
+  The error is `ErrNotReachable`, so the screen can say "not reachable
+  now" and try device to device; a caller that gave up first gets its own
+  context's error (`TestDeviceGivesUpOnSilentRelay`: never-ack, ack-now,
+  ack-late, each 10 s, no goroutine left). The store's own 30 s
+  reservation wait is unchanged.
+- F6. *The store takes circuits only from its relays* (M3).
+  `AcceptRelayed(h, relays)` takes the store's configured relays (an empty
+  list is `ErrNoRelays`); a stop stream from any other peer is reset before
+  it is read, so a peer on the store's direct listener cannot pose as a
+  relay and bring identities into the relayed pool (`TestOnlyListedRelays`:
+  refused unlisted, answered listed).
+- F7. *The reservation is kept* (L1). `KeepReservation` reserves again at
+  once when the connection to the relay drops, backing off from a second
+  to a minute while it fails, renews before expiry (halfway for a short
+  reservation), and each reservation is bounded: a relay that takes the
+  stream and says nothing does not hold it (the bound is about 90 s, not
+  30 s: see fix round 2, item R8)
+  (`TestReservationKept`: renewals of a 3 s reservation, and a session 3 s
+  after the store's connection to its relay dropped;
+  `TestKeepReservationSilentRelay`).
+- F8. *Spend retries* (L2). The spend's deadline is its period's end less
+  the five-minute guard: a spend found at or past it (a device that woke
+  late) is dropped (`ErrTokenLapsed`) with nothing dialled, and a retry is
+  drawn a minute to six hours later and before the deadline, or the token
+  is dropped if less than a minute is left. A spend the store refuses,
+  `open` and `renew` both, three times is dropped (`ErrTokenRefused`). The
+  token is on disk at most until its period's deadline (`TestSpendRetries`,
+  `TestSpendOutcomes`).
+- F9. *Disk* (L3). New removes this store's temporary state files a crash
+  left (they are named per store). The state is read through one handle,
+  not following a link, and checked for owner as well as mode. A lock file
+  per store (`flock`, not waiting) makes two processes or two `Device`s on
+  one directory take turns: the other is `ErrTokenBusy` (`TestStateFile`,
+  `TestStateLock`). The state's file name names the store and it holds the
+  next step's time; it is removed by unlink, not overwritten.
+- F10. *Timing* (L4). The key's fetch waits `FetchGap` plus a random part
+  of `FetchSpread` (1 min to 1 h 1 min) after `StartToken`, so the fetch is
+  not the moment the code is typed. The spend's delay has a floor,
+  `SpendFloor`, an hour (`TestSpendFloor`). A step found overdue at start
+  still runs at once; the caller draws when it next calls.
+- F11. *The store forgets sessions* (L5). The store's host removes a peer's
+  key, addresses and protocols from its peerstore when its last connection
+  ends, and `Held` lists the peerstore's peers (`peer:`), which is the
+  relay and the sessions still open (`TestStorePeerstoreForgets`;
+  `TestStoreRecordHoldsNoAccount` now checks that no session that is over
+  is still held).
+- F12. *The counters are the caller's* (L7). `TokenStep(ctx, a, version,
+  renewVersion)`: `renew` after a refused `open` uses the caller's counter;
+  the package guesses none.
+- F13. *Tests.* pagenet has the pre-listen guard pagestore has: `TestMain`
+  sets a guard that refuses any listen address but `/ip4/127.0.0.1/tcp/0`
+  before a host exists, every test host takes its address from `listenAt`,
+  and `TestListenOnlyThroughGuard` holds every test file to that.
+
+**Slice 3a fix round 2** (FIXCHECK-3a-fable). Where this list and the ones
+above differ, this list is what the code does.
+
+- R1. *The relay is dialled at the device's addresses* (N1). The relay's
+  id is public, so a check of the id alone let whoever wrote a path name
+  the device's own relay at a host of theirs and take a TCP connection
+  from the device at every session. Now `New(dir, path, relays
+  []peer.AddrInfo, now)` takes the device's rendezvous list with its
+  addresses, and the device dials the relay only at the list's addresses
+  (each through the address rule of R6). A path may name its relay by id
+  alone (`/p2p/<relay>/p2p-circuit/p2p/<store>`); a path that names an
+  address the list does not give for that relay is refused
+  (`ErrRelayNotListed`). (`TestRelayDialledAtListOnly`: the fix check's
+  probe; the other host takes no connection.)
+- R2. *The clock check at `issue` is not an oracle the device feeds* (N2,
+  decided). Each `issue` answers the store one yes or no about the device's
+  clock, and the code names the person; the device used to ask again after
+  each back-off, 167 times in a code's 30 days. Now a clock miss at `issue`
+  is not tried again by itself: the step says `pagestore.ErrStoreClock`
+  once, the way pauses (each later step is `ErrClockPaused`, a status the
+  Social screen shows: "this device's clock and the store's differ"), and
+  only the person's explicit retry (`RetryClock`) asks again. A code is
+  taken to a store whose clock is not the device's at most three times; the
+  third ends the way (`ErrClockGaveUp`; the code is unspent and may be given
+  again). (`TestClockMissPauses`: one `issue` in the step, none in the
+  code's 30 days after it, three in all with two retries;
+  `TestFailedStepsBackOff`.)
+- R3. *Signed expiries are rounded* (N2 and `open`'s expiry, decided). An
+  expiry to the second is the device's clock offset to the second in every
+  write session, and with a store that lies at `issue` it tied the
+  allocation to the person's code. Every signed request the device sends
+  with the default expiry (`open`, `renew`, `slot`, `put`, `del`, `drop`)
+  now carries the next five-minute mark after its clock plus five
+  minutes: its clock plus 5 to 10 minutes (`pagestore.RoundExpiry`,
+  `ExpiryMark`). The store's `MaxAhead` stays 15 minutes, so a device
+  whose clock is fast is taken up to 5 minutes fast, the same ±5 minutes
+  as the clock check at `issue` (`TokenSkew`); a slow one up to 5 minutes
+  as before (`TestExpiryOnMark`, which also has the store take devices
+  299 s off either way). What is left: a request that lands within the
+  device's offset of a mark shows which side of it the clock is on, with
+  nothing on the person's side to match it with. **Slice 4 must round the
+  room's and the door's head expiry the same way** (they are set by the
+  caller and read by every reader): a head expiry of "now + N days" to the
+  second is the same mark.
+- R4. *The lock names no store* (N3). One lock file for the directory,
+  `token.lock`, for every store, made 0600 and never removed (unlinking a
+  lock file races with `flock`). Once a token is spent or a code
+  cancelled the directory holds only `token.lock` (`TestLockNamesNoStore`;
+  `TestStateLock`, which now also has `New` work while another holds the
+  lock).
+- R5. *A refusal at `issue` is asked again* (N4). The store's refusal does
+  not say why: a spent, expired or mistyped code, or a store out of its
+  day's `issue` budget, or one failing to sign. The code is kept, asked
+  again after a back-off drawn as a spend's retry (a minute to six hours,
+  before the code's end), and dropped at the third refusal
+  (`ErrCodeRefused`, which no longer guesses the reason).
+  (`TestRefusalNotAboutTheCode`: the fix check's probe, a good code at a
+  store out of budget buys its token a day later; `TestRefusedCodeEnds`.)
+- R6. *The address rule* (N6). A relay address is
+  `/ip4|ip6/<address>/tcp/<port>`, the port not 0. Public IPv4 is global
+  unicast less 10/8, 172.16/12, 192.168/16, 100.64/10, 0/8, 192.0.0/24,
+  198.18/15 (handed out as fake IPs by local proxies and VPN apps) and
+  240/4; a v4-mapped IPv6 address is judged as the IPv4 address it maps.
+  Public IPv6 is 2000::/3 less 6to4 (2002::/16) and Teredo (2001::/32),
+  which leaves out NAT64 (64:ff9b::/96 and /48), v4-compatible addresses
+  and site-local fec0::/10 (`TestRelayAddressRule`; `FuzzRelayAddr` and
+  `FuzzParsePath` check against an oracle written apart from the rule).
+- R7. *Waits stay inside the code's life* (N7). The key's fetch is drawn
+  within the first third of what is left of the code's life, the issue by
+  halfway from the fetch to the code's end, and the retry after a failed
+  fetch or issue before the end (`TestWaitsBeforeCodeEnds`, the fix
+  check's probe: a code with 20 minutes left).
+- R8. *Smaller things.* A state file with a negative counter is
+  `ErrStateDamaged`, not a panic in the back-off (N5;
+  `TestDamagedCounters`, `FuzzLoadState`). The reservation bound (Info 1):
+  `reserveWait` (30 s) covers the dial and the stream's negotiation; after
+  that go-libp2p's `client.Reserve` sets its own 60 s deadline on the
+  stream, so a relay that negotiates and then says nothing holds one
+  reservation about 90 s. Bounded, and the store backs off and tries
+  again. The pagenet listen guard's scan also refuses `libp2p.New(`
+  anywhere but the one test helper that adds `listenAt`'s addresses (it
+  listens on every interface when given none) and `ListenTCP`,
+  `ListenUDP`, `ListenPacket` (Info 4). `full` at spend is not a refusal
+  (`TestSpendOutcomes`), and pagestore's own tests now hold that the store
+  forgets a session's peer (`TestStoreForgetsSessions`).
+
+**Slice 3b as built: the relay rule and the store's side of it.** Written
+by the builder of slice 3b. Where this list and the text above differ, this
+list is what the code does.
+
+1. *Where the rule lives.* In `internal/storerelay`, not in
+   `cmd/rendezvous`: pagenet's end-to-end tests run the real rule in their
+   own process (its loopback test flag is package-internal), and a `main`
+   package cannot be imported. `cmd/rendezvous/storepool.go` only reads
+   the environment and starts it. Off by default: with
+   `CONCORD_STORE_RELAY_NODES` empty the node gets
+   `libp2p.EnableRelayService` with the resources it always had, and
+   storerelay is never called (`TestStorePoolOffByDefault`, which also
+   scans `main.go`). With a list, the host gets no relay service; storerelay
+   runs two go-libp2p circuit v2 relays on it: the ordinary one, with the
+   same resources, and a store pool. A dispatcher reads the first hop
+   message and replays it: a RESERVE from a listed store, or a CONNECT to
+   one, goes to the pool; everything else to the ordinary relay,
+   unchanged. Settings: `CONCORD_STORE_RELAY_NODES` (comma-separated node
+   ids), `CONCORD_STORE_RELAY_DAILY_GB` (default 10),
+   `CONCORD_STORE_RELAY_ADDR_DAILY_MB` (default 256). A value that does
+   not parse stops the node.
+2. *The pool's limits* (`storerelay.Defaults`). Circuits are unlimited in
+   go-libp2p's sense (a limited circuit is refused by gossipsub and by the
+   store's session), so the pool keeps its own: 64 MiB and 15 minutes a
+   circuit (`TestRelayRuleEndToEnd` puts and gets a 5 MiB object, over
+   10 MiB through the relay); 256 MiB an address a UTC day; 10 GB the
+   relay's day; at most 256 circuits at once, held to the box (item 6: 32
+   on the 256 MB reference box), 48 to one store, 8 from one address and a
+   quarter of the pool from one network (item 11: 4 and 8 on the
+   reference box), 30 CONNECTs an address a minute. At
+   an address's or the day's budget no new circuit is taken;
+   at the budget and a tenth a live circuit is reset (a circuit is checked
+   at every read and write, so the tenth is slack for circuits in flight,
+   not credit). Bytes counted are the payload through the relay, both
+   ways, without libp2p's framing. The client address is the connection's
+   remote IPv4 address, or its IPv6 /64; each circuit is counted and
+   charged at its wider networks too: an IPv6 /56 has twice an address's
+   circuits and bytes, a /48 four times, an IPv4 /24 four times, the
+   circuits never past a quarter of the pool. Off fly a
+   remote address that is loopback (the HTTPS door's splice), private,
+   link-local or in the carriers' shared range gets no store circuit
+   (`clientKey`): it is a proxy, a LAN or a second key for one caller. A
+   stated limit, not only a fact: whoever reaches the rendezvous over a
+   LAN, a WireGuard link or a tailnet (100.64/10), or through the HTTPS
+   door, gets no store circuit at all, and reaches a store only through
+   another relay or device to device.
+3. *Behind fly.io the pool refuses every store circuit* (deviation). The
+   libp2p port (4001) is plain TCP at fly's edge, so the socket's peer is
+   the edge, not the client; the brief's "the real client address behind
+   PROXY" would mean PROXY headers on 4001, which changes every ordinary
+   connection and is barred. With one edge address a per-address budget
+   is one budget for everyone, so the node fails closed and prints
+   "REFUSING every store circuit" at start (`TestStorePoolBehindFly`). The
+   /tls/ws route through Caddy does carry the client's address, but the
+   device's address rule (3a fix round 2, R6) dials relays at
+   `/tcp/<port>` only. A relay for stores must run off fly, or one of the
+   two must change (NEEDS-3b).
+4. *Not on the list.* The pool's own ACL takes a reservation only from a
+   listed store and a circuit only to one (`TestRefusesUnlistedAtPool`).
+   An unlisted peer is untouched: it may still reserve at, and be reached
+   through, the ordinary relay under the ordinary relay's limits, as
+   before (`TestRefusesUnlisted`). The rule keeps unlisted stores out of
+   the pool; it does not stop a NAT'd peer from serving whatever it likes
+   over ordinary circuits.
+5. *What the relay holds* (against section 5). The listed store ids. For
+   each client address key with a store circuit today: bytes today, live
+   circuits and when last seen (to the minute), and the same for its /56
+   and /48 (an IPv4 /24), in memory only, forgotten at the UTC day's turn
+   when it has no live circuit (looked at every minute, store traffic or
+   not; a clock stepped back never turns the day), or, past 65,536 entries,
+   idle ones least recently seen first; the day's total. `Service.Held`
+   lists all of it, and `TestRelayRuleEndToEnd` checks it and the host's
+   peerstore hold no slot, heads id or object name. Besides: go-libp2p's
+   own peerstore entries for connected peers, and its relay's log lines:
+   "new relay stream" (the peer id) and "relaying connection" (the source
+   and the store's peer ids) are at Info, which the node does not log at
+   its default level; no address in either. Nothing is written to disk.
+   The address key is a client address, so for a day the relay knows
+   "this address made this many bytes of store circuits"; the table keeps
+   no store per address (which stores is in go-libp2p's Info lines only,
+   while they are logged). That is section 5's "the relay sees the
+   device's address and the store's id", and no more.
+6. *The ordinary relay with a list set.* Same resources and limits, but
+   started at once rather than by go-libp2p's relay manager on the
+   public-reachability event (the node forces public, so the same in
+   practice), and without the metrics tracer the manager would add. Both
+   relays share the host's resource manager: its `libp2p.relay/v2`
+   service scope (256 streams, 128 circuits, on a box of 1 GB or less; go-
+   libp2p scales it from there) and its inbound connections (64 there).
+   So `storerelay.New` reads both from the host and holds the pool to a
+   quarter of the scope's streams (a circuit is two: one in, one out, so
+   streams/8 circuits) and of each direction, half its memory, half the
+   inbound connections and a quarter of the host's streams (`fit`;
+   `Service.Config` is the pool as it runs, and the rendezvous prints it
+   at start, with what `fit` read, or "not fitted" when the host's
+   resource manager shows no limits): 32 circuits on the reference box,
+   64 on 8 GB, 160 on 32 GB (`TestFitByBox`, `TestFitCountsStreams`). A
+   store's share is read against go-libp2p's default of 64 relay streams a
+   peer, which the resource manager does not show: a host with other
+   limits says it in `Config.ServicePeerStreams`. With the pool full the
+   ordinary relay still reserves and carries (`TestPoolLeavesOrdinaryItsShare`,
+   on the 256 MB box's limits). Store circuits never take an ordinary
+   one, nor the reverse (`TestPoolsSeparate`). The ordinary relay is the
+   rendezvous's with a list set and without (`TestStorePoolRelayNoList`,
+   `TestStorePoolRelayWithList`, `TestOrdinaryUnchanged`: no limit on a
+   reservation or a circuit, 17 circuits a peer, 12 reservations an
+   address).
+7. *The store's side.* `concord --node --relay <multiaddr/p2p/id>,...`
+   (off by default): the node keeps a reservation at each
+   (`holdReservation`: `KeepReservation`, its first try retried from 1 s
+   doubling to 5 minutes), takes relayed sessions from the listed relays only
+   (`AcceptRelayed`), and listens on nothing new. Its limits for relayed
+   sessions: each session is its own peer, held to 8 streams and the
+   per-peer memory as before; a listed relay may hold 256 inbound streams
+   (and 256 of the circuit stop protocol), but only stop streams: one of
+   its streams that names any other protocol is reset, and at most 32 of
+   its streams may be still naming one (`relayUnready`, a quarter of the
+   smallest box's transient scope; `TestRelayOnlyStop`). A session through
+   a relay with no request for a minute (`relayedIdle`) is closed, which
+   ends its circuit at the relay and gives its place back
+   (`TestIdleRelayedSessionClosed`, `TestStoreCloseEndsCircuit`). A request
+   is a stream on which the store has read a whole, valid request; a bare
+   stream, or one reset before it names a protocol or sends a whole
+   request, does not count (`TestIdleCloseNeedsARequest`,
+   `TestUsedSessionStaysThenGoes`). What
+   bounds sessions at once is the system's inbound connections (64 on a
+   1 GB box), unchanged, and the relay's 48 a store; the node prints the
+   first. `TestRunNodeTakesRelayed` (16 sessions through one relay to a
+   real `runNode`), `TestFullStoreThroughOneRelay` (48 in pagenet,
+   through the pool).
+8. *M2j (3a survivor).* `TestLyingStoreSignature`: a store whose issue
+   answer has one byte flipped. The device does not retry it as a refusal:
+   the code ends at once (`ErrCodeRefused`), one issue asked, no token
+   kept. The mutant that sends it to the retry path is killed.
+9. *One operator.* Not wired. The device cannot learn the relay's
+   operator from the relay; the setting stays as 3a item 8 put it, slice
+   8's.
+10. *Measured* on the builder's PC (i9-12900K, no race detector,
+    `CONCORD_PAGENET_MEASURE=1 go test -run TestMeasureRelay
+    ./internal/pagenet/`, three runs): 121 to 154 sessions a second one
+    at a time through one relay to one store, 152 to 306 eight at a time;
+    heap in use per open store circuit, 64 open, device, relay and store
+    sides together in one process: 19 to 101 KiB over nine samples
+    (34, 39, 95; 19, 44, 101; 26, 66, 99), so the relay's share is at
+    most that.
+11. *Fix round 3b* (review 3b). What a place in the pool costs and who
+    can hold it:
+    - *A store's places.* go-libp2p's default resource manager holds one
+      peer to 64 streams of the relay service, and every circuit to a
+      store is one stop stream of the store's, so the pool holds a store
+      to 48 (`DefaultMaxPerStore`): 8 are left for its reservation and
+      renewal, so circuits held never refuse it (`TestStoreHeldByMany`),
+      and 8 for circuits the pool has ended while go-libp2p's relay
+      finishes their copy.
+    - *Shares, by box* (fix check 3b, N1). `fit` holds an address to an
+      eighth of the pool (two at least, 8 at most) and a /24, /56 or /48
+      to a quarter (and to its multiple of an address): on the reference
+      box (pool 32) an address holds 4 and a network 8, so one network
+      never holds more than a quarter of the pool on any box. The fix
+      round's "seven addresses, two networks" was true from 8 GB up; on the
+      reference box four addresses of one /24 or /48 held the whole pool.
+    - *Displacement* (fix check 3b, N1 and N3). When the pool, a store's
+      share, an address's or a network's is full, a new CONNECT is not
+      simply refused. Inside a full address or network the newcomer takes
+      the place of the oldest circuit of its biggest holder (by /56, then
+      address), which may be its own: one neighbour behind a shared
+      address or in a shared /48 cannot keep the others out on purpose.
+      With only the pool or a store full it takes the oldest circuit of
+      the biggest holder, by /24 or /48, then /56, then address, if it
+      holds at least two fewer where the two part: a holder gives way to
+      whoever holds less, never to an equal, so no place goes back and
+      forth. A circuit that has carried bytes each way (a session set up)
+      is taken only once it is 10 s old; a bare CONNECT, or a session not
+      yet set up, at once (`TestOneNetworkCannotHoldThePool`,
+      `TestFullPoolDisplaces`, `TestBareConnectHoldsNoPlace`,
+      `TestDisplacementRules`, `TestDisplacePerStore`). An address may ask
+      for 30 circuits a minute, taken or not, so a displaced holder does
+      not win by asking again and again (`TestConnectsPerMinute`). The
+      reader whose circuit is taken redials on its next request
+      (`TestIdleReadSessionIsClosedAndRedials`); with the pool full that
+      redial is itself a newcomer.
+    - *What holding costs.* Little, and the store's idle close does not
+      change that. A session the store has seen make no request for a
+      minute is closed by the store, and the relay ends the circuit when
+      the store does, whatever the client does with its side; only a
+      stream that carries a whole, valid request resets that minute. That
+      returns abandoned places; a holder can still ask for one real thing a
+      minute. A circuit on which nothing is said is ended by the store's
+      accept timeout (go-libp2p's, 15 s), and is taken by any newcomer that
+      holds less in the meantime. What bounds a holder is its share and
+      displacement, not a price.
+    - *The pool's stop streams* end at the circuit's life and a minute,
+      so a store that stops reading does not hold the relay's copy, its
+      buffer and its stream after the pool has cut the circuit
+      (`TestCutEndsStopStream`).
+    - *The dispatcher* attaches a hop stream to the relay service scope and
+      reserves the message's memory before it reads, as go-libp2p's relay
+      does, so a silent hop stream counts where it did with no list
+      (`TestSilentHopStreamsInServiceScope`); its deadline, its answer to
+      a message it cannot read and its 4096-byte cap are tested
+      (`TestDispatchDeadline`, `TestDispatchRefuses`, `TestDispatchReplays`,
+      `FuzzDispatch`).
+    - *Left as it is.* Whoever has many /48s (or many IPv4 /24s) has as
+      many budgets, and as many shares: a pool full of one circuit each
+      from as many networks as it has places refuses a newcomer, since no
+      holder holds more than it does. The relay's daily total (10 GB)
+      bounds the operator's
+      bill, and its price is that whoever spends it first closes the pool
+      for everybody until the UTC day turns. Honest neighbours share one
+      budget: everybody behind one carrier address is one key (its share
+      of circuits, 256 MiB a day), everybody in one /24 or /48 one
+      network (a quarter of the pool, four addresses' bytes); a /48 may be
+      thousands of phones. Displacement keeps any one of them from holding
+      the share against the rest; it does not give them more. Bytes stay at
+      four times an address for a /24 or /48 (a /48 at a tenth of the
+      relay's day at most); at that, every circuit of the network is cut.
+      A clock stepped forward days and then corrected leaves the day in
+      the future (the day only goes forward): nothing is forgotten until
+      then; a restart clears it. Behind any TCP proxy other
+      than fly the remote address is the proxy's, which is private or
+      loopback in every set-up we know of, so the pool refuses it; a proxy
+      on a public address would be one key for everybody.
 
 **4. Owning a page** (`internal/app`; the sealed table from the branch; the
 Notes record).
@@ -1020,7 +2615,7 @@ Tests: post, edit, expire and erase round-trip; an erased post is gone from
 the file; pictures are cleaned, scaled and previewed, and the store sees only
 padded sizes; two devices post while apart and converge; a device shown an
 old owner slot and an old door by a store does not write below its Notes
-epoch; a wiped store is refilled at the current epoch; the daily refresh runs
+epoch; a re-pair's Notes record carries the replaced `MemberKeyID`; a wiped store is refilled at the current epoch; the daily refresh runs
 with Social closed and nothing else does.
 
 **5. Connecting and reading.**
@@ -1039,13 +2634,19 @@ on two stores leave identical bytes; two devices with different removed sets
 produce a fork that a reader detects and that heals by highest counter; a
 contact let back in reads from that epoch and not the ones between; the stale
 device case behaves exactly as 3.6 says, the removing device names the
-unconfirmed one, and the stale one warns under the 14-day rule.
+unconfirmed one, and the stale one warns under the 14-day rule; every door a
+device writes passes the replaced key ids it holds from Notes, and on
+`ErrReplacedKey` it writes nothing until its contact table has the new key.
 
 **7. Notes and the direct path.**
 Tests: an owner who moves stores is followed through the notice in a
 surviving door, with no mailbox deposit made; with every store dead the same
 news goes by mailbox, no faster than the trickle; a contact's unlinked
-device, keeping its files, opens nothing after the next epoch; a re-pair from
+device, keeping its files, opens nothing after the next epoch, including
+from a door written by an owner device that got the new epoch from Notes
+before the new pair key from the owner slot (that device writes no door
+until it has the key: `TestRepairStaleTableWritesNoDoor`, end to end over
+two owner devices); a re-pair key already in the table is refused; a re-pair from
 the revoked device is refused; after the owner unlinks a device, that device
 opens nothing a contact has read its note for; with every store unreachable,
 a reader fetches a page from the owner's device, dialling under a throwaway

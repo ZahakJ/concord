@@ -27,13 +27,13 @@ import (
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	p2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 
 	"github.com/ZahakJ/concord/internal/cli"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mailbox"
 	cnet "github.com/ZahakJ/concord/internal/net"
+	"github.com/ZahakJ/concord/internal/storerelay"
 )
 
 const usage = `Usage: rendezvous [--version | --help]
@@ -71,6 +71,12 @@ Environment:
   CONCORD_RELAY_MAX_CIRCUITS, CONCORD_RELAY_MAX_RESERVATIONS,
   CONCORD_RELAY_MAX_RESERVATIONS_PER_PEER, CONCORD_RELAY_MAX_RESERVATIONS_PER_IP
                              tighten the relay's limits (default: Concord's own)
+  CONCORD_STORE_RELAY_NODES  comma-separated Social store node ids the relay
+                             holds a reservation for, in a pool of circuits
+                             of their own (off when unset; docs/SOCIAL.md §3.5)
+  CONCORD_STORE_RELAY_DAILY_GB, CONCORD_STORE_RELAY_ADDR_DAILY_MB
+                             that pool's bytes a UTC day, in all (default 10)
+                             and per client address (default 256)
   CONCORD_GIF_PROVIDER       giphy or tenor (default giphy)
   CONCORD_GIF_KEY            GIF provider API key (search is off without one)
   CONCORD_GIF_BASE, CONCORD_GIF_CONTENTFILTER
@@ -127,13 +133,18 @@ func run() error {
 	if l := relayRes.Limit; l != nil {
 		fmt.Printf("Relay circuits capped at %d bytes and %s each (CONCORD_RELAY_CIRCUIT_*).\n", l.Data, l.Duration)
 	}
+	// Social stores the relay holds a reservation for (storepool.go). With
+	// none listed, nil, and the relay is exactly as it was.
+	storePool, err := storePoolFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 
-	h, err := libp2p.New(
+	h, err := libp2p.New(append(relayOption(storePool, relayRes),
 		libp2p.Identity(priv),
 		libp2p.ListenAddrStrings(listen...),
 		libp2p.AddrsFactory(p2pWSAddrs(p2pWSPublic(os.Getenv("CONCORD_PUBLIC_HOST")))),
 		libp2p.Security(noise.ID, noise.New),
-		libp2p.EnableRelayService(relay.WithResources(relayRes)),
 		libp2p.EnableNATService(),
 		// WITHOUT THIS THE RELAY NEVER STARTS, and nothing else in Concord works
 		// for anyone behind a NAT.
@@ -153,11 +164,20 @@ func run() error {
 		// known hostname precisely so it can be dialled. It has no business
 		// inferring its own reachability, so it is told.
 		libp2p.ForceReachabilityPublic(),
-	)
+	)...)
 	if err != nil {
 		return fmt.Errorf("start host: %w", err)
 	}
 	defer h.Close()
+	if storePool != nil {
+		sr, err := storerelay.New(h, relayRes, *storePool)
+		if err != nil {
+			return fmt.Errorf("start store relay: %w", err)
+		}
+		defer sr.Close()
+		running := sr.Config()
+		fmt.Println(storePoolNote(&running))
+	}
 
 	// Full DHT server so provider records (used for rendezvous) are stored here.
 	kdht, err := dht.New(h, dht.Mode(dht.ModeServer))

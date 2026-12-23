@@ -1,0 +1,458 @@
+/*
+ * Concord Social, slice 1: the pure core (internal/pages).
+ *
+ * Run by scripts/formal.sh, twice, one lemma per process:
+ *
+ *   tamarin-prover --prove=<lemma> formal/pages.spthy            formal/pages.lemmas
+ *   tamarin-prover --prove=<lemma> -DDEVICE formal/pages.spthy   formal/pages.device.lemmas
+ *
+ * Every lemma in both lists must be verified. tamarin-prover 1.12.0, Maude
+ * 3.5.1. Each lemma fits in a 2 GiB heap (+RTS -M2g) with two threads.
+ *
+ * The four lemmas SOCIAL.md §10 slice 1 asks for:
+ *
+ *   removed_cannot_derive_later_secret   (+ shut_out_contact_learns_no_later_secret)
+ *   reader_accepts_only_owner_signed_heads
+ *   repair_accepted_only_as_sent             (+ repair_key_secret, revocation_authentic)
+ *   no_publish_below_received_epoch          (DEVICE; helper device_epoch_monotone)
+ *
+ * and executability lemmas, so that none of them holds only because its
+ * rules cannot fire: executable_read, executable_repair,
+ * executable_grant_after_letback, executable_publish_after_receive.
+ *
+ * DEVICE is this theory minus the restriction grant_only_members, nothing
+ * else. It has every trace this theory has and more, so lemma 4, a property
+ * of all traces, proven there holds here.
+ *
+ * Abstractions, stated:
+ * - One ring. The ring byte only separates the two rings' derivations
+ *   (TestDerivationsSeparate covers that in Go).
+ * - The removed set T enters the derivations only through the epoch: a new
+ *   epoch is drawn at every shut-out and let-back, which is what §3.6 does.
+ *   Epochs are made one at a time per owner (a single Epoch fact), so forks
+ *   (two T for one e, two devices making the same epoch) are not modelled;
+ *   the Go test TestDoorByteIdentical covers the deterministic half.
+ * - The pair key P is established by the code handshake of §3.7 (slice 5),
+ *   modelled here as a fresh shared value. Reveal_Pair hands it to the
+ *   adversary: that is what a contact who turns hostile, or is shut out and
+ *   keeps everything, looks like.
+ * - Notes, the MLS group of the owner's own devices, is an authentic channel
+ *   (!Notes), as dm-handshake.spthy proves for MLS.
+ * - HKDF is h(<label, ...>); XChaCha20-Poly1305 is symmetric encryption; the
+ *   MAC under the old P is a hash.
+ * - Each door row travels with a signature over the door header and that row.
+ *   The real door is signed whole.
+ * - A device hears any epoch the network offers (In), not only Notes and
+ *   doors that verify: a superset, so lemma 4 holds whatever it is told. It
+ *   publishes only at an epoch in Notes.
+ * - Dev_Build fixes the epoch of one door row or room head (DevPublish);
+ *   Grant_Row and Publish_Room spend it. Lemma 4 is about that moment.
+ *   Uploading a built head late is transport, not modelled.
+ *
+ * Not modelled (outside every lemma here):
+ * - version, expiry, the notice, and the whole-door signature: so rollback
+ *   to an older door, forks of one epoch, and "drop a row from a door" are
+ *   not covered. Reader-side checks for those are Go rules (slice 5).
+ * - The members head (SOCIAL §10 item 4) that tag and k also take: an
+ *   O-keyed value copied from the door's header, like the version. It only
+ *   makes the rows of two doors unlinkable; it adds nobody who can derive k,
+ *   so tag and k here stay h(<label, P, door, e>).
+ * - Slice 7 hazard: a device the contact unlinks still holds the old P, its
+ *   device key and its certificate. It can send a re-pair before the owner
+ *   has seen the revocation, and the owner takes it (allowed by
+ *   repair_accepted_only_as_sent via RevealDev). The real device's
+ *   later re-pair is then MACed under a P the owner has replaced. Slice 7
+ *   must order "learn revocations" before "accept a re-pair".
+ */
+theory ConcordPages
+begin
+
+builtins: signing, hashing, symmetric-encryption, natural-numbers
+
+/* ------------------------------------------------------------------ */
+/* Owner and pairs                                                     */
+
+// derive.go: O is the owner secret; W_door = Ed25519(HKDF(O, "door sign")).
+rule Owner_Setup:
+    let Wd = h(<'door sign', ~O>)
+    in
+    [ Fr(~O) ]
+  --[ OwnerSetup($Own), OnlyOnce(<'owner', $Own>) ]->
+    [ !Owner($Own, ~O)
+    , Epoch($Own, %1)
+    , !Notes($Own, %1)
+    , !DoorPub($Own, pk(Wd))
+    , Out(pk(Wd)) ]
+
+rule Reveal_Owner:
+    [ !Owner(Own, O) ] --[ RevealO(Own) ]-> [ Out(O) ]
+
+// §3.7: each side ends with P, and the grant gives the reader the owner's
+// door key (its slot is SHA-256 of it).
+rule Pair:
+    [ Fr(~P), !DoorPub(Own, dpk) ]
+  --[ Paired(Own, $C, ~P), OnlyOnce(<'pair', Own, $C>) ]->
+    [ !Pair(Own, $C, ~P), !Reader($C, Own, ~P, dpk) ]
+
+rule Reveal_Pair:
+    [ !Pair(Own, C, P) ] --[ RevealPair(Own, C) ]-> [ Out(P) ]
+
+/* ------------------------------------------------------------------ */
+/* Epochs: a new one at a shut-out, a let-back, or the clock (§3.6)    */
+
+// The device that makes an epoch writes it to Notes.
+rule Epoch_Clock:
+    [ Epoch(Own, %e) ]
+  --[ NewEpoch(Own, %e %+ %1) ]->
+    [ Epoch(Own, %e %+ %1), !Notes(Own, %e %+ %1) ]
+
+rule Epoch_ShutOut:
+    [ Epoch(Own, %e), !Pair(Own, C, P) ]
+  --[ NewEpoch(Own, %e %+ %1), ShutOut(Own, C, %e %+ %1) ]->
+    [ Epoch(Own, %e %+ %1), !Notes(Own, %e %+ %1) ]
+
+rule Epoch_LetBack:
+    [ Epoch(Own, %e), !Pair(Own, C, P) ]
+  --[ NewEpoch(Own, %e %+ %1), LetBack(Own, C, %e %+ %1) ]->
+    [ Epoch(Own, %e %+ %1), !Notes(Own, %e %+ %1) ]
+
+/* ------------------------------------------------------------------ */
+/* The owner's devices and the epoch each believes (§3.6 rule 1)       */
+
+rule Owner_Device:
+    [ !Owner(Own, O), Fr(~sid) ]
+  --[ DevAt(Own, ~sid, %1) ]->
+    [ DevEpoch(~sid, Own, %1) ]
+
+// What a device hears. In the code a device takes an epoch from Notes or from
+// a door that verifies under the owner's door key. Here it takes any epoch
+// the network offers: a strict superset (a forged door, a lying store, a
+// stale Notes copy are all in it), so lemma 4 holds whatever a device is
+// told. Publishing still needs the epoch in Notes (Grant_Row, Publish_Room),
+// so a device told a made-up epoch cannot publish under it.
+//
+// Hearing raises what the device believes, never lowers it. The device
+// state carries a fresh id (~sid), which is the device's identity in every
+// action, so tamarin sees one state token per device.
+rule Hear_Higher:
+    [ DevEpoch(~sid, Own, %h), In(%e) ]
+  --[ Received(Own, ~sid, %e), Raise(%h, %e), DevAt(Own, ~sid, %e) ]->
+    [ DevEpoch(~sid, Own, %e) ]
+
+rule Hear_Lower:
+    [ DevEpoch(~sid, Own, %h), In(%e) ]
+  --[ Received(Own, ~sid, %e), NotAbove(%e, %h), DevAt(Own, ~sid, %h) ]->
+    [ DevEpoch(~sid, Own, %h) ]
+
+// A device builds a door row or a room head at the epoch it holds. Build
+// is one head's worth of that, spent by Grant_Row or Publish_Room; DevPublish
+// marks the moment the device fixes the head's epoch. Keeping this the only
+// publishing step on the device state keeps lemma 4's proof inside 2 GiB.
+rule Dev_Build:
+    [ DevEpoch(~sid, Own, %e) ]
+  --[ DevPublish(Own, ~sid, %e), DevAt(Own, ~sid, %e) ]->
+    [ DevEpoch(~sid, Own, %e), Build(Own, %e) ]
+
+/* ------------------------------------------------------------------ */
+/* Doors and rows (door.go BuildDoor), published by one owner device   */
+
+// One row for one member at the epoch the device believes. S = HKDF(O,
+// "ring secret", e); the room slot is SHA-256(pk(W_room)), W_room =
+// HKDF(O, "room sign", e); tag and k from P, the door and e.
+rule Grant_Row:
+    let S    = h(<'ring secret', O, %e>)
+        Wr   = h(<'room sign', O, %e>)
+        Wd   = h(<'door sign', O>)
+        slot = h(pk(Wr))
+        door = h(pk(Wd))
+        tag  = h(<'row', P, door, %e>)
+        k    = h(<'wrap', P, door, %e>)
+        row  = <tag, senc(<S, slot>, k)>
+        body = <'door', pk(Wd), %e, row>
+    in
+    [ Build(Own, %e), !Notes(Own, %e), !Owner(Own, O), !Pair(Own, C, P) ]
+  --[ Grant(Own, C, %e), Secret(Own, %e, S), SignedDoor(Own, body) ]->
+    [ Out(<body, sign(body, Wd)>) ]
+
+// A member is any contact not shut out at e: the latest of its shut-out and
+// let-back acts at or before e is not a shut-out (odd is out, even is in).
+// This is BuildDoor's membership rule (door.go: members not out in T).
+//
+// The DEVICE variant leaves this restriction out (see lemma 4 below).
+#ifdef DEVICE
+#else
+restriction grant_only_members:
+  "All Own C %e %o #g #s.
+     Grant(Own, C, %e) @ #g & ShutOut(Own, C, %o) @ #s & (%o << %e | %o = %e)
+     ==> Ex %l #b. LetBack(Own, C, %l) @ #b & %o << %l & (%l << %e | %l = %e)"
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Rooms (room.go BuildRoom)                                           */
+
+rule Publish_Room:
+    let S    = h(<'ring secret', O, %e>)
+        Wr   = h(<'room sign', O, %e>)
+        key  = h(<'room', S>)
+        head = <'room', pk(Wr), %e, senc(~post, key)>
+    in
+    [ Build(Own, %e), !Notes(Own, %e), !Owner(Own, O), Fr(~post) ]
+  --[ SignedRoom(Own, %e, head), Posted(Own, %e, ~post), Secret(Own, %e, S) ]->
+    [ Out(<head, sign(head, Wr)>) ]
+
+/* ------------------------------------------------------------------ */
+/* A reader (door.go ParseDoor + Open, room.go ParseRoom + Open)       */
+
+restriction eq:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+rule Read_Door:
+    let door = h(dpk)
+        tag  = h(<'row', P, door, %e>)
+        k    = h(<'wrap', P, door, %e>)
+        body = <'door', dpk, %e, <tag, senc(<S, slot>, k)>>
+    in
+    [ !Reader(C, Own, P, dpk), In(<body, sig>) ]
+  --[ Eq(verify(sig, body, dpk), true), AcceptDoor(C, Own, body) ]->
+    [ !Entry(C, Own, %e, S, slot) ]
+
+rule Read_Room:
+    let head = <'room', wpk, %e, senc(post, h(<'room', S>))>
+    in
+    [ !Entry(C, Own, %e, S, h(wpk)), In(<head, sig>) ]
+  --[ Eq(verify(sig, head, wpk), true)
+    , AcceptRoom(C, Own, %e, head), ReadPost(C, Own, %e, post) ]->
+    [ ]
+
+/* ------------------------------------------------------------------ */
+/* Re-pair (§3.8): the contact unlinks a device                        */
+
+// A contact account and its devices. cert = account's signature on the
+// device key (internal/identity).
+rule Contact_Account:
+    [ Fr(~acc) ]
+  --[ OnlyOnce(<'acct', $C>) ]->
+    [ !Account($C, ~acc), !AccountPub($C, pk(~acc)), Out(pk(~acc)) ]
+
+rule Contact_Device:
+    let cert = sign(<'cert', $D, pk(~dk)>, acc)
+    in
+    [ !Account(C, acc), Fr(~dk) ]
+  --[ Device(C, $D), OnlyOnce(<'dev', C, $D>) ]->
+    [ !Dev(C, $D, ~dk, cert), Out(<pk(~dk), cert>) ]
+
+rule Reveal_Account:
+    [ !Account(C, acc) ] --[ RevealAcct(C) ]-> [ Out(acc) ]
+
+// An unlinked device keeps its files: its key is the adversary's.
+rule Reveal_Device:
+    [ !Dev(C, D, dk, cert) ] --[ RevealDev(C, D) ]-> [ Out(dk) ]
+
+// unlink.go: the account signs a revocation of the device.
+rule Revoke_Device:
+    let rev = <'revoke', D, pk(dk)>
+    in
+    [ !Dev(C, D, dk, cert), !Account(C, acc) ]
+  --[ Revoke(C, D) ]->
+    [ Out(<rev, sign(rev, acc)>) ]
+
+// The owner learns a revocation from anything it reads, if the contact's
+// account key signed it.
+rule Owner_Learns_Revocation:
+    let rev = <'revoke', D, dpk>
+    in
+    [ In(<rev, rsig>), !AccountPub(C, apk), !Pair(Own, C, P) ]
+  --[ Eq(verify(rsig, rev, apk), true), SeenRevoked(Own, C, D) ]->
+    [ !Revoked(Own, C, D) ]
+
+// A remaining device sends a fresh pair key to one owner. The note names the
+// owner (its door key) and carries newP sealed under the old P; the device
+// key signs the note, the account certifies the device key, and the whole is
+// MACed under the old P.
+rule Send_Repair:
+    let sealed = senc(~newP, h(<'repair seal', P>))
+        note   = <'repair', D, dpk, sealed>
+    in
+    [ !Dev(C, D, dk, cert), !Reader(C, Own, P, dpk), Fr(~newP) ]
+  --[ SendRepair(C, D, Own, ~newP) ]->
+    [ Out(<note, pk(dk), cert, sign(note, dk), h(<'mac', P, note>)>) ]
+
+// The owner takes it only if it names this owner's door key, the device's
+// certificate verifies under the contact's account key, the device key
+// signed the note, and the MAC is under the P it shares with that contact.
+rule Accept_Repair:
+    let sealed = senc(newP, h(<'repair seal', P>))
+        note   = <'repair', D, dpk, sealed>
+        cert   = <'cert', D, devpk>
+    in
+    [ In(<note, devpk, csig, nsig, h(<'mac', P, note>)>)
+    , !Pair(Own, C, P), !DoorPub(Own, dpk), !AccountPub(C, apk) ]
+  --[ Eq(verify(csig, cert, apk), true), Eq(verify(nsig, note, devpk), true)
+    , AcceptRepair(Own, C, D, newP) ]->
+    [ ]
+
+// RepairCheck (slice 7): a device the owner has seen revoked is refused.
+// This is the rule itself, stated as a restriction; the lemmas below are
+// about what it buys, not about the rule.
+restriction not_after_revocation:
+  "All Own C D P #a #r. AcceptRepair(Own, C, D, P) @ #a & SeenRevoked(Own, C, D) @ #r
+     ==> #a < #r"
+
+restriction raise:
+  "All a b #i. Raise(a, b) @ #i ==> a << b"
+
+restriction not_above:
+  "All a b #i. NotAbove(a, b) @ #i ==> (a << b | a = b)"
+
+restriction once:
+  "All x #i #j. OnlyOnce(x) @ #i & OnlyOnce(x) @ #j ==> #i = #j"
+
+/* ------------------------------------------------------------------ */
+/* Executability                                                       */
+
+// Each executability lemma pins the trace to one owner and to the few steps
+// it needs (one grant, one post, the epochs named). Without that the search
+// chases device-state and epoch loops without end. Pinning only narrows
+// which trace is asked for; it cannot make a trace exist.
+#ifdef DEVICE
+#else
+
+lemma executable_read:
+  exists-trace
+  "Ex C Own post #r #p. ReadPost(C, Own, %1, post) @ #r & Posted(Own, %1, post) @ #p
+     & (All O1 O2 #i #j. OwnerSetup(O1) @ #i & OwnerSetup(O2) @ #j ==> #i = #j)
+     & (All O X e #i #j. Grant(O, X, e) @ #i & Grant(O, X, e) @ #j ==> #i = #j)
+     & (All O e x y #i #j. Posted(O, e, x) @ #i & Posted(O, e, y) @ #j ==> #i = #j)
+     & not (Ex O e #x. NewEpoch(O, e) @ #x)
+     & not (Ex O D e #x. Received(O, D, e) @ #x)
+     & not (Ex #x. RevealO(Own) @ #x) & not (Ex X #y. RevealPair(Own, X) @ #y)"
+
+lemma executable_repair:
+  exists-trace
+  "Ex Own C D P #a #s. AcceptRepair(Own, C, D, P) @ #a & SendRepair(C, D, Own, P) @ #s
+     & not (Ex X #x. RevealDev(C, X) @ #x) & not (Ex #x. RevealAcct(C) @ #x)
+     & not (Ex #x. RevealPair(Own, C) @ #x)"
+
+lemma executable_grant_after_letback:
+  exists-trace
+  "Ex Own C #s #b #g. ShutOut(Own, C, %1 %+ %1) @ #s & LetBack(Own, C, %1 %+ %1 %+ %1) @ #b
+     & Grant(Own, C, %1 %+ %1 %+ %1) @ #g & #s < #b & #b < #g
+     & (All O1 O2 #i #j. OwnerSetup(O1) @ #i & OwnerSetup(O2) @ #j ==> #i = #j)
+     & (All O X e #i. Grant(O, X, e) @ #i ==> #i = #g)
+     & not (Ex O e x #i. Posted(O, e, x) @ #i)
+     & (All O D e #i. Received(O, D, e) @ #i ==> e = %1 %+ %1 %+ %1)
+     & (All O D e f #i #j. Received(O, D, e) @ #i & Received(O, D, f) @ #j ==> #i = #j)
+     & (All O D e #i. DevPublish(O, D, e) @ #i ==> #i < #g)
+     & (All O D e f #i #j. DevPublish(O, D, e) @ #i & DevPublish(O, D, f) @ #j ==> #i = #j)
+     & (All O e #i. NewEpoch(O, e) @ #i ==> (#i = #s | #i = #b))
+     & (All O X Y P Q #i #j. Paired(O, X, P) @ #i & Paired(O, Y, Q) @ #j ==> #i = #j)"
+
+lemma executable_publish_after_receive:
+  exists-trace
+  "Ex Own Dv #i #j. Received(Own, Dv, %1 %+ %1) @ #i
+     & DevPublish(Own, Dv, %1 %+ %1) @ #j & #i < #j
+     & (All O1 O2 #k #l. OwnerSetup(O1) @ #k & OwnerSetup(O2) @ #l ==> #k = #l)
+     & (All O e #k. NewEpoch(O, e) @ #k ==> e = %1 %+ %1)
+     & (All O D e #k. Received(O, D, e) @ #k ==> #k = #i)
+     & (All O D e #k. DevPublish(O, D, e) @ #k ==> #k = #j)"
+
+/* ------------------------------------------------------------------ */
+/* Lemmas                                                              */
+
+// 1. A ring secret is known to the adversary only if the owner secret
+// leaked or some contact that had a row at that epoch leaked its pair key.
+lemma removed_cannot_derive_later_secret:
+  "All Own %e S #s #k. Secret(Own, %e, S) @ #s & K(S) @ #k
+     ==> (Ex #x. RevealO(Own) @ #x)
+       | (Ex C #g #r. Grant(Own, C, %e) @ #g & RevealPair(Own, C) @ #r)"
+
+// 1, stated for the removed contact: shut out at o and not let back by e,
+// its pair key in the adversary's hands, it learns no secret of e >= o,
+// unless the owner leaked or another contact granted at e leaked.
+lemma shut_out_contact_learns_no_later_secret:
+  "All Own C %o %e S #s #o #k. ShutOut(Own, C, %o) @ #o & Secret(Own, %e, S) @ #s
+     & K(S) @ #k & (%o << %e | %o = %e)
+     & not (Ex %l #b. LetBack(Own, C, %l) @ #b & %o << %l & (%l << %e | %l = %e))
+     ==> (Ex #x. RevealO(Own) @ #x)
+       | (Ex X #g #r. Grant(Own, X, %e) @ #g & RevealPair(Own, X) @ #r & not (X = C))"
+
+// 2. A reader accepts only heads the owner signed: a door or room head a
+// reader accepts was signed by the owner, unless O leaked. A reader holds S
+// and could seal a room, but cannot sign one.
+lemma reader_accepts_only_owner_signed_heads:
+  "(All C Own body #a. AcceptDoor(C, Own, body) @ #a
+      ==> (Ex #s. SignedDoor(Own, body) @ #s & #s < #a) | (Ex #x. RevealO(Own) @ #x))
+ & (All C Own %e head #a. AcceptRoom(C, Own, %e, head) @ #a
+      ==> (Ex #s. SignedRoom(Own, %e, head) @ #s & #s < #a) | (Ex #x. RevealO(Own) @ #x))"
+
+// 3. An accepted re-pair came from the device it names, was sent to this
+// owner, and carries the pair key that device sent, unless that device's key
+// or the contact's account key leaked. A revoked (unlinked) device is the
+// RevealDev case: it is refused once the owner has seen the revocation
+// (restriction not_after_revocation), and revocation_authentic shows the
+// owner cannot be made to refuse a device the contact did not revoke.
+// The old P leaking alone does not break it.
+lemma repair_accepted_only_as_sent:
+  "All Own C D P #a. AcceptRepair(Own, C, D, P) @ #a
+     ==> (Ex #s. SendRepair(C, D, Own, P) @ #s & #s < #a)
+       | (Ex #x. RevealDev(C, D) @ #x) | (Ex #x. RevealAcct(C) @ #x)"
+
+// The new pair key a re-pair carries is secret unless the old one leaked.
+lemma repair_key_secret:
+  "All C D Own P #s #k. SendRepair(C, D, Own, P) @ #s & K(P) @ #k
+     ==> Ex #r. RevealPair(Own, C) @ #r"
+
+// A revocation the owner acts on was made by the contact's account.
+lemma revocation_authentic:
+  "All Own C D #r. SeenRevoked(Own, C, D) @ #r
+     ==> (Ex #v. Revoke(C, D) @ #v & #v < #r) | (Ex #x. RevealAcct(C) @ #x)"
+
+#endif
+
+/* ------------------------------------------------------------------ */
+/* 4, in the DEVICE variant                                            */
+
+// Lemma 4 is proven with -DDEVICE, which leaves out the restriction
+// grant_only_members and nothing else. Fewer restrictions means more traces,
+// so a trace property that holds there holds here too. With that restriction
+// in, its case split rides along every step of the induction below and the
+// proof does not fit in 2 GiB.
+#ifdef DEVICE
+
+// For the helper: chase the device state, not where its epochs came from.
+tactic: device_state
+presort: C
+prio:
+  regex "DevAt\(.*@ #j"
+prio:
+  regex "DevEpoch\(.*#j"
+prio:
+  regex "DevAt\(.*@ #i"
+prio:
+  regex "DevEpoch\(.*#i"
+deprio:
+  regex "DevEpoch\("
+  regex "!Notes\("
+  regex "!DoorPub\("
+  regex "!Owner\("
+  regex "!Pair\("
+  regex "Epoch\("
+  regex "KU\("
+  regex "Build\("
+
+// 4, helper: what a device believes never goes down. Every rule that
+// carries the device state forward says where it left it (DevAt).
+lemma device_epoch_monotone [use_induction, reuse, heuristic={device_state}]:
+  "All Own Dv %a %b #i #j. DevAt(Own, Dv, %a) @ #i & DevAt(Own, Dv, %b) @ #j & #i < #j
+     ==> (%a << %b | %a = %b)"
+
+// 4. A device never publishes a door or a room head below an epoch it has
+// received. DevPublish is on Dev_Build, the step that fixes the epoch of
+// every door row and room head the device signs.
+lemma no_publish_below_received_epoch:
+  "All Own Dv %e %p #i #j. Received(Own, Dv, %e) @ #i & DevPublish(Own, Dv, %p) @ #j & #i < #j
+     ==> (%e << %p | %e = %p)"
+
+#endif
+
+end

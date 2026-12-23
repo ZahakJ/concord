@@ -3,6 +3,7 @@ module github.com/ZahakJ/concord
 go 1.26.6
 
 require (
+	filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/libp2p/go-libp2p v0.52.0
@@ -28,7 +29,6 @@ require (
 )
 
 require (
-	filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5 // indirect
 	filippo.io/keygen v1.0.0 // indirect
 	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3 // indirect
 	github.com/benbjohnson/clock v1.3.5 // indirect

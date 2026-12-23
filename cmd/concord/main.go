@@ -19,10 +19,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -30,10 +32,11 @@ import (
 	"github.com/ZahakJ/concord/internal/cli"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mirror/bridgecmd"
+	"github.com/ZahakJ/concord/internal/pagestore"
 	"golang.org/x/term"
 )
 
-const usage = `Usage: concord [--status | --serve | --bot | --bridge [setup] | --version | --help]
+const usage = `Usage: concord [--status | --serve | --bot | --bridge [setup] | --node | --version | --help]
        concord <command> [options] [arguments]
 
 Runs Concord without a window: for your terminal, servers, scripts and bots.
@@ -60,6 +63,8 @@ Flags:
   --allow-file  with --bot: read the --allow list from a file
   --bridge   run this profile as a guild's Discord bridge (docs/DISCORD-BRIDGE.md);
              --bridge setup asks for the bot token and keeps it sealed here
+  --node     run this machine as a node with the role store, for Social pages;
+             off unless CONCORD_SOCIAL=1 (concord --node --help)
   --version  print the version and exit
   --help     print this help and exit
 
@@ -90,6 +95,17 @@ func main() {
 	// refuse as an argument; it is the whole command line, so it goes here.
 	if len(os.Args) > 1 && (os.Args[1] == "--bridge" || os.Args[1] == "-bridge") {
 		if err := runBridge(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "concord:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// --node takes words after it too (store rm <id>, …).
+	if len(os.Args) > 1 && (os.Args[1] == "--node" || os.Args[1] == "-node") {
+		if err := runNode(os.Args[2:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return
+			}
 			fmt.Fprintln(os.Stderr, "concord:", err)
 			os.Exit(1)
 		}
@@ -211,6 +227,20 @@ func readPassphrase() (string, error) {
 		return "", fmt.Errorf("passphrase must not be empty")
 	}
 	return string(b), nil
+}
+
+// runNode is `concord --node`: the guild-node store role for Social pages,
+// off unless CONCORD_SOCIAL=1 (internal/pagestore, docs/SOCIAL.md §3.2). It
+// has no account and asks for no passphrase; its data is node/ in the
+// profile directory unless --dir says otherwise.
+func runNode(args []string) error {
+	dir := ""
+	if d, err := app.DataDir(); err == nil {
+		dir = filepath.Join(d, "node")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return pagestore.Command(ctx, args, dir, os.Getenv, os.Stdout, os.Stderr)
 }
 
 // runBridge is `concord --bridge` (internal/mirror/bridgecmd).

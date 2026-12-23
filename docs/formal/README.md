@@ -12,6 +12,7 @@ is in the suite only if the tool verifies it.
 |---|---|---|
 | `dm-handshake.spthy` | Tamarin | A 1:1 direct message from the pushed invite to application messages: invite, key package, Welcome, the first epoch, messages both ways |
 | `dm-envelope.spthy` | Tamarin | The mailbox envelope, version 2 (X25519 + ML-KEM-768) |
+| `pages.spthy` | Tamarin | Social slice 1 (`internal/pages`): ring secrets per epoch, doors and rooms, re-pair, the epoch a device publishes at |
 
 Two more are planned and not started; see [Later models](#later-models).
 
@@ -133,6 +134,28 @@ stays checked against the model as the model changes.
 | `envelope_hybrid_secrecy` | all | verified | What is inside is secret unless the recipient's seed is taken, or the sender's ephemerals for that envelope are read, or **both** X25519 and ML-KEM are broken. The sender's seed does not open it |
 | `attack_envelope_forward_secrecy` | exists | **attack found** | A recipient seed taken later opens an envelope recorded earlier (finding 4) |
 | `envelope_integrity` | all | verified | What an account opens was sealed for it with that payload, or built by the adversary from a payload it knew, or sealed for an account whose seed the adversary held |
+
+### `pages.spthy`
+
+Two runs: the theory as written (`pages.lemmas`) and `-DDEVICE`
+(`pages.device.lemmas`), which drops the restriction `grant_only_members` and
+nothing else. DEVICE has every trace of the theory and more, so lemma 4 proven
+there holds in the theory. One lemma per process; each fits in a 2 GiB heap.
+
+| Lemma | Kind | Result | What it says |
+|---|---|---|---|
+| `executable_read` | exists | verified | A contact reads a post the owner made |
+| `executable_repair` | exists | verified | An owner accepts a re-pair a contact's device sent, nothing leaked |
+| `executable_grant_after_letback` | exists | verified | Shut out at 2, let back at 3, granted a row at 3 |
+| `executable_publish_after_receive` | exists | verified | A device hears epoch 2, then publishes at 2 |
+| `removed_cannot_derive_later_secret` | all | verified | A ring secret leaks only if the owner secret leaked or a contact granted a row at that epoch leaked its pair key |
+| `shut_out_contact_learns_no_later_secret` | all | verified | A contact shut out and not let back learns no later ring secret, even holding its pair key |
+| `reader_accepts_only_owner_signed_heads` | all | verified | Every door or room head a reader accepts was signed by the owner, unless the owner secret leaked |
+| `repair_accepted_only_as_sent` | all | verified | An accepted re-pair was sent by the device it names, to this owner, with that pair key, unless the device or account key leaked |
+| `repair_key_secret` | all | verified | The new pair key is secret unless the old one leaked |
+| `revocation_authentic` | all | verified | A revocation the owner acts on was signed by the contact's account |
+| `device_epoch_monotone` | all (DEVICE) | verified | What a device believes never goes down (helper for lemma 4) |
+| `no_publish_below_received_epoch` | all (DEVICE) | verified | A device never publishes below an epoch it has received |
 
 ## Findings
 

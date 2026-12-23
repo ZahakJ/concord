@@ -20,6 +20,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tools=${FORMAL_TOOLS:-$root/.formal-tools}
 # Proof search is memory-hungry. Four threads keeps it inside 4 GiB here.
 threads=${FORMAL_THREADS:-4}
+# Optional GHC heap cap, e.g. FORMAL_HEAP=2g. A lemma that hits it fails.
+heap=${FORMAL_HEAP:+-M$FORMAL_HEAP}
 
 have_pinned() {
 	command -v tamarin-prover >/dev/null 2>&1 && command -v maude >/dev/null 2>&1 &&
@@ -54,7 +56,7 @@ echo "formal: tamarin-prover $TAMARIN_VERSION, maude $MAUDE_VERSION"
 [ "${1:-}" = "--tools" ] && exit 0
 
 fail=0
-tam() { tamarin-prover --derivcheck-timeout=0 -c=60 "$@" +RTS "-N$threads" -RTS; }
+tam() { tamarin-prover --derivcheck-timeout=0 -c=60 "$@" +RTS "-N$threads" $heap -RTS; }
 summary() { grep -E '^  [A-Za-z0-9_]+ \((all-traces|exists-trace)\)' "$1" | sed 's/^  //'; }
 
 # prove <theory> <lemma list> <all|each> [tamarin flags]: every lemma in the
@@ -105,6 +107,8 @@ prove() {
 prove dm-handshake.spthy "$root/docs/formal/dm-handshake.lemmas" all
 prove dm-handshake.spthy "$root/docs/formal/dm-handshake.pqfix.lemmas" each -DPQFIX
 prove dm-envelope.spthy "$root/docs/formal/dm-envelope.lemmas" all
+prove pages.spthy "$root/docs/formal/pages.lemmas" each
+prove pages.spthy "$root/docs/formal/pages.device.lemmas" each -DDEVICE
 
 [ "$fail" = 0 ] || exit 1
 echo "formal: every lemma verified"

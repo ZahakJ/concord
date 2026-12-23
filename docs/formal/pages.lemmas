@@ -1,0 +1,10 @@
+executable_read
+executable_repair
+executable_grant_after_letback
+executable_publish_after_receive
+removed_cannot_derive_later_secret
+shut_out_contact_learns_no_later_secret
+reader_accepts_only_owner_signed_heads
+repair_accepted_only_as_sent
+repair_key_secret
+revocation_authentic
