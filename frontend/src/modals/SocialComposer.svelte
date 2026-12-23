@@ -1,0 +1,200 @@
+<script module>
+  // The post being written outlives the screen: leaving it mid-post must not
+  // lose the words or let them be posted twice. The words are also kept in
+  // the account's sealed page values; chosen pictures only while the page is.
+  let draft = $state({ text: "", shots: [] }); // shots are data URLs
+  let sending = $state(false);
+  let outcome = $state({ error: "", note: "" });
+</script>
+
+<script>
+  import { tick } from "svelte";
+  import Icon from "../Icon.svelte";
+  import { api } from "../lib/api.js";
+  import { humanError } from "../lib/errors.js";
+  import { pickedPicture } from "../lib/pickimage.js";
+  import { acct } from "../lib/pagestore.js";
+  import { DRAFT_KEY, MAX_TEXT, bytesOf, keepDraft, picturesFit, sendDraft } from "../lib/social.js";
+
+  let { onposted } = $props();
+
+  if (!sending) {
+    draft.text = acct.getItem(DRAFT_KEY) || "";
+    outcome = { error: "", note: "" };
+  }
+
+  const left = $derived(MAX_TEXT - bytesOf(draft.text));
+  const ready = $derived(!sending && left >= 0 && (!!draft.text.trim() || draft.shots.length > 0));
+  let input = $state(null);
+  let box = $state(null);
+
+  async function choose(e) {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    outcome = { error: "", note: "" };
+    for (const file of files) {
+      try {
+        const url = await pickedPicture(file);
+        const no = url.startsWith("data:image/") ? picturesFit(draft.shots, url) : "That is not a picture.";
+        if (no) {
+          outcome.error = no;
+          break;
+        }
+        draft.shots = [...draft.shots, url];
+      } catch {
+        outcome.error = "That picture could not be read.";
+      }
+    }
+  }
+
+  async function remove(i) {
+    draft.shots = draft.shots.filter((_, j) => j !== i);
+    await tick();
+    box?.focus();
+  }
+
+  async function send(e) {
+    e?.preventDefault();
+    if (!ready) return;
+    sending = true;
+    outcome = { error: "", note: "" };
+    try {
+      const res = await sendDraft(draft, api.socialPost, acct);
+      if (res?.unsent) outcome.note = "Posted. It is saved here, and no store has it yet.";
+      await onposted();
+    } catch (err) {
+      outcome.error = `Not posted: ${humanError(err)} Your post is still here.`;
+    } finally {
+      sending = false;
+    }
+  }
+
+  function onkeydown(e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e);
+  }
+</script>
+
+<form class="composer" onsubmit={send} aria-label="New post">
+  <textarea
+    bind:this={box}
+    bind:value={draft.text}
+    oninput={() => keepDraft(acct, draft.text)}
+    {onkeydown}
+    rows="2"
+    readonly={sending}
+    aria-label="Write a post"
+    placeholder="Write a post"
+  ></textarea>
+  {#if draft.shots.length}
+    <ul class="shots">
+      {#each draft.shots as url, i (i)}
+        <li>
+          <img src={url} alt="Chosen picture {i + 1}" />
+          <button type="button" class="x" disabled={sending} aria-label="Remove picture {i + 1}" onclick={() => remove(i)}>
+            <Icon name="close" size={12} />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  <div class="row">
+    <input bind:this={input} type="file" accept="image/*" multiple hidden onchange={choose} />
+    <button type="button" class="link add" disabled={sending} onclick={() => input.click()}>
+      <Icon name="image" size={16} /> Add pictures
+    </button>
+    <span class="grow"></span>
+    {#if left < 400}
+      <span class="count" class:over={left < 0} role="status">{left < 0 ? `${-left} too long` : `${left} left`}</span>
+    {/if}
+    <button type="submit" class="primary" disabled={!ready}>{sending ? "Posting…" : "Post"}</button>
+  </div>
+  {#if outcome.error}<p class="msg error" role="alert">{outcome.error}</p>{/if}
+  <p class="msg" role="status">{outcome.note}</p>
+</form>
+
+<style>
+  .composer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-bottom: var(--sp-3);
+  }
+  textarea {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    min-height: 56px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .grow {
+    flex: 1;
+  }
+  .add {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+  }
+  .count {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .count.over {
+    color: var(--danger);
+  }
+  .shots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .shots li {
+    position: relative;
+  }
+  .shots img {
+    display: block;
+    width: 72px;
+    height: 72px;
+    object-fit: cover;
+    border-radius: var(--radius-md);
+  }
+  .x {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: var(--bg-1);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .msg {
+    margin: 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .msg.error {
+    color: var(--danger);
+  }
+  @media (pointer: coarse) {
+    .add,
+    .row button {
+      min-height: 44px;
+    }
+    .x {
+      min-width: 32px;
+      min-height: 32px;
+    }
+  }
+</style>

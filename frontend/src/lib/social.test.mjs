@@ -1,0 +1,210 @@
+// The Social screen's plain logic, its picture cache, and three things about
+// the page that reading its source can hold: it sorts nothing, it shows
+// nothing of Social while the switch is off, and a post's words stay words.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  DRAFT_KEY,
+  MAX_PICTURE_CHARS,
+  bytesOf,
+  keepDraft,
+  keysOf,
+  nameOf,
+  offlineNow,
+  picturesFit,
+  postKey,
+  postText,
+  postsBy,
+  sendDraft,
+  timeLeft,
+  visiblePosts,
+  whyLine,
+} from "./social.js";
+import { makePictures } from "./socialpics.js";
+import { renderMarkdown } from "./markdown.js";
+
+const src = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+const post = (author, id, at) => ({ author, id, at, text: id, pictures: [] });
+
+test("the feed is shown in the core's order", () => {
+  // Deliberately not in time order: whatever the core sends is what shows.
+  const posts = [post("b", "1", 5), post("", "2", 900), post("a", "3", 1)];
+  assert.deepEqual(visiblePosts(posts, null).posts, posts);
+  assert.deepEqual(postsBy(posts, "a"), [posts[2]]);
+  for (const f of ["lib/social.js", "modals/ModalSocial.svelte", "modals/SocialPost.svelte", "modals/SocialConnect.svelte"])
+    assert.doesNotMatch(src(f), /\.sort\(|toSorted|\.reverse\(/, `${f} reorders`);
+});
+
+test("a contact's new post waits, ours and an erase do not", () => {
+  const first = [post("a", "1", 1), post("", "2", 2)];
+  const shown = keysOf(first);
+  const next = [post("a", "9", 9), post("", "8", 8), first[0]];
+  const v = visiblePosts(next, shown);
+  assert.deepEqual(v.posts.map(postKey), ["/8", "a/1"]);
+  assert.equal(v.held, 1);
+  assert.equal(visiblePosts(next, null).held, 0);
+  // Two authors may use one post id.
+  assert.notEqual(postKey(post("a", "1", 0)), postKey(post("b", "1", 0)));
+});
+
+test("a failed post stays written; a sent one is cleared", async () => {
+  const kept = new Map();
+  const store = { setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  const draft = { text: "hello", shots: ["data:image/png;base64,AA=="] };
+  keepDraft(store, draft.text);
+  await assert.rejects(sendDraft(draft, async () => Promise.reject(new Error("no")), store), /no/);
+  assert.deepEqual(draft, { text: "hello", shots: ["data:image/png;base64,AA=="] });
+  assert.equal(kept.get(DRAFT_KEY), "hello");
+  let sent;
+  const res = await sendDraft(draft, async (...a) => ((sent = a), { id: "p1", unsent: true }), store);
+  assert.deepEqual(sent, ["hello", ["data:image/png;base64,AA=="]]);
+  assert.equal(res.unsent, true);
+  assert.deepEqual(draft, { text: "", shots: [] });
+  assert.equal(kept.has(DRAFT_KEY), false);
+});
+
+test("hostile words stay words", () => {
+  const hostile = [
+    "<img src=https://evil.example/x.png onerror=alert(1)>",
+    "<script>alert(1)</script>",
+    "![image](data:image/png;base64,iVBORw0KGgo=)",
+    "[x](javascript:alert(1))",
+    'https://a.example/"onmouseover="alert(1)',
+    "> ![image](data:image/gif;base64,R0lGOD=)",
+    "||![image](data:image/png;base64,AAAA)||",
+  ];
+  for (const text of hostile) {
+    const html = renderMarkdown(postText(text));
+    assert.doesNotMatch(html, /<(img|script|iframe|video|audio|object|style|link)\b/i, text);
+    assert.doesNotMatch(html, /href="(?!https?:|mailto:)/i, text);
+    assert.doesNotMatch(html, /<[^>]*\son\w+=/i, text);
+  }
+  // Without the guard the renderer does draw the inline picture.
+  assert.match(renderMarkdown(hostile[2]), /<img/);
+  // In a fence nothing is drawn, so nothing is changed.
+  assert.equal(postText("```\n![image](x)\n``` ![image](y)"), "```\n![image](x)\n``` ![image] (y)");
+  assert.equal(postText(undefined), "");
+});
+
+test("every reason the core gives has its own words", () => {
+  const go = readFileSync(new URL("../../../internal/app/page_feed.go", import.meta.url), "utf8");
+  const codes = [...go.matchAll(/PageWhy\w+\s*=\s*"([a-z-]+)"/g)].map((m) => m[1]);
+  assert.ok(codes.length >= 10, "the core's reasons were not found");
+  const failed = whyLine("failed");
+  for (const c of codes) {
+    assert.ok(whyLine(c), c);
+    if (c !== "failed") assert.notEqual(whyLine(c), failed, c);
+  }
+  assert.equal(whyLine(""), "");
+  assert.equal(whyLine("something-new"), failed);
+  assert.match(whyLine("used-up"), /used up/);
+});
+
+test("offline is the browser, the core out of reach, or every store silent", () => {
+  const away = { id: "a", why: "unreachable" };
+  const fine = { id: "b" };
+  assert.equal(offlineNow({ browserOffline: true, people: [] }), true);
+  assert.equal(offlineNow({ unreached: true }), true);
+  assert.equal(offlineNow({ people: [{ id: "" }, away] }), true);
+  assert.equal(offlineNow({ people: [{ id: "" }, away, fine] }), false);
+  assert.equal(offlineNow({ people: [{ id: "" }] }), false);
+});
+
+test("sizes, names and a code's time", () => {
+  assert.equal(bytesOf("é€"), 5);
+  assert.equal(nameOf({ name: "  " }), "No name yet");
+  assert.equal(nameOf({ name: "Ana" }), "Ana");
+  assert.equal(timeLeft(120_000, 1_000), "1:59");
+  assert.equal(timeLeft(24 * 3600_000, 0), "24 hours");
+  assert.equal(timeLeft(1000, 1000), "");
+  assert.equal(picturesFit([], "data:x"), "");
+  assert.match(picturesFit(Array(10).fill("x"), "y"), /ten/);
+  assert.match(picturesFit(["x".repeat(8)], { length: MAX_PICTURE_CHARS }), /too large/);
+});
+
+function fakePictures(opts) {
+  const made = [];
+  const dropped = [];
+  const asked = [];
+  const pics = makePictures({
+    makeURL: () => (made.push(`blob:${made.length}`), made.at(-1)),
+    dropURL: (u) => dropped.push(u),
+    ...opts,
+  });
+  const fetch = (name, type = "image/png") => () =>
+    new Promise((resolve) => asked.push({ name, give: () => resolve({ type, data: btoa("12345678") }) }));
+  return { pics, asked, fetch, dropped };
+}
+const settle = () => new Promise((r) => setTimeout(r));
+
+test("pictures: two at a time, once each, none that nobody waits for", async () => {
+  const { pics, asked, fetch } = fakePictures();
+  const got = {};
+  const want = (k) => pics.load(k, fetch(k), (u) => (got[k] = u));
+  want("a");
+  want("b");
+  const leaveC = want("c");
+  want("d");
+  assert.deepEqual(asked.map((x) => x.name), ["a", "b"]);
+  leaveC(); // gone before its turn: never asked for
+  asked[0].give();
+  await settle();
+  assert.deepEqual(asked.map((x) => x.name), ["a", "b", "d"]);
+  assert.equal(got.a, "blob:0");
+  want("a"); // held: not asked again
+  assert.equal(asked.length, 3);
+});
+
+test("pictures: only pictures, and a failure is asked again", async () => {
+  const { pics, asked, fetch } = fakePictures();
+  let out;
+  pics.load("x", fetch("x", "text/html"), (u, err) => (out = [u, !!err]));
+  asked[0].give();
+  await settle();
+  assert.deepEqual(out, ["", true]);
+  pics.load("x", fetch("x"), (u) => (out = u));
+  assert.equal(asked.length, 2);
+});
+
+test("pictures: the least used unshown ones go, and an erase drops its own", async () => {
+  const { pics, asked, fetch, dropped } = fakePictures({ keepBytes: 10 });
+  const leave = pics.load("/p1/0", fetch("1"), () => {});
+  asked[0].give();
+  await settle();
+  leave();
+  pics.load("/p2/0", fetch("2"), () => {});
+  asked[1].give();
+  await settle();
+  assert.deepEqual(dropped, ["blob:0"], "over the bound, the unshown one goes and the shown one stays");
+  pics.forget("/p2/");
+  assert.deepEqual(dropped, ["blob:0", "blob:1"]);
+});
+
+test("with the switch off there is nothing of Social to see", () => {
+  // Every way in sits inside a block that only the switch opens.
+  const blocks = (text) => {
+    const out = [];
+    for (let at = text.indexOf("{#if S.socialOn}"); at >= 0; at = text.indexOf("{#if S.socialOn}", at + 1)) {
+      const tags = /\{#if |\{\/if\}/g;
+      tags.lastIndex = at;
+      let depth = 0;
+      for (let m; (m = tags.exec(text)); ) {
+        depth += m[0] === "{/if}" ? -1 : 1;
+        if (!depth) {
+          out.push([at, m.index]);
+          break;
+        }
+      }
+    }
+    return out;
+  };
+  for (const f of ["MobileShell.svelte", "ChannelList.svelte", "GuildRail.svelte"]) {
+    const text = src(f);
+    const inside = blocks(text);
+    const ways = [...text.matchAll(/openSocial\(\)|openTab\("social"\)/g)];
+    assert.ok(ways.length > 0, `${f} has no way in`);
+    for (const w of ways) assert.ok(inside.some(([a, b]) => w.index > a && w.index < b), `${f}: ${w[0]} is offered without the switch`);
+  }
+  assert.match(src("lib/state.svelte.js"), /socialOn: false/);
+});

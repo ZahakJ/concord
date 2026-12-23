@@ -201,6 +201,7 @@ export const S = $state({
   roles: [], // active guild's roles (highest position first)
   contacts: [],
   blocked: [], // account fingerprints you've blocked
+  socialOn: false, // the Social switch: the screen is offered only while it is on
   // Set when a message has arrived that the user would have been told about if
   // the OS grant existed. Drives the one-line rationale bar in App.svelte; see
   // offerNotifications below for why it is not simply an OS prompt.
@@ -2797,6 +2798,11 @@ export function returnToInbox() {
 //
 // `tab` opens it as the phone's Inbox TAB: a page under the tab bar rather than
 // a sheet over it (Modal.svelte reads the stamp; MobileShell lights the tab).
+export function openSocial({ tab = false } = {}) {
+  S.modalStack = [];
+  S.modal = tab ? { kind: "social", tab: "social" } : { kind: "social" };
+}
+
 export function openInbox({ tab = false } = {}) {
   // Opened by hand from the conversation it sent you to: the same return.
   const restore = inboxPlaceLive();
@@ -3768,6 +3774,12 @@ export async function onLogin() {
   await refreshBlocked();
   await refreshRequests();
   await refreshOffDeviceSearch();
+  // Whether there is a Social screen to offer. Not waited for: nothing else
+  // here depends on it, and off leaves no trace of it in the page.
+  api.socialStatus().then(
+    (s) => (S.socialOn = !!s?.on),
+    () => (S.socialOn = false),
+  );
   backfillGameCovers(); // in the background; on with entries still uncovered
   S.ready = true;
   initEvents();

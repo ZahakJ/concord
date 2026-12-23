@@ -1,0 +1,509 @@
+<script>
+  // Social: the posts of the people you connected with, and yours
+  // (docs/SOCIAL.md §10). The core makes the feed, in its order, with the
+  // reason a contact was not read and the words of each warning; this draws
+  // them. While it is on screen it refreshes once a minute, which is also
+  // what keeps the core reading.
+  import { onDestroy, onMount } from "svelte";
+  import Modal from "./Modal.svelte";
+  import Icon from "../Icon.svelte";
+  import EmptyState from "../EmptyState.svelte";
+  import SocialComposer from "./SocialComposer.svelte";
+  import SocialConnect from "./SocialConnect.svelte";
+  import SocialPicture from "./SocialPicture.svelte";
+  import SocialPost from "./SocialPost.svelte";
+  import { S } from "../lib/state.svelte.js";
+  import { api } from "../lib/api.js";
+  import { humanError } from "../lib/errors.js";
+  import { plural } from "../lib/plural.js";
+  import { keysOf, nameOf, offlineNow, postKey, postsBy, visiblePosts, whyLine } from "../lib/social.js";
+
+  let { onClose } = $props();
+
+  let feed = $state(null);
+  let stores = $state(null);
+  let warnings = $state([]);
+  let shown = $state(null); // the posts on screen since this visit began
+  let refreshing = $state(false);
+  let unreached = $state(false);
+  let browserOffline = $state(typeof navigator !== "undefined" && navigator.onLine === false);
+  let problem = $state("");
+  let noNotes = $state(false);
+  let now = $state(Date.now());
+  // Views over the feed, the last on screen: {kind: "person", id},
+  // {kind: "connect"}, {kind: "stores"} or {kind: "picture", post, n}.
+  let trail = $state([]);
+  const view = $derived(trail.at(-1) || { kind: "feed" });
+  const open = (v) => (trail = [...trail, v]);
+  const back = () => (trail = trail.slice(0, -1));
+
+  const people = $derived(new Map((feed?.people || []).map((p) => [p.id, p])));
+  const contacts = $derived((feed?.people || []).filter((p) => p.id));
+  const list = $derived(visiblePosts(feed?.posts || [], shown));
+  const offline = $derived(offlineNow({ browserOffline, unreached, people: feed?.people }));
+  const firstRun = $derived(stores !== null && stores.length === 0);
+  // Contacts whose last read failed. All of them away is the offline line.
+  const troubled = $derived(contacts.filter((c) => c.why && c.why !== "waiting" && !(offline && c.why === "unreachable")));
+
+  let gone = false;
+  function fail(err) {
+    if (gone || err?.code === "locked") return;
+    if (err?.code === "social-off") {
+      S.socialOn = false;
+      S.modal = null;
+    } else if (err?.code === "social-no-notes") noNotes = true;
+    else if (err?.offline) unreached = true;
+    else problem = humanError(err);
+  }
+
+  async function loadFeed() {
+    try {
+      const f = await api.socialFeed();
+      if (f) feed = f;
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  async function loadSide() {
+    try {
+      const [s, w] = await Promise.all([api.socialStores(), api.socialWarnings()]);
+      stores = s || [];
+      warnings = w || [];
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  const reload = () => Promise.all([loadFeed(), loadSide()]);
+
+  async function refresh() {
+    if (refreshing || gone || document.hidden) return;
+    refreshing = true;
+    now = Date.now();
+    try {
+      const f = await api.socialFeedRefresh();
+      unreached = false;
+      noNotes = false;
+      problem = "";
+      if (f) {
+        feed = f;
+        shown ||= keysOf(f.posts);
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      refreshing = false;
+    }
+    await loadSide();
+  }
+
+  function showNew() {
+    shown = keysOf(feed.posts);
+    document.querySelector(".social")?.closest(".dialog")?.scrollTo({ top: 0 });
+  }
+
+  const onVisibility = () => !document.hidden && refresh();
+  const onOnline = () => ((browserOffline = false), refresh());
+  const onOffline = () => (browserOffline = true);
+  const onPageHide = () => api.socialScreenCloseNow().catch(() => {});
+
+  onMount(() => {
+    reload().then(refresh);
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  });
+  onDestroy(() => {
+    gone = true;
+    api.socialScreenClose().catch(() => {});
+  });
+
+  async function openNotes() {
+    try {
+      await api.notesDM();
+      noNotes = false;
+      await reload();
+      await refresh();
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  // ---- stores ----
+  let address = $state("");
+  let storeCode = $state("");
+  let adding = $state(false);
+  let storeSaid = $state("");
+
+  async function addStore(e) {
+    e.preventDefault();
+    adding = true;
+    storeSaid = "";
+    try {
+      const res = await api.socialAddStore(address.trim(), storeCode.trim());
+      address = storeCode = "";
+      storeSaid = res?.unsent ? "Added. Your page is not on it yet." : "Added. Your page is on it.";
+      await reload();
+    } catch (err) {
+      storeSaid = humanError(err);
+      await loadSide();
+    } finally {
+      adding = false;
+    }
+  }
+
+  let cancelling = $state(""); // the store whose code is about to be dropped
+  async function token(store, go) {
+    try {
+      await (go ? api.socialTokenGo(store) : api.socialTokenCancel(store));
+      cancelling = "";
+      await loadSide();
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  const title = $derived(
+    view.kind === "person"
+      ? view.id
+        ? nameOf(people.get(view.id))
+        : "You"
+      : { connect: "Connect", stores: "Stores", picture: "Picture" }[view.kind] || "Social",
+  );
+</script>
+
+{#snippet connectButton()}
+  {#if view.kind === "feed"}
+    <button type="button" class="primary connect" onclick={() => open({ kind: "connect" })}>
+      <Icon name="personPlus" size={16} /> Connect
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet storeForm()}
+  <form class="store" onsubmit={addStore}>
+    <label>
+      Store address
+      <input bind:value={address} autocomplete="off" autocapitalize="off" spellcheck="false" />
+    </label>
+    <label>
+      Code from its operator
+      <input bind:value={storeCode} autocomplete="off" autocapitalize="off" spellcheck="false" />
+    </label>
+    <button type="submit" class="primary" disabled={adding || !address.trim() || !storeCode.trim()}>
+      {adding ? "Adding…" : "Add store"}
+    </button>
+    <p class="note" role="status">{storeSaid}</p>
+  </form>
+{/snippet}
+
+{#snippet postList(posts)}
+  {#if list.held}
+    <button type="button" class="ghost held" onclick={showNew}>Show {plural(list.held, "new post")}</button>
+  {/if}
+  {#each posts as post (postKey(post))}
+    <SocialPost
+      {post}
+      {now}
+      person={people.get(post.author)}
+      onperson={(id) => !(view.kind === "person" && view.id === id) && open({ kind: "person", id })}
+      onchanged={reload}
+      onpicture={(p, n) => open({ kind: "picture", post: p, n })}
+    />
+  {/each}
+{/snippet}
+
+<Modal {title} size="l" {onClose} onBack={trail.length ? back : undefined} action={connectButton}>
+  <div class="social">
+    {#if noNotes}
+      <EmptyState compact icon="docpen" headline="Notes first" sub="Social keeps your page in step through your Notes, and this device has not joined them yet.">
+        {#snippet actions()}
+          <button type="button" class="primary" onclick={openNotes}>Open Notes and try again</button>
+        {/snippet}
+      </EmptyState>
+    {:else}
+      <!-- One region, always there, so a change in it is announced. -->
+      <p class="state" role="status">
+        {#if offline}
+          Offline. Showing what is already on this device.
+        {:else if !feed}
+          {problem ? "" : "Loading…"}
+        {:else if refreshing}
+          Refreshing…
+        {/if}
+      </p>
+      {#if problem}
+        <p class="warn" role="alert">{problem} <button type="button" class="link" onclick={refresh}>Try again</button></p>
+      {/if}
+
+      {#if view.kind === "feed" || view.kind === "stores"}
+        {#if warnings.length}
+          <ul class="warnings" aria-label="Warnings">
+            {#each warnings as w, i (i)}
+              <li>
+                <span class="mark" aria-hidden="true"><Icon name="alert" size={14} /></span>
+                <div>
+                  <span>{w.line}</span>
+                  {#if w.detail && w.detail !== w.line}
+                    <details>
+                      <summary>More</summary>
+                      <p>{w.detail}</p>
+                    </details>
+                  {/if}
+                  {#if w.token}
+                    <div class="row">
+                      {#if cancelling === w.store}
+                        <span>The code will be lost.</span>
+                        <button type="button" class="link danger" onclick={() => token(w.store, false)}>Cancel the code</button>
+                        <button type="button" class="link" onclick={() => (cancelling = "")}>Keep it</button>
+                      {:else}
+                        {#if w.token === "decide"}
+                          <button type="button" class="link" onclick={() => token(w.store, true)}>Go on</button>
+                        {/if}
+                        <button type="button" class="link" onclick={() => (cancelling = w.store)}>Cancel the code…</button>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+
+      {#if view.kind === "feed" && feed}
+        {#if firstRun}
+          <p class="lead">
+            A store is a computer that stays on and keeps your page, so your contacts can read it while you are away. Its
+            operator gives you its address and a code.
+          </p>
+          {@render storeForm()}
+        {:else}
+          <SocialComposer onposted={reload} />
+        {/if}
+
+        {#if troubled.length}
+          <ul class="troubled">
+            {#each troubled.slice(0, 3) as c (c.id)}
+              <li><strong>{nameOf(c)}:</strong> {whyLine(c.why)}</li>
+            {/each}
+            {#if troubled.length > 3}
+              <li>{plural(troubled.length - 3, "more contact")} could not be read.</li>
+            {/if}
+          </ul>
+        {/if}
+
+        {@render postList(list.posts)}
+
+        {#if !contacts.length}
+          <EmptyState compact icon="members" headline="No contacts yet" sub="Swap a code with a friend to read each other's posts.">
+            {#snippet actions()}
+              <button type="button" class="primary" onclick={() => open({ kind: "connect" })}>Connect</button>
+            {/snippet}
+          </EmptyState>
+        {:else if !list.posts.length && !list.held}
+          <EmptyState compact icon="bubble" headline="No posts yet" sub="What you and your contacts post shows up here." />
+        {/if}
+      {:else if view.kind === "person"}
+        {@const person = people.get(view.id)}
+        {@const theirs = postsBy(list.posts, view.id)}
+        <div class="profile">
+          <SocialPicture face author={view.id} hasPic={!!person?.pic} name={nameOf(person)} size={56} />
+          <div>
+            <p class="who">{nameOf(person)}</p>
+            {#if person?.note}<p class="bio">{person.note}</p>{/if}
+            {#if view.id}
+              <p class="note">
+                {person?.met
+                  ? "You met in person."
+                  : "You have not met in person, so nothing shows who was at the other end of the code."}
+              </p>
+              {#if person?.why}<p class="note">{whyLine(person.why)}</p>{/if}
+            {/if}
+          </div>
+        </div>
+        {@render postList(theirs)}
+        {#if !theirs.length}<p class="note">No posts here yet.</p>{/if}
+      {:else if view.kind === "connect"}
+        <SocialConnect {contacts} onchanged={loadFeed} onperson={(id) => open({ kind: "person", id })} />
+        <button type="button" class="link stores" onclick={() => open({ kind: "stores" })}>Your stores</button>
+      {:else if view.kind === "stores"}
+        <ul class="list">
+          {#each stores || [] as s (s.id)}
+            <li>
+              <code title={s.path}>Store …{s.id.slice(-6)}</code>
+              <span class="note">
+                {s.removed ? "Removed your page" : s.needCode ? "Needs a new code" : s.admitted ? "Has your page" : "Not on it yet"}
+              </span>
+            </li>
+          {/each}
+        </ul>
+        <p class="note">Add a store, or give one a new code.</p>
+        {@render storeForm()}
+      {:else if view.kind === "picture"}
+        <SocialPicture
+          author={view.post.author}
+          post={view.post.id}
+          n={view.n}
+          w={view.post.pictures[view.n]?.w}
+          h={view.post.pictures[view.n]?.h}
+          preview={false}
+          alt="Picture {view.n + 1} of {view.post.pictures.length}, full size"
+        />
+      {/if}
+    {/if}
+  </div>
+</Modal>
+
+<style>
+  .social {
+    display: flex;
+    flex-direction: column;
+    min-height: 320px;
+  }
+  .connect {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .state,
+  .note,
+  .lead {
+    margin: 0 0 var(--sp-2);
+    font-size: var(--fs-small);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+  .state:empty {
+    margin: 0;
+  }
+  .lead {
+    font-size: var(--fs-ui);
+    max-width: 56ch;
+  }
+  .warn {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-small);
+    color: var(--danger);
+  }
+  .warnings,
+  .troubled,
+  .list {
+    list-style: none;
+    margin: 0 0 var(--sp-3);
+    padding: 0;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+  }
+  .warnings li {
+    display: flex;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--warn-soft);
+  }
+  .warnings li + li {
+    margin-top: var(--sp-2);
+  }
+  .mark {
+    flex: none;
+    color: var(--warn);
+  }
+  summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    min-height: 24px;
+  }
+  details p {
+    margin: 0;
+    color: var(--text-muted);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    margin-top: var(--sp-1);
+  }
+  .row button {
+    min-height: 24px;
+  }
+  .link.danger {
+    color: var(--danger);
+  }
+  .troubled {
+    color: var(--text-muted);
+  }
+  .held {
+    align-self: center;
+    margin-bottom: var(--sp-3);
+  }
+  .store {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-4);
+  }
+  .store label {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    gap: var(--sp-1);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .list li {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    padding: var(--sp-2) 0;
+    border-top: 1px solid var(--border);
+  }
+  .list .note {
+    margin: 0;
+  }
+  .profile {
+    display: flex;
+    gap: var(--sp-4);
+    align-items: flex-start;
+    padding-bottom: var(--sp-3);
+  }
+  .who {
+    margin: 0 0 var(--sp-1);
+    font-size: var(--fs-title);
+    font-weight: 650;
+  }
+  .bio {
+    margin: 0 0 var(--sp-1);
+    font-size: var(--fs-ui);
+    unicode-bidi: plaintext;
+    overflow-wrap: anywhere;
+  }
+  .stores {
+    align-self: flex-start;
+    margin-top: var(--sp-4);
+    min-height: 32px;
+  }
+  @media (pointer: coarse) {
+    .connect,
+    .row button,
+    .held,
+    .stores,
+    .store button,
+    summary {
+      min-height: 44px;
+    }
+  }
+</style>

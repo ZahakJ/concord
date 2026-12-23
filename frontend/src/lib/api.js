@@ -452,6 +452,27 @@ export const api = {
   guildEmoji: (guildID) => call("GuildEmoji", guildID),
   createGuild: (name) => call("CreateGuild", name),
   notesDM: () => call("NotesDM"),
+  // The Social screen (internal/bridge/social.go). Every one but the status
+  // fails with code "social-off" while Social is off. A page holds the
+  // screen open under its clientID for as long as it goes on refreshing.
+  socialStatus: () => call("SocialStatus"),
+  socialCard: () => call("SocialCard"),
+  socialSetCard: (name, note) => call("SocialSetCard", name, note),
+  socialPost: (text, pictures) => call("SocialPost", text, pictures),
+  socialEdit: (id, text) => call("SocialEdit", id, text),
+  socialErase: (id) => call("SocialErase", id),
+  socialStores: () => call("SocialStores"),
+  socialAddStore: (path, code) => call("SocialAddStore", path, code),
+  socialTokenGo: (store) => call("SocialTokenGo", store),
+  socialTokenCancel: (store) => call("SocialTokenCancel", store),
+  socialCodeMake: (meet) => call("SocialCodeMake", meet),
+  socialCodeRedeem: (code, camera) => call("SocialCodeRedeem", code, camera),
+  socialFeed: () => call("SocialFeed"),
+  socialFeedRefresh: () => call("SocialFeedRefresh", clientID),
+  socialPicture: (author, post, n, preview) => call("SocialPicture", clientID, author, post, n, preview),
+  socialWarnings: () => call("SocialWarnings"),
+  socialScreenClose: () => call("SocialScreenClose", clientID),
+  socialScreenCloseNow: () => callBeforeUnload("SocialScreenClose", clientID),
   startMeeting: () => call("StartMeeting"),
   // lifetimeHours picks how long the link (and the meeting room behind it)
   // lives, from the menu in internal/app/guild.go (meetingLifetimes — mirrored

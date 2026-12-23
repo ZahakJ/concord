@@ -96,6 +96,7 @@
     clockOpts,
     setPref,
     openInbox,
+    openSocial,
     openDMs,
     dismissNotifyAsk,
     dismissUpdate,
@@ -1640,6 +1641,19 @@
     <!-- Inbox and Your calendar have their own buttons on the classic rail;
          here only when the strip stands in for it, so neither is drawn twice. -->
     {#if !S.isMobile && strip}
+      {#if S.socialOn}
+        <span class="inbox-wrap">
+          <button
+            class="iconbtn inbox-btn"
+            class:on={S.modal?.kind === "social"}
+            aria-label="Social"
+            use:tooltip={{ text: "Social — posts from the people you connected with" }}
+            onclick={() => (S.modal?.kind === "social" ? (S.modal = null) : openSocial())}
+          >
+            <Icon name="members" size={16} />
+          </button>
+        </span>
+      {/if}
       <span class="inbox-wrap">
         <button
           class="iconbtn inbox-btn"

@@ -45,6 +45,7 @@
     leaveGuildLabel,
     openGuildHub,
     openInbox,
+    openSocial,
     returnToInbox,
     guildUnread,
     dmList,
@@ -355,6 +356,7 @@
       return;
     }
     if (which === "inbox") openInbox({ tab: true });
+    else if (which === "social") openSocial({ tab: true });
     else {
       S.modalStack = [];
       S.modal = { kind: "settings", tab: "you" };
@@ -822,6 +824,18 @@
           </span>
           <span class="tab-lbl" aria-hidden="true">Inbox</span></span>
         </button>
+        {#if S.socialOn}
+          <button
+            class="tab"
+            class:on={tab === "social"}
+            aria-current={tab === "social" ? "page" : undefined}
+            onclick={() => openTab("social")}
+          >
+            <span class="tab-pill">
+            <span class="tab-ic"><Icon name="members" size={22} /></span>
+            <span class="tab-lbl">Social</span></span>
+          </button>
+        {/if}
         <button
           class="tab"
           class:on={tab === "you"}

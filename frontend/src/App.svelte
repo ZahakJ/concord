@@ -184,6 +184,7 @@
     ownership: () => import("./modals/ModalOwnership.svelte"),
     roles: () => import("./modals/ModalRoles.svelte"),
     modLog: () => import("./modals/ModalModerationLog.svelte"),
+    social: () => import("./modals/ModalSocial.svelte"),
     guildHub: () => import("./modals/ModalGuildHub.svelte"),
     guildSettings: () => import("./modals/ModalGuildSettings.svelte"),
     exportGuild: () => import("./modals/ModalExportGuild.svelte"),
@@ -3415,6 +3416,8 @@
     {:else if modalLoadedKind === "notifications"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "inbox"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "social"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "privacy"}
       <ModalView onClose={() => (S.modal = null)} />

@@ -99,7 +99,7 @@
   // out. Only the outermost panel — a confirm raised over it is a sheet.
   // Only the shell's own stamps count: ModalChannelSettings keeps its
   // General/Access tab in the same field, and was taken for a tab page.
-  const tabPage = $derived(S.isMobile && (S.modal?.tab === "you" || S.modal?.tab === "inbox"));
+  const tabPage = $derived(S.isMobile && ["you", "inbox", "social"].includes(S.modal?.tab));
   const page = $derived((!!rail || boxed || tabPage || pushed) && S.isMobile);
   // The PageBar: a pushed page (not a tab's own root) always has Back, which
   // closes when there is nothing to go back to, and never a ×.

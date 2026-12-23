@@ -34,6 +34,7 @@
     startMeeting,
     commitRail,
     openInbox,
+    openSocial,
     dmList,
     chromeGuild,
     chromeGuildId,
@@ -1075,6 +1076,19 @@
   </div>
 
   <div class="rail-foot">
+    {#if S.socialOn}
+      <div class="bubble-wrap">
+        <button
+          class="pill quiet-pill"
+          class:active={S.modal?.kind === "social"}
+          use:tooltip={{ ...railTip, text: "Social — posts from the people you connected with" }}
+          aria-label="Social"
+          onclick={() => (S.modal?.kind === "social" ? (S.modal = null) : openSocial())}
+        >
+          <Icon name="members" size={18} />
+        </button>
+      </div>
+    {/if}
     <div class="bubble-wrap">
       <button
         class="pill quiet-pill"
