@@ -56,6 +56,7 @@ const (
 	whyCustody  = "decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account"
 	whyContact  = "makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision"
 	whyEnd      = "ends the guild's Discord mirror for good and has its bridge erase the bot token; the owner decides that in person"
+	whySocial   = "the person's own page, contacts and feed; what is posted there and who is connected is that person's decision"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
@@ -142,6 +143,25 @@ var humanOnly = map[string]string{
 	"SetRendezvousInput":        whyIdentity,
 	"ExportArchive":             whyIdentity,
 	"ImportArchive":             whyIdentity,
+	"SocialStatus":              whySocial,
+	"SocialCard":                whySocial,
+	"SocialSetCard":             whySocial,
+	"SocialPosts":               whySocial,
+	"SocialPost":                whySocial,
+	"SocialEdit":                whySocial,
+	"SocialErase":               whySocial,
+	"SocialStores":              whySocial,
+	"SocialAddStore":            whySocial,
+	"SocialTokenGo":             whySocial,
+	"SocialTokenCancel":         whySocial,
+	"SocialCodeMake":            whySocial,
+	"SocialCodeRedeem":          whySocial,
+	"SocialContacts":            whySocial,
+	"SocialFeed":                whySocial,
+	"SocialFeedRefresh":         whySocial,
+	"SocialPicture":             whySocial,
+	"SocialWarnings":            whySocial,
+	"SocialScreenClose":         whySocial,
 	"PageValues":                whyPage,
 	"WritePageValues":           whyPage,
 	"ClaimSends":                whyPage,

@@ -93,6 +93,11 @@ type Bridge struct {
 	// held and must not call back into the bridge.
 	OnSessionEnd func()
 
+	// The Social screen's leases (social.go), under their own lock, never
+	// held while mu is taken. socialTest (tests) stands in for the core.
+	screens    socialScreens
+	socialTest socialCore
+
 	mu  sync.Mutex
 	svc *appsvc.Service
 	// lockReason says why there is no session, for a window that had one (a
@@ -293,6 +298,7 @@ func (b *Bridge) sessionEnded() {
 		b.dhost.stopAll()
 	}
 	b.clearVoiceSeats()
+	b.screens.drop()
 	if b.OnSessionEnd != nil {
 		b.OnSessionEnd()
 	}
@@ -5832,6 +5838,44 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetAppLock(argBool(args, 0))
 	case "GetBootstrap":
 		return b.GetBootstrap()
+	case "SocialStatus":
+		return b.SocialStatus()
+	case "SocialCard":
+		return b.SocialCard()
+	case "SocialSetCard":
+		return b.SocialSetCard(argStr(args, 0), argStr(args, 1))
+	case "SocialPosts":
+		return b.SocialPosts()
+	case "SocialPost":
+		return b.SocialPost(argStr(args, 0), argStrs(args, 1))
+	case "SocialEdit":
+		return b.SocialEdit(argStr(args, 0), argStr(args, 1))
+	case "SocialErase":
+		return b.SocialErase(argStr(args, 0))
+	case "SocialStores":
+		return b.SocialStores()
+	case "SocialAddStore":
+		return b.SocialAddStore(argStr(args, 0), argStr(args, 1))
+	case "SocialTokenGo":
+		return nil, b.SocialTokenGo(argStr(args, 0))
+	case "SocialTokenCancel":
+		return nil, b.SocialTokenCancel(argStr(args, 0))
+	case "SocialCodeMake":
+		return b.SocialCodeMake(argBool(args, 0))
+	case "SocialCodeRedeem":
+		return b.SocialCodeRedeem(argStr(args, 0), argBool(args, 1))
+	case "SocialContacts":
+		return b.SocialContacts()
+	case "SocialFeed":
+		return b.SocialFeed()
+	case "SocialFeedRefresh":
+		return b.SocialFeedRefresh(argStr(args, 0))
+	case "SocialPicture":
+		return b.SocialPicture(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argBool(args, 4))
+	case "SocialWarnings":
+		return b.SocialWarnings()
+	case "SocialScreenClose":
+		return nil, b.SocialScreenClose(argStr(args, 0))
 	case "PageValues":
 		return b.PageValues()
 	case "WritePageValues":

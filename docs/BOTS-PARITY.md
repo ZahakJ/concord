@@ -109,6 +109,25 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SharedIngestRoom` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSelfUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `SetContactAlias` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `SocialAddStore` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialCard` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialCodeMake` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialCodeRedeem` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialContacts` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialEdit` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialErase` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialFeed` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialFeedRefresh` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialPicture` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialPost` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialPosts` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialScreenClose` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialSetCard` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialStatus` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialStores` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialTokenCancel` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialTokenGo` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialWarnings` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `TakeContactCode` | human only: a join link the operating system opened on this device; a bot joins with the code itself |
 | `UpdateChannel` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `SetUpdateChannel` | human only: checking for, replacing and restarting the binary; the operator updates a bot |

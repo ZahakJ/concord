@@ -116,6 +116,10 @@ func pageFeedPost(author, id string, at int64, text string, media []pages.Media,
 	return p
 }
 
+// SocialOn says whether the Social switch is on: what the screen's calls ask
+// before they do anything.
+func (s *Service) SocialOn() bool { return s.socialOn() }
+
 // PageCard is this page's card, nil if none was set.
 func (s *Service) PageCard() (*pages.Card, error) {
 	done, err := s.pageView()
