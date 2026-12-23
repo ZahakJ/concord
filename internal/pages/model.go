@@ -46,6 +46,11 @@ type Media struct {
 	Type string `json:"t"`           // "jpeg" or "png"
 	W    int    `json:"w,omitempty"` // size as displayed, for layout
 	H    int    `json:"h,omitempty"`
+	// Pv is the picture's preview (slice 4, a deviation from slice 1:
+	// SOCIAL §10 "Slice 4a as built"), a smaller picture of its own, sealed
+	// and named the same way, which a reader fetches first. A preview has no
+	// preview. Absent, the JSON is what slice 1 wrote.
+	Pv *Media `json:"pv,omitempty"`
 }
 
 // Item is a post. It says nothing about who else can read it.
@@ -87,6 +92,9 @@ func NewID() string {
 
 func (m Media) valid() bool {
 	if !blobRe.MatchString(m.Blob) || (m.Type != "jpeg" && m.Type != "png") {
+		return false
+	}
+	if m.Pv != nil && (m.Pv.Pv != nil || !m.Pv.valid()) {
 		return false
 	}
 	k, err := decodeB64(m.Key)

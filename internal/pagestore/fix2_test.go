@@ -602,18 +602,18 @@ func TestEgressExactAcrossRestarts(t *testing.T) {
 func TestEgressMarksDoNotCompound(t *testing.T) {
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	day := now.Unix() / 86400
-	var writes [][3]int64
-	e := newEgress(1_000_000) // heads 100,000; shared 450,000; pool 450,000
-	e.save = func(d int64, m [3]int64) error { writes = append(writes, m); return nil }
-	e.load(now, day, [3]int64{2_000_000, 518_500, 451_500})
-	if e.used() != [3]int64{100_000, 450_000, 450_000} {
+	var writes [][4]int64
+	e := newEgress(1_000_000) // heads 100,000; shared 400,000; pool 450,000; own 50,000
+	e.save = func(d int64, m [4]int64) error { writes = append(writes, m); return nil }
+	e.load(now, day, [4]int64{2_000_000, 518_500, 451_500, 60_000})
+	if e.used() != [4]int64{100_000, 400_000, 450_000, 50_000} {
 		t.Fatalf("marks past their parts loaded as %v", e.used())
 	}
 	// A hundred deaths with nothing spent move nothing.
 	for i := 0; i < 100; i++ {
 		e = newEgress(1_000_000)
-		e.save = func(d int64, m [3]int64) error { writes = append(writes, m); return nil }
-		e.load(now, day, [3]int64{1000, 2000, 3000})
+		e.save = func(d int64, m [4]int64) error { writes = append(writes, m); return nil }
+		e.load(now, day, [4]int64{1000, 2000, 3000, 0})
 		e.persist()
 	}
 	if len(writes) != 0 {
@@ -623,7 +623,7 @@ func TestEgressMarksDoNotCompound(t *testing.T) {
 	if _, ok := e.get(now, "a", 10, 1); !ok {
 		t.Fatal("charge")
 	}
-	if len(writes) != 1 || writes[0] != [3]int64{1000, 2010 + 4500, 3000} {
+	if len(writes) != 1 || writes[0] != [4]int64{1000, 2010 + 4000, 3000, 0} {
 		t.Fatalf("marks written %v", writes)
 	}
 }

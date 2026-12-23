@@ -462,7 +462,7 @@ func TestRemoveReportedToWriterOnly(t *testing.T) {
 func TestEgressCapKeepsFloors(t *testing.T) {
 	clk := newClock()
 	cfg := testConfig(t.TempDir(), clk)
-	cfg.DailyBytes = 1_000_000 // heads 100,000; shared 450,000; floors 450,000 / 2
+	cfg.DailyBytes = 1_000_000 // heads 100,000; shared 400,000; floors 450,000 / 2; own 50,000
 	n := startNode(t, cfg)
 	c := n.client(clk)
 	hot, quiet := newOwner(t, []byte(n.h.ID())), newOwner(t, []byte(n.h.ID()))
@@ -485,7 +485,7 @@ func TestEgressCapKeepsFloors(t *testing.T) {
 		}
 		got++
 	}
-	if want := 450_000/sz + 225_000/sz; got != want {
+	if want := 400_000/sz + 225_000/sz; got != want {
 		t.Fatalf("hot page served %d times, want %d", got, want)
 	}
 	// The quiet page still has its floor: 225,000 bytes, three reads.

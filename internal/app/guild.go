@@ -3294,6 +3294,14 @@ type guildMeta struct {
 	// Sealed is a "sealed" frame: a channel-naming meta frame (a receipt) for
 	// a restricted channel, sealed under its key (chanlane.go).
 	Sealed []byte `json:"sealed,omitempty"`
+	// PageRec rides a "page_record" frame (Notes only): the account's page
+	// record, so its devices share O, each ring's epoch, removed set and
+	// replaced pair keys, and the stores (page.go, SOCIAL §3.6).
+	PageRec *pageRecord `json:"pageRec,omitempty"`
+	// PageAsk and PageNone ride a "page_record" frame too: a device with no
+	// record asks for it, and one with none says so (page.go, M3).
+	PageAsk  bool `json:"pageAsk,omitempty"`
+	PageNone bool `json:"pageNone,omitempty"`
 	// Grant is a chan_key: a signed channel-key grant (chankeys.go), verbatim,
 	// for the same reason GovOp is raw. An older build ignores the type.
 	Grant json.RawMessage `json:"grant,omitempty"`
@@ -4777,6 +4785,26 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 			return
 		}
 		s.applyCallTake(m.ChannelID, m.Device, m.At)
+		return
+	case "page_record":
+		// Own devices only, over the Notes group (page.go), and never our
+		// own echo: a device does not answer its own ask.
+		if !s.fromOwnDevice(msg) || (m.PageRec == nil && !m.PageAsk && !m.PageNone) {
+			return
+		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
+			return
+		}
+		if mine, err := s.mls.OwnLeaf(s.ctx, groupID); err != nil || mine == msg.SenderLeaf {
+			return
+		}
+		from := strconv.FormatUint(uint64(msg.SenderLeaf), 10)
+		if m.PageRec != nil {
+			s.receivePageRecord(from, m.PageRec)
+		}
+		if m.PageAsk || m.PageNone {
+			s.receivePageSay(from, pageSay{Ask: m.PageAsk, None: m.PageNone})
+		}
 		return
 	case "typing_pref":
 		// Own devices only, over the Notes group (typingsync.go).

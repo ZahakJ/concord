@@ -346,7 +346,7 @@ func TestStalledExchangeIsCut(t *testing.T) {
 func TestFloorsNeverPassThePool(t *testing.T) {
 	clk := newClock()
 	cfg := testConfig(t.TempDir(), clk)
-	cfg.DailyBytes = 1_000_000 // heads 100,000; shared 450,000; pool 450,000
+	cfg.DailyBytes = 1_000_000 // heads 100,000; shared 400,000; pool 450,000; own 50,000
 	n := startNode(t, cfg)
 	c := n.client(clk)
 	served := int64(0)

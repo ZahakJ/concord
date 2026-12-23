@@ -254,6 +254,41 @@ func (c *Client) Get(ctx context.Context, slot pages.Slot, name string, max int6
 	return out, nil
 }
 
+// ErrAbsent is an owner's own read (GetOwn) of an object the store says it
+// does not hold: the slot, the object or the allocation is gone there.
+var ErrAbsent = errors.New("pagestore: the store holds no such object of yours")
+
+// GetOwn reads one object of the slot w signs for, as its owner: the
+// request is signed by w, so the store tells "absent" (ErrAbsent) apart
+// from "not now" (a WriterError with CodeBusy, or ErrRefused from a store
+// that predates owner reads), and pays it from the owner's own budget, not
+// the readers' (fix round 4a, M1). Only a write session sends it.
+func (c *Client) GetOwn(ctx context.Context, w ed25519.PrivateKey, name string, max int64) ([]byte, error) {
+	sl := pages.SlotOf(w.Public().(ed25519.PublicKey))
+	req := Request{Verb: VerbGet, Slot: sl[:], Name: name, Max: max, Expiry: c.expiry()}
+	Sign(&req, []byte(c.Node), w, nil)
+	resp, out, err := c.exchange(ctx, req, nil, max)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		switch resp.Code {
+		case "":
+			return nil, ErrRefused
+		case CodeAbsent:
+			return nil, ErrAbsent
+		}
+		return nil, &WriterError{Code: resp.Code, Version: resp.Version, Time: resp.Time}
+	}
+	if !resp.Body {
+		return nil, ErrTooBig
+	}
+	if name != HeadName && ObjectName(out) != name {
+		return nil, ErrRefused
+	}
+	return out, nil
+}
+
 // HeadEntry is one entry of the table of heads. ID is HeadsID of the slot:
 // a reader looks its own slots up by it, and cannot `get` by it.
 type HeadEntry struct {

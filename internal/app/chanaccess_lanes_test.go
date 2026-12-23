@@ -42,6 +42,7 @@ var metaLanes = map[string]laneClass{
 	"hide_marker":      laneOwn,
 	"typing_pref":      laneOwn,
 	"call_take":        laneOwn,
+	"page_record":      laneOwn,    // Notes only, own devices only (page.go)
 	"channel_added":    lanePublic, // the channel's existence, name and topic are not secret (design 4)
 	"channel_updated":  lanePublic,
 	"category_added":   lanePublic,

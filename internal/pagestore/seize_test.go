@@ -79,11 +79,12 @@ func TestSeizedStoreHoldsOnlyListed(t *testing.T) {
 		"removed":    {"id"},
 		"blocked":    {"hash"},
 		"code":       {"hash", "expires"},
-		"egress":     {"k", "day", "heads", "shared", "floors"},
+		"egress":     {"k", "day", "heads", "shared", "floors", "own"},
 		"gc":         {"k", "last"},
 		"spent":      {"hash", "period"},
 		"tokenfloor": {"k", "period", "key"},
 		"keyfloor":   {"key", "period"},
+		"ownuse":     {"alloc", "day", "used"},
 	}
 	rows, err := n.st.db.Query(`SELECT name FROM sqlite_master WHERE type = 'table'`)
 	if err != nil {

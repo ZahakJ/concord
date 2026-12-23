@@ -58,6 +58,8 @@ type Service struct {
 	// testMinReader, when set, is the MinReader this node's sync answers
 	// claim: a test standing in for a newer build.
 	testMinReader atomic.Int32
+	// pg is the page's state (page.go, SOCIAL slice 4).
+	pg pageRuntime
 	// releaseProfile lets go of the shared profile lock (profilelock.go).
 	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).
@@ -1521,6 +1523,11 @@ type Config struct {
 	// test in this package can make one operation fail. Unexported for the
 	// same reason as the two above.
 	wrapMLS func(mls.Engine) mls.Engine
+	// socialGetenv, when set, is the Service's Social switch reader
+	// (pageRuntime.getenv), in place before any goroutine of Start reads
+	// it: a test sets the switch here, never in the process env and never
+	// on a started Service. Unexported for the same reason as the above.
+	socialGetenv func(string) string
 }
 
 // testListenAddrs is where a Service listens when its Config names no listen
@@ -1741,6 +1748,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		erase:            newEraseGate(),
 		declaredBot:      cfg.Bot,
 	}
+	s.pg.getenv = cfg.socialGetenv
 	// A direct conversation's gossip goes only to its devices (dmgate.go).
 	ps.SetPeerGate(s.dmGateAllows)
 	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
@@ -2170,6 +2178,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// (story.go). Reads filter by expiry themselves, so this is disk hygiene,
 	// not correctness.
 	go s.runStoryGCLoop()
+	go s.runPageLoop()
 	go s.runRetentionLoop()
 	go s.runPinvRetryLoop()
 	go s.resumeCustody()

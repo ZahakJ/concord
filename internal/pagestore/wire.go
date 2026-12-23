@@ -101,6 +101,12 @@ const (
 	CodeBlocked = "blocked" // the operator blocked this object's hash
 	CodeExpired = "expired" // the signature holds, the expiry is past or too far ahead; Time is the store's clock
 	CodeRefused = "refused" // anything else
+	// An owner's own read (a `get` signed by the slot's own key, GetOwn):
+	// absent is "this store holds no such object of yours", busy is "not
+	// now" (the memory account or the owner's read budget is spent). Fix
+	// round 4a, M1: a reader still gets the one refusal for both.
+	CodeAbsent = "absent"
+	CodeBusy   = "busy"
 )
 
 const labelRequest = "concord store request v1\x00"

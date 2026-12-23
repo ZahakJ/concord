@@ -45,9 +45,18 @@ func testRendezvous(t *testing.T, ctx context.Context) string {
 
 func startServiceOn(t *testing.T, ctx context.Context, dir, boot string) *Service {
 	t.Helper()
+	return startServiceSocial(t, ctx, dir, boot, nil)
+}
+
+// startServiceSocial is startServiceOn with the Service's Social switch
+// reader (Config.socialGetenv; nil is os.Getenv), set before Start runs
+// anything that reads it. A test that flips the switch mid-run hands a
+// reader of its own flag (pgSwitch), never a write to a started Service.
+func startServiceSocial(t *testing.T, ctx context.Context, dir, boot string, getenv func(string) string) *Service {
+	t.Helper()
 	svc, err := Start(ctx, Config{
 		DataDir: dir, Passphrase: "test-pass", DisableMDNS: true,
-		BootstrapPeers: []string{boot},
+		BootstrapPeers: []string{boot}, socialGetenv: getenv,
 	})
 	if err != nil {
 		t.Fatalf("Start service in %s: %v", dir, err)
@@ -61,7 +70,14 @@ func startServiceOn(t *testing.T, ctx context.Context, dir, boot string) *Servic
 // channel come back too.
 func linkedPair(t *testing.T, ctx context.Context, deskDir, phoneDir, boot string) (desk, phone *Service, textCh, voiceCh string) {
 	t.Helper()
-	desk = startServiceOn(t, ctx, deskDir, boot)
+	return linkedPairSocial(t, ctx, deskDir, phoneDir, boot, nil, nil)
+}
+
+// linkedPairSocial is linkedPair with each Service's Social switch reader
+// (startServiceSocial).
+func linkedPairSocial(t *testing.T, ctx context.Context, deskDir, phoneDir, boot string, deskEnv, phoneEnv func(string) string) (desk, phone *Service, textCh, voiceCh string) {
+	t.Helper()
+	desk = startServiceSocial(t, ctx, deskDir, boot, deskEnv)
 	if err := desk.SetDisplayName("Avicenna"); err != nil {
 		t.Fatalf("SetDisplayName: %v", err)
 	}
@@ -81,7 +97,7 @@ func linkedPair(t *testing.T, ctx context.Context, deskDir, phoneDir, boot strin
 	if err != nil {
 		t.Fatalf("RedeemLink: %v", err)
 	}
-	phone = startServiceOn(t, ctx, phoneDir, boot)
+	phone = startServiceSocial(t, ctx, phoneDir, boot, phoneEnv)
 	for _, ic := range res.GuildInvites {
 		if _, err := phone.JoinViaInvite(ic); err != nil {
 			t.Fatalf("JoinViaInvite: %v", err)

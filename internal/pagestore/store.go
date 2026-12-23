@@ -196,16 +196,27 @@ func open(cfg Config, node []byte) (*Store, error) {
 	}
 	s.db = db
 	var day int64
-	var marks [3]int64
-	if db.QueryRow(`SELECT day, heads, shared, floors FROM egress WHERE k = 0`).Scan(&day, &marks[0], &marks[1], &marks[2]) == nil {
+	if err := addOwnColumn(db); err != nil {
+		s.dropTempDir(db)
+		db.Close()
+		return nil, err
+	}
+	var marks [4]int64
+	if db.QueryRow(`SELECT day, heads, shared, floors, own FROM egress WHERE k = 0`).Scan(&day, &marks[0], &marks[1], &marks[2], &marks[3]) == nil {
 		s.eg.load(s.now(), day, marks)
 	}
-	s.eg.save = func(day int64, m [3]int64) error {
-		_, err := s.db.Exec(`INSERT INTO egress (k, day, heads, shared, floors) VALUES (0, ?, ?, ?, ?)
-			ON CONFLICT(k) DO UPDATE SET day = excluded.day, heads = excluded.heads, shared = excluded.shared, floors = excluded.floors`,
-			day, m[0], m[1], m[2])
+	if err := s.loadOwnUse(); err != nil {
+		s.dropTempDir(db)
+		db.Close()
+		return nil, err
+	}
+	s.eg.save = func(day int64, m [4]int64) error {
+		_, err := s.db.Exec(`INSERT INTO egress (k, day, heads, shared, floors, own) VALUES (0, ?, ?, ?, ?, ?)
+			ON CONFLICT(k) DO UPDATE SET day = excluded.day, heads = excluded.heads, shared = excluded.shared, floors = excluded.floors, own = excluded.own`,
+			day, m[0], m[1], m[2], m[3])
 		return err
 	}
+	s.eg.saveOwn = s.saveOwnUse
 	s.bg.Add(1)
 	go s.checkpointer()
 	return s, nil
@@ -217,7 +228,7 @@ func open(cfg Config, node []byte) (*Store, error) {
 var ErrOldStore = errors.New("pagestore: store.db is from an earlier unreleased build; delete it")
 
 // keyed are the tables schema makes WITHOUT ROWID.
-var keyed = []string{"alloc", "slot", "removed", "blocked", "code", "spent", "keyfloor"}
+var keyed = []string{"alloc", "slot", "removed", "blocked", "code", "spent", "keyfloor", "ownuse"}
 
 // checkShape is oldShape on a read-only connection of its own. With no
 // write-ahead log beside the file nobody has it open, and it is read as
@@ -478,7 +489,12 @@ func (s *Store) checkpointer() {
 //   - removed: ids of allocations and slots the operator removed (store rm).
 //   - blocked: hashes the operator blocked (store block).
 //   - code: SHA-256 of each unspent admission code, with its expiry.
-//   - egress: one row, the UTC day and its three egress totals (marks).
+//   - egress: one row, the UTC day and its four egress totals (marks):
+//     heads, shared, floors, and the owners' own reads (fix round 4a r2).
+//   - ownuse: each allocation's own reads (getOwn) today, as a mark a step
+//     above its use (fix round 4a r4, Q2): an allocation id, the UTC day,
+//     the bytes. Only today's rows: the first write of a new day drops the
+//     rest.
 //   - gc: one row, the unix second of the last GC that ran.
 //   - spent: a hash of each token spent this period and the last
 //     (token.go), with the period. Dropped a period after its period ends.
@@ -519,17 +535,20 @@ CREATE TABLE IF NOT EXISTS blocked (hash BLOB PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS code (hash BLOB PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS egress (
 	k INTEGER PRIMARY KEY CHECK (k = 0), day INTEGER NOT NULL,
-	heads INTEGER NOT NULL, shared INTEGER NOT NULL, floors INTEGER NOT NULL);
+	heads INTEGER NOT NULL, shared INTEGER NOT NULL, floors INTEGER NOT NULL,
+	own INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS gc (k INTEGER PRIMARY KEY CHECK (k = 0), last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS spent (hash BLOB PRIMARY KEY, period INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tokenfloor (k INTEGER PRIMARY KEY CHECK (k = 0), period INTEGER NOT NULL, key BLOB);
 CREATE TABLE IF NOT EXISTS keyfloor (key BLOB PRIMARY KEY, period INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ownuse (alloc BLOB PRIMARY KEY, day INTEGER NOT NULL, used INTEGER NOT NULL) WITHOUT ROWID;
 `
 
 // reordered are the tables reorder writes again in key order, with their
 // keys.
 var reordered = []struct{ table, key string }{
 	{"alloc", "id"}, {"slot", "id"}, {"removed", "id"}, {"blocked", "hash"}, {"code", "hash"}, {"spent", "hash"},
+	{"ownuse", "alloc"},
 }
 
 // reorder writes the small tables again in key order, and obj's indexes
@@ -708,6 +727,9 @@ func (s *Store) Handle(req Request, body []byte, session string) (Response, []by
 func (s *Store) handle(req Request, body []byte, x *exchange) (Response, []byte) {
 	switch req.Verb {
 	case VerbGet:
+		if len(req.Key) != 0 || len(req.Sig) != 0 {
+			return s.getOwn(req, x)
+		}
 		return s.get(req, x)
 	case VerbHeads:
 		return s.headsTable(req, x)
@@ -1155,13 +1177,17 @@ func (s *Store) quota(tx *sql.Tx, alloc []byte, grow int64) (*Response, error) {
 }
 
 // headOf checks a head the way a reader would, against the slot it is put
-// in: a door or a room of a listed size, signed by the slot's key.
+// in: a door, a room or an owner slot's head (slice 4) of a listed size,
+// signed by the slot's key. An owner slot has no epoch: it is zero.
 func headOf(b []byte, slot pages.Slot) (version uint64, epoch uint32, ok bool) {
 	if d, err := pages.ParseDoor(b, slot); err == nil {
 		return d.Version, d.Epoch, true
 	}
 	if r, err := pages.ParseRoom(b, slot); err == nil {
 		return r.Version, r.Epoch, true
+	}
+	if o, err := pages.ParseOwner(b, slot); err == nil {
+		return o.Version, 0, true
 	}
 	return 0, 0, false
 }
@@ -1263,6 +1289,131 @@ func (s *Store) get(req Request, x *exchange) (Response, []byte) {
 	}
 	x.charge = ch
 	return Response{OK: true, Size: size, Body: true}, data
+}
+
+// getOwn serves one object to its slot's owner: a `get` signed by the key
+// whose slot it reads (fix round 4a, M1). The owner is told "absent" apart
+// from "not now", which a reader is never told (one refusal for all), and
+// its reads are paid from a budget of their own, never from the readers'
+// shared half or the page's floor: readers who spend a page's egress for
+// the day do not stop its owner from reading its own heads, and so from
+// writing (SOCIAL §8 "Reads in a loop"). They are paid from the cap's own
+// part (a twentieth, on the disk with the day) and at most ownDaily bytes
+// an allocation a UTC day: about the whole allocation read twice, which a
+// publish needs at most once (egress.own).
+func (s *Store) getOwn(req Request, x *exchange) (Response, []byte) {
+	if len(req.Slot) != pages.SlotSize || req.Max <= 0 || len(req.Key) != ed25519.PublicKeySize {
+		return refuse, nil
+	}
+	switch s.verified(req, 0, sha256.Sum256(nil)) {
+	case sigBad:
+		return refuse, nil
+	case sigExpired:
+		return Response{Code: CodeExpired, Time: s.now().Unix()}, nil
+	}
+	if !bytes.Equal(idOf(req.Key), req.Slot) {
+		return refuse, nil // a key reads its own slot only
+	}
+	cut := s.cutoff()
+	var alloc, hash []byte
+	var size int64
+	err := s.db.QueryRow(`SELECT slot.alloc, obj.size, obj.hash FROM obj JOIN slot ON slot.id = obj.slot JOIN alloc ON alloc.id = slot.alloc
+		WHERE obj.slot = ? AND obj.name = ? AND slot.dropped = 0 AND obj.put >= ? AND alloc.touched >= ?`,
+		req.Slot, req.Name, cut, cut).Scan(&alloc, &size, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return writer(CodeAbsent), nil
+	}
+	if err != nil {
+		return writer(CodeBusy), nil
+	}
+	if size > req.Max {
+		return Response{OK: true, Size: size}, nil
+	}
+	x.group = "w:" + string(alloc)
+	if !s.mem.take(x.accts(), size, s.lim.memWait) {
+		return writer(CodeBusy), nil
+	}
+	x.held += size
+	ch, ok := s.eg.own(s.now(), string(alloc), size, s.liveAllocs(s.db))
+	if !ok {
+		return writer(CodeBusy), nil
+	}
+	var data []byte
+	if err := s.db.QueryRow(`SELECT data FROM obj WHERE slot = ? AND name = ? AND hash = ?`, req.Slot, req.Name, hash).Scan(&data); err != nil || int64(len(data)) != size {
+		s.eg.refund(ch, size)
+		return writer(CodeBusy), nil
+	}
+	x.charge = ch
+	return Response{OK: true, Size: size, Body: true}, data
+}
+
+// loadOwnUse reads today's own use of each allocation (fix round 4a r4,
+// Q2) into the egress account. A store.db from before has the table made
+// empty by schema.
+func (s *Store) loadOwnUse() error {
+	rows, err := s.db.Query(`SELECT alloc, day, used FROM ownuse`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	by := map[int64]map[string]int64{}
+	for rows.Next() {
+		var a []byte
+		var day, used int64
+		if err := rows.Scan(&a, &day, &used); err != nil {
+			return err
+		}
+		if by[day] == nil {
+			by[day] = map[string]int64{}
+		}
+		by[day][string(a)] = used
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for day, used := range by {
+		s.eg.loadOwn(s.now(), day, used) // only today's are taken
+	}
+	return nil
+}
+
+// saveOwnUse writes the given allocations' own marks for day and drops the
+// rows of any other day, in one transaction. A new row lands where it was
+// written in its page, so the table is reordered with the others.
+func (s *Store) saveOwnUse(day int64, marks map[string]int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM ownuse WHERE day <> ?`, day); err != nil {
+		return err
+	}
+	for a, n := range marks {
+		if _, err := tx.Exec(`INSERT INTO ownuse (alloc, day, used) VALUES (?, ?, ?)
+			ON CONFLICT(alloc) DO UPDATE SET day = excluded.day, used = excluded.used`, []byte(a), day, n); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.wrote()
+	return nil
+}
+
+// addOwnColumn gives a store.db made before fix round 4a r2 the egress
+// table's own column (N7): its day's own total starts at zero.
+func addOwnColumn(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('egress') WHERE name = 'own'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := db.Exec(`ALTER TABLE egress ADD COLUMN own INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 // getHook, when set, runs in get between the lookup of an object's size and

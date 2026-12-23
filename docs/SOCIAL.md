@@ -306,7 +306,7 @@ to device only (3.10).
 | One object | 5 MiB | the inline picture cap |
 | Life of anything | 35 days after its last signed put or touch | no exception; this is the retention ceiling |
 | Allocations | disk ÷ 16 MiB | when full, `open` is refused; **nothing is evicted** |
-| Egress | `CONCORD_STORE_DAILY_GB`, default 30, no unlimited setting | a tenth is for `heads`; of the rest, half is divided equally into a floor per live allocation and half is first come. The default is three times the load of 1,000 users in section 7 |
+| Egress | `CONCORD_STORE_DAILY_GB`, default 30, no unlimited setting | a tenth is for `heads`; of the rest, half is divided equally into a floor per live allocation and half is first come, less a twentieth of the cap for owners' reads of their own slots (at most twice `AllocBytes` an allocation a day). Everything a store serves in a day, own reads included, is within the cap (the tokens' `tokenkey` and `issue`, a thousandth each, aside). The default is three times the load of 1,000 users in section 7 |
 
 The floor is what keeps the cap from being a switch anyone can throw. Reading
 in a loop spends the shared half and then the floors of the allocations
@@ -714,8 +714,11 @@ run them.
 **The store's operator learns:**
 
 1. For each slot: that it exists, the time and padded size of every write,
-   and how often and when it is read. It cannot tell a post from an edit, an
-   erase or a refresh. It can tell that a picture was added, to within
+   and how often and when it is read. It cannot tell a post from an edit.
+   It can tell an erase when the erase sends `del` (for the post's pictures,
+   or for an older chunk object that changed with it), and a refresh, which
+   starts with `renew` and puts again what is a week old (slice 4a as built,
+   fix round, item F12). It can tell that a picture was added, to within
    64 KiB, and the size of an audience as one of four classes (64, 128, 256,
    512).
 2. Which slots make one allocation: one page's doors, rooms and pictures.
@@ -863,8 +866,11 @@ for good, so their keys stay refused; blocked hashes; the hashes of unspent
 codes; with the token on, a hash of each token spent this period and the
 last (slice 2b item 6), dropped a period after its own ends, and the lowest
 period a token may still name, for each token key the store has taken a token
-of, with that key's id; the day's three egress totals; and the time
-of the last GC. No table gives the order its rows were written in to SQL:
+of, with that key's id; the day's four egress totals (the fourth, own
+reads, since 4a fix round 2); for the current UTC day only, each
+allocation's own reads, as a mark (4a fix round 4, I2); and the time of
+the last GC.
+No table gives the order its rows were written in to SQL:
 each is keyed by a hash with no row id, except the objects, whose row ids are
 random (slice 2b item 6). The file is another matter: a page of a table
 keeps its rows where they were written, so a forensic reader of the raw file
@@ -1521,8 +1527,8 @@ token and its issuer are slice 2b.
 6. *Names.* An object is `head` or the hex SHA-256 of its bytes; anything
    else is refused. A `head` must parse as a door or a room (`ParseDoor`,
    `ParseRoom`) at the slot it is put in, so it is signed by that slot's key.
-   **Gap:** the owner slot's head has no format yet (slice 4); the store will
-   take it once `internal/pages` can parse it.
+   The owner slot's head (slice 4a as built, item 1) is taken too: it parses
+   with `ParseOwner`, and has no epoch, so the store records 0 for it.
 7. *Life.* An object lives 35 days from its last put; putting the same
    named object again is its touch (the daily refresh). A head is different
    (review F14; this item first said the same of heads, which is false): a
@@ -1583,7 +1589,14 @@ token and its issuer are slice 2b.
     hundredth". It took instead: every start raised all three marks, and 97
     restarts of one read each closed the day; fix check 2a, finding 4.)
     Each page's own floor spending is not kept: after a restart a page's
-    floor is whole again, and the pool's total holds. Only a store that
+    floor is whole again, and the pool's total holds. Since slice 4a's fix
+    rounds, owners' reads of their own slots (a signed `get`, 4a fix round
+    F3) are a fourth total: a twentieth of the cap, taken from the
+    first-come half, at most twice `AllocBytes` an allocation a day. It is
+    on the disk with the other three (the egress row's `own` column, added
+    to an older store.db when it opens), so a restart does not give it
+    back; an allocation's own share, like its floor, is whole again after a
+    restart, and the part's total holds (4a fix round 2, G7). Only a store that
     served something writes its totals when it closes, so an operator's
     command (`store rm`, `store list`…) run beside a running node never
     writes its stale totals over the node's mark; and the node closes its
@@ -2617,6 +2630,551 @@ padded sizes; two devices post while apart and converge; a device shown an
 old owner slot and an old door by a store does not write below its Notes
 epoch; a re-pair's Notes record carries the replaced `MemberKeyID`; a wiped store is refilled at the current epoch; the daily refresh runs
 with Social closed and nothing else does.
+
+**Slice 4a as built: owning a page.** Written by the builder of slice 4a.
+Where this list and the text above differ, this list is what the code does,
+and why. Slice 4b adds the store key id and node id to doors and cards, the
+contacts' comparisons and the warnings; none of that is here.
+
+1. *The owner slot's head* (`internal/pages/owner.go`, a new format, so no
+   slice-1 vector changes): `W_owner.pub 32 ‖ version 8 ‖ expiry 4 ‖ nonce
+   24 ‖ XChaCha20-Poly1305(OwnerSealKey(O), nonce, padded body, AD = the 44
+   bytes before the nonce, with the 24-byte nonce) ‖ sig 64`, signed by
+   `OwnerSigner(O)` over `"concord page owner head v1" 0x00 ‖` everything
+   before the signature. Sizes 4, 16, 64 or 256 KiB, nothing else. The body
+   is JSON in one encoding (a re-marshal must give the same bytes):
+   `{"card": rev, "c": [{"id", "p", "r", "m", "g"}], "i": [{"id", "r",
+   "g"}]}`, contacts by id (base64url), pair key, revision, met, gone; items
+   by post id with revision and erased. At most 1,024 contacts (twice
+   `MaxContacts`, so a table never outgrows the slot while contacts leave
+   and new ones come) and 2,048 items. The 256 KiB class is above a room's
+   64 KiB because 3.9's "61 KiB at 512" left no room for revisions. No
+   epoch: `O`, the epochs and the removed sets come from Notes only (3.9),
+   so the head has nothing to carry one for. Vectors in
+   `testdata/owner_vectors.json`, computed apart in Python from slice 1's
+   `vectors.py`; `FuzzParseOwner`. The store's head check takes it (slice 2a
+   item 6).
+2. *Pictures get a preview* (**a change to slice 1's model**: `Media.Pv`,
+   JSON `pv`, omitted when absent). Slice 4 asks for previews and slice 1
+   had nowhere to put one. A preview is a picture of its own, sealed and
+   named the same way, so a reader can fetch the small one first and a
+   store sees two padded objects, not one. A preview has no preview
+   (refused). With no preview the JSON is byte for byte what slice 1
+   wrote, and every slice-1 test and vector is unchanged. Pictures go
+   through what chat sends pictures through (`cleanImage`, then
+   `sizeImage`: metadata out, at most 2,048 pixels a side, re-encoded, a
+   preview of 480 for one big enough), JPEG and PNG only, and are sealed
+   padded to multiples of 64 KiB (`TestPagePictures`).
+3. *The owner reads its own heads in the write session*
+   (`pagenet.WriteSession.GetOwn`, **a change to slice 3a item 3**, which
+   gave the write session no read). 3.6 rule 2 needs the device to read its
+   own doors and owner slot before it publishes, and 3.9 said it would find
+   them in the table of heads. `heads` is a reader's verb, in a read
+   session; asked from the write session, or from a read session at the
+   moment of writing, it would tie the two. `GetOwn` takes the slot's
+   signing key, so it can only name slots the device holds the key of, and
+   sends one `get` (`TestWriteSessionReadsOnlyItsOwn`). The owner's side
+   never opens a read session (`TestPageAppOpensNoReadSession`).
+4. *The Notes record* (`page_record`, over Notes only, from the account's
+   own devices only, ignored with Social off): `O`, the time the page was
+   made, and per ring the epoch, the removed set, the UTC day the epoch
+   started, and the `MemberKeyID` of every pair key a re-pair replaced;
+   and the page's stores (at most three, as paths). Two devices that each
+   made a page before hearing of the other keep the earlier one, whole; the
+   other's posts go into it at its next publish. Within one page a ring's
+   higher epoch wins; one epoch with two removed sets is the fork of 3.6,
+   healed at `e + 1` with `pages.Merge`; replaced key ids and stores are
+   united. A device that is ahead of a record it receives sends its own.
+5. *Expiries.* A room's and the owner slot's head expire at
+   `RoundExpiry(now + 35 days)`, on a five-minute mark (slice 3a R3). A
+   door expires 36 days after the UTC day its epoch started: on a day mark,
+   so on a five-minute mark, and the same on every device of the epoch.
+6. *Versions.* A head is put at the version of the head read from that
+   store in the same session plus one; on a slot with no head, above the
+   highest door version this device put anywhere for that ring, so a reader
+   who saw one store's door is not shown a lower version on another.
+   `stale` on a head: read again, merge, write again, three times at most.
+   The allocation's and each slot's counter is the clock in milliseconds;
+   a `stale` on one of those moves this device's counter up to the store's
+   number and tries once more. That number is never a head's version (2a
+   item 7).
+7. *Merging what another device wrote* (3.9). Posts are keyed by id; the
+   owner slot carries every post's revision (unix ms) and every erase's;
+   the later revision wins, an erase at or above a post's revision erases
+   it, and a post the slot does not list yet counts as its own time. A post
+   past its life is never merged back. Contacts: the later revision wins.
+   Pictures of a post taken from another device are fetched with it, so any
+   device can put them back. Erases are kept 70 days (twice the store's
+   ceiling) and then forgotten.
+8. *Never below the Notes epoch* (3.6 rule 1, `TestPageOldHeadsNoWriteBelowEpoch`).
+   Nothing read from a store lowers or raises an epoch. A door of this page
+   at a higher epoch than the record holds stops the device from writing
+   that ring (`ErrPageBehind`) until Notes brings it the epoch. A door of
+   the record's epoch with another removed head is a fork: no door is
+   written over it (slice 6 heals). A store that shows an old door or an old
+   owner slot gets heads at the record's epoch only.
+9. *A re-pair* (`TestPageRepairRecordCarriesReplaced`): the new pair key
+   goes into the contact table, the old key's `MemberKeyID` into both
+   rings' record, both rings start a new epoch, and the record goes to
+   Notes before anything is published. Every door passes the record's
+   replaced ids; on `ErrReplacedKey` no door is written for that ring until
+   the owner slot brings the new key. Taking the note itself is slice 7.
+10. *A wiped store* (`TestPageWipedStoreRefilled`). A head this device put
+    that is missing means the store lost everything; it is all put back
+    (`TestPageLostSlotsPutBack`). A
+    refused `slot` means the allocation is gone: the store is marked as
+    needing a code (`ErrPageNeedsCode`), nothing more is sent to it, and
+    `PageAddStore` with a new code opens it again and puts the whole page
+    back at the record's epochs, pictures and owner slot included. `removed`
+    marks the store removed; nothing is put there again.
+11. *Old rooms go early.* Once the door of a ring's current epoch is on a
+    store, the device drops the rooms of earlier epochs there. 6.4 said a
+    store holds the previous room for its remaining days; with this it
+    holds it until the new door is written.
+12. *The daily refresh* (3.3, `TestPageDailyRefresh`). At a random time on
+    the next UTC day: posts past their life go, a ring whose epoch started
+    30 days ago starts the next, the record goes to Notes, and each store
+    gets one write session: renew, read its own heads, put back whatever is
+    missing, and put again every head and object last put a week or more
+    ago (heads at a new version). The timer looks once a minute; it does
+    nothing else, opens no read session, and with Social off returns at
+    start (`TestPageOffDoesNothing`).
+13. *The token* is wired but not offered: a store's token way is started
+    and stepped with the A of that store passed to each step (slice 3a item
+    4); nothing exported calls it until slice 4b.
+14. *What a seized device holds* (this account's side of 6.4). In the
+    profile's sealed page tables (Khwarizmi's `internal/store/pages.go`,
+    kept as 11.2 says, less the reader's picture cache): `O` and the whole
+    record, every kept post and the sealed pictures of kept posts, the
+    contact table with pair keys, each store's path and what was put there
+    (slot ids, object names, versions), and the id and revision of each
+    erase (fix round 3, H1: every erase while the owner slot has room, not
+    70 days). All of it under the profile's store key, padded,
+    with no row order. What is erased, expired or replaced is gone from the
+    file and its log: the log is emptied after every erase, every expiry
+    and every publish (`TestPagePostEditExpireErase` checks the sealed bytes
+    of every row that went). The pagenet token state is as slice 3a left it.
+
+
+**Slice 4a as built, fix round.** Written by the builder of the 4a fix
+round, after the blind review (`REVIEW-4a-fable.md`). Where this list and
+the 4a list above differ, this list is what the code does. Items marked
+**deviation** change a format or protocol of an earlier slice.
+
+- F1. *Revisions are a hybrid clock* (review H2). `pageRev` is
+  `max(now ms, self.Clock, the revision replaced) + 1` and raises
+  `self.Clock`; every revision merged from a store raises it too. An erase,
+  an edit, a card and a re-pair are always above what they act on, whatever
+  the clocks of the devices. An erase is final: a tombstone drops the post
+  whatever its revision, a tombstoned id is never taken again, one id is
+  never both a post and a tombstone, and loading the table heals a device
+  that already holds both (the post row goes). `pageOwnerBody` leaves a
+  tombstoned id out of the items, and an error building one head no longer
+  stops the deletes after it. Why: a wall clock lets a fast sibling's post
+  outrank a later erase, and the device then wedged for good.
+- F2. *Removed sets are always merged* (H1, replaces 4a item 4's "higher
+  epoch wins"). Per ring: a higher epoch whose set already holds the merge
+  is taken; a lower one whose set this device's holds is answered; one
+  epoch with one set takes the earlier `Start` (L7); anything else (a fork,
+  or a higher epoch missing a removal) heals at `max(e) + 1` with the
+  merged set, and Notes is told. A record that adds a replaced key at an
+  epoch this device has already written a door for (`self.DoorAt`) starts
+  the next epoch (L7). Why: a sibling's higher epoch threw this device's
+  removals away, and a removed contact read again.
+- F3. *A refused read is not a lost store* (M1). **Deviation (slice 2
+  protocol, slice 4a item 3):** in a write session `GetOwn` now sends a
+  `get` signed by the slot's key (the `Key` and `Sig` fields that writes
+  already carry). The store checks the signature and that the key's id is
+  the slot, and then answers a missing object with the new writer code
+  `absent` and a lookup or memory failure with the new code `busy`; a
+  reader's unsigned `get` still gets the one plain refusal for both. The
+  owner's own reads are paid from a budget of their own, twice
+  `AllocBytes` a UTC day per allocation, in memory only, apart from the
+  heads, shared and floor parts that readers spend. On the device only
+  `absent` for a head this device put means the slot is gone; anything else
+  keeps the head's version and writes at the next one. An object goes
+  again only after a put refused as if its slot were not there (or a head
+  shown absent). Why: anyone who could name a door could make the owner
+  believe the store was wiped, and readers could spend the egress the
+  owner needs to write.
+- F4. *A revision is bound to its content* (M2). **Deviation (4a owner
+  format):** each owner item may carry `"h"`, 8 bytes of a labelled digest
+  of the post's content, and the body `"ch"`, the same for the card;
+  neither on an erased item. A post read from a room counts at its listed
+  revision only if its hash matches; otherwise it counts as older than the
+  revision (`min(At ms, rev - 1)`). Two copies at one revision are decided
+  by the higher hash (posts) or the higher encoding (contacts), so every
+  device picks the same. A ring the session did not write lists the
+  revisions it read, and when the owner slot was not read the slot is left
+  as it is. Why: an old room with a new owner slot brought back text from
+  before an edit.
+- F5. *A device asks before it makes a page* (M3). **Deviation (4a Notes
+  record):** the `page_record` frame may carry `pageAsk` or `pageNone`; the
+  record has `used`. A device with no record asks Notes and waits (20 s)
+  until one sibling sends the record, every sibling says it has none, or
+  the wait ends with every silent sibling unlinked; otherwise
+  `ErrPageAsking`. A sibling answers any record not equal to its own. A
+  used page (a store or a contact) beats an unused one; only between two
+  of a kind the earlier birth, then the lower `O`. The losing record is
+  kept in a row (`lost`, the newest four), never overwritten. Why: one
+  device with a wrong clock replaced the page every contact follows.
+- F6. *Slice 7's new `O`, designed, not built* (M3). When an unlink draws
+  a new `O`, the record gets `retired`: a list of `{O, at}` for the pages
+  this account has left, signed into the record like the rest and kept a
+  year. A record whose `O` is in this device's `retired` list never wins,
+  whatever it holds; a record that retires this device's `O` wins over it
+  and moves this device's posts across at the next publish. `retired` is
+  only ever united, never shrunk, so an old device that comes back is told
+  its page is gone rather than raising it again. The unlinked device is
+  not sent the new record (slice 7 must stop `pageTellNotes` while a
+  revoked device still sits in Notes, review note). Nothing of this is in
+  4a.
+- F7. *Counters do not show the clock* (M4). The allocation's and each
+  slot's counter is `Seq + 1`, seeded once from the five-minute mark of the
+  first write times 1000. A `stale` reply moves `Seq` up to the store's
+  number, but never more than 2^32 above where it was. Why: a counter to
+  the millisecond put back the clock offset that slice 3a R3 took out of
+  expiries.
+- F8. *Tombstones are pruned by their time* (L1). A tombstone's time is its
+  revision; it goes 70 days after that, and one read back from the owner
+  slot past its life is not learned again. A device away longer than that
+  drops the kept posts the owner slot no longer lists (its own posts since
+  its last sync stay). The owner body drops the oldest tombstones first to
+  fit its size class.
+- F9. *Old text leaves the device* (L2). After every publish only the
+  sealed chunk objects of the current content stay, in the table and in
+  `Chunks`; the rest are scrubbed. Chunk objects are named by what they are
+  sealed from, so an unchanged chunk keeps its object and its name (L5),
+  and one read from a sibling's room is adopted under the same name (L10).
+- F10. *A picture the scaler refuses is refused* (L3, `ErrPagePicture`),
+  and so is one over the largest side; nothing is clamped.
+- F11. *Maxima fit* (L4). **Deviation (4a owner format):** at most 1,536
+  owner items (was 2,048), so 1,024 contacts and 1,536 items with every
+  flag and hash fit 256 KiB. A post, an edit and a merge each check the
+  chunk count; past it the post is refused, or the posts just merged go
+  again, oldest first. A contact past the table's maximum is refused, not
+  cut by sorted id.
+- F12. *What the store can tell* (L5): see 5 item 1, now stated.
+- F13. *Versions* (L6): a head goes at `max(read, last put here, floor) +
+  1`; a store that shows a head below one this device put there is flagged
+  (`PageStoreView.Rollback`).
+- F14. *A failed scrub retries* (L8): `PageScrub` arms the store's
+  checkpoint retry when it cannot empty the log.
+- F15. *The lane table* (L9): `page_record` is `laneOwn`.
+- F16. *Idle devices do not rewrite each other* (L10). A head read in the
+  session whose content is what this device would write is adopted, not
+  put again; a door compares epoch, expiry, notice and both heads.
+- F17. *Two locks* (L11). One lock (`pub`) is held for a whole publish; the
+  table lock (`mu`) is let go around every network call, so `PagePosts`,
+  `PagePicture` and `PageStores` never wait on a store. Records and asks go
+  to one worker with a queue of 16, not a goroutine each. A record adds a
+  store only while the page has fewer than three.
+
+**Slice 4a as built, fix round 2.** Written by the builder of the second
+4a fix round, after the blind fix check (`FIXCHECK-4a-fable.md`, N1-N8).
+Where this list and the two above differ, this list is what the code does.
+The decisions are the lead's; each says why.
+
+- G1. *Each store's head at its own stored version plus one* (N1; replaces
+  F13 and 4a item 6's "above the highest door version this device put
+  anywhere" for a slot whose head is read). The store's rule is unchanged
+  (slice 2a: a head only at the stored version plus one). A head read in
+  the session goes at that version plus one; with none read (missing, or a
+  refusal), at the last version this device put in that slot of that store
+  plus one; only a slot this device never put a head in on that store goes
+  above the highest door version it put anywhere. Versions are kept per
+  store and per slot (`pageStore.Heads`). A store that shows a head below
+  what this device last put there went back (a restore from a backup, or a
+  store that keeps an old head on purpose): it is flagged
+  (`PageStoreView.Rollback`, for the settings; a new code clears it), and
+  healed in the same publish: every head at its stored version plus one,
+  every object put again, and the pictures of erased posts that its old
+  rooms still name deleted. Why: F13 signed `max(read, last put, floor) +
+  1`, which the store must refuse wherever the two differ; a page with two
+  stores, or on a restored store, then took no new contact, post or erase
+  there, for good. A reader who saw a higher door version on one store may
+  see a lower one on another; readers refuse a lower version of a head
+  they have seen, which is what they should do with a store that went
+  back. Tests: `TestPageR2TwoStoresVersionsDiffer`,
+  `TestPageR2RestoredStoreHeals`.
+- G2. *Nothing leaves a device on absence* (N2; replaces F8's "a device
+  away longer drops the posts the owner slot no longer lists"). A post or a
+  picture leaves a device only by an erase (a tombstone, from this device
+  or read from an owner slot) or by its own expiry. A tombstone is
+  forgotten 70 days after the erase's time (its revision); one read back
+  from an owner slot past that is not learned again, and reading one does
+  not renew its date (L1, by the erase's time alone). `LastSync` is gone.
+  Why: the absence rule let a store that served an old owner slot make the
+  owner's device destroy its own posts and pictures, and deleted a post
+  that never got out. The cost, stated: a device closed for more than 70
+  days that still holds a post erased meanwhile puts it back at its next
+  publish; the owner erases it again. Tests:
+  `TestPageR2OldOwnerSlotKeepsPosts`, `TestPageR2UnpublishedPostKept`.
+- G3. *Records go quiet* (N3; replaces F5's "answers any record not equal
+  to its own"). A record's lists are canonical: replaced key ids sorted
+  with no duplicate; stores one path a store (the lowest), sorted, the
+  first three of the union of what the device held, heard and uses. A
+  device answers a record only when its merge differs from the record it
+  received, so a record that adds nothing gets no answer. Why: lists in
+  arrival order, and each device keeping the first three stores it had,
+  made two devices answer each other for ever, a Notes frame each time.
+  Tests: `TestPageR2RecordsGoQuiet` (five stores between two devices, and
+  replaced keys heard in two orders: quiet within two rounds),
+  `TestPageR2AnswerOnlyWhenAhead`.
+- G4. *The ask waits 60 s, then the page is made* (N4; replaces F5's
+  `ErrPageAsking`). A device with no record asks Notes and waits until one
+  sibling sends the record, every sibling says it has none, or 60 s pass;
+  then, with no record, it makes its page. A fork that follows (a silent
+  sibling that had a page after all) is settled by the winner rule of F5:
+  a used page wins, the losing record is kept (`lost`). Why: one silent
+  sibling (Social off, an older build, a phone in a drawer) stopped the
+  device from ever making its page. Tests: `TestPageAskBeforeMaking`,
+  `TestPageR2SilentSiblingForkSettles`.
+- G5. *No page before Notes* (N8). A device that cannot tell its siblings
+  (no Notes group yet, no MLS, leaves it cannot read) makes no page:
+  `ErrPageNoNotes`; once it has joined, G4's wait applies. Why: "cannot
+  tell" was taken for "no siblings", so a freshly linked device made a
+  page without asking. Test: `TestPageR2NoNotesNoPage`.
+- G6. *Counters: a ceiling by the clock* (N5; replaces F7's 2^32). A
+  `stale` reply moves a store's counter up to the store's number, but never
+  past the five-minute mark of (this device's clock plus a day) times 1000,
+  and never down, so never below the mark it was seeded from. Why: every
+  device seeds from the mark of its own first write, so a sibling linked
+  months later counts far above; the 2^32 step (49.7 days) made the old
+  device fail posts and refreshes for days. A store still cannot push the
+  counter past the ceiling, however often it lies. Tests:
+  `TestPageR2SiblingCounterFarAbove` (linked 400 days later),
+  `TestPageR2CounterCeiling`.
+- G7. *Own reads inside the cap* (N7; F3's "memory only" is gone). See the
+  limits table and slice 2a item 10: a twentieth of the cap, from the
+  first-come half, on the disk with the day. Why: own reads were outside
+  the cap (up to twice the disk a day) and a restart gave them back.
+  Test: `TestOwnReadsInsideDailyCap`.
+- G8. *A ceiling on merged revisions* (N6). A revision read from an owner
+  slot (a post's, an erase's, a contact's, the card's), or a post's time
+  in a room that the slot does not list yet, more than a day above this
+  device's clock is refused: not merged, counted (`RefusedRevs` in the
+  page's own row), and the hybrid clock is not raised by it. Why: one
+  revision at the top of the range, from any holder of `O`, wrapped the
+  next revision below zero and wedged every device that read it. A
+  sibling's clock up to a day fast is still merged (F1). Tests:
+  `TestPageR2RevisionCeiling` (`MaxInt64`),
+  `TestPageR2MergedRevisionRaisesClock`.
+
+**Slice 4a as built, fix round 3.** Written by the builder of the third
+4a fix round, after the second blind fix check (`FIXCHECK-4a-r2-fable.md`,
+residuals (a) and (b), P1-P8). Where this list and the three above
+differ, this list is what the code does. The decisions are the lead's;
+each says why.
+
+- H1. *An erase is kept while the owner slot has room* (residual (a);
+  replaces G2's and F8's "a tombstone is forgotten 70 days after the
+  erase", and 4a item 7's "kept 70 days"). There is no age test: a
+  tombstone is kept, and learned from an owner slot, however old. Each
+  tombstone keeps the expiry of the post it erased (`exp`, on the device
+  only). Only when the device's tombstones and posts together are more than
+  `MaxOwnerItems` does it forget tombstones, oldest erase first, and only
+  those whose post would have expired by now anyway; the owner slot, when
+  it cannot list them all, leaves those out first, then the oldest. Why: a
+  device closed for more than 70 days put the erased post back, with its
+  picture, to every contact and to the device that erased it, and nothing
+  told the owner; an old tablet opened after three months is normal. A
+  device back after any time now reads the erase and erases. **Cost (L1
+  partly back):** the owner slot (sealed under `O`) and a seized device
+  keep the id and time of every erase, not 70 days of them (see item 14);
+  the device's tombstones of posts with no expiry are never forgotten, so
+  that list grows with the erases (an id and two times each). Left over: more
+  than about 1,500 items (posts and erases) while a device is away pushes
+  the oldest erases of expired posts out, and those posts are gone anyway.
+  This also closes **P6**: an erase made with the date far behind is not
+  past any life when it is made, so it holds. Tests:
+  `TestPageR3AwayDeviceErasesOnReturn`, `TestPageR3GoneKeptWhileRoom`,
+  `TestPageR3SlowClockEraseHolds`, and `TestPageFixTombstoneNeverForgotten`
+  changed to match (90 days on, the tombstone is kept and listed).
+- H2. *Merged revisions up to half the range* (P1; replaces G8's "more
+  than a day above this device's clock"). A revision read from an owner
+  slot, or a post's time in a room, above `pageRevCeiling` (2^62, about
+  146 million years of milliseconds) is refused and counted, and raises no
+  clock; anything below is merged, however far ahead of this device's
+  clock. Why: with the one-day test, one act made while a device's date
+  was more than a day ahead (refused by the store, published when the date
+  was right) split the devices: the sibling refused the erase, the edit or
+  the contact for as long as the date had been off, and wrote back over
+  it. Half the range is all G8 was for (N6: a revision at the top wrapped
+  the next below zero); a revision of 2^62 leaves room for 2^62 more.
+  Tests: `TestPageR3FastClockOnceMerged` (erase, edit, a contact a week
+  later, 30 days ahead), `TestPageR3RevisionCeilingEachKind` (a contact,
+  the card, a post's time; one 30 days ahead merged), and
+  `TestPageR2RevisionCeiling` (`MaxInt64`, N6) still passes.
+- H3. *One version line across stores: the climb* (P2; amends G1). The
+  device keeps, per slot, the highest version it has put on any store
+  (`self.headHigh`). A head goes on a store at G1's version (read + 1, or
+  last put there + 1, or for a slot with no head the floor + 1, where the
+  floor now includes that highest version). When the version it went at is
+  below the highest, the device puts it again at stored + 1, and again,
+  until it is at or above the highest, at most `pageClimbMax` (16) extra
+  puts a session in all; what is left goes on at the next session (a store
+  whose head is below the highest counts as due). Rooms after a wipe climb
+  too: a slot new to the store (after a wipe and a new code) starts above
+  the highest. A head the store lost from a slot it keeps goes at the last
+  put there + 1, since the store keeps the slot's version (slice 2a: an old
+  head cannot come back), and climbs from there. "At or above", not
+  "above": two stores in step stay in step with no extra put; "above"
+  would make them climb each other every session. The store's rule (a head
+  only at stored + 1) is unchanged. Why: G1 gave each store its own
+  version line, and slice 1's reader, as written, refuses a door or a room
+  below the one it saw last: after a heal, or a failover to a second store
+  that missed a few door changes (6.3), the reader refused the page. Now a
+  reader takes the healed or the second store at once. Tests:
+  `TestPageR3ReaderTakesHealedStore`, `TestPageR3ReaderFailoverToSecondStore`
+  (both with slice 1's `AssemblePage` and its `Seen`), `TestPageR3ClimbBounded`
+  (about 40 versions behind: 16 extra a session, done in later sessions),
+  `TestPageR3RoomAfterWipeAboveSeen` (more versions behind than one
+  climb: taken at once), `TestPageR3LostHeadClimbsBack`.
+- H4. *The losing page of a fork leaves its stores* (P3; amends G4 and
+  F5's `lost`). When a fork settles against this device's page, each of
+  its stores that held anything of the losing page keeps the losing `O`
+  and its room slots (`pageStore.Lost`); at the next publish, before
+  anything else, the device drops there, with the allocation's `A` it
+  holds, the losing page's owner slot, picture slot, both doors and every
+  room slot; a drop refused or already done counts as done, one that fails
+  stays for the next publish. Why: the losing page stayed on its store
+  with its posts and pictures, and an erase made after the merge never
+  reached it; a contact who read it there kept reading the erased post.
+  Not closed: only the device that held the losing page's store rows can
+  drop it; the winning device never had its `A`. A store of the losing
+  page that the losing device never comes back to keeps it until it
+  expires (35 days after its last put). Test: `TestPageR3ForkLoserDropped`
+  (the post, then the picture, gone from the losing page's store).
+- H5. *Own reads: a floor per allocation, and held chunks not read again*
+  (P4; amends G7). **Store:** each live allocation keeps a floor of the
+  own part, half the part over the live allocations, the way readers keep
+  one per page: an allocation's own read is refused when it would take the
+  part into what the other allocations' floors still need (their floor less
+  what they have used of it). One owner reading in a loop no longer spends
+  every owner's part for the day; with one allocation live it may use the
+  whole part. **Device:** an older chunk of a room is read only if the
+  device does not already hold it: its name is its hash, and a held blob
+  whose sha256 is the name is used as is. Why: one owner (or 45 at the
+  default cap) could stop every owner's own reads for the day, and a long
+  page read every older chunk again each session, a large share of its
+  own budget. A long page (156 posts, 300,000 letters) now reads under
+  100 KB of its own in a daily refresh of the sibling (limit asked: 360
+  KB). Tests: `TestOwnFloorPerAllocation`, `TestOwnColumnAddedToOldStore`
+  (pagestore), `TestPageR3HeldChunksNotReadAgain`,
+  `TestPageR3OwnPartSpentSiblingErases` (another account's page spends
+  its share on a real store; the sibling still erases). The checker's
+  second P4 probe ends by forcing every own read busy through a test hook;
+  no device can pass that without writing at versions it has not read,
+  which G1 forbids. That step is by design.
+- H6. *A seed from a date ahead is dropped* (P5; amends G6). A store's
+  counter seed is kept only once a write on that store has been taken
+  (`pageStore.SeqOK`). A write refused `expired` (the request's date
+  outside the store's window) before any was taken on that store drops
+  the seed, so the next write, with the date right, seeds again. Why: a
+  first write with the date 400 days ahead seeded the counter from that
+  date; the store refused it, but the seed stayed and the sibling's
+  counter, seeded from the right date, was stale there until the dates
+  met. Chosen over the half-range ceiling of H2 because a counter has to
+  stay near the sibling's, not just below a wrap. Test:
+  `TestPageR3SeedFromFastClockDropped` (400 days ahead).
+- H7. *The Rollback flag clears* (P7; amends G1's "a new code clears
+  it"). The flag clears with a new code (as before) and also at the end of
+  a session that read every head it put on that store back at or above
+  what it put, with nothing unknown and no head of its own missing, and
+  that did not find the store gone back in that session. Why: only a new
+  code cleared it, and on a healed store `Open` is refused (the allocation
+  is open), so the flag stayed for good; the settings would show a healed
+  store as rolled back for ever. `PageStoreView`'s comment says the same.
+  Test: `TestPageR3RollbackFlagClears`.
+- H8. *`ErrPageNoNotes` says what to do* (P8, by reading). The message now
+  says "open Notes on this device, then try again": page code never makes
+  Notes, so "try again shortly" was true only if Notes came by itself. The
+  two cases of P8 (an unlinked device with no Notes; a rival Notes copy on
+  a linked device that makes the page with no ask) need real services and
+  are in the box pack. A page made from a rival copy settles as G4's fork
+  does, and H4 now takes the losing page off its stores.
+- H9. *Residual (b) is accepted* (FIXCHECK-4a-r2 (b)), worded as the
+  checker gave it: after a rollback, a picture erased after the backup
+  leaves the healed store 35 days after it was last put, so at most 35
+  days after the backup; an old epoch's room brought back by the restore
+  likewise (readable only by those who held that epoch's row, the same
+  class as the backup itself). G1's "the pictures of erased posts that
+  its old rooms still name deleted" holds for rooms the device still
+  names.
+- H10. *Mutants that survived round 2 are pinned:* G3b (a store's path is
+  the lowest, `TestPageR3StoreTwoPathsLowest`), G3e
+  (`TestPageR3RecordFromOldBuildIsCanonical`), G3f
+  (`TestPageR3OwnOldRecordCanonical`), G8b-d
+  (`TestPageR3RevisionCeilingEachKind`), G7a (an old store.db is given the
+  own column, `TestOwnColumnAddedToOldStore`, from a fixture without it).
+
+**Slice 4a as built, fix round 4.** Written by the builder of the fourth
+4a fix round, after the third blind fix check (`FIXCHECK-4a-r3.md`, Q1-Q3
+and its test gaps). Where this list and the four above differ, this list
+is what the code does. The decisions are the lead's; each says why.
+
+- I1. *Two revision lines* (Q1; amends H2). A sibling's revision is still
+  merged up to `pageRevCeiling` (2^62) and refused only above it, but the
+  hybrid clock follows a merged revision only up to `pageRevMerge` (2^61):
+  `pageSaw` stops there. An act that replaces a revision above that line
+  is still above it (at most at the ceiling, where it ties and the content
+  hash picks one for every device) and lifts the clock only to the line.
+  Why: one revision at the ceiling, written by a holder of `O`, raised
+  every device's clock to it, so every later act of every device was above
+  the ceiling and each sibling refused it: the devices split for good. Now
+  the clock stays 2^61 acts below the refusal line. Cost: an act over an
+  item written exactly at the ceiling ties with it, so the hash, not the
+  act, decides that one item (an erase still wins: erases are final). A
+  device whose clock was already pushed past the ceiling before this round
+  is not pulled back. Tests: `TestPageR4CeilingEdgeHoldsDevices` (the
+  checker's `TestFc3CeilingEdgeSplitsDevices` passes),
+  `TestPageR4EditAboveMergeLine`.
+- I2. *Each allocation's own reads are on the store's disk* (Q2; amends
+  N7 and P4's floor). A new table, `ownuse` (allocation id, UTC day,
+  bytes), WITHOUT ROWID and reordered with the others, holds each
+  allocation's own reads of the day as a mark a step (a hundredth of the
+  own part) above its use, written when the use passes the mark, and
+  exactly at a clean stop, as the day's totals are. Only today's rows are
+  loaded; the first write of a new day drops the rest. Why: the own total
+  was on disk and each allocation's use was not, so after a restart the
+  same UTC day the store kept every floor whole, and an owner who had read
+  nothing was refused its own head until midnight; and the restart gave
+  each owner its `ownDaily` budget back. Cost: a seized store holds, for
+  the current day only, which allocations read their own slots and about
+  how much (the `alloc` table already holds each allocation's last touch).
+  A store that dies errs by at most a step an allocation, toward refusing
+  that owner. Tests: `TestOwnUseSurvivesRestart`,
+  `TestOwnUseMarksWithoutClose` (the checker's
+  `TestFc3OwnFloorLostOnRestart` passes); `TestSeizedStoreHoldsOnlyListed`
+  lists the new table.
+- I3. *A held chunk's presence is asked* (Q3; amends H5). An older chunk
+  this device holds by name is still not read. Its presence is asked with
+  an own read of max one byte: the store answers its size and sends and
+  charges nothing, or says absent. On absent the chunk is put again at
+  this publish; the room head is left as it is. Why: with no read, a store
+  that lost a chunk got it back only at the weekly put, and its readers
+  could not assemble the page for up to six days. Cost: one small request
+  per older chunk per session, no egress. Tests:
+  `TestPageR4LostChunkPutAtNextPublish` (the checker's
+  `TestFc3LostChunkWaitsForWeeklyPut` passes: 0 of 10 bad days),
+  `TestPageR3HeldChunksNotReadAgain` (now counts only the bytes the store
+  sends: a presence read sends none).
+- I4. *A kept erase is kept at its UTC day* (the check's small extra;
+  amends H1). A tombstone's revision and time are rounded down to the
+  day, when made here and when learned. Why: an erase is final whatever
+  its revision, so its millisecond protects nothing, and a seized device
+  or a holder of `O` learned every erase time to the millisecond. Tests:
+  `TestPageR4ErasedKeptToTheDay`, `TestPageR4LearnedEraseKeptToTheDay`.
+- I5. *The fork drop and the Rollback flag are pinned* (the check's test
+  gaps L2, L5, L6, R3-R5). A drop the store does not take now leaves the
+  losing page listed and the next publish drops it
+  (`TestPageR4ForkLoserDropRetried`); the owner slot and both doors are
+  dropped, not only rooms and pictures
+  (`TestPageR4ForkLoserOwnerAndDoorsDropped`); the flag holds through a
+  session with an own head missing, one with a head not read, and one that
+  read no head (`TestPageR4RollbackFlagHolds`). No code change: these
+  were test gaps.
 
 **5. Connecting and reading.**
 Tests: the pair key matches on both sides and differs with any changed frame;

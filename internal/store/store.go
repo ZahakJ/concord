@@ -87,6 +87,10 @@ type Store struct {
 	ckptRetrying bool
 	closed       bool
 
+	// pageStale says a page row or picture was replaced or deleted since
+	// the write-ahead log was last emptied (pages.go, PageScrub).
+	pageStale atomic.Bool
+
 	// blobRefsLive is set once this process has indexed every row up to the
 	// newest (BackfillBlobRefs); until then no blob is removed or banned.
 	blobRefsLive atomic.Bool
@@ -617,6 +621,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 		return err
 	}
 	if err := s.migratePanels(); err != nil {
+		return err
+	}
+	if err := s.migratePages(); err != nil {
 		return err
 	}
 	// Index on (channel_id, updated) — added after the column exists. Without it,

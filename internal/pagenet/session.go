@@ -210,8 +210,9 @@ func (i issueSession) issue(ctx context.Context, code string, blinded []byte) ([
 }
 
 // WriteSession touches the owner's own allocation and nothing else: it
-// has no get and no heads. A write session opens to publish, for the
-// daily refresh, and to spend the token (token.go).
+// has no heads, and its one read is GetOwn, of a slot whose key it holds.
+// A write session opens to publish, for the daily refresh, and to spend
+// the token (token.go).
 type WriteSession struct{ s *session }
 
 // OpenWrite opens a write session.
@@ -269,6 +270,21 @@ func (w *WriteSession) Del(ctx context.Context, wk ed25519.PrivateKey, name stri
 func (w *WriteSession) Drop(ctx context.Context, wk ed25519.PrivateKey, version uint64) error {
 	w.s.note(pagestore.VerbDrop)
 	return w.s.c.Drop(ctx, wk, version)
+}
+
+// GetOwn reads one object of the owner's own slot, the one wk signs for:
+// the owner's device reads its own heads before it writes and at the daily
+// refresh (§3.3, §3.6 rule 2), and must not do so in a read session, which
+// would show the store the page's owner reading (§3.5). It takes the slot's
+// signing key, not a slot, so a write session reads no slot but one whose
+// key it holds (slice 4; a deviation from slice 3a item 3, which gave a
+// write session no read at all). The `get` is signed by wk (fix round 4a,
+// M1: pagestore.Client.GetOwn), so the store tells the owner "absent"
+// (pagestore.ErrAbsent) apart from "not now", and readers who spend the
+// page's egress do not stop its owner.
+func (w *WriteSession) GetOwn(ctx context.Context, wk ed25519.PrivateKey, name string, max int64) ([]byte, error) {
+	w.s.note(pagestore.VerbGet)
+	return w.s.c.GetOwn(ctx, wk, name, max)
 }
 
 // ReadSession reads other people's pages and nothing else: it signs
