@@ -488,6 +488,21 @@ func TestSocialChangesThatDidNotReachAStore(t *testing.T) {
 			}
 		}
 	}
+	// Either half of a card that was not kept is a failure to save.
+	for _, was := range []pages.Card{{Name: "n", Note: "older"}, {Name: "older", Note: "o"}} {
+		f.err, f.keep, f.card = down, false, &was
+		if got, err := set(); err == nil {
+			t.Errorf("a card not kept over %+v said saved: %+v", was, got)
+		}
+	}
+	// An edit to nothing: refused in its own words, unless a picture is left.
+	f.err, f.keep, f.posts = nil, false, []appsvc.PagePostView{{ID: "p1", Text: "old"}, {ID: "p2", Text: "old", Pictures: []pages.Media{{}}}}
+	if _, err := b.SocialEdit("p1", " \n"); err == nil || !strings.Contains(err.Error(), "Erase it") || f.did("edit p1  ") != 0 {
+		t.Fatalf("edit to nothing: %v", err)
+	}
+	if _, err := b.SocialEdit("p2", ""); err != nil {
+		t.Fatalf("a picture with no words: %v", err)
+	}
 	f.err, f.posts = nil, nil
 	if _, err := b.SocialErase("gone"); err == nil || f.did("erase gone") != 0 {
 		t.Fatalf("erase of no post: %v", err)
@@ -563,10 +578,15 @@ func TestSocialAddStore(t *testing.T) {
 	if _, err := b.SocialAddStore(testStorePath, "CS1"); coded(err) != CodeSocialStore {
 		t.Fatalf("refused: %v", err)
 	}
-	// This store took it; another one's publish failed.
+	// It has the page and did not answer now.
 	f.stores = []appsvc.PageStoreView{{ID: testStoreID, Admitted: true}}
-	if got, err = b.SocialAddStore(testStorePath, "CS1"); err != nil || got.Unsent {
+	if got, err = b.SocialAddStore(testStorePath, "CS1"); err != nil || !got.Unsent {
 		t.Fatalf("%+v %v", got, err)
+	}
+	// It had the page, asked for a new code, and did not take this one.
+	f.stores = []appsvc.PageStoreView{{ID: testStoreID, Admitted: true, NeedCode: true}}
+	if _, err = b.SocialAddStore(testStorePath, "CS1"); coded(err) != CodeSocialStore {
+		t.Fatalf("a code that failed: %v", err)
 	}
 	f.stores = []appsvc.PageStoreView{{ID: testStoreID, Token: true}}
 	if got, err = b.SocialAddStore(testStorePath, "CS2"); err != nil || !got.Unsent {

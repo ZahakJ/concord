@@ -151,7 +151,8 @@ export function killAllSync() {
 
 // ---------------------------------------------------------------- rendezvous
 
-export async function startRendezvous({ bin, port, dir }) {
+// env: more environment for the process.
+export async function startRendezvous({ bin, port, dir, env = {} }) {
   // The guest gateway's port: base+1, or E2E_RDV_GUEST_PORT (the HTTPS-only
   // spec puts it on 443 in its namespace). Its libp2p WebSocket listener
   // (cmd/rendezvous/p2pws.go) takes base+2.
@@ -188,6 +189,7 @@ export async function startRendezvous({ bin, port, dir }) {
       // A fixed seed gives the rendezvous the same PeerID every run, which
       // keeps logs comparable between runs. Test-only key; it guards nothing.
       CONCORD_RELAY_SEED: "e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0",
+      ...env,
     },
   });
   const id = await waitFor(
@@ -1042,13 +1044,15 @@ export class App {
 // Built fresh per test and torn down by the runner, so tests cannot leak state
 // into each other.
 export class World {
-  constructor({ dir, bin, cliBin, bootstrap, token, portBase, getBrowser, gateway }) {
+  constructor({ dir, bin, cliBin, rdvBin, bootstrap, token, portBase, getBrowser, gateway }) {
     this.dir = dir;
     // The rendezvous's guest gateway (startRendezvous).
     this.gateway = gateway;
     this.bin = bin;
     // The headless `concord` (cmd/concord), for bots: world.bot().
     this.cliBin = cliBin;
+    // cmd/rendezvous, for a spec that runs a relay of its own.
+    this.rdvBin = rdvBin;
     this.bootstrap = bootstrap;
     this.token = token;
     this.portBase = portBase;

@@ -214,6 +214,7 @@ for (const t of tests) {
     dir: path.join(runDir, name),
     bin,
     cliBin,
+    rdvBin,
     bootstrap: rdv.bootstrap,
     gateway: rdv.gateway,
     token,

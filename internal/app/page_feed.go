@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ZahakJ/concord/internal/pages"
 	"github.com/ZahakJ/concord/internal/pagestore"
@@ -57,19 +58,29 @@ const (
 	// a page of posts.
 	pageFeedCardAgain = 10 * time.Minute
 	// pageMaxPixels bounds what a contact's picture may ask a screen to
-	// decode.
-	pageMaxPixels = 40_000_000
+	// decode: about twice the most a page's own pictures are scaled to
+	// (2,048 pixels a side).
+	pageMaxPixels = 8_000_000
 )
 
 // pageFeedState is the feed's own state, under its own lock (held for no
 // call out of it).
 type pageFeedState struct {
 	mu    sync.Mutex
-	run   chan struct{}        // closed when the round under way ends; nil when none
+	run   *pageFeedRun         // the round under way; nil when none
 	why   map[string]string    // contact → why its last read failed
 	tried map[string]time.Time // contact → when it was last tried
 	ok    map[string]time.Time // contact → when its posts were last read
 	card  map[string]time.Time // contact → when its card was last read
+	// first is when a contact's post dated ahead of this device's clock was
+	// first seen here: contact → post → unix seconds.
+	first map[string]map[string]int64
+}
+
+// pageFeedRun is one round: err may be read once done is closed.
+type pageFeedRun struct {
+	done chan struct{}
+	err  error
 }
 
 // PageFeedPerson is this account (ID empty) or a contact, as the screen
@@ -179,15 +190,16 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	for _, c := range contacts {
 		who := PageFeedPerson{ID: c.id, Met: c.met}
 		if v := s.PageContactCached(c.id, pages.RingCard); v != nil && v.Card != nil {
-			who.Name, who.Note, who.Pic = v.Card.Name, v.Card.Note, v.Card.Pic != nil
+			who.Name, who.Note, who.Pic = pageCardLine(v.Card.Name), pageCardLine(v.Card.Note), v.Card.Pic != nil
 		}
 		if v := s.PageContactCached(c.id, pages.RingPage); v != nil {
 			who.Read = true
-			for _, it := range v.Items {
+			at := s.pageFeedTimes(c.id, v.Items, now)
+			for i, it := range v.Items {
 				if it.Exp != 0 && it.Exp <= now {
 					continue
 				}
-				posts = append(posts, pageFeedPost(c.id, it.ID, it.At, it.Text, it.Media, it.Exp))
+				posts = append(posts, pageFeedPost(c.id, it.ID, at[i], it.Text, it.Media, it.Exp))
 			}
 		}
 		f.mu.Lock()
@@ -209,6 +221,47 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	return &PageFeed{People: append([]PageFeedPerson{me}, others...), Posts: posts}, nil
 }
 
+// pageFeedTimes is the time to show for each of a contact's posts. The time
+// is the contact's word: one ahead of this device's clock is held at when
+// the post was first seen here, so a wrong clock or a lie keeps no post on
+// top of the feed, and none is a date a screen cannot write.
+func (s *Service) pageFeedTimes(contact string, items []pages.Item, now int64) []int64 {
+	f := &s.pg.feed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	was, held := f.first[contact], map[string]int64{}
+	out := make([]int64, len(items))
+	for i, it := range items {
+		out[i] = max(it.At, 0)
+		first, ok := was[it.ID]
+		if !ok && it.At > now {
+			first, ok = now, true
+		}
+		if ok {
+			held[it.ID] = first
+			out[i] = min(out[i], first)
+		}
+	}
+	if f.first == nil {
+		f.first = map[string]map[string]int64{}
+	}
+	f.first[contact] = held
+	return out
+}
+
+// pageCardLine is a contact's name or note as the screen may show it: one
+// line, with nothing in it that turns the text around it, and empty when
+// nothing of it can be seen.
+func pageCardLine(text string) string {
+	text, _ = cleanDisplayName(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, text))
+	return text
+}
+
 // PageFeedRefresh reads the contacts' pages now and returns the feed. Only
 // while the Social screen is open. One round runs at a time: a call made
 // while one is under way waits for it, so no more than pageFeedAtOnce
@@ -220,27 +273,28 @@ func (s *Service) PageFeedRefresh(ctx context.Context) (*PageFeed, error) {
 	}
 	f := &s.pg.feed
 	f.mu.Lock()
-	if run := f.run; run != nil {
-		f.mu.Unlock()
-		select {
-		case <-run:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		return s.PageFeedCached()
+	run := f.run
+	if run == nil {
+		// The round is every screen's, so it is no caller's: one going away
+		// does not end it, and none waits for it past its own time.
+		run = &pageFeedRun{done: make(chan struct{})}
+		f.run = run
+		go func() {
+			run.err = s.pageFeedRound(context.WithoutCancel(ctx))
+			f.mu.Lock()
+			f.run = nil
+			f.mu.Unlock()
+			close(run.done)
+		}()
 	}
-	run := make(chan struct{})
-	f.run = run
 	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		f.run = nil
-		f.mu.Unlock()
-		close(run)
-	}()
-	// The round is every screen's, so one caller going away does not end it.
-	if err := s.pageFeedRound(context.WithoutCancel(ctx)); err != nil {
-		return nil, err
+	select {
+	case <-run.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if run.err != nil {
+		return nil, run.err
 	}
 	return s.PageFeedCached()
 }

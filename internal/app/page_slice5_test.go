@@ -25,6 +25,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/pagenet"
 	"github.com/ZahakJ/concord/internal/pages"
 	"github.com/ZahakJ/concord/internal/pagestore"
@@ -347,6 +348,24 @@ func TestPageConnectRefusesOthersCred(t *testing.T) {
 	if _, err := a.s.PageCodeRedeem(context.Background(), code2, false); !errors.Is(err, ErrPairSelf) {
 		t.Fatalf("own code: %v", err)
 	}
+	// Another device of this account passes every check of the exchange, and
+	// is refused for the account it names, whatever slots its grant does.
+	g, err := a.s.pageGrantOwn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger, err := c.s.pageGrantOwn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []*pages.Grant{&g, &stranger} {
+		if _, err := a.s.pageConnected(context.Background(), identity.AccountKeyOf(a.s.myCredential), [pages.KeySize]byte{1}, g, false); !errors.Is(err, ErrPairSelf) {
+			t.Fatalf("this account as its own contact: %v", err)
+		}
+	}
+	if len(a.s.pg.st.contacts) != 0 {
+		t.Fatal("this account is its own contact")
+	}
 }
 
 // TestPageConnectAgainRebinds (N3, N4): a contact who lost its device
@@ -442,6 +461,10 @@ func TestPageConnectOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := b.s.PageCodeRedeem(context.Background(), code, false); !errors.Is(err, ErrSocialOff) {
+		t.Fatal(err)
+	}
+	// The switch is asked before anything is read out of the code.
+	if _, err := b.s.PageCodeRedeem(context.Background(), "not a code", false); !errors.Is(err, ErrSocialOff) {
 		t.Fatal(err)
 	}
 	mine, theirs := pgPipes()
@@ -973,6 +996,20 @@ func TestPageSpendAfterNameAfterSleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	pgDue(a) // fetch
+	// With the key's naming due and not done, not even the issue runs.
+	ps, id := a.s.pg.st.stores[srv.node.String()], srv.node.String()
+	keyAt := ps.KeyAt
+	done, err := a.s.pageReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps.KeyAt = clk.Now().Unix()
+	held := a.s.pageTokenHeld(id, ps)
+	ps.KeyAt = keyAt
+	done()
+	if !held || ps.Held != PageWarnKeyUnnamed || pgSteps(tk) != 1 {
+		t.Fatalf("a step could go before the naming that is due: %v %q, %d steps", held, ps.Held, pgSteps(tk))
+	}
 	clk.add(20 * time.Minute)
 	pgDue(a)               // issue
 	clk.add(3 * time.Hour) // asleep through KeyAt and SpendAt

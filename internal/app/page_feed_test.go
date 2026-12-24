@@ -271,6 +271,34 @@ func TestPageFeedLeftForTheNextRound(t *testing.T) {
 	}
 }
 
+// TestPageFeedLongestWaitingFirst: a round that runs out of time does not
+// leave the same contacts out of the next one.
+func TestPageFeedLongestWaitingFirst(t *testing.T) {
+	net, a, _, stores, _ := feedPair(t, "a", "b", "c", "d", "e", "f", "g")
+	for _, srv := range stores {
+		srv.lie = func(pages.Slot, string) []byte { time.Sleep(300 * time.Millisecond); return nil }
+	}
+	if err := a.s.PageScreenOpen(); err != nil {
+		t.Fatal(err)
+	}
+	a.s.pg.feedStart = 200 * time.Millisecond
+	read := func() (n int) {
+		for _, p := range feedRefresh(t, a).People[1:] {
+			if p.Read {
+				n++
+			}
+		}
+		return n
+	}
+	if n := read(); n != pageFeedAtOnce {
+		t.Fatalf("%d contacts read in a short round", n)
+	}
+	net.clk.add(pageFeedAgain)
+	if n := read(); n != 7 {
+		t.Fatalf("%d of 7 contacts read after two rounds", n)
+	}
+}
+
 func TestPageFeedWhy(t *testing.T) {
 	joined := func(e error) error {
 		return errors.Join(ErrPageNoStoreAnswered, fmt.Errorf("store x: %w", e))
@@ -494,5 +522,139 @@ func TestPageScreenCloseStartAndDrop(t *testing.T) {
 	a.s.pageScreenDrop()
 	if open == 0 || closed != open || !errors.Is(read(), ErrPageScreenShut) || len(a.s.pg.rd.cmp) != 0 {
 		t.Fatalf("after the drop: %d of %d sessions closed", closed, open)
+	}
+}
+
+// TestPageFeedPostDatedAhead: a post dated ahead of this device's clock is
+// shown at the time it was first seen, and stays there; every other keeps its
+// own time.
+func TestPageFeedPostDatedAhead(t *testing.T) {
+	net, a, others, _, ids := feedPair(t, "Bo")
+	for _, text := range []string{"real", "ahead", "far", "before"} {
+		net.clk.add(time.Minute)
+		pgPost(t, others[0], text)
+	}
+	if err := a.s.PageScreenOpen(); err != nil {
+		t.Fatal(err)
+	}
+	feedRefresh(t, a)
+	rd := &a.s.pg.rd
+	rd.mu.Lock()
+	want, seen := map[string]int64{}, net.clk.Now().Unix()
+	for i := range rd.cache[pageCacheKey(ids[0], pages.RingPage)].Items {
+		it := &rd.cache[pageCacheKey(ids[0], pages.RingPage)].Items[i]
+		switch it.Text {
+		case "ahead":
+			it.At, want[it.Text] = seen+3600, seen
+		case "far":
+			it.At, want[it.Text] = 1<<50, seen
+		case "before":
+			it.At, want[it.Text] = -5, 0
+		default:
+			want[it.Text] = it.At
+		}
+	}
+	rd.mu.Unlock()
+	a.s.pg.feed.mu.Lock()
+	a.s.pg.feed.first = nil // as if first seen now
+	a.s.pg.feed.mu.Unlock()
+	for range 3 { // now, in half an hour, and past the time it named
+		f, err := a.s.PageFeedCached()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range f.Posts {
+			if p.At != want[p.Text] {
+				t.Fatalf("%q at %d, want %d", p.Text, p.At, want[p.Text])
+			}
+		}
+		net.clk.add(50 * time.Minute)
+	}
+	// What is gone from the page is not remembered.
+	a.s.pageFeedTimes(ids[0], nil, seen)
+	if n := len(a.s.pg.feed.first[ids[0]]); n != 0 {
+		t.Fatalf("%d times kept of posts that are gone", n)
+	}
+}
+
+// TestPageCardLine: a contact's name is one visible line that turns nothing
+// around it.
+func TestPageCardLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"Ana":                "Ana",
+		" a\nb\x01c\u2028d ": "a b c d",
+		"\u202egnp.exe":      "gnp.exe",
+		"\u200b\u200b":       "",
+		"\n":                 "",
+		"علي":                "علي",
+	} {
+		if got := pageCardLine(in); got != want {
+			t.Errorf("%q shows as %q, want %q", in, got, want)
+		}
+	}
+	_, a, others, _, ids := feedPair(t, "Bo")
+	if err := others[0].s.PageSetCard(context.Background(), "\u202eBo", "x\ny"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.s.PageScreenOpen(); err != nil {
+		t.Fatal(err)
+	}
+	if p := feedPerson(t, feedRefresh(t, a), ids[0]); p.Name != "Bo" || p.Note != "x y" {
+		t.Fatalf("the feed shows %q, %q", p.Name, p.Note)
+	}
+}
+
+// TestPageFeedRefreshWaitsNoLongerThanAsked: a caller whose time is over is
+// let go, first or not, and the round it began goes on for the others.
+func TestPageFeedRefreshWaitsNoLongerThanAsked(t *testing.T) {
+	_, a, _, stores, ids := feedPair(t, "Bo")
+	hold, held := make(chan struct{}), make(chan struct{}, 64)
+	stores[0].lie = func(pages.Slot, string) []byte {
+		held <- struct{}{}
+		<-hold
+		return nil
+	}
+	if err := a.s.PageScreenOpen(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	got := make(chan error, 1)
+	go func() {
+		_, err := a.s.PageFeedRefresh(ctx)
+		got <- err
+	}()
+	<-held
+	cancel()
+	select {
+	case err := <-got:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the first caller was held by its round")
+	}
+	close(hold)
+	if p := feedPerson(t, feedRefresh(t, a), ids[0]); !p.Read {
+		t.Fatalf("the round did not go on: %+v", p)
+	}
+}
+
+// TestPageSetCardNotKept: a card that could not be saved is not shown as this
+// account's.
+func TestPageSetCardNotKept(t *testing.T) {
+	_, a, _, _, _ := feedPair(t)
+	ctx := context.Background()
+	if err := a.s.PageSetCard(ctx, "Me", "one"); err != nil {
+		t.Fatal(err)
+	}
+	rev := a.s.pg.st.self.CardRev
+	if err := a.s.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.s.PageSetCard(ctx, "Me", "two"); err == nil {
+		t.Fatal("saved to a closed store")
+	}
+	if c, err := a.s.PageCard(); err != nil || c.Note != "one" || a.s.pg.st.self.CardRev != rev {
+		t.Fatalf("%+v %v", c, err)
 	}
 }

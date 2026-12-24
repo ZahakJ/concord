@@ -1315,8 +1315,11 @@ func (s *Service) PageSetCard(ctx context.Context, name, note string) error {
 	if err := pageChunkOK(pages.Chunk{Card: c}); err != nil {
 		return err
 	}
-	s.pg.st.self.Card, s.pg.st.self.CardRev = c, s.pageRev(s.pg.st.self.CardRev)
+	self := s.pg.st.self
+	was, wasRev := self.Card, self.CardRev
+	self.Card, self.CardRev = c, s.pageRev(wasRev)
 	if err := s.pageSave(); err != nil {
+		self.Card, self.CardRev = was, wasRev
 		return err
 	}
 	return s.pagePublish(ctx, false)

@@ -63,7 +63,7 @@ func TestPagePairStream(t *testing.T) {
 	if who := <-got; who != scanner.PeerID().String() {
 		t.Fatalf("the issuer saw %s", who)
 	}
-	if err := st.Send(make([]byte, maxPagePairFrame+1)); err == nil {
+	if err := st.Send(make([]byte, 24<<10+1)); err == nil {
 		t.Fatal("a frame above the bound was sent")
 	}
 }

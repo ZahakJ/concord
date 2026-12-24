@@ -352,7 +352,7 @@
       if (root && S.modal !== root) {
         S.modal = root;
         S.modalStack = [];
-      }
+      } else if (which === "social") openSocial({ tab: true }); // its views are inside its page
       return;
     }
     if (which === "inbox") openInbox({ tab: true });

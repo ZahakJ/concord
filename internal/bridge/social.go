@@ -289,6 +289,11 @@ func (b *Bridge) SocialEdit(id, text string) (SocialSaved, error) {
 	if err != nil {
 		return SocialSaved{}, err
 	}
+	if strings.TrimSpace(text) == "" {
+		if p, ok := socialPost(c, id); ok && len(p.Pictures) == 0 {
+			return SocialSaved{}, &CodedError{Code: CodeSocialRefused, Msg: "A post needs words or a picture. Erase it if you want it gone."}
+		}
+	}
 	ctx, cancel := b.socialContext()
 	defer cancel()
 	err = c.PageEdit(ctx, id, text)
@@ -372,13 +377,14 @@ func (b *Bridge) SocialAddStore(path, code string) (SocialSaved, error) {
 	if e := socialError(err); e != err {
 		return SocialSaved{}, e
 	}
-	// Another store failing to take the publish is not this one refusing.
+	// A store that has the page and did not answer now still has it; one that
+	// asked for a new code did not take this one.
 	stores, serr := c.PageStores()
 	if serr == nil {
 		for _, s := range stores {
 			if s.ID == where.Store.String() {
-				if s.Admitted || s.Token {
-					return SocialSaved{Unsent: !s.Admitted}, nil
+				if (s.Admitted && !s.NeedCode) || s.Token {
+					return SocialSaved{Unsent: true}, nil
 				}
 				return SocialSaved{}, &CodedError{Code: CodeSocialStore, Msg: "The store did not take your page. It could not be reached, or the code is wrong or already used."}
 			}

@@ -366,7 +366,12 @@ func TestPageGetReservesMeter(t *testing.T) {
 		}()
 	}
 	asked := <-rd.started
-	second := <-errs
+	var second error
+	select {
+	case second = <-errs:
+	case n := <-rd.started:
+		second = fmt.Errorf("a second get was made, for %d bytes", n)
+	}
 	close(rd.release)
 	wg.Wait()
 	if asked != 1<<20 || !errors.Is(second, ErrPageMeter) || len(rd.started) != 0 || d.s.pg.rd.meter["c"].used > 3<<19 {

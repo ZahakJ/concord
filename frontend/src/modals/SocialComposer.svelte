@@ -12,11 +12,11 @@
   import Icon from "../Icon.svelte";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
-  import { pickedPicture } from "../lib/pickimage.js";
+  import { pickedPicture, redrawPicture } from "../lib/pickimage.js";
   import { acct } from "../lib/pagestore.js";
-  import { DRAFT_KEY, MAX_TEXT, bytesOf, keepDraft, picturesFit, sendDraft } from "../lib/social.js";
+  import { DRAFT_KEY, MAX_TEXT, bytesOf, keepDraft, pagePicture, picturesFit, sendDraft } from "../lib/social.js";
 
-  let { onposted } = $props();
+  let { onposted, onnonotes } = $props();
 
   if (!sending) {
     draft.text = acct.getItem(DRAFT_KEY) || "";
@@ -24,7 +24,8 @@
   }
 
   const left = $derived(MAX_TEXT - bytesOf(draft.text));
-  const ready = $derived(!sending && left >= 0 && (!!draft.text.trim() || draft.shots.length > 0));
+  let choosing = $state(false); // chosen pictures still being read
+  const ready = $derived(!sending && !choosing && left >= 0 && (!!draft.text.trim() || draft.shots.length > 0));
   let input = $state(null);
   let box = $state(null);
 
@@ -32,19 +33,23 @@
     const files = [...(e.target.files || [])];
     e.target.value = "";
     outcome = { error: "", note: "" };
+    choosing = true;
     for (const file of files) {
       try {
-        const url = await pickedPicture(file);
-        const no = url.startsWith("data:image/") ? picturesFit(draft.shots, url) : "That is not a picture.";
+        let url = await pickedPicture(file);
+        // An animation is posted as its first picture.
+        if (!pagePicture(url)) url = await redrawPicture(file, 8 << 20);
+        const no = picturesFit(draft.shots, url);
         if (no) {
           outcome.error = no;
           break;
         }
         draft.shots = [...draft.shots, url];
       } catch {
-        outcome.error = "That picture could not be read.";
+        outcome.error = `${file.name || "That picture"} could not be read as a picture.`;
       }
     }
+    choosing = false;
   }
 
   async function remove(i) {
@@ -63,6 +68,7 @@
       if (res?.unsent) outcome.note = "Posted. It is saved here, and no store has it yet.";
       await onposted();
     } catch (err) {
+      if (err?.code === "social-no-notes") onnonotes();
       outcome.error = `Not posted: ${humanError(err)} Your post is still here.`;
     } finally {
       sending = false;
@@ -104,8 +110,10 @@
     </button>
     <span class="grow"></span>
     {#if left < 400}
-      <span class="count" class:over={left < 0} role="status">{left < 0 ? `${-left} too long` : `${left} left`}</span>
+      <span class="count" class:over={left < 0}>{left < 0 ? `${-left} too long` : `${left} left`}</span>
     {/if}
+    <!-- Said once as the limit is passed, not at every key. -->
+    <span class="sr-only" role="status">{left < 0 ? "Too long to post" : ""}</span>
     <button type="submit" class="primary" disabled={!ready}>{sending ? "Posting…" : "Post"}</button>
   </div>
   {#if outcome.error}<p class="msg error" role="alert">{outcome.error}</p>{/if}

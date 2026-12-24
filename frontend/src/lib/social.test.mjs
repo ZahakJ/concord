@@ -12,9 +12,11 @@ import {
   keysOf,
   nameOf,
   offlineNow,
+  pagePicture,
   picturesFit,
   postKey,
   postText,
+  postTime,
   postsBy,
   sendDraft,
   timeLeft,
@@ -104,9 +106,9 @@ test("every reason the core gives has its own words", () => {
 test("offline is the browser, the core out of reach, or every store silent", () => {
   const away = { id: "a", why: "unreachable" };
   const fine = { id: "b" };
-  assert.equal(offlineNow({ browserOffline: true, people: [] }), true);
   assert.equal(offlineNow({ unreached: true }), true);
-  assert.equal(offlineNow({ people: [{ id: "" }, away] }), true);
+  assert.equal(offlineNow({ people: [{ id: "" }, away, away] }), true);
+  assert.equal(offlineNow({ people: [{ id: "" }, away] }), false, "one contact's store down is not this device offline");
   assert.equal(offlineNow({ people: [{ id: "" }, away, fine] }), false);
   assert.equal(offlineNow({ people: [{ id: "" }] }), false);
 });
@@ -117,6 +119,9 @@ test("sizes, names and a code's time", () => {
   assert.equal(nameOf({ name: "Ana" }), "Ana");
   assert.equal(timeLeft(120_000, 1_000), "1:59");
   assert.equal(timeLeft(24 * 3600_000, 0), "24 hours");
+  assert.equal(timeLeft(3600_000, 0), "1 hour");
+  assert.equal(timeLeft(3599_000, 0), "59:59");
+  assert.equal(timeLeft(90 * 60_000, 0), "2 hours");
   assert.equal(timeLeft(1000, 1000), "");
   assert.equal(picturesFit([], "data:x"), "");
   assert.match(picturesFit(Array(10).fill("x"), "y"), /ten/);
@@ -179,6 +184,64 @@ test("pictures: the least used unshown ones go, and an erase drops its own", asy
   assert.deepEqual(dropped, ["blob:0"], "over the bound, the unshown one goes and the shown one stays");
   pics.forget("/p2/");
   assert.deepEqual(dropped, ["blob:0", "blob:1"]);
+});
+
+test("a post's time is one a date can hold, or none", () => {
+  assert.equal(postTime(1_800_000_000), "2027-01-15T08:00:00.000Z");
+  for (const at of [0, -5, 2 ** 50, NaN, undefined, "x"]) assert.equal(postTime(at), "", String(at));
+  // Nothing else in the post turns its time into a date that can throw.
+  assert.doesNotMatch(src("modals/SocialPost.svelte"), /toISOString/);
+});
+
+test("only the pictures a page takes are kept as they are", () => {
+  assert.ok(pagePicture("data:image/png;base64,AA"));
+  assert.ok(pagePicture("data:image/jpeg;base64,AA"));
+  for (const u of ["data:image/gif;base64,AA", "data:image/webp;base64,AA", "data:text/html,x", "x data:image/png;"]) assert.ok(!pagePicture(u), u);
+});
+
+test("a chat message's link in a post is words, not a dead button", () => {
+  assert.doesNotMatch(renderMarkdown(postText("see concord://msg/abcd1234/efgh5678")), /msg-link/);
+  assert.match(renderMarkdown("see concord://msg/abcd1234/efgh5678"), /msg-link/, "the renderer still draws one");
+});
+
+test("pictures: one held is given at once, to every asker", async () => {
+  const { pics, asked, fetch } = fakePictures();
+  const got = [];
+  pics.load("a", fetch("a"), (u) => got.push(["first", u]));
+  pics.load("a", fetch("a"), (u) => got.push(["second", u]));
+  asked[0].give();
+  await settle();
+  pics.load("a", fetch("a"), (u) => got.push(["third", u]));
+  assert.deepEqual(got, [["first", "blob:0"], ["second", "blob:0"], ["third", "blob:0"]]);
+  assert.equal(asked.length, 1);
+});
+
+test("pictures: one given up before its turn, and one forgotten, can be asked for again", async () => {
+  const { pics, asked, fetch, dropped } = fakePictures({ atOnce: 1 });
+  pics.load("a", fetch("a"), () => {});
+  pics.load("b", fetch("b"), () => {})();
+  let got = "";
+  pics.load("b", fetch("b"), (u) => (got = u));
+  asked[0].give();
+  await settle();
+  assert.deepEqual(asked.map((x) => x.name), ["a", "b"]);
+  asked[1].give();
+  await settle();
+  assert.equal(got, "blob:1");
+  pics.forget("a");
+  assert.deepEqual(dropped, ["blob:0"]);
+  pics.load("a", fetch("a"), () => {});
+  assert.equal(asked.length, 3, "a forgotten picture is fetched again");
+});
+
+test("pictures: over the bound, one still shown stays", async () => {
+  const { pics, asked, fetch, dropped } = fakePictures({ keepBytes: 10 });
+  pics.load("a", fetch("a"), () => {});
+  pics.load("b", fetch("b"), () => {});
+  asked[0].give();
+  asked[1].give();
+  await settle();
+  assert.deepEqual(dropped, []);
 });
 
 test("with the switch off there is nothing of Social to see", () => {

@@ -1,6 +1,7 @@
 <script>
   // One post. Its words are data: the message renderer escapes them before it
   // adds anything, and its pictures come from the core, never from the text.
+  import { tick } from "svelte";
   import Icon from "../Icon.svelte";
   import SocialPicture from "./SocialPicture.svelte";
   import { openContextMenu } from "../lib/state.svelte.js";
@@ -11,8 +12,9 @@
   import { humanError } from "../lib/errors.js";
   import { pushLayer } from "../lib/navstack.svelte.js";
   import { pictures } from "../lib/socialpics.js";
-  import { MAX_TEXT, bytesOf, nameOf, postText } from "../lib/social.js";
+  import { MAX_TEXT, bytesOf, nameOf, postText, postTime } from "../lib/social.js";
 
+  // onchanged is told what the person must know of a change, "" if nothing.
   let { post, person, now, onperson, onchanged, onpicture } = $props();
 
   const own = $derived(!post.author);
@@ -23,9 +25,16 @@
   let draft = $state("");
   let busy = $state(false);
   let failed = $state("");
+  let more = $state(null); // the options button
+  // leave gives up or ends the edit or the erase, and puts the focus back.
+  async function leave() {
+    mode = "";
+    await tick();
+    more?.focus();
+  }
   // Escape and the system back give up the edit or the erase, not the screen.
   $effect(() => {
-    if (mode) return pushLayer("social-post", () => (mode = ""));
+    if (mode) return pushLayer("social-post", leave);
   });
 
   function menu(e) {
@@ -47,9 +56,9 @@
     busy = true;
     failed = "";
     try {
-      await api.socialEdit(post.id, draft);
-      mode = "";
-      await onchanged();
+      const res = await api.socialEdit(post.id, draft);
+      leave();
+      await onchanged(res?.unsent ? "Edited here. No store has the edit yet, so your contacts still see the post as it was." : "");
     } catch (err) {
       failed = `Not saved: ${humanError(err)}`;
     } finally {
@@ -61,9 +70,9 @@
     busy = true;
     failed = "";
     try {
-      await api.socialErase(post.id);
+      const res = await api.socialErase(post.id);
       pictures.forget(`/${post.id}/`);
-      await onchanged();
+      await onchanged(res?.unsent ? "Erased here. Your store has not been told yet, so your contacts may still see it." : "");
     } catch (err) {
       failed = `Not erased: ${humanError(err)}`;
     } finally {
@@ -87,19 +96,21 @@
   };
 </script>
 
-<article class="post" aria-label="Post by {own ? 'you' : name}">
+<article class="post" aria-label={own ? "Your post" : `Post by ${name}`}>
   <header>
     <SocialPicture face author={post.author} hasPic={!!person?.pic} {name} size={36} />
     <div class="who">
-      <button type="button" class="name" onclick={() => onperson(post.author)}>{own ? "You" : name}</button>
-      {#if post.at}
-        <time datetime={new Date(post.at * 1000).toISOString()} title={absTime(post.at * 1e9)}>
+      <!-- A contact may call themselves "You": the mark is not a name. -->
+      <button type="button" class="name" onclick={() => onperson(post.author)}>{own ? person?.name || "You" : name}</button>
+      {#if own}<span class="own">Your post</span>{/if}
+      {#if postTime(post.at)}
+        <time datetime={postTime(post.at)} title={absTime(post.at * 1e9)}>
           {relTime(post.at * 1e9, now)}
         </time>
       {/if}
     </div>
     {#if own}
-      <button type="button" class="iconbtn more" aria-label="Post options" aria-haspopup="menu" onclick={menu}>
+      <button bind:this={more} type="button" class="iconbtn more" aria-label="Post options" aria-haspopup="menu" onclick={menu}>
         <Icon name="dots" size={18} />
       </button>
     {/if}
@@ -110,7 +121,7 @@
       <textarea bind:value={draft} rows="3" aria-label="Post text" use:focus></textarea>
       <div class="row">
         {#if tooLong}<span class="warn" role="status">Too long</span>{/if}
-        <button type="button" class="link" onclick={() => (mode = "")}>Cancel</button>
+        <button type="button" class="link" onclick={leave}>Cancel</button>
         <button type="submit" class="primary" disabled={busy || tooLong}>{busy ? "Saving…" : "Save"}</button>
       </div>
     </form>
@@ -140,7 +151,7 @@
     <div class="confirm" role="group" aria-label="Erase this post?">
       <p>Erase this post? Someone who already read it may keep a copy.</p>
       <div class="row">
-        <button type="button" class="link" onclick={() => (mode = "")} use:focus>Keep it</button>
+        <button type="button" class="link" onclick={leave} use:focus>Keep it</button>
         <button type="button" class="ghost danger" disabled={busy} onclick={erase}>{busy ? "Erasing…" : "Erase"}</button>
       </div>
     </div>
@@ -183,6 +194,13 @@
   }
   .name:hover {
     text-decoration: underline;
+  }
+  .own {
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    font-size: var(--fs-small);
+    color: var(--text);
   }
   time {
     font-size: var(--fs-small);

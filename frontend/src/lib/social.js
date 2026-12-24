@@ -47,22 +47,33 @@ export const whyLine = (why) => (why ? WHY[why] || WHY.failed : "");
 
 export const nameOf = (person) => person?.name?.trim() || "No name yet";
 
-// offlineNow: the browser says so, the core could not be reached, or not one
-// contact's store answered.
-export function offlineNow({ browserOffline, unreached, people }) {
-  if (browserOffline || unreached) return true;
+// postTime is a post's time for a <time> element, "" when it is none a date
+// can hold: a contact's post must not be able to stop the screen drawing.
+export function postTime(at) {
+  const d = new Date(Number(at) * 1000);
+  return at > 0 && !Number.isNaN(d.getTime()) ? d.toISOString() : "";
+}
+
+// offlineNow: the core could not be reached, or not one of several contacts'
+// stores answered it. What the browser thinks of its own network is not asked: the
+// core does the fetching, and often from another machine.
+export function offlineNow({ unreached, people }) {
+  if (unreached) return true;
   const contacts = (people || []).filter((p) => p.id);
-  return contacts.length > 0 && contacts.every((p) => p.why === "unreachable");
+  // One contact's store being down says nothing of this device: it has its
+  // own line (whyLine).
+  return contacts.length > 1 && contacts.every((p) => p.why === "unreachable");
 }
 
 // postText keeps a post's words from becoming a picture: the message renderer
 // draws an inline image written as ![image](data:…), and a picture here comes
-// only from the core. Inside a code fence nothing is drawn, so it is left as
-// written.
+// only from the core. A link to a chat message would be drawn as a button with
+// nothing here to act on it, so it is broken the same way. Inside a code fence
+// nothing is drawn, so it is left as written.
 export function postText(text) {
   return String(text || "")
     .split("```")
-    .map((part, i) => (i % 2 ? part : part.replaceAll("![image](", "![image] (")))
+    .map((part, i) => (i % 2 ? part : part.replaceAll("![image](", "![image] (").replaceAll("concord://msg/", "concord: //msg/")))
     .join("```");
 }
 
@@ -71,8 +82,12 @@ export function timeLeft(expires, now) {
   const s = Math.floor((expires - now) / 1000);
   if (s <= 0) return "";
   if (s < 3600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-  return `${Math.ceil(s / 3600)} hours`;
+  const h = Math.ceil(s / 3600);
+  return h === 1 ? "1 hour" : `${h} hours`;
 }
+
+// The two kinds of picture a page takes. Any other is drawn again as one.
+export const pagePicture = (url) => /^data:image\/(png|jpeg);/.test(url);
 
 // picturesFit: whether adding one more data URL stays within one post.
 export function picturesFit(have, url) {

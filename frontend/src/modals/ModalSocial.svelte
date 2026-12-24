@@ -4,7 +4,7 @@
   // reason a contact was not read and the words of each warning; this draws
   // them. While it is on screen it refreshes once a minute, which is also
   // what keeps the core reading.
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
@@ -27,9 +27,9 @@
   let shown = $state(null); // the posts on screen since this visit began
   let refreshing = $state(false);
   let unreached = $state(false);
-  let browserOffline = $state(typeof navigator !== "undefined" && navigator.onLine === false);
   let problem = $state("");
   let noNotes = $state(false);
+  let said = $state(""); // what the last change left undone
   let now = $state(Date.now());
   // Views over the feed, the last on screen: {kind: "person", id},
   // {kind: "connect"}, {kind: "stores"} or {kind: "picture", post, n}.
@@ -46,11 +46,20 @@
     trail = trail.slice(0, -1);
     layers.pop()?.();
   }
+  // Social asked for again while it is up (the lit tab): back to the feed.
+  let asked = S.modal;
+  $effect(() => {
+    if (S.modal === asked || S.modal?.kind !== "social") return;
+    asked = S.modal;
+    untrack(() => {
+      while (trail.length) back();
+    });
+  });
 
   const people = $derived(new Map((feed?.people || []).map((p) => [p.id, p])));
   const contacts = $derived((feed?.people || []).filter((p) => p.id));
   const list = $derived(visiblePosts(feed?.posts || [], shown));
-  const offline = $derived(offlineNow({ browserOffline, unreached, people: feed?.people }));
+  const offline = $derived(offlineNow({ unreached, people: feed?.people }));
   const firstRun = $derived(stores !== null && stores.length === 0);
   // Contacts whose last read failed. All of them away is the offline line.
   const troubled = $derived(contacts.filter((c) => c.why && c.why !== "waiting" && !(offline && c.why === "unreachable")));
@@ -85,10 +94,18 @@
     }
   }
 
+  // A call of this device's before it joined Notes: the way in is offered.
+  const nonotes = () => (noNotes = true);
+  const changed = (what) => ((said = what), reload());
   const reload = () => Promise.all([loadFeed(), loadSide()]);
 
+  // One at a time. Asked for while one runs, another follows it: the round
+  // under way may have begun before what the asker wants read.
+  let again = false;
   async function refresh() {
+    if (refreshing) again = true;
     if (refreshing || gone || document.hidden) return;
+    again = false;
     refreshing = true;
     now = Date.now();
     try {
@@ -106,6 +123,7 @@
       refreshing = false;
     }
     await loadSide();
+    if (again) refresh();
   }
 
   function showNew() {
@@ -114,22 +132,18 @@
   }
 
   const onVisibility = () => !document.hidden && refresh();
-  const onOnline = () => ((browserOffline = false), refresh());
-  const onOffline = () => (browserOffline = true);
   const onPageHide = () => api.socialScreenCloseNow().catch(() => {});
 
   onMount(() => {
     reload().then(refresh);
     const timer = setInterval(refresh, 60_000);
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", refresh);
     window.addEventListener("pagehide", onPageHide);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", refresh);
       window.removeEventListener("pagehide", onPageHide);
     };
   });
@@ -166,6 +180,7 @@
       storeSaid = res?.unsent ? "Added. Your page is not on it yet." : "Added. Your page is on it.";
       await reload();
     } catch (err) {
+      if (err?.code === "social-no-notes") nonotes();
       storeSaid = humanError(err);
       await loadSide();
     } finally {
@@ -228,7 +243,7 @@
       {now}
       person={people.get(post.author)}
       onperson={(id) => !(view.kind === "person" && view.id === id) && open({ kind: "person", id })}
-      onchanged={reload}
+      onchanged={changed}
       onpicture={(p, n) => open({ kind: "picture", post: p, n })}
     />
   {/each}
@@ -254,6 +269,7 @@
           Refreshing…
         {/if}
       </p>
+      <p class="state" role="status">{said}</p>
       {#if problem}
         <p class="warn" role="alert">{problem} <button type="button" class="link" onclick={refresh}>Try again</button></p>
       {/if}
@@ -301,7 +317,7 @@
           </p>
           {@render storeForm()}
         {:else}
-          <SocialComposer onposted={reload} />
+          <SocialComposer onposted={() => changed("")} onnonotes={nonotes} />
         {/if}
 
         {#if troubled.length}
@@ -347,7 +363,7 @@
         {@render postList(theirs)}
         {#if !theirs.length}<p class="note">No posts here yet.</p>{/if}
       {:else if view.kind === "connect"}
-        <SocialConnect {contacts} onchanged={loadFeed} onperson={(id) => open({ kind: "person", id })} />
+        <SocialConnect {contacts} onchanged={loadFeed} onconnected={refresh} onnonotes={nonotes} hasStore={!firstRun} onperson={(id) => open({ kind: "person", id })} />
         <button type="button" class="link stores" onclick={() => open({ kind: "stores" })}>Your stores</button>
       {:else if view.kind === "stores"}
         <ul class="list">

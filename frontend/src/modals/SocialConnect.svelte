@@ -11,7 +11,9 @@
   import { humanError } from "../lib/errors.js";
   import { MAX_NAME, MAX_NOTE, bytesOf, nameOf, timeLeft } from "../lib/social.js";
 
-  let { contacts, onchanged, onperson } = $props();
+  // onchanged reads what is held again; onconnected fetches, so a new contact
+  // has their name and posts at once.
+  let { contacts, hasStore, onchanged, onconnected, onnonotes, onperson } = $props();
 
   // ---- the card ----
   let cardName = $state("");
@@ -39,6 +41,7 @@
       cardSaid = res?.unsent ? "Saved here. No store has it yet." : "Saved.";
       await onchanged();
     } catch (err) {
+      if (err?.code === "social-no-notes") onnonotes();
       cardSaid = `Not saved: ${humanError(err)}`;
     } finally {
       cardBusy = false;
@@ -54,11 +57,16 @@
   let typed = $state("");
   let busy = $state(false);
   let failed = $state("");
-  let done = $state("");
+  let newest = $state(""); // the contact this visit just connected
   let scanning = $state(false);
   let copied = $state(false);
   const canScan = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
+  const done = $derived.by(() => {
+    if (!newest) return "";
+    const name = contacts.find((c) => c.id === newest)?.name?.trim();
+    return name ? `Connected with ${name}.` : "Connected.";
+  });
   const left = $derived(code ? timeLeft(code.expires, now) : "");
   const clock = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => clearInterval(clock));
@@ -72,8 +80,9 @@
       await onchanged();
       const fresh = contacts.find((c) => !before.has(c.id));
       if (!fresh) return;
-      done = `Connected with ${nameOf(fresh)}.`;
+      newest = fresh.id;
       code = null;
+      onconnected();
     }, 3000);
     // Past its time a code connects nobody, so there is nothing to look for.
     const stop = setTimeout(() => clearInterval(watch), Math.max(0, code.expires - Date.now()) + 6000);
@@ -86,7 +95,7 @@
   async function make() {
     busy = true;
     failed = "";
-    done = "";
+    newest = "";
     qr = "";
     copied = false;
     try {
@@ -97,6 +106,7 @@
       const { default: QRCode } = await import("qrcode");
       qr = await QRCode.toDataURL(made.code, { margin: 1, width: 360, errorCorrectionLevel: "M" });
     } catch (err) {
+      if (err?.code === "social-no-notes") onnonotes();
       failed = humanError(err);
     } finally {
       busy = false;
@@ -116,14 +126,14 @@
     if (busy || !value.trim()) return;
     busy = true;
     failed = "";
-    done = "";
+    newest = "";
     try {
-      const id = await api.socialCodeRedeem(value.trim(), camera);
+      newest = await api.socialCodeRedeem(value.trim(), camera);
       typed = "";
       await onchanged();
-      const who = contacts.find((c) => c.id === id);
-      done = who?.name ? `Connected with ${who.name}.` : "Connected.";
+      onconnected();
     } catch (err) {
+      if (err?.code === "social-no-notes") onnonotes();
       failed = humanError(err);
     } finally {
       busy = false;
@@ -169,7 +179,7 @@
       { value: "show", label: "Show my code" },
       { value: "enter", label: "Enter a code" },
     ]}
-    onChange={(v) => ((way = v), (failed = ""), (done = ""))}
+    onChange={(v) => ((way = v), (failed = ""), (newest = ""))}
   />
 
   {#if way === "show"}
@@ -199,8 +209,8 @@
       />
       <p class="note">
         {meet
-          ? "Lasts 2 minutes. If they scan it off your screen, you are both marked as having met."
-          : "Lasts 24 hours. Send it any way you like. You will both be marked as not met."}
+          ? "Lasts 2 minutes. Whoever uses it is marked as met, so show it only to the person with you."
+          : "Lasts 24 hours. Send it any way you like. Whoever uses it is marked as not met."}
       </p>
       <button type="button" class="primary" disabled={busy} onclick={make}>{busy ? "Making…" : "Show code"}</button>
     {/if}
@@ -216,13 +226,16 @@
           <button type="button" class="link" disabled={busy} onclick={() => (scanning = true)}>Scan it</button>
         {/if}
       </div>
-      <p class="note">Scanning it off their screen marks you both as having met. Typing or pasting does not.</p>
+      <p class="note">Scan it off their screen and they are marked as met. Typing or pasting does not do that.</p>
     </form>
   {/if}
 
   {#if failed}<p class="warn" role="alert">{failed}</p>{/if}
   <p class="done" role="status">{done}</p>
 
+  {#if !hasStore}
+    <p class="warn">You have no store yet. Add one first: whoever connects now has nothing of yours to read, and has to connect again once you have one.</p>
+  {/if}
   <p class="note">There is no way yet to shut a person out: once connected, they can go on reading your posts.</p>
 
   {#if contacts.length}
