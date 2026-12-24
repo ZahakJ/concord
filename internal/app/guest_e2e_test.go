@@ -768,3 +768,71 @@ func TestGuestRefusedAtAdmissionFreesItsSeat(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// Two guests who type the same name were one guest to everyone reading the
+// room: the relayed line carries only the name, so the bot API gave both the
+// same guest identity, and the feed ran their words together under one
+// heading. A name in a meeting now belongs to the first guest (browser) to
+// use it; the second gets it with a number. The guest whose name it is keeps
+// it when they come back.
+func TestGuestsWhoTypeOneNameAreTwoGuests(t *testing.T) {
+	skipShort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startService(t, ctx)
+	g, url := newGuestMeeting(t, s)
+	channelID := g.Channels[0].ID
+	secret := linkSecretBytes(t, url)
+
+	nameOf := func(marker string) string {
+		t.Helper()
+		waitRoomHas(t, s, channelID, marker)
+		msgs, _ := s.store.Messages(channelID, 100)
+		for _, m := range msgs {
+			if m.Kind == "guest" && m.Content == marker {
+				return m.Name
+			}
+		}
+		t.Fatalf("no guest line %q", marker)
+		return ""
+	}
+	say := func(gc *guestClient, marker string) string {
+		t.Helper()
+		if err := gc.send(guestFrame{Type: "msg", Content: marker}); err != nil {
+			t.Fatal(err)
+		}
+		return nameOf(marker)
+	}
+
+	gidA, gidB, gidC := testGid(), testGid(), testGid()
+	a := joinGuest(t, s, secret, "Alice", gidA)
+	a.recvUntil(t, "welcome")
+	b := joinGuest(t, s, secret, "Alice", gidB)
+	welcome := b.recvUntil(t, "welcome")
+	first, second := say(a, "FromTheFirstAlice"), say(b, "FromTheSecondAlice")
+	if first != "Alice" {
+		t.Fatalf("the first Alice is named %q", first)
+	}
+	if second == first {
+		t.Fatalf("two guests typed %q and their lines carry one name", first)
+	}
+	if got := welcome[len(welcome)-1].Name; got != second {
+		t.Fatalf("the second guest was welcomed as %q but speaks as %q", got, second)
+	}
+
+	_ = a.wire.Close()
+	_ = b.wire.Close()
+	waitNoGuests(t, s, channelID)
+	back := joinGuest(t, s, secret, "Alice", gidA)
+	back.recvUntil(t, "welcome")
+	if got := say(back, "TheFirstAliceIsBack"); got != first {
+		t.Fatalf("the first Alice came back as %q", got)
+	}
+	_ = back.wire.Close()
+	waitNoGuests(t, s, channelID)
+	c := joinGuest(t, s, secret, "Alice", gidC)
+	c.recvUntil(t, "welcome")
+	if got := say(c, "ALaterAlice"); got == first || got == second {
+		t.Fatalf("a later guest took the name %q another guest spoke under", got)
+	}
+}

@@ -178,6 +178,9 @@ type guestToken struct {
 	MaxGuests int      `json:"maxGuests"`
 	Guests    []string `json:"guests,omitempty"`
 	Banned    []string `json:"banned,omitempty"`
+	// Names are the names guests were admitted under on this link, each with
+	// the gid admitted under it, one per gid (guestNameLocked, admitGuest).
+	Names map[string]string `json:"names,omitempty"`
 }
 
 func (t guestToken) maxGuests() int {
@@ -551,13 +554,21 @@ func (g *guestSession) callActive() bool {
 // guestJoinCall announces the guest to the app as a voice participant. The mesh
 // then offers them a connection exactly like it would any peer.
 func (s *Service) guestJoinCall(sess *guestSession) {
+	// As JoinVoice: a meeting being swept takes no one into its call.
+	s.meetingGate.Lock()
+	if s.meetingClosingLocked(sess.channelID) {
+		s.meetingGate.Unlock()
+		return
+	}
 	sess.callMu.Lock()
 	if sess.inCall {
 		sess.callMu.Unlock()
+		s.meetingGate.Unlock()
 		return
 	}
 	sess.inCall = true
 	sess.callMu.Unlock()
+	s.meetingGate.Unlock()
 	s.emitVoicePresence(guestPeerID(sess.id), sess.fpr, sess.channelID, "join", "", "")
 	// Peers announce themselves on a heartbeat and the UI evicts anyone silent
 	// for ~9s (that's how a crashed peer disappears). A guest has no gossip, so
@@ -1079,6 +1090,9 @@ func (s *Service) serveGuest(conn io.ReadWriteCloser) {
 	meetingName, open := "", false
 	if live {
 		meetingName, open = s.meetingOpen(tok.GuildID)
+		if open {
+			s.loadGuestNamesSpoken(tok.ChannelID)
+		}
 	}
 	s.guestMu.Lock()
 	released := s.releaseGuestHandshakeLocked(hs.linkID, hs.shake)
@@ -1111,6 +1125,8 @@ func (s *Service) serveGuest(conn io.ReadWriteCloser) {
 	case len(s.guestSessions[tok.ChannelID]) >= maxGuestsPerMeeting:
 		refusal = guestEndFull
 	default:
+		name = s.guestNameLocked(tok.ChannelID, sess.gid, name)
+		sess.name, sess.fpr = name, guestFingerprint(name, id)
 		// Knockers are registered as well as joiners: they hold a socket and a
 		// slot, so they must count against the cap and be reachable by the
 		// host's verdict and by a revoke.
@@ -1320,6 +1336,8 @@ func (s *Service) serveGuest(conn io.ReadWriteCloser) {
 		// words under the host's like a subheading.
 		if _, err := s.sendAs(tok.ChannelID, content, "guest", "", sess.name, ""); err != nil {
 			_ = sess.write(guestFrame{Type: "info", Reason: "Message didn't send — try again."})
+		} else {
+			s.noteGuestNameSpoken(tok.ChannelID, sess.name)
 		}
 	}
 }
@@ -1356,6 +1374,13 @@ func (s *Service) admitGuest(sess *guestSession) (guestToken, string) {
 			counted = true
 		}
 	}
+	// The name is the guest's from admission on: one name per gid on a link,
+	// the one they were let in under.
+	if reason == "" && tok.Names[sess.name] != sess.gid {
+		tok.Names = claimName(tok.Names, sess.gid, sess.name)
+		s.guestTokens[sess.linkID] = tok
+		counted = true
+	}
 	if reason == "" {
 		sess.admitMu.Lock()
 		sess.admitted = true
@@ -1374,6 +1399,7 @@ func (s *Service) banGuestGid(linkID, gid string) {
 	tok, ok := s.guestTokens[linkID]
 	if ok && !hasString(tok.Banned, gid) {
 		tok.Banned = append(append([]string(nil), tok.Banned...), gid)
+		tok.Names = claimName(tok.Names, gid, "")
 		s.guestTokens[linkID] = tok
 	}
 	s.guestMu.Unlock()
@@ -1530,6 +1556,112 @@ func (s *Service) decideGuest(channelID, action, target string) {
 		}
 		sess.decide("The host didn't let you in this time.")
 	}
+}
+
+// claimName is names with gid's claim moved to name ("" drops it): a gid
+// holds one name on a link. names is not changed.
+func claimName(names map[string]string, gid, name string) map[string]string {
+	out := make(map[string]string, len(names)+1)
+	for k, v := range names {
+		if v != gid {
+			out[k] = v
+		}
+	}
+	if name != "" {
+		out[name] = gid
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// guestNamesScan is how far back loadGuestNamesSpoken reads a room. A meeting
+// lives a week at most.
+const guestNamesScan = 5000
+
+// loadGuestNamesSpoken reads, once per room and process, the names guest
+// lines in it were relayed under; noteGuestNameSpoken keeps it current.
+func (s *Service) loadGuestNamesSpoken(channelID string) {
+	s.guestMu.Lock()
+	_, have := s.guestSpoken[channelID]
+	s.guestMu.Unlock()
+	if have {
+		return
+	}
+	names := map[string]bool{}
+	if msgs, err := s.store.Messages(channelID, guestNamesScan); err == nil {
+		for _, m := range msgs {
+			if m.Kind == "guest" && m.Name != "" {
+				names[m.Name] = true
+			}
+		}
+	}
+	s.guestMu.Lock()
+	if s.guestSpoken == nil {
+		s.guestSpoken = map[string]map[string]bool{}
+	}
+	if old, ok := s.guestSpoken[channelID]; ok {
+		for n := range old {
+			names[n] = true
+		}
+	}
+	s.guestSpoken[channelID] = names
+	s.guestMu.Unlock()
+}
+
+func (s *Service) noteGuestNameSpoken(channelID, name string) {
+	s.guestMu.Lock()
+	defer s.guestMu.Unlock()
+	if s.guestSpoken == nil {
+		s.guestSpoken = map[string]map[string]bool{}
+	}
+	if s.guestSpoken[channelID] == nil {
+		s.guestSpoken[channelID] = map[string]bool{}
+	}
+	s.guestSpoken[channelID][name] = true
+}
+
+// guestNameLocked gives a guest arriving with gid the name they typed, or
+// that name with a number when it belongs to someone else in the room.
+//
+// A guest has no key: the line the host relays carries the name and nothing
+// else of theirs, so the name is the guest's identity to everyone reading the
+// room, the bot API included (its guest sender is a hash over it). Two guests
+// who typed the same name were one guest there. A name is someone else's when
+// another gid was admitted under it on a link into this room, when another
+// browser in the room holds it now, or when guest lines were spoken under it
+// and no gid claims it (they came before claims were kept, or through a link
+// since revoked). A guest keeps the name they were admitted under when they
+// come back; the claim is recorded at admission (admitGuest). Caller holds
+// guestMu.
+func (s *Service) guestNameLocked(channelID, gid, typed string) string {
+	holder := func(n string) string {
+		for _, t := range s.guestTokens {
+			if t.ChannelID == channelID && t.Names[n] != "" {
+				return t.Names[n]
+			}
+		}
+		return ""
+	}
+	taken := func(n string) bool {
+		if h := holder(n); h != "" {
+			return h != gid
+		}
+		for _, gs := range s.guestSessions[channelID] {
+			if gs.name == n && gs.gid != gid {
+				return true
+			}
+		}
+		return s.guestSpoken[channelID][n]
+	}
+	// Every name taken is one of finitely many, so this ends.
+	name := typed
+	for i := 2; taken(name); i++ {
+		suffix := fmt.Sprintf(" (%d)", i)
+		name = strings.TrimSpace(clampBytes(typed, maxGuestNameBytes-len(suffix))) + suffix
+	}
+	return name
 }
 
 // sanitizeGuestName bounds a guest's chosen name and strips characters that
