@@ -370,11 +370,22 @@ type Service struct {
 	// crashed or reloaded host unlock itself instead of leaving a door nobody
 	// alive can open. Guarded by guestMu.
 	guestDoor map[string]time.Time
+	// guestSpoken is, by room, the names guest lines there were relayed
+	// under (loadGuestNamesSpoken). Guarded by guestMu.
+	guestSpoken map[string]map[string]bool
 
 	// meetingLife holds the chosen expiry of each instant meeting (guild ID →
 	// instant). Absent means the legacy fixed meetingTTL after creation.
 	// Guarded by mu, persisted under meetingLifetimeKey.
 	meetingLife map[string]time.Time
+
+	// meetingGate orders a call joining a meeting against the sweep deciding
+	// the meeting is empty (sweepExpiredMeetings): a join records itself
+	// under it, and the sweep checks for a call and marks the room closing
+	// under it, so a join is either seen by the check or refused after it.
+	// Taken before voiceMu, guestMu and a guest's callMu, never under them.
+	meetingGate    sync.Mutex
+	meetingClosing map[string]bool // guild ID → being swept
 
 	// Public booking page (see booking.go): the host's availability config,
 	// the taken slots, and the receive-side rate budgets for the relayed

@@ -333,8 +333,20 @@ func (s *Service) sweepExpiredMeetings() {
 	s.mu.RUnlock()
 	gone := 0
 	for _, r := range expired {
+		// The check and the mark are one step under meetingGate: a call
+		// joined after the check would otherwise lose the room under it.
+		s.meetingGate.Lock()
 		if now.Before(r.exp.Add(meetingCallGrace)) && s.callLiveIn(r.chans) {
+			s.meetingGate.Unlock()
 			continue
+		}
+		if s.meetingClosing == nil {
+			s.meetingClosing = map[string]bool{}
+		}
+		s.meetingClosing[r.id] = true
+		s.meetingGate.Unlock()
+		if h := testHookSweepDecided.Load(); h != nil {
+			(*h)(r.id)
 		}
 		// The link goes first, while the room's channels are still known,
 		// so a guest still on the page is shown out rather than left talking
@@ -344,11 +356,30 @@ func (s *Service) sweepExpiredMeetings() {
 			gone++
 			s.forgetEventGuestRoom(r.id)
 		}
+		s.meetingGate.Lock()
+		delete(s.meetingClosing, r.id)
+		s.meetingGate.Unlock()
 	}
 	if gone > 0 {
 		s.saveMeetingLife() // prunes the entries of the rooms just deleted
 	}
 }
+
+// errMeetingClosed refuses a call joined while its expired meeting is being
+// swept.
+var errMeetingClosed = errors.New("app: this meeting has ended")
+
+// meetingClosingLocked reports whether a call may not be joined in channelID
+// because the sweep is deleting its meeting, or already has: the channel is
+// no longer known. Caller holds meetingGate.
+func (s *Service) meetingClosingLocked(channelID string) bool {
+	gid, ok := s.channelGuild(channelID)
+	return !ok || s.meetingClosing[gid]
+}
+
+// testHookSweepDecided runs after the sweep has decided to delete a room and
+// before it does: a test joins the room's call there.
+var testHookSweepDecided atomic.Pointer[func(guildID string)]
 
 // forgetEventGuestRoom drops the record of an event whose guest room was
 // swept, so opening guest access to the event again mints a new room rather

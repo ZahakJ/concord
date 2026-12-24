@@ -249,14 +249,23 @@ func (s *Service) JoinVoice(channelID string) error {
 	// two are never held at once (voicepeek.go).
 	s.endPeek(channelID)
 
+	// Recorded under meetingGate: an expired meeting's sweep either sees
+	// this call and keeps the room, or has already marked the room closing.
+	s.meetingGate.Lock()
+	if s.meetingClosingLocked(channelID) {
+		s.meetingGate.Unlock()
+		return errMeetingClosed
+	}
 	s.voiceMu.Lock()
 	if _, in := s.voiceRooms[channelID]; in {
 		s.voiceMu.Unlock()
+		s.meetingGate.Unlock()
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.voiceRooms[channelID] = cancel
 	s.voiceMu.Unlock()
+	s.meetingGate.Unlock()
 
 	topic := domain.VoiceTopicID(groupID, channelID)
 	// Announce immediately, then heartbeat until we leave.

@@ -144,3 +144,47 @@ func TestALiveCallHoldsAnExpiredMeetingForADayAtMost(t *testing.T) {
 		t.Fatal("a call kept a meeting a day past its expiry")
 	}
 }
+
+// The sweep decided a room was empty and then deleted it, with nothing held
+// between the two: a call joined in that gap lost its room from under it.
+// Now a join either lands before the decision, and holds the room, or after
+// it, and is refused, also once the room is gone.
+func TestAJoinDuringTheSweepIsNotLost(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startService(t, ctx)
+	id, ch := expiredMeeting(t, s)
+	idG, chG := expiredMeeting(t, s)
+	// A stand-in with no stream: the sweep that ends the room tells it so
+	// through the door and closes it, both of which must be no-ops here.
+	sess := &guestSession{id: "g1", channelID: chG, gate: make(chan string, 1)}
+	sess.closeOnce.Do(func() {})
+	s.guestMu.Lock()
+	if s.guestSessions == nil {
+		s.guestSessions = map[string][]*guestSession{}
+	}
+	s.guestSessions[chG] = append(s.guestSessions[chG], sess)
+	s.guestMu.Unlock()
+
+	var joinErr error
+	var guestIn bool
+	hook := func(guildID string) {
+		switch guildID {
+		case id:
+			joinErr = s.JoinVoice(ch)
+		case idG:
+			s.guestJoinCall(sess)
+			guestIn = sess.callActive()
+		}
+	}
+	testHookSweepDecided.Store(&hook)
+	defer testHookSweepDecided.Store(nil)
+	s.sweepExpiredMeetings()
+
+	if joinErr == nil && !hasGuild(s, id) {
+		t.Error("this device joined the call and the sweep then deleted the room")
+	}
+	if guestIn && !hasGuild(s, idG) {
+		t.Error("a guest joined the call and the sweep then deleted the room")
+	}
+}
