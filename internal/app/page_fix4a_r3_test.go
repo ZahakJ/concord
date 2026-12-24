@@ -394,7 +394,9 @@ func TestPageR3FastClockOnceMerged(t *testing.T) {
 	t.Run("edit", func(t *testing.T) {
 		p := r3FastPair(t)
 		p.dc.add(30 * r3Day)
-		if err := p.b.s.PageEdit(ctx, r2PostID(t, p.b, "second"), "second, edited"); r3Code(err) != pagestore.CodeExpired {
+		// To b, 30 days with no record and a store that will not let it read
+		// its door is a device that may be behind: it asks, and this is the yes.
+		if err := p.b.s.PageEditUnheard(ctx, r2PostID(t, p.b, "second"), "second, edited"); r3Code(err) != pagestore.CodeExpired {
 			t.Fatalf("setup: %v", err)
 		}
 		p.dc.add(-30 * r3Day)

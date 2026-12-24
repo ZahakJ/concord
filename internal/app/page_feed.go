@@ -35,6 +35,7 @@ const (
 	PageWhyRefused     = "refused"     // their store refused to serve it
 	PageWhyBadStore    = "bad-store"   // their store sent something that is not their page
 	PageWhyStale       = "stale"       // only an older copy than one already seen
+	PageWhyFork        = "forked"      // their devices disagree for now
 	PageWhyUnreachable = "unreachable" // no store of theirs answered
 	PageWhyNoStore     = "no-store"    // they had no store when they connected
 	PageWhyWaiting     = "waiting"     // not reached yet in this round
@@ -92,7 +93,8 @@ type PageFeedPerson struct {
 	Pic  bool   `json:"pic,omitempty"`
 	Met  bool   `json:"met"`
 	Why  string `json:"why,omitempty"`
-	Read bool   `json:"read"` // their posts have been read since Concord started
+	Read bool   `json:"read"`           // their posts have been read since Concord started
+	Shut bool   `json:"shut,omitempty"` // shut out by this account: not read
 }
 
 // PageFeedPicture is a post's picture as the screen lays it out; the bytes
@@ -150,6 +152,8 @@ type pageFeedContact struct {
 	id      string
 	met     bool
 	noStore bool
+	shut    bool
+	name    string // kept for a contact who is not read
 }
 
 // pageFeedContacts is the contacts not gone. Callers hold pg.mu.
@@ -160,7 +164,12 @@ func (s *Service) pageFeedContacts() []pageFeedContact {
 			continue
 		}
 		cl := s.pg.st.claims[id]
-		out = append(out, pageFeedContact{id: id, met: c.Met, noStore: cl != nil && cl.Grant != nil && len(cl.Grant.Stores) == 0})
+		fc := pageFeedContact{id: id, met: c.Met, noStore: cl != nil && cl.Grant != nil && len(cl.Grant.Stores) == 0,
+			shut: s.pageContactShut(id)}
+		if cl != nil && fc.shut {
+			fc.name = cl.Name
+		}
+		out = append(out, fc)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
 	return out
@@ -189,6 +198,11 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	others := []PageFeedPerson{}
 	for _, c := range contacts {
 		who := PageFeedPerson{ID: c.id, Met: c.met}
+		if c.shut {
+			who.Name, who.Shut = c.name, true
+			others = append(others, who)
+			continue
+		}
 		if v := s.PageContactCached(c.id, pages.RingCard); v != nil && v.Card != nil {
 			who.Name, who.Note, who.Pic = pageCardLine(v.Card.Name), pageCardLine(v.Card.Note), v.Card.Pic != nil
 		}
@@ -319,6 +333,9 @@ func (s *Service) pageFeedRound(ctx context.Context) error {
 	slots := make(chan struct{}, pageFeedAtOnce)
 	var wg sync.WaitGroup
 	for _, c := range contacts {
+		if c.shut {
+			continue
+		}
 		slots <- struct{}{}
 		if time.Since(start) > s.pageFeedStart() {
 			<-slots
@@ -368,8 +385,8 @@ func (s *Service) pageFeedOne(ctx context.Context, c pageFeedContact) {
 		_, err = s.PageContactPage(ctx, c.id, pages.RingCard)
 		card = err == nil
 	}
-	if errors.Is(err, ErrPageScreenShut) {
-		return // the screen closed under the round: nothing to say of them
+	if errors.Is(err, ErrPageScreenShut) || errors.Is(err, ErrPageShutOut) {
+		return // the screen closed, or they were shut out: nothing to say of them
 	}
 	if errors.Is(err, pages.ErrNoRow) {
 		s.pageCacheDrop(c.id) // shut out: what they showed this account goes
@@ -415,6 +432,8 @@ func pageFeedWhy(err error) string {
 		return PageWhyBadStore
 	case errors.Is(err, pagestore.ErrRefused):
 		return PageWhyRefused
+	case errors.Is(err, pages.ErrFork):
+		return PageWhyFork
 	case errors.Is(err, pages.ErrStale):
 		return PageWhyStale
 	case errors.Is(err, ErrPageNoStoreAnswered), errors.Is(err, context.DeadlineExceeded):

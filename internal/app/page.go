@@ -327,6 +327,11 @@ type pageSelf struct {
 	// Chunks names each sealed older chunk by what it was sealed from, so
 	// the same chunk is the same object at every publish.
 	Chunks map[string]string `json:"chunks,omitempty"`
+	// Acts is, by contact, the last shut-out or let-back this device knows
+	// of, and Heard the last time another device of the account sent the
+	// record (unix seconds); both page_shut.go.
+	Acts  map[string]*pageAct `json:"acts,omitempty"`
+	Heard int64               `json:"heard,omitempty"`
 }
 
 // pageLocal is everything the page keeps, loaded.
@@ -551,6 +556,7 @@ func pageDel(kind, id string) pageOpT { return pageOpT{kind: kind, id: id, del: 
 
 // pageSave writes ops and the page's own row in one transaction.
 func (s *Service) pageSave(ops ...pageOpT) error {
+	s.pageActHeads()
 	ops = append(ops, pageOp(pkSelf, "", s.pg.st.self))
 	return s.pageWrite(ops)
 }
@@ -646,7 +652,7 @@ func (s *Service) pageEnsure() error {
 	for _, r := range pageRings {
 		rec.Rings = append(rec.Rings, pageRingRecord{Ring: r, Epoch: pages.StartEpoch(), Removed: pages.Removed{}.Encode(), Start: dayStart(now)})
 	}
-	st.self = &pageSelf{Rec: rec, Seen: map[pages.Ring]uint32{}, Clock: now.UnixMilli()}
+	st.self = &pageSelf{Rec: rec, Seen: map[pages.Ring]uint32{}, Clock: now.UnixMilli(), Heard: now.Unix()}
 	if err := s.pageSave(); err != nil {
 		st.self = nil
 		return err
@@ -843,7 +849,7 @@ func (s *Service) receivePageRecord(from string, rec *pageRecord) {
 		return
 	}
 	r := rec.clone()
-	s.pageQueue(func() { _ = s.applyPageRecord(r) })
+	s.pageQueue(func() { _ = s.applyPageRecordFrom(from, r) })
 	s.pageAnswered(from, false)
 }
 
@@ -886,8 +892,13 @@ func (s *Service) answerPageAsk() error {
 // for one epoch with two sets (the fork of 3.6), the ring heals at
 // max(e) + 1 with the merged set. Replaced key ids and stores are united. A
 // store can raise nothing here: only Notes can. This device answers any
-// record not equal to its own after the merge.
-func (s *Service) applyPageRecord(in pageRecord) error {
+// record not equal to its own after the merge, and one that changed who is
+// shut out, so the device that made the change hears it was taken (rule 3).
+func (s *Service) applyPageRecord(in pageRecord) error { return s.applyPageRecordFrom("", in) }
+
+// applyPageRecordFrom is applyPageRecord for a record whose sending device
+// is known (its leaf in Notes).
+func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 	done, err := s.pageReady()
 	if err != nil {
 		return err
@@ -901,9 +912,16 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 	in.canon()
 	st := s.pg.st
 	if st.self == nil {
-		st.self = &pageSelf{Rec: in, Seen: map[pages.Ring]uint32{}, Clock: s.pageNow().UnixMilli()}
+		st.self = &pageSelf{Rec: in, Seen: map[pages.Ring]uint32{}, Clock: s.pageNow().UnixMilli(), Heard: s.pageNow().Unix()}
 		s.pageAddStores(in.Stores)
-		return s.pageSave(s.pageStoreOps()...)
+		shut := s.pageActsFollow(nil, &st.self.Rec)
+		if err := s.pageSave(s.pageStoreOps()...); err != nil {
+			return err
+		}
+		if shut {
+			s.pageTellNotes()
+		}
+		return nil
 	}
 	cur := &st.self.Rec
 	cur.canon()
@@ -913,7 +931,12 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 			// The other page is the account's: this device's posts go into it
 			// at the next publish. Its own record is kept (M3).
 			lost := cur.clone()
-			st.self.Rec = in
+			st.self.Rec = in.clone()
+			carried, err := pageCarryShut(&st.self.Rec, &lost, dayStart(s.pageNow()))
+			if err != nil {
+				return err
+			}
+			st.self.Heard = s.pageNow().Unix()
 			st.self.Seen = map[pages.Ring]uint32{}
 			st.self.DoorAt, st.self.DoorHigh, st.self.HeadHigh = nil, nil, nil
 			for _, ps := range st.stores {
@@ -925,8 +948,15 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 				ps.reset()
 			}
 			s.pageAddStores(in.Stores)
+			s.pageActsFollow(&lost, &st.self.Rec)
 			ops := append(s.pageStoreOps(), s.pageKeepLost(lost)...)
-			return s.pageSave(ops...)
+			if err := s.pageSave(ops...); err != nil {
+				return err
+			}
+			if carried {
+				s.pageTellNotes()
+			}
+			return nil
 		}
 		if _, ok := st.lost[hex.EncodeToString(in.O)]; !ok {
 			if err := s.pageSave(s.pageKeepLost(in)...); err != nil {
@@ -938,6 +968,7 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 	}
 	changed := false
 	today := dayStart(s.pageNow())
+	before := cur.clone()
 	for _, ring := range pageRings {
 		a, b := cur.ring(ring), in.ring(ring)
 		added := false
@@ -995,6 +1026,15 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 		cur.Keys = keys
 		changed = true
 	}
+	// Who is shut out changed: the doors must show it, at the next tick.
+	shut := s.pageActsFollow(&before, cur)
+	if shut {
+		st.self.NextRefresh = s.pageNow().Unix()
+		changed = true
+	}
+	if s.pageHeardFrom(from, &in) {
+		changed = true
+	}
 	if changed {
 		if err := s.pageSave(s.pageStoreOps()...); err != nil {
 			return err
@@ -1004,7 +1044,7 @@ func (s *Service) applyPageRecord(in pageRecord) error {
 	// Answered only when the merge differs from what came (N3): a record
 	// that adds nothing to the sender's gets no answer, so two devices go
 	// quiet once both hold the merge.
-	if !cur.equal(in) {
+	if shut || !cur.equal(in) {
 		s.pageTellNotes()
 	}
 	return nil
@@ -1086,6 +1126,9 @@ type PagePostInput struct {
 	Text     string
 	Pictures [][]byte
 	Life     time.Duration
+	// Unheard is the person's yes to ErrPageUnheard: post although this
+	// device may not have heard of a shut-out. Never set without asking.
+	Unheard bool `json:"unheard,omitempty"`
 }
 
 // PagePostView is one of this page's posts as its owner sees it.
@@ -1101,6 +1144,8 @@ type PagePostView struct {
 // every store. A store that cannot be reached now gets it at the next
 // publish or the daily refresh; the error says so, and the post is kept.
 func (s *Service) PagePost(ctx context.Context, in PagePostInput) (string, error) {
+	var ask bool
+	defer func() { s.pageAskAfter(ask) }() // after the locks are let go
 	done, err := s.pageReady()
 	if err != nil {
 		return "", err
@@ -1108,6 +1153,10 @@ func (s *Service) PagePost(ctx context.Context, in PagePostInput) (string, error
 	defer done()
 	if err := s.pageEnsure(); err != nil {
 		return "", err
+	}
+	if !in.Unheard && s.pageUnheard(ctx) {
+		ask = true
+		return "", ErrPageUnheard
 	}
 	if len(s.pg.st.posts) >= pages.MaxPosts {
 		return "", pages.ErrTooMany
@@ -1153,6 +1202,18 @@ func (s *Service) PagePost(ctx context.Context, in PagePostInput) (string, error
 
 // PageEdit changes a post's text. Its pictures, time and life stay.
 func (s *Service) PageEdit(ctx context.Context, id, text string) error {
+	return s.pageEdit(ctx, id, text, false)
+}
+
+// PageEditUnheard is PageEdit with the person's yes to ErrPageUnheard: new
+// words are published as a post's are.
+func (s *Service) PageEditUnheard(ctx context.Context, id, text string) error {
+	return s.pageEdit(ctx, id, text, true)
+}
+
+func (s *Service) pageEdit(ctx context.Context, id, text string, unheard bool) error {
+	var ask bool
+	defer func() { s.pageAskAfter(ask) }()
 	done, err := s.pageReady()
 	if err != nil {
 		return err
@@ -1161,6 +1222,10 @@ func (s *Service) PageEdit(ctx context.Context, id, text string) error {
 	p := s.pg.st.posts[id]
 	if p == nil {
 		return ErrPageNoPost
+	}
+	if !unheard && s.pageUnheard(ctx) {
+		ask = true
+		return ErrPageUnheard
 	}
 	it := p.Item
 	it.Text = text
@@ -1439,6 +1504,7 @@ func (s *Service) pageRepairWith(ctx context.Context, id pages.ContactID, newP [
 	}
 	cl := &pageClaim{Grant: g}
 	if old := st.claims[c.ID]; old != nil {
+		cl.Name = old.Name
 		cl.Stores, cl.Changed, cl.At = old.Stores, old.Changed, old.At
 		cl.Meter, cl.MeterDay = old.Meter, old.MeterDay
 	}

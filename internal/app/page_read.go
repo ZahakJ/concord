@@ -353,6 +353,9 @@ func (s *Service) pageReadPlan(contact string, ring pages.Ring) (*pageReadPlan, 
 	if !ok || c.Gone {
 		return nil, ErrPageNoContact
 	}
+	if s.pageContactShut(contact) {
+		return nil, ErrPageShutOut
+	}
 	_, P, ok := c.ContactKey()
 	if !ok {
 		return nil, ErrPageNoContact
@@ -737,6 +740,9 @@ func (s *Service) PageContactPage(ctx context.Context, contact string, ring page
 		if err := s.pageSeen(contact, ring, pg.Seen); err != nil {
 			return nil, err
 		}
+		if pg.Card != nil {
+			s.pageKeepName(contact, pg.Card.Name)
+		}
 		rd := &s.pg.rd
 		rd.mu.Lock()
 		if rd.cache == nil {
@@ -776,6 +782,13 @@ func (s *Service) pageReadFrom(ctx context.Context, contact string, ring pages.R
 	if err != nil {
 		s.pageBench(contact, path)
 		return nil, err
+	}
+	// A door of the epoch last shown with another removed head: the owner's
+	// devices have forked (§3.6). It is not shown, nor taken as the newest;
+	// the contact's other stores are tried, and what was shown stays until
+	// the owner's devices settle at a later epoch.
+	if l := pl.last; l != nil && d.Epoch == l.Epoch && d.THead != l.THead {
+		return nil, pages.ErrFork
 	}
 	// A door PageContactDoor refuses is not shown (L4); one older than a
 	// door already taken (ErrPageOldDoor, from either ring) is, if it is
@@ -841,6 +854,9 @@ func (s *Service) pageSeen(contact string, ring pages.Ring, seen pages.Seen) err
 	if cl == nil {
 		return ErrPageNoContact
 	}
+	if s.pageContactShut(contact) {
+		return ErrPageShutOut // shut out while the read ran: nothing is kept
+	}
 	k := fmt.Sprint(ring)
 	if cur, ok := cl.Seen[k]; ok && (cur.DoorVersion > seen.DoorVersion ||
 		(cur.DoorVersion == seen.DoorVersion && cur.RoomVersion > seen.RoomVersion)) {
@@ -851,6 +867,20 @@ func (s *Service) pageSeen(contact string, ring pages.Ring, seen pages.Seen) err
 	}
 	cl.Seen[k] = seen
 	return s.pageSave(pageOp(pkClaim, contact, cl))
+}
+
+// pageKeepName keeps the name on a contact's card beside what reading them
+// needs, so a contact who is shut out, and so read no more, still has one.
+func (s *Service) pageKeepName(contact, name string) {
+	done, err := s.pageReady()
+	if err != nil {
+		return
+	}
+	defer done()
+	if cl := s.pg.st.claims[contact]; cl != nil && cl.Name != name {
+		cl.Name = name
+		_ = s.pageSave(pageOp(pkClaim, contact, cl))
+	}
 }
 
 // pageCompareArm sets the contact's compare for today, if it has not run

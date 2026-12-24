@@ -180,6 +180,8 @@ type pageClaim struct {
 	Sticky    string `json:"sticky,omitempty"`
 	StickyDay int64  `json:"stickyDay,omitempty"`
 	CmpDay    int64  `json:"cmpDay,omitempty"`
+	// Name is the one on their card when it was last read.
+	Name string `json:"name,omitempty"`
 }
 
 // bound is the contact's door slots its grant gave (hex), or nil for a
@@ -505,7 +507,7 @@ func (s *Service) pageKeyOthers(id string, key []byte) [][]byte {
 		add(k)
 	}
 	for cid, cl := range st.claims {
-		if c, ok := st.contacts[cid]; !ok || c.Gone {
+		if c, ok := st.contacts[cid]; !ok || c.Gone || s.pageContactShut(cid) {
 			continue
 		}
 		for _, k := range cl.Stores {
@@ -627,7 +629,7 @@ func (s *Service) pageWarnings() []PageWarning {
 	changed := map[string][]string{}         // store → contacts whose key for it changed
 	var moved []string                       // contacts a door came for from another slot
 	for cid, cl := range st.claims {
-		if c, ok := st.contacts[cid]; !ok || c.Gone {
+		if c, ok := st.contacts[cid]; !ok || c.Gone || s.pageContactShut(cid) {
 			continue
 		}
 		if cl.Moved {
@@ -747,6 +749,9 @@ func (s *Service) PageContactDoor(contact string, slot pages.Slot, door []byte) 
 	c, ok := st.contacts[contact]
 	if !ok || c.Gone {
 		return nil, ErrPageNoContact
+	}
+	if s.pageContactShut(contact) {
+		return nil, ErrPageShutOut // their doors claim nothing here
 	}
 	pb, err := base64.RawURLEncoding.DecodeString(c.Pair)
 	if err != nil || len(pb) != pages.KeySize {
@@ -932,7 +937,7 @@ func (s *Service) pageContactTokenKey(id string) []byte {
 	sort.Strings(cids)
 	for _, cid := range cids {
 		cl := st.claims[cid]
-		if c, ok := st.contacts[cid]; !ok || c.Gone || cl.Grant == nil {
+		if c, ok := st.contacts[cid]; !ok || c.Gone || cl.Grant == nil || s.pageContactShut(cid) {
 			continue
 		}
 		for _, k := range cl.Grant.Keys {

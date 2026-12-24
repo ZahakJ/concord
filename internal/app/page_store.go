@@ -191,6 +191,9 @@ type pageStore struct {
 	// r3, P3): its slots are dropped at the next publish, so nothing of it,
 	// an erased post included, stays readable there.
 	Lost []pageLostAlloc `json:"lost,omitempty"`
+	// Door is, per ring, the head of the door the store last served this
+	// device (page_shut.go: where a shut-out has landed).
+	Door map[pages.Ring][]byte `json:"door,omitempty"`
 }
 
 // pageLostAlloc is a losing page's allocation on a store: its O and the
@@ -222,7 +225,7 @@ func (ps *pageStore) norm() {
 // reset forgets what the store held: the next publish puts everything.
 func (ps *pageStore) reset() {
 	ps.Admitted, ps.Rollback = false, false
-	ps.Heads, ps.Objs, ps.Slots, ps.Rooms = nil, nil, nil, nil
+	ps.Heads, ps.Objs, ps.Slots, ps.Rooms, ps.Door = nil, nil, nil, nil, nil
 	ps.norm()
 }
 
@@ -842,6 +845,9 @@ func (w *pageWriter) sync(ctx context.Context) error {
 		b, err := w.head(ctx, dw, maxDoorHead)
 		if err != nil {
 			return err
+		}
+		if !w.unknown[slotHex(dw)] {
+			w.doorServed(ring, pages.SlotOf(dw.Public().(ed25519.PublicKey)), b)
 		}
 		if b != nil {
 			if d, err := pages.ParseDoor(b, pages.SlotOf(dw.Public().(ed25519.PublicKey))); err == nil {
@@ -1572,6 +1578,8 @@ func (w *pageWriter) put(ctx context.Context, refresh bool) error {
 		}
 		st.self.DoorAt[ring] = rr.Epoch
 		doorsAt[ring] = true
+		w.doorPut(ring, pages.SlotOf(dw.Public().(ed25519.PublicKey)), pages.HeadOf(w.O, ring, rr.Epoch, T.Hash()),
+			func() ([]byte, error) { return w.get(ctx, dw, pagestore.HeadName, maxDoorHead) })
 	}
 
 	// The owner slot: never a revision for content this session could not
@@ -2064,6 +2072,7 @@ func (s *Service) pageDue(ctx context.Context) {
 	case st.self.NextRefresh == 0:
 		st.self.NextRefresh = pageNextRefresh(now)
 		s.pageKeyRefreshAt()
+		s.pageActRefreshAt()
 		_ = s.pageSave()
 	case now.Unix() >= st.self.NextRefresh:
 		st.self.NextRefresh = pageNextRefresh(now)
@@ -2085,6 +2094,7 @@ func (s *Service) pageDue(ctx context.Context) {
 	// in a door (N2), within the hour.
 	next := st.self.NextRefresh
 	s.pageKeyRefreshAt() // a way's key or a held way brings the refresh
+	s.pageActRefreshAt() // and so does an act that has not landed
 	if st.self.NextRefresh != next {
 		_ = s.pageSave()
 	}
