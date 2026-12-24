@@ -1772,6 +1772,42 @@ export const SCENES = [
     },
   },
   {
+    version: "0.69.30",
+    name: "picture-caption",
+    async run(k) {
+      // Maya attaches a photo of the ridge and presses Enter at once, while
+      // it is still being read in: the picture and her words arrive together.
+      const [maya, priya] = await k.cast(["maya", "priya"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, priya], channels: ["location-scout"] });
+      await priya.send(g.channels["location-scout"], "Any shots from the ridge? We need options for the poster.");
+      const words = "The ridge at six, before the fog lifted. I think this is the poster.";
+      let sent = false;
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        await m.openChannel("location-scout", "Northwind");
+        if (!sent) {
+          const file = await k.paintPhoto(m, path.join(k.world.dir, "Ridge.jpg"));
+          await m.attach(file);
+          const c = m.composer();
+          await c.click();
+          await c.fill(words);
+          await c.press("Enter");
+          sent = true;
+        }
+        // The picture sits beside the words' body, in the same row.
+        const pic = m.messageRow(words).locator("img").last();
+        await pic.waitFor({ state: "visible", timeout: 45000 });
+        await m.page.waitForTimeout(900);
+        const pb = await pic.boundingBox();
+        const ask = await m.message("Any shots from the ridge?").boundingBox();
+        const top = ask.y - 36;
+        const left = ask.x - 60;
+        await k.capture(m, "picture-caption", { x: left, y: top, width: pb.x + pb.width - left + 40, height: pb.y + pb.height - top + 16 }, { settle: 300 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.27",
     name: "phone-large-file",
     async run(k) {
