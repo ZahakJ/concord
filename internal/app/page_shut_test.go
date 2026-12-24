@@ -179,6 +179,12 @@ func TestPageShutOldKeysOpenNothingSealedLater(t *testing.T) {
 	if err := a.s.PageShutOut(shutCtx, gone); err != nil {
 		t.Fatal(err)
 	}
+	// The act publishes by itself: no post or tick is needed for the door.
+	for _, ring := range pageRings {
+		if _, _, ok := shutRow(t, s, O, ring, Pg); ok {
+			t.Fatalf("ring %d: the door at the store still has their row", ring)
+		}
+	}
 	for _, text := range []string{"later one", "later two"} {
 		pgPost(t, a, text+" "+string(bytes.Repeat([]byte("x"), 3000))) // past one chunk
 	}
@@ -370,6 +376,13 @@ func TestPageShutForkSeenByReaderAndHealed(t *testing.T) {
 	if err := b.s.PageShutOut(shutCtx, y); err != nil {
 		t.Fatal(err)
 	}
+	// The other branch gets a newer door, by one more contact: the hard case,
+	// since a reader that took it as the newest would lose sight of the fork.
+	n.clk.add(time.Hour)
+	pgContact(t, b)
+	if err := b.publish(t); err != nil {
+		t.Logf("publish with a store down: %v", err)
+	}
 	s1.down = false
 	if shutEpochs(a) != shutEpochs(b) {
 		t.Fatalf("not one epoch: %v %v", shutEpochs(a), shutEpochs(b))
@@ -377,8 +390,8 @@ func TestPageShutForkSeenByReaderAndHealed(t *testing.T) {
 	O := a.owner()
 	_, d1, _ := shutRow(t, s1, O, pages.RingPage, Pq)
 	_, d2, _ := shutRow(t, s2, O, pages.RingPage, Pq)
-	if d1.Epoch != d2.Epoch || d1.THead == d2.THead {
-		t.Fatal("the stores do not hold a fork")
+	if d1.Epoch != d2.Epoch || d1.THead == d2.THead || d2.Version <= d1.Version {
+		t.Fatalf("not a fork with the newer door on the other branch: %d/%d %d/%d", d1.Epoch, d1.Version, d2.Epoch, d2.Version)
 	}
 
 	pgStick(q, aInQ, s1)
@@ -1101,6 +1114,32 @@ func TestPageShutCarriedIntoTheWinningPage(t *testing.T) {
 	for _, ring := range pageRings {
 		if !a.s.pg.st.self.Rec.ring(ring).removed().Out(x) {
 			t.Fatalf("ring %d: the winner did not learn of it", ring)
+		}
+	}
+}
+
+// TestPageShutWhichStoresCount: "done" may skip only a store that cannot be
+// serving a door from before the act.
+func TestPageShutWhichStoresCount(t *testing.T) {
+	d := newPgWorld(t).device()
+	now := d.s.pageNow().Unix()
+	fresh := &pageAct{At: now}
+	old := &pageAct{At: now - (pageDoorDays+1)*86400}
+	for i, c := range []struct {
+		ps   pageStore
+		a    *pageAct
+		want bool
+	}{
+		{pageStore{}, fresh, true},
+		{pageStore{Removed: true}, fresh, false},
+		{pageStore{Token: true}, fresh, false},
+		{pageStore{Token: true, Admitted: true}, fresh, true},
+		{pageStore{NeedCode: true}, fresh, true}, // its door is still good
+		{pageStore{NeedCode: true}, old, false},  // every older door has expired
+		{pageStore{}, old, true},                 // reachable: it must show it
+	} {
+		if got := d.s.pageCounts(&c.ps, c.a); got != c.want {
+			t.Errorf("case %d: %v", i, got)
 		}
 	}
 }
