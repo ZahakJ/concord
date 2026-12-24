@@ -602,6 +602,40 @@
     }
   }
 
+  // Send was pressed while a picture was still loading into this
+  // conversation's tray: the message goes once the tray is ready (send).
+  // `sendQueued` is the conversation it was pressed in, or "". Typing again,
+  // an edit, a switch of conversation or a picture that failed to load lets
+  // it go: what was in the box when Send was pressed is not what is there
+  // now, and nothing is sent the person did not just send.
+  let sendQueued = $state("");
+  // Tray loads under way, by conversation (stageImage, attachFile). Not
+  // `uploading`, which also counts a voice clip going out and loads into a
+  // conversation left since.
+  let loadingInto = $state({});
+  function loadStart(ch) {
+    loadingInto = { ...loadingInto, [ch]: (loadingInto[ch] || 0) + 1 };
+  }
+  function loadEnd(ch) {
+    const n = (loadingInto[ch] || 1) - 1;
+    const next = { ...loadingInto };
+    if (n > 0) next[ch] = n;
+    else delete next[ch];
+    loadingInto = next;
+  }
+  const trayLoading = $derived((loadingInto[S.activeChannelId] || 0) > 0 || pickStaging.length > 0);
+  function dropQueuedSend() {
+    sendQueued = "";
+  }
+  $effect(() => {
+    if (!sendQueued || trayLoading) return;
+    untrack(() => {
+      const ch = sendQueued;
+      sendQueued = "";
+      if (ch === S.activeChannelId && ch === prevChannel && !phoneEdit && (draft.trim() || pending.length)) send();
+    });
+  });
+
   let prevChannel = S.activeChannelId;
   draft = loadDraft(prevChannel);
   // On channel switch: stash the outgoing draft, restore the incoming one.
@@ -625,6 +659,7 @@
       pickMeta = {};
       pickStaging = [];
       editingAtt = "";
+      sendQueued = "";
       prevChannel = cur;
       queueAutosize();
     });
@@ -1088,6 +1123,7 @@
     });
   });
   function beginPhoneEdit(m) {
+    dropQueuedSend();
     const held = phoneEdit?.held || { ch: S.activeChannelId, draft, dirMode, linkAbove };
     if (lastTypingSent && S.activeChannelId) api.stopTyping(S.activeChannelId).catch(() => {});
     lastTypingSent = 0;
@@ -1204,6 +1240,8 @@
   }
 
   function onInput(e) {
+    // Words changed after Send was pressed: they are not what was sent.
+    if (sendQueued) dropQueuedSend();
     // The wall-of-text offer lives exactly as long as the paste is the last
     // thing you did. That is what makes Tab safe to borrow for it below.
     if (wrapPending) {
@@ -1274,6 +1312,16 @@
       flash(`Tap ${waiting.name} to attach it first, or remove it`, "info");
       return;
     }
+    // A picture still loading into the tray (read, decoded and scaled; a
+    // phone's photo takes a moment) is part of this message. Sending now sent
+    // the words alone and left the picture behind in the tray, so the send
+    // waits for it and goes when the tray is ready (sendWhenLoaded).
+    if (trayLoading) {
+      if (!sendQueued) flash("Sending once the picture has loaded", "info");
+      sendQueued = S.activeChannelId;
+      return;
+    }
+    sendQueued = "";
     const above = linkAbove && !!draftLink;
     // The Send button has been disabled all along; Enter went straight past it
     // into a refusal the core then had to explain. Nothing is thrown away —
@@ -1511,6 +1559,8 @@
     if (!file || !S.activeChannelId) return true;
     const into = S.activeChannelId;
     uploading++;
+    loadStart(into);
+    let failed = false;
     try {
       let dataUrl, w, h;
       // The bytes decide, not the name (see pictureType): an AVIF saved as
@@ -1548,9 +1598,12 @@
       // file instead (the large-file path past 25 MB), at its own size,
       // rather than not at all.
       if (String(err?.message || err).includes("too large")) return false;
+      failed = true;
       flash("Couldn't read that image format", "error");
     } finally {
       uploading--;
+      loadEnd(into);
+      if (failed && sendQueued === into) dropQueuedSend();
     }
     return true;
   }
@@ -1596,6 +1649,7 @@
     }
     const into = S.activeChannelId;
     uploading++;
+    loadStart(into);
     try {
       const dataUrl = await readAsDataURL(file);
       const isVideo = file.type.startsWith("video/");
@@ -1614,9 +1668,11 @@
             if (p) pending = pending.map((x) => (x.id === id ? { ...x, poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs } : x));
           });
     } catch (err) {
+      if (sendQueued === into) dropQueuedSend();
       flash(err);
     } finally {
       uploading--;
+      loadEnd(into);
     }
   }
   // attachStaged holds a file the Android side already streamed into the
@@ -2404,8 +2460,10 @@
       // Nothing staged from it (refused, unreadable, or unticked meanwhile):
       // the picker should not show it ticked either.
       if (!got && key && !pickCancel.has(key)) embed?.deselect(key);
+      if (!got) dropQueuedSend();
       if (r.note && !cancelled()) flash(r.note, "error");
     } catch (err) {
+      dropQueuedSend();
       embed?.deselect(key);
       flash(`Couldn't add that photo: ${humanError(err)}`, "error");
     } finally {
