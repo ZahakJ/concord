@@ -458,8 +458,9 @@ export const api = {
   socialStatus: () => call("SocialStatus"),
   socialCard: () => call("SocialCard"),
   socialSetCard: (name, note) => call("SocialSetCard", name, note),
-  socialPost: (text, pictures) => call("SocialPost", text, pictures),
-  socialEdit: (id, text) => call("SocialEdit", id, text),
+  // unheard is the person's yes to "social-unheard", never a default.
+  socialPost: (text, pictures, unheard = false) => call("SocialPost", text, pictures, unheard),
+  socialEdit: (id, text, unheard = false) => call("SocialEdit", id, text, unheard),
   socialErase: (id) => call("SocialErase", id),
   socialStores: () => call("SocialStores"),
   socialAddStore: (path, code) => call("SocialAddStore", path, code),
@@ -473,6 +474,10 @@ export const api = {
   socialWarnings: () => call("SocialWarnings"),
   socialScreenClose: () => call("SocialScreenClose", clientID),
   socialScreenCloseNow: () => callBeforeUnload("SocialScreenClose", clientID),
+  socialShut: () => call("SocialShut"),
+  socialShutOut: (id) => call("SocialShutOut", id),
+  socialLetBack: (id) => call("SocialLetBack", id),
+  socialKeepAsItIs: (id) => call("SocialKeepAsItIs", id),
   startMeeting: () => call("StartMeeting"),
   // lifetimeHours picks how long the link (and the meeting room behind it)
   // lives, from the menu in internal/app/guild.go (meetingLifetimes — mirrored

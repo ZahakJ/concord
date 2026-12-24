@@ -1,0 +1,116 @@
+<script>
+  // What the feed says about shutting out without being asked
+  // (docs/SOCIAL.md §3.6): an act another device undid, which stays up until
+  // the person answers, one that is not on every store, and devices that have
+  // not confirmed it.
+  import Icon from "../Icon.svelte";
+  import { api } from "../lib/api.js";
+  import { humanError } from "../lib/errors.js";
+  import { nameOf, shutLost, shutWaiting } from "../lib/social.js";
+
+  let { entries, people, onchanged, onperson = null } = $props();
+
+  let busy = $state("");
+  let failed = $state("");
+  const who = (e) => nameOf({ name: people.get(e.id)?.name || e.name });
+
+  async function answer(e, call) {
+    busy = e.id;
+    failed = "";
+    try {
+      await call(e.id);
+      await onchanged();
+    } catch (err) {
+      failed = `Not done: ${humanError(err)}`;
+    } finally {
+      busy = "";
+    }
+  }
+</script>
+
+{#if entries.length}
+  <ul class="notices" aria-label="Shut out">
+    {#each entries as e (e.id)}
+      <li class:lost={e.lost}>
+        <span class="mark" aria-hidden="true"><Icon name="alert" size={14} /></span>
+        <div>
+          {#if e.lost}
+            {@const ask = shutLost(e, who(e))}
+            <p>{ask.line}</p>
+            <div class="row">
+              <!-- out is how the record has them: the act undone was the other one. -->
+              <button
+                type="button"
+                class="link"
+                disabled={busy === e.id}
+                onclick={() => answer(e, e.out ? api.socialLetBack : api.socialShutOut)}>{ask.again}</button
+              >
+              <button type="button" class="link" disabled={busy === e.id} onclick={() => answer(e, api.socialKeepAsItIs)}>
+                Keep it as it is
+              </button>
+            </div>
+          {:else}
+            {#if !e.done}
+              <p>{e.out ? "Shutting out" : "Letting back in"} {who(e)} is not finished.</p>
+            {/if}
+            {#if e.waiting?.length}
+              <p>{shutWaiting(e, who(e))}</p>
+            {/if}
+            {#if onperson && e.out}
+              <div class="row">
+                <button type="button" class="link" onclick={() => onperson(e.id)}>Details</button>
+              </div>
+            {/if}
+          {/if}
+        </div>
+      </li>
+    {/each}
+  </ul>
+  {#if failed}<p class="warn" role="alert">{failed}</p>{/if}
+{/if}
+
+<style>
+  .notices {
+    list-style: none;
+    margin: 0 0 var(--sp-3);
+    padding: 0;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+  }
+  li {
+    display: flex;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--warn-soft);
+  }
+  li + li {
+    margin-top: var(--sp-2);
+  }
+  .mark {
+    flex: none;
+    color: var(--warn);
+  }
+  p {
+    margin: 0;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    margin-top: var(--sp-1);
+  }
+  .row button {
+    min-height: 24px;
+  }
+  .warn {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-small);
+    color: var(--danger);
+  }
+  @media (pointer: coarse) {
+    .row button {
+      min-height: 44px;
+    }
+  }
+</style>

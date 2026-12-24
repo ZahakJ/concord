@@ -3916,6 +3916,41 @@ page logic.
 **Later, each through the gate on its own:** lists; hiding a shut-out;
 offline code redemption; guild use of the store.
 
+**Slice 6 as built: shutting out and letting back** (`internal/app/page_shut.go`,
+the bridge's `social_shut.go`, three screen parts). No format, store protocol,
+relay or gate change.
+
+1. *The act.* `PageShutOut` and `PageLetBack` raise the contact's counter and
+   the epoch in both rings (6.1 named the page ring only). The act and "a
+   publish is due now" are one write to this device's file, made before
+   anything is sent. The record then goes to Notes and the page is published;
+   what did not land is retried by the ordinary refresh, within the hour.
+2. *Landed.* A device remembers, per store, the removed head of the door last
+   served and, per act, the heads made with the act in force. A store has the
+   change when both rings' doors it serves are among them, read back after the
+   put. "Shut out" is not shown until every store that could serve an older
+   door has it: all but one that removed the page, one whose token was never
+   admitted, and one that has needed a code for longer than a door lasts.
+3. *Not heard.* The act lists the account's other devices; each leaves the
+   list when a record from it holds the act. The screen names the rest.
+4. *Undone.* A merge that reverses an act made on this device raises a warning
+   until the person acts again or keeps the result. It is read from the record
+   (`pages.Flipped`'s cases), so it survives a restart.
+5. *Stale device* (3.6, "The case that remains"). With other devices, no
+   record from one for 14 days, and no store showing its own door at this
+   device's epoch or later, a post or edit is held (`social-unheard`) and goes
+   only with an explicit yes. A post already queued still goes out on its
+   retry.
+6. *Fork.* The reader's read path returns `ErrFork` before the pre-read door
+   check can raise its floor to either branch, keeps the last good page, says
+   "forked", and follows the heal at `e + 1`.
+7. *A shut-out contact* is not read, their key claims hold no token spend,
+   and a new code does not let them back. A let-back contact reads what is on
+   the page from the new epoch, posts made while they were out included; the
+   screen says so before the act.
+8. *A full removed set* cannot take another entry and would fail open, so the
+   contact is disconnected instead and their pair key refused.
+
 ---
 
 ## 11. What exists, and what Khwarizmi built

@@ -4,6 +4,7 @@
   import { tick } from "svelte";
   import Icon from "../Icon.svelte";
   import SocialPicture from "./SocialPicture.svelte";
+  import SocialUnheard from "./SocialUnheard.svelte";
   import { openContextMenu } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { renderMarkdown } from "../lib/markdown.js";
@@ -32,6 +33,7 @@
     await tick();
     more?.focus();
   }
+  let asking = $state(false); // the edit is held: this device may be out of date
   // Escape and the system back give up the edit or the erase, not the screen.
   $effect(() => {
     if (mode) return pushLayer("social-post", leave);
@@ -41,7 +43,7 @@
     openContextMenu(
       e,
       [
-        { label: "Edit", icon: "edit", onClick: () => ((draft = post.text), (failed = ""), (mode = "edit")) },
+        { label: "Edit", icon: "edit", onClick: () => ((draft = post.text), (failed = ""), (asking = false), (mode = "edit")) },
         { label: "Erase", icon: "trash", danger: true, onClick: () => ((failed = ""), (mode = "erase")) },
       ],
       { anchorEl: e.currentTarget },
@@ -50,17 +52,19 @@
 
   const tooLong = $derived(bytesOf(draft) > MAX_TEXT);
 
-  async function save(e) {
+  async function save(e, unheard = false) {
     e?.preventDefault();
     if (busy || tooLong) return;
     busy = true;
     failed = "";
     try {
-      const res = await api.socialEdit(post.id, draft);
+      asking = false;
+      const res = await api.socialEdit(post.id, draft, unheard);
       leave();
       await onchanged(res?.unsent ? "Edited here. No store has the edit yet, so your contacts still see the post as it was." : "");
     } catch (err) {
-      failed = `Not saved: ${humanError(err)}`;
+      if (err?.code === "social-unheard") asking = true;
+      else failed = `Not saved: ${humanError(err)}`;
     } finally {
       busy = false;
     }
@@ -119,6 +123,9 @@
   {#if mode === "edit"}
     <form class="edit" onsubmit={save}>
       <textarea bind:value={draft} rows="3" aria-label="Post text" use:focus></textarea>
+      {#if asking}
+        <SocialUnheard verb="Save anyway" {busy} onyes={() => save(null, true)} onno={() => (asking = false)} />
+      {/if}
       <div class="row">
         {#if tooLong}<span class="warn" role="status">Too long</span>{/if}
         <button type="button" class="link" onclick={leave}>Cancel</button>

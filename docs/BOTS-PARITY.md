@@ -118,11 +118,15 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SocialErase` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialFeed` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialFeedRefresh` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialKeepAsItIs` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialLetBack` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialPicture` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialPost` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialPosts` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialScreenClose` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialSetCard` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialShut` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
+| `SocialShutOut` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialStatus` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialStores` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |
 | `SocialTokenCancel` | human only: the person's own page, contacts and feed; what is posted there and who is connected is that person's decision |

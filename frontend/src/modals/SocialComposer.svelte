@@ -4,12 +4,13 @@
   // the account's sealed page values; chosen pictures only while the page is.
   let draft = $state({ text: "", shots: [] }); // shots are data URLs
   let sending = $state(false);
-  let outcome = $state({ error: "", note: "" });
+  let outcome = $state({ error: "", note: "", ask: false });
 </script>
 
 <script>
   import { tick } from "svelte";
   import Icon from "../Icon.svelte";
+  import SocialUnheard from "./SocialUnheard.svelte";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
   import { pickedPicture, redrawPicture } from "../lib/pickimage.js";
@@ -20,7 +21,7 @@
 
   if (!sending) {
     draft.text = acct.getItem(DRAFT_KEY) || "";
-    outcome = { error: "", note: "" };
+    outcome = { error: "", note: "", ask: false };
   }
 
   const left = $derived(MAX_TEXT - bytesOf(draft.text));
@@ -32,7 +33,7 @@
   async function choose(e) {
     const files = [...(e.target.files || [])];
     e.target.value = "";
-    outcome = { error: "", note: "" };
+    outcome = { error: "", note: "", ask: false };
     choosing = true;
     for (const file of files) {
       try {
@@ -58,18 +59,22 @@
     box?.focus();
   }
 
-  async function send(e) {
+  // unheard is the person's yes to posting from a device that may not have
+  // heard of a shut-out: only the question below passes it.
+  async function send(e, unheard = false) {
     e?.preventDefault();
     if (!ready) return;
     sending = true;
-    outcome = { error: "", note: "" };
+    outcome = { error: "", note: "", ask: false };
     try {
-      const res = await sendDraft(draft, api.socialPost, acct);
+      const post = unheard ? (text, shots) => api.socialPost(text, shots, true) : api.socialPost;
+      const res = await sendDraft(draft, post, acct);
       if (res?.unsent) outcome.note = "Posted. It is saved here, and no store has it yet.";
       await onposted();
     } catch (err) {
       if (err?.code === "social-no-notes") onnonotes();
-      outcome.error = `Not posted: ${humanError(err)} Your post is still here.`;
+      if (err?.code === "social-unheard") outcome.ask = true;
+      else outcome.error = `Not posted: ${humanError(err)} Your post is still here.`;
     } finally {
       sending = false;
     }
@@ -116,6 +121,9 @@
     <span class="sr-only" role="status">{left < 0 ? "Too long to post" : ""}</span>
     <button type="submit" class="primary" disabled={!ready}>{sending ? "Posting…" : "Post"}</button>
   </div>
+  {#if outcome.ask}
+    <SocialUnheard verb="Post anyway" busy={!ready} onyes={() => send(null, true)} onno={() => (outcome.ask = false)} />
+  {/if}
   {#if outcome.error}<p class="msg error" role="alert">{outcome.error}</p>{/if}
   <p class="msg" role="status">{outcome.note}</p>
 </form>

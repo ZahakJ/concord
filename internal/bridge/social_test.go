@@ -29,6 +29,9 @@ type fakeSocial struct {
 	keep   bool // a failing change is kept all the same, as a publish failure is
 	// refresh, when set, runs inside PageFeedRefresh.
 	refresh func()
+	shut    []appsvc.PageShutPerson
+	// held: this device may not have heard; unheard: the last post's yes.
+	held, unheard bool
 }
 
 func (f *fakeSocial) note(format string, a ...any) {
@@ -47,6 +50,10 @@ func (f *fakeSocial) PageSetCard(_ context.Context, name, note string) error {
 func (f *fakeSocial) PagePosts() ([]appsvc.PagePostView, error) { f.note("posts"); return f.posts, nil }
 func (f *fakeSocial) PagePost(_ context.Context, in appsvc.PagePostInput) (string, error) {
 	f.note("post %s %d", in.Text, len(in.Pictures))
+	f.unheard = in.Unheard
+	if f.held && !in.Unheard {
+		return "", appsvc.ErrPageUnheard
+	}
 	if f.err != nil && !f.keep {
 		return "", f.err
 	}
@@ -55,6 +62,9 @@ func (f *fakeSocial) PagePost(_ context.Context, in appsvc.PagePostInput) (strin
 }
 func (f *fakeSocial) PageEdit(_ context.Context, id, text string) error {
 	f.note("edit %s %s", id, text)
+	if f.held {
+		return appsvc.ErrPageUnheard
+	}
 	if f.err == nil || f.keep {
 		for i := range f.posts {
 			if f.posts[i].ID == id {
@@ -63,6 +73,24 @@ func (f *fakeSocial) PageEdit(_ context.Context, id, text string) error {
 		}
 	}
 	return f.err
+}
+func (f *fakeSocial) PageEditUnheard(ctx context.Context, id, text string) error {
+	f.note("edit-unheard %s", id)
+	f.held = false
+	return f.PageEdit(ctx, id, text)
+}
+func (f *fakeSocial) PageShutOut(_ context.Context, id string) error {
+	f.note("shutout %s", id)
+	return f.err
+}
+func (f *fakeSocial) PageLetBack(_ context.Context, id string) error {
+	f.note("letback %s", id)
+	return f.err
+}
+func (f *fakeSocial) PageKeepAsItIs(id string) error { f.note("keep %s", id); return f.err }
+func (f *fakeSocial) PageShutStatus() ([]appsvc.PageShutPerson, error) {
+	f.note("shut")
+	return f.shut, f.err
 }
 func (f *fakeSocial) PageErase(_ context.Context, id string) error {
 	f.note("erase %s", id)
@@ -418,25 +446,25 @@ func TestSocialPostKeptAndSent(t *testing.T) {
 	ok := []appsvc.PageStoreView{{Admitted: true}}
 	f := &fakeSocial{on: true, stores: ok}
 	b := socialBridge(f)
-	got, err := b.SocialPost("hi", []string{dataURL(4)})
+	got, err := b.SocialPost("hi", []string{dataURL(4)}, false)
 	if err != nil || got != (SocialPosted{ID: "p1"}) || !slices.Contains(f.calls, "post hi 1") {
 		t.Fatalf("%+v %v %v", got, err, f.calls)
 	}
 	// A store that did not take it: kept, and said to be unsent.
 	f.err, f.keep = errors.New("store x: down"), true
-	if got, err = b.SocialPost("hi", nil); err != nil || got != (SocialPosted{ID: "p1", Unsent: true}) {
+	if got, err = b.SocialPost("hi", nil, false); err != nil || got != (SocialPosted{ID: "p1", Unsent: true}) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// Not kept at all: a failure, so the page keeps the draft.
 	f.keep = false
-	if got, err = b.SocialPost("hi", nil); err == nil || got.ID != "" {
+	if got, err = b.SocialPost("hi", nil, false); err == nil || got.ID != "" {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// No store would take it though none failed.
 	f.err = nil
 	for _, s := range []appsvc.PageStoreView{{}, {Admitted: true, NeedCode: true}, {Admitted: true, Removed: true}, {Admitted: true, Token: true}} {
 		f.stores = []appsvc.PageStoreView{s}
-		if got, err = b.SocialPost("hi", nil); err != nil || !got.Unsent {
+		if got, err = b.SocialPost("hi", nil, false); err != nil || !got.Unsent {
 			t.Fatalf("%+v: %+v %v", s, got, err)
 		}
 	}
@@ -459,7 +487,7 @@ func TestSocialPostRefusals(t *testing.T) {
 		"too large":     {"x", []string{dataURL(socialPicturesMax/2 + 1), dataURL(socialPicturesMax / 2)}},
 	} {
 		var coded *CodedError
-		if _, err := b.SocialPost(c.text, c.pics); !errors.As(err, &coded) || coded.Code != CodeSocialRefused {
+		if _, err := b.SocialPost(c.text, c.pics, false); !errors.As(err, &coded) || coded.Code != CodeSocialRefused {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -473,7 +501,7 @@ func TestSocialChangesThatDidNotReachAStore(t *testing.T) {
 	f := &fakeSocial{on: true, stores: []appsvc.PageStoreView{{Admitted: true}}}
 	b := socialBridge(f)
 	set := func() (SocialSaved, error) { return b.SocialSetCard("n", "o") }
-	edit := func() (SocialSaved, error) { return b.SocialEdit("p1", "new") }
+	edit := func() (SocialSaved, error) { return b.SocialEdit("p1", "new", false) }
 	erase := func() (SocialSaved, error) { return b.SocialErase("p1") }
 	for name, call := range map[string]func() (SocialSaved, error){"card": set, "edit": edit, "erase": erase} {
 		for _, c := range []struct {
@@ -657,6 +685,9 @@ func TestSocialErrorWords(t *testing.T) {
 		{pages.ErrTooLong, CodeSocialRefused},
 		{pages.ErrTooMany, CodeSocialRefused},
 		{appsvc.ErrPagePicture, CodeSocialRefused},
+		{appsvc.ErrPageUnheard, CodeSocialUnheard},
+		{appsvc.ErrPageShutOut, CodeSocialRefused},
+		{appsvc.ErrPageNoContact, CodeSocialRefused},
 		{appsvc.ErrPageStoreRemoved, CodeSocialStore},
 		{appsvc.ErrPageTokenAlone, CodeSocialStore},
 		{appsvc.ErrPageTokenNotYet, CodeSocialStore},
@@ -672,6 +703,36 @@ func TestSocialErrorWords(t *testing.T) {
 	}
 }
 
+// A held post says so with its own code, and goes only when the page passes
+// the person's yes, which nothing does for it.
+func TestSocialUnheardNeedsTheYes(t *testing.T) {
+	f := &fakeSocial{on: true, held: true, stores: []appsvc.PageStoreView{{Admitted: true}}, posts: []appsvc.PagePostView{{ID: "p1", Text: "old"}}}
+	b := socialBridge(f)
+	arg := func(v ...any) (out []json.RawMessage) {
+		for _, a := range v {
+			j, _ := json.Marshal(a)
+			out = append(out, j)
+		}
+		return out
+	}
+	var coded *CodedError
+	// The page's older two arguments are no yes.
+	for _, c := range []struct {
+		method string
+		args   []any
+	}{{"SocialPost", []any{"T", []string{}}}, {"SocialPost", []any{"T", []string{}, false}}, {"SocialEdit", []any{"p1", "E"}}} {
+		if _, err := b.Dispatch(c.method, arg(c.args...)); !errors.As(err, &coded) || coded.Code != CodeSocialUnheard {
+			t.Errorf("%s %v: %v", c.method, c.args, err)
+		}
+	}
+	if _, err := b.Dispatch("SocialPost", arg("T", []string{}, true)); err != nil || !f.unheard {
+		t.Fatalf("with the yes: %v %v", err, f.unheard)
+	}
+	if _, err := b.Dispatch("SocialEdit", arg("p1", "E", true)); err != nil || f.posts[0].Text != "E" {
+		t.Fatalf("edit with the yes: %v %v", err, f.posts[0])
+	}
+}
+
 // The page sends arguments by place; each must arrive at its own.
 func TestSocialDispatchArguments(t *testing.T) {
 	f := &fakeSocial{on: true, stores: []appsvc.PageStoreView{{Admitted: true}}, posts: []appsvc.PagePostView{{ID: "p1"}}}
@@ -684,6 +745,11 @@ func TestSocialDispatchArguments(t *testing.T) {
 		{"SocialSetCard", []any{"N", "O"}, "setcard N O"},
 		{"SocialPost", []any{"T", []string{dataURL(1)}}, "post T 1"},
 		{"SocialEdit", []any{"p1", "E"}, "edit p1 E"},
+		{"SocialEdit", []any{"p1", "E", true}, "edit-unheard p1"},
+		{"SocialShutOut", []any{"c1"}, "shutout c1"},
+		{"SocialLetBack", []any{"c1"}, "letback c1"},
+		{"SocialKeepAsItIs", []any{"c1"}, "keep c1"},
+		{"SocialShut", nil, "shut"},
 		{"SocialAddStore", []any{testStorePath, "K"}, "addstore " + testStorePath + " K"},
 		{"SocialCodeMake", []any{true}, fmt.Sprintf("make %d", pages.ModeMeet)},
 		{"SocialCodeRedeem", []any{"C", true}, "redeem C true"},

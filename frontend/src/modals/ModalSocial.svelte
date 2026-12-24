@@ -12,18 +12,21 @@
   import SocialConnect from "./SocialConnect.svelte";
   import SocialPicture from "./SocialPicture.svelte";
   import SocialPost from "./SocialPost.svelte";
+  import SocialShutContact from "./SocialShutContact.svelte";
+  import SocialShutNotices from "./SocialShutNotices.svelte";
   import { S } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
   import { pushLayer } from "../lib/navstack.svelte.js";
   import { plural } from "../lib/plural.js";
-  import { keysOf, nameOf, offlineNow, postKey, postsBy, visiblePosts, whyLine } from "../lib/social.js";
+  import { keysOf, nameOf, offlineNow, postKey, postsBy, shutNotices, visiblePosts, whyLine } from "../lib/social.js";
 
   let { onClose } = $props();
 
   let feed = $state(null);
   let stores = $state(null);
   let warnings = $state([]);
+  let shut = $state([]); // who is shut out, and what of it is not settled
   let shown = $state(null); // the posts on screen since this visit began
   let refreshing = $state(false);
   let unreached = $state(false);
@@ -86,9 +89,10 @@
 
   async function loadSide() {
     try {
-      const [s, w] = await Promise.all([api.socialStores(), api.socialWarnings()]);
+      const [s, w, out] = await Promise.all([api.socialStores(), api.socialWarnings(), api.socialShut()]);
       stores = s || [];
       warnings = w || [];
+      shut = out || [];
     } catch (err) {
       fail(err);
     }
@@ -309,6 +313,15 @@
         {/if}
       {/if}
 
+      {#if view.kind === "feed"}
+        <SocialShutNotices
+          entries={shutNotices(shut)}
+          {people}
+          onchanged={reload}
+          onperson={(id) => open({ kind: "person", id })}
+        />
+      {/if}
+
       {#if view.kind === "feed" && feed}
         {#if firstRun}
           <p class="lead">
@@ -360,8 +373,17 @@
             {/if}
           </div>
         </div>
+        {#if view.id}
+          {@const entry = shut.find((e) => e.id === view.id)}
+          <SocialShutNotices entries={entry?.lost ? [entry] : []} {people} onchanged={reload} />
+          {#key view.id}
+            <SocialShutContact id={view.id} name={nameOf(person)} shut={!!person?.shut} {entry} onchanged={reload} />
+          {/key}
+        {/if}
         {@render postList(theirs)}
-        {#if !theirs.length}<p class="note">No posts here yet.</p>{/if}
+        {#if !theirs.length}
+          <p class="note">{person?.shut ? "Their posts are not read while they are shut out." : "No posts here yet."}</p>
+        {/if}
       {:else if view.kind === "connect"}
         <SocialConnect {contacts} onchanged={loadFeed} onconnected={refresh} onnonotes={nonotes} hasStore={!firstRun} onperson={(id) => open({ kind: "person", id })} />
         <button type="button" class="link stores" onclick={() => open({ kind: "stores" })}>Your stores</button>

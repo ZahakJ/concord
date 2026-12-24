@@ -19,6 +19,11 @@ import {
   postTime,
   postsBy,
   sendDraft,
+  shutLost,
+  shutNotices,
+  shutState,
+  shutStoreLine,
+  shutWaiting,
   timeLeft,
   visiblePosts,
   whyLine,
@@ -111,6 +116,46 @@ test("offline is the browser, the core out of reach, or every store silent", () 
   assert.equal(offlineNow({ people: [{ id: "" }, away] }), false, "one contact's store down is not this device offline");
   assert.equal(offlineNow({ people: [{ id: "" }, away, fine] }), false);
   assert.equal(offlineNow({ people: [{ id: "" }] }), false);
+  assert.equal(offlineNow({ people: [{ id: "" }, away, { id: "c", shut: true }] }), true);
+});
+
+test("a shut-out not on every store is never worded as done", () => {
+  const entry = { id: "a", out: true, done: false, lost: false, waiting: [] };
+  assert.match(shutState(entry), /not finished/);
+  assert.doesNotMatch(shutState(entry), /^Shut out/);
+  assert.match(shutState({ ...entry, done: true }), /^Shut out\./);
+  assert.match(shutState({ ...entry, done: true, waiting: [{}] }), /Not every device/);
+  assert.match(shutState({ ...entry, done: true, unknown: true }), /Not every device/);
+  assert.match(shutState({ ...entry, out: false }), /not finished/);
+  assert.equal(shutState({ ...entry, out: false, done: true }), "");
+  assert.equal(shutState({ ...entry, lost: true }), "");
+  assert.equal(shutState(undefined), "");
+  assert.match(shutStoreLine({ id: "12D3KooWabcdef", has: false }), /abcdef: not there yet/);
+  assert.match(shutStoreLine({ id: "x", has: true }), /has the change/);
+});
+
+test("an undone act asks, and devices that have not heard are named", () => {
+  assert.match(shutLost({ out: false }, "Sam").line, /^Sam is in again\. Shut them out again\?$/);
+  assert.match(shutLost({ out: true }, "Sam").line, /shut out again\. Let them back in again\?$/);
+  const w = (out, ...names) => shutWaiting({ out, waiting: names.map((name) => ({ name })) }, "Sam");
+  assert.equal(w(true), "");
+  assert.match(w(true, "Laptop"), /^Laptop has not confirmed shutting out Sam\..*may still open/);
+  assert.match(w(false, "Laptop"), /^Laptop has not confirmed letting Sam back in\..*may not open/);
+  assert.match(w(true, ""), /^Another device has not/);
+  assert.match(w(true, "Laptop", ""), /^Laptop and another device have not/);
+  assert.match(w(true, "", ""), /^2 other devices have not/);
+  const quiet = { done: true, lost: false, waiting: [] };
+  const loud = [{ ...quiet, done: false }, { ...quiet, lost: true }, { ...quiet, waiting: [{}] }];
+  assert.deepEqual(shutNotices([quiet, ...loud]), loud);
+  assert.deepEqual(shutNotices(null), []);
+});
+
+test("a held post goes only on a yes", () => {
+  // Only the question's own button passes the third argument.
+  assert.match(src("lib/api.js"), /socialPost: \(text, pictures, unheard = false\)/);
+  assert.match(src("lib/api.js"), /socialEdit: \(id, text, unheard = false\)/);
+  assert.match(src("modals/SocialComposer.svelte"), /onyes=\{\(\) => send\(null, true\)\}/);
+  assert.match(src("modals/SocialPost.svelte"), /onyes=\{\(\) => save\(null, true\)\}/);
 });
 
 test("sizes, names and a code's time", () => {

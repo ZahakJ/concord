@@ -64,7 +64,10 @@
 
   const done = $derived.by(() => {
     if (!newest) return "";
-    const name = contacts.find((c) => c.id === newest)?.name?.trim();
+    const who = contacts.find((c) => c.id === newest);
+    const name = who?.name?.trim();
+    // A new code does not undo a shut-out; say so rather than imply it.
+    if (who?.shut) return `${nameOf(who)} is still shut out. Let them back in from their page.`;
     return name ? `Connected with ${name}.` : "Connected.";
   });
   const left = $derived(code ? timeLeft(code.expires, now) : "");
@@ -236,8 +239,6 @@
   {#if !hasStore}
     <p class="warn">You have no store yet. Add one first: whoever connects now has nothing of yours to read, and has to connect again once you have one.</p>
   {/if}
-  <p class="note">There is no way yet to shut a person out: once connected, they can go on reading your posts.</p>
-
   {#if contacts.length}
     <h4>Your contacts</h4>
     <ul class="people">
@@ -247,7 +248,7 @@
             <SocialPicture face author={c.id} hasPic={c.pic} name={nameOf(c)} size={32} />
             <span class="who">
               <span class="name">{nameOf(c)}</span>
-              <span class="note">{c.met ? "You met in person" : "You have not met in person"}</span>
+              <span class="note">{c.shut ? "Shut out" : c.met ? "You met in person" : "You have not met in person"}</span>
             </span>
           </button>
         </li>

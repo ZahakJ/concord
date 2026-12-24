@@ -26,6 +26,11 @@ type socialCore interface {
 	PagePosts() ([]appsvc.PagePostView, error)
 	PagePost(ctx context.Context, in appsvc.PagePostInput) (string, error)
 	PageEdit(ctx context.Context, id, text string) error
+	PageEditUnheard(ctx context.Context, id, text string) error
+	PageShutOut(ctx context.Context, contact string) error
+	PageLetBack(ctx context.Context, contact string) error
+	PageKeepAsItIs(contact string) error
+	PageShutStatus() ([]appsvc.PageShutPerson, error)
 	PageErase(ctx context.Context, id string) error
 	PageStores() ([]appsvc.PageStoreView, error)
 	PageAddStore(ctx context.Context, path, code string) error
@@ -121,6 +126,12 @@ func socialError(err error) error {
 		return coded(CodeSocialRefused, "That is too many. A page holds 500 posts, 10 pictures a post and 512 contacts.")
 	case errors.Is(err, appsvc.ErrPagePicture):
 		return coded(CodeSocialRefused, "One of those pictures cannot be scaled for your page.")
+	case errors.Is(err, appsvc.ErrPageUnheard):
+		return coded(CodeSocialUnheard, "Another device of yours may have shut someone out that this one has not heard about.")
+	case errors.Is(err, appsvc.ErrPageShutOut):
+		return coded(CodeSocialRefused, "You have shut this person out.")
+	case errors.Is(err, appsvc.ErrPageNoContact):
+		return coded(CodeSocialRefused, "That person is not in your contacts.")
 	case errors.Is(err, appsvc.ErrPageStoreRemoved):
 		return coded(CodeSocialStore, "That store's operator removed your page.")
 	case errors.Is(err, appsvc.ErrPageTokenAlone), errors.Is(err, appsvc.ErrPageTokenNotYet):
@@ -257,8 +268,9 @@ func socialPictures(urls []string) ([][]byte, error) {
 	return out, nil
 }
 
-// SocialPost puts a post on the page. pictures are data URLs.
-func (b *Bridge) SocialPost(text string, pictures []string) (SocialPosted, error) {
+// SocialPost puts a post on the page. pictures are data URLs. unheard is
+// the person's yes to social-unheard: the page passes it only after asking.
+func (b *Bridge) SocialPost(text string, pictures []string, unheard bool) (SocialPosted, error) {
 	c, err := b.social()
 	if err != nil {
 		return SocialPosted{}, err
@@ -272,7 +284,7 @@ func (b *Bridge) SocialPost(text string, pictures []string) (SocialPosted, error
 	}
 	ctx, cancel := b.socialContext()
 	defer cancel()
-	id, err := c.PagePost(ctx, appsvc.PagePostInput{Text: text, Pictures: raw})
+	id, err := c.PagePost(ctx, appsvc.PagePostInput{Text: text, Pictures: raw, Unheard: unheard})
 	// An id with an error is a post kept here that a store did not take.
 	if id == "" {
 		if err == nil {
@@ -283,8 +295,8 @@ func (b *Bridge) SocialPost(text string, pictures []string) (SocialPosted, error
 	return SocialPosted{ID: id, Unsent: err != nil || !socialHasStore(c)}, nil
 }
 
-// SocialEdit changes a post's text.
-func (b *Bridge) SocialEdit(id, text string) (SocialSaved, error) {
+// SocialEdit changes a post's text. unheard is as SocialPost's.
+func (b *Bridge) SocialEdit(id, text string, unheard bool) (SocialSaved, error) {
 	c, err := b.social()
 	if err != nil {
 		return SocialSaved{}, err
@@ -296,7 +308,11 @@ func (b *Bridge) SocialEdit(id, text string) (SocialSaved, error) {
 	}
 	ctx, cancel := b.socialContext()
 	defer cancel()
-	err = c.PageEdit(ctx, id, text)
+	edit := c.PageEdit
+	if unheard {
+		edit = c.PageEditUnheard
+	}
+	err = edit(ctx, id, text)
 	if err != nil {
 		if p, ok := socialPost(c, id); !ok || p.Text != text {
 			return SocialSaved{}, socialError(err)

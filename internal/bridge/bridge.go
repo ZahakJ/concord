@@ -5847,9 +5847,9 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "SocialPosts":
 		return b.SocialPosts()
 	case "SocialPost":
-		return b.SocialPost(argStr(args, 0), argStrs(args, 1))
+		return b.SocialPost(argStr(args, 0), argStrs(args, 1), argBool(args, 2))
 	case "SocialEdit":
-		return b.SocialEdit(argStr(args, 0), argStr(args, 1))
+		return b.SocialEdit(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "SocialErase":
 		return b.SocialErase(argStr(args, 0))
 	case "SocialStores":
@@ -5874,6 +5874,14 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.SocialPicture(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argBool(args, 4))
 	case "SocialWarnings":
 		return b.SocialWarnings()
+	case "SocialShutOut":
+		return nil, b.SocialShutOut(argStr(args, 0))
+	case "SocialLetBack":
+		return nil, b.SocialLetBack(argStr(args, 0))
+	case "SocialKeepAsItIs":
+		return nil, b.SocialKeepAsItIs(argStr(args, 0))
+	case "SocialShut":
+		return b.SocialShut()
 	case "SocialScreenClose":
 		return nil, b.SocialScreenClose(argStr(args, 0))
 	case "PageValues":

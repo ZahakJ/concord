@@ -40,6 +40,8 @@ const WHY = {
   unreachable: "Their store did not answer. Showing what is already here.",
   "no-store": "They had no store yet when you connected.",
   waiting: "Not read yet.",
+  forked:
+    "Their devices disagree about who can read their page. Showing what is already here until they settle it.",
   failed: "Their page could not be read.",
 };
 
@@ -59,7 +61,8 @@ export function postTime(at) {
 // core does the fetching, and often from another machine.
 export function offlineNow({ unreached, people }) {
   if (unreached) return true;
-  const contacts = (people || []).filter((p) => p.id);
+  // A shut-out contact is not read, so says nothing about the line.
+  const contacts = (people || []).filter((p) => p.id && !p.shut);
   // One contact's store being down says nothing of this device: it has its
   // own line (whyLine).
   return contacts.length > 1 && contacts.every((p) => p.why === "unreachable");
@@ -114,3 +117,48 @@ export async function sendDraft(draft, post, store) {
   keepDraft(store, "");
   return res;
 }
+
+// Shutting out. The entries are the core's (internal/app/page_shut.go): out is
+// how the record holds the contact now, done that every store which could
+// serve an older door serves the change, lost that another device of the
+// account undid what was done here.
+
+// shutState is the one line on a contact's page, "" when there is nothing to
+// say. An act that is not on every store is never worded as done.
+export function shutState(e) {
+  if (!e || e.lost) return "";
+  if (e.out) {
+    if (!e.done) return "Shutting them out is not finished. Where a store has not got the change, they may still read.";
+    return e.unknown || e.waiting?.length
+      ? "Shut out on your stores. Not every device of yours has confirmed it."
+      : "Shut out. Nothing new of yours opens for them.";
+  }
+  return e.done ? "" : "Letting them back in is not finished.";
+}
+
+export const shutStoreLine = (store) => `Store …${store.id.slice(-6)}: ${store.has ? "has the change" : "not there yet"}`;
+
+export function shutLost(e, name) {
+  return e.out
+    ? { line: `${name} is shut out again. Let them back in again?`, again: "Let them back in again" }
+    : { line: `${name} is in again. Shut them out again?`, again: "Shut them out again" };
+}
+
+// shutWaiting names the account's other devices that have not confirmed the
+// change to the contact name, "" when there are none.
+export function shutWaiting(e, name) {
+  const list = e?.waiting || [];
+  if (!list.length) return "";
+  const named = list.map((d) => d.name).filter(Boolean);
+  const rest = list.length - named.length;
+  if (rest) named.push(rest > 1 ? `${rest} other devices` : named.length ? "another device" : "Another device");
+  const who = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+  const many = list.length > 1;
+  const what = e.out ? `shutting out ${name}` : `letting ${name} back in`;
+  const risk = e.out ? "may still open for them" : "may not open for them";
+  return `${who} ${many ? "have" : "has"} not confirmed ${what}. Open Concord ${many ? "on them" : "there"}: until then a post from ${many ? "them" : "it"} ${risk}.`;
+}
+
+// shutNotices is what the feed says without being asked: an act undone, one
+// not finished, or a device that has not heard.
+export const shutNotices = (entries) => (entries || []).filter((e) => e.lost || !e.done || e.waiting?.length);
