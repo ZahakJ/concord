@@ -216,6 +216,41 @@ public class ShareHeldTest {
         assertEquals(0, held(ctx, ALICE).getJSONArray("files").length());
     }
 
+    /**
+     * A share that arrived and was never put into a tray (the app was closed
+     * before the page took it) is the account's that was on the phone when
+     * it came: an unlink or erase before the next start must not hand it to
+     * the next account, which it did when only placing a chip recorded one.
+     */
+    @Test
+    public void aShareNeverPlacedIsStillTheAccountsItWasSharedTo() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        java.util.function.Supplier<String> was = ShareIntake.accountNow;
+        try {
+            ShareIntake.accountNow = () -> ALICE;
+            ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1);
+            ShareIntake.accountNow = () -> "";
+            ShareIntake.deferred(Uri.parse("content://test.gallery/video/quiet.mp4"), "video/*", "quiet.mp4", "video/mp4", 1);
+        } finally {
+            ShareIntake.accountNow = was;
+        }
+
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        JSONArray files = held(ctx, BOB).getJSONArray("files");
+        // Shared with no account on the phone: whoever sets one up may have it.
+        assertEquals(1, files.length());
+        assertEquals("quiet.mp4", files.getJSONObject(0).getString("name"));
+        // And Alice's is forgotten, not kept for her.
+        JSONArray left = held(ctx, ALICE).getJSONArray("files");
+        assertEquals(1, left.length());
+        assertEquals("quiet.mp4", left.getJSONObject(0).getString("name"));
+        ShareIntake.clearHeld();
+    }
+
     @Test
     public void theSameAccountGetsItsSharesBack() throws Exception {
         Robolectric.setupContentProvider(Gallery.class, "test.gallery");

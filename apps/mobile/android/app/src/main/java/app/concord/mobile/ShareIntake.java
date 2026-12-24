@@ -479,10 +479,12 @@ final class ShareIntake {
          */
         final String channel;
         /**
-         * The account whose tray that was, as its fingerprint, or "" before
-         * the page placed it. A page signed in as anyone else is never
-         * offered it (heldShares): the device was unlinked or erased, or
-         * another account set up, without the page hearing of it.
+         * The account it was shared to, as its fingerprint: the account on
+         * the device when it arrived (deferred), or the one whose tray its
+         * chip went into (placeDeferred); "" when the device had none. A page
+         * signed in as anyone else is never offered it (heldShares): the
+         * device was unlinked or erased, or another account set up, without
+         * the page hearing of it.
          */
         final String account;
 
@@ -515,10 +517,32 @@ final class ShareIntake {
     private static volatile File heldFile;
     private static boolean heldLoaded;
 
+    /**
+     * The account on the device as a share arrives, or "" with none (or none
+     * the core can name). Replaced by tests, which have no core.
+     */
+    static java.util.function.Supplier<String> accountNow = ShareIntake::deviceAccount;
+
+    private static String deviceAccount() {
+        Node n = NodeHolder.get();
+        if (n == null) return "";
+        try {
+            JSONObject r = new JSONObject(n.dispatchJSON("LockedAccount", "[]")).optJSONObject("result");
+            String fp = r == null ? "" : r.optString("fingerprint", "");
+            return accountId(fp) ? fp : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     static JSObject deferred(Uri uri, String intentType, String name, String type, long size) {
         String token = UUID.randomUUID().toString().replace("-", "");
+        // Whose share it is from the start: one never placed in a tray would
+        // otherwise carry no account, and an unlink or erase while no page
+        // was open would hand it to the next account on the phone.
+        String acct = accountNow.get();
         synchronized (held) {
-            held.put(token, new Held(uri, intentType, name, type, size));
+            held.put(token, new Held(uri, intentType, name, type, size, "", accountId(acct) ? acct : ""));
             while (held.size() > MAX_DEFERRED) {
                 String oldest = held.keySet().iterator().next();
                 held.remove(oldest);
