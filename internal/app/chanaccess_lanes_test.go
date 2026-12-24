@@ -110,6 +110,7 @@ var streamLanes = map[string]laneClass{
 	"/concord/link/2.0.0":               laneOwn,
 	"/concord/profile/1.0.0":            lanePublic,
 	"/concord/release/1.0.0":            lanePublic,
+	"/concord/page-pair/1.0.0":          laneNone, // Social: two accounts' keys and grants for their pages; no guild, no channel
 	"/concord/nobody-speaks-this/1.0.0": laneNone,
 	"/concord/rawbench/1":               laneNone,
 	"/concord/test-echo/1.0.0":          laneNone,
