@@ -19,7 +19,7 @@
   import { humanError } from "../lib/errors.js";
   import { pushLayer } from "../lib/navstack.svelte.js";
   import { plural } from "../lib/plural.js";
-  import { keysOf, nameOf, offlineNow, postKey, postsBy, shutNotices, visiblePosts, whyLine } from "../lib/social.js";
+  import { keysOf, nameOf, offlineNow, postKey, postsBy, shutNotices, visiblePosts, whyLine, within } from "../lib/social.js";
 
   let { onClose } = $props();
 
@@ -86,21 +86,27 @@
 
   async function loadFeed() {
     try {
-      const f = await api.socialFeed();
+      const f = await within(api.socialFeed());
       if (f) feed = f;
     } catch (err) {
       fail(err);
     }
   }
 
+  let soon; // the next try while the stores are not known
   async function loadSide() {
     try {
-      const [s, w, out] = await Promise.all([api.socialStores(), api.socialWarnings(), api.socialShut()]);
+      const [s, w, out] = await within(Promise.all([api.socialStores(), api.socialWarnings(), api.socialShut()]));
       stores = s || [];
       warnings = w || [];
       shut = out || [];
     } catch (err) {
       fail(err);
+      // Until it is known which stores there are, the screen can offer
+      // neither the first store nor a post: asked again soon, not in a minute.
+      if (stores !== null || gone) return;
+      clearTimeout(soon);
+      soon = setTimeout(refresh, 5000);
     }
   }
 
@@ -119,7 +125,7 @@
     refreshing = true;
     now = Date.now();
     try {
-      const f = await api.socialFeedRefresh();
+      const f = await within(api.socialFeedRefresh(), 90_000); // the core gives it 60 s
       unreached = false;
       noNotes = false;
       problem = "";
@@ -152,6 +158,7 @@
     window.addEventListener("pagehide", onPageHide);
     return () => {
       clearInterval(timer);
+      clearTimeout(soon);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", refresh);
       window.removeEventListener("pagehide", onPageHide);
@@ -272,7 +279,7 @@
       <p class="state" role="status">
         {#if offline}
           Offline. Showing what is already on this device.
-        {:else if !feed}
+        {:else if !feed || !stores}
           {problem ? "" : "Loading…"}
         {:else if refreshing && !shown}
           <!-- The first one only: said every minute it is noise. -->
@@ -335,7 +342,7 @@
             operator gives you its address and a code.
           </p>
           {@render storeForm()}
-        {:else}
+        {:else if stores}
           <SocialComposer onposted={() => changed("")} onnonotes={nonotes} />
         {/if}
 

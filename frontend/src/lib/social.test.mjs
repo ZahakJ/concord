@@ -28,6 +28,7 @@ import {
   timeLeft,
   visiblePosts,
   whyLine,
+  within,
 } from "./social.js";
 import { makePictures } from "./socialpics.js";
 import { renderMarkdown } from "./markdown.js";
@@ -245,6 +246,15 @@ test("pictures: the least used unshown ones go, and an erase drops its own", asy
   assert.deepEqual(dropped, ["blob:0"], "over the bound, the unshown one goes and the shown one stays");
   pics.forget("/p2/");
   assert.deepEqual(dropped, ["blob:0", "blob:1"]);
+});
+
+test("a call the core never answers fails, in words", async () => {
+  assert.equal(await within(Promise.resolve(3), 20), 3);
+  await assert.rejects(within(Promise.reject(new Error("no")), 20), /^Error: no$/);
+  await assert.rejects(within(new Promise(() => {}), 20), /did not answer/);
+  const screen = src("modals/ModalSocial.svelte");
+  for (const call of ["Feed", "FeedRefresh", "Stores"]) assert.doesNotMatch(screen, new RegExp(`await api\\.social${call}\\(`));
+  assert.match(screen, /if \(stores !== null \|\| gone\) return;[\s\S]{0,80}setTimeout\(refresh, 5000\)/);
 });
 
 test("a post's time is one a date can hold, or none", () => {

@@ -30,6 +30,16 @@ export function visiblePosts(posts, shown) {
 
 export const postsBy = (posts, author) => posts.filter((p) => p.author === author);
 
+// within is a call of the core's that must not leave the screen waiting for
+// ever: past ms it fails, in words, and the screen offers another try.
+export function within(call, ms = 20_000) {
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => no(new Error("Concord did not answer.")), ms);
+  });
+  return Promise.race([call, late]).finally(() => clearTimeout(timer));
+}
+
 const WHY = {
   "used-up": "Today's reading of this contact is used up. It starts again tomorrow.",
   reconnect: "Connect with them again by code to read their posts.",
