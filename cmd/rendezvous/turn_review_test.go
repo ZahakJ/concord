@@ -157,3 +157,60 @@ func TestHeaderlessConnectionBehindTheEdgeIsReported(t *testing.T) {
 	}
 	waitFor(t, "the refusal to be reported", func() bool { return r.ts.noProxyAt.Load() != 0 })
 }
+
+// A few addresses at their own cap could fill the whole table: eight
+// addresses holding turnConnsPerAddr each was every connection the relay
+// would take, and with credentials free to anyone everybody else was refused
+// for as long as they cared to hold them. At the ceiling a newcomer now takes
+// the place of the oldest connection of the address holding the most, when
+// that address holds more than the newcomer's would; an address that gave a
+// connection up cannot take it straight back, and among addresses holding
+// one each the newcomer is still refused (TestConnectionCeiling). Two
+// newcomers at once both get in.
+func TestFewAddressesCannotFillTheConnectionTable(t *testing.T) {
+	const max = 8
+	r := newRig(t, rigOpts{advertise: true, noCheck: true, maxConns: max})
+	var heavy []*relayprobe.End
+	for i := 0; i < max; i++ {
+		from := "127.0.12.1" // five
+		if i >= 5 {
+			from = "127.0.12.2" // three
+		}
+		e, err := r.try("", from)
+		if err != nil {
+			t.Fatalf("allocation %d from %s: %v", i+1, from, err)
+		}
+		t.Cleanup(e.Close)
+		heavy = append(heavy, e)
+	}
+	if liveAllocs(r) != max {
+		t.Fatalf("%d allocations live, want %d", liveAllocs(r), max)
+	}
+	// Two newcomers at once: the second must not take the first's place
+	// while the first is still being judged.
+	errs := make(chan error, 2)
+	for _, from := range []string{"127.0.12.3", "127.0.12.4"} {
+		go func(from string) {
+			e, err := r.try("", from)
+			if err == nil {
+				t.Cleanup(e.Close)
+			}
+			errs <- err
+		}(from)
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("a newcomer was refused while two addresses held the whole table: %v", err)
+		}
+	}
+	waitFor(t, "the heaviest address's oldest connections to make way", func() bool { return liveAllocs(r) == max })
+	for _, from := range []string{"127.0.12.1", "127.0.12.2"} {
+		if e, err := r.try("", from); err == nil {
+			e.Close()
+			t.Fatalf("%s took a place back at the ceiling", from)
+		}
+	}
+	if liveAllocs(r) != max {
+		t.Fatalf("%d allocations live, want %d", liveAllocs(r), max)
+	}
+}

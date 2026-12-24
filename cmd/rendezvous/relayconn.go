@@ -27,7 +27,13 @@ package main
 //     connection costs memory before it has said who it is, and an address
 //     limit is no limit to someone with a routed IPv6 prefix. At the ceiling
 //     the oldest connection that has not authenticated makes way for a new
-//     one; when every connection has authenticated the new one is refused;
+//     one. When every connection has authenticated, the new one waits (one of
+//     at most turnConnSlack) until its address is known, and then takes the
+//     place of the oldest connection of the address holding the most, if
+//     that address holds more than the newcomer's would; otherwise it is
+//     refused. A handful of addresses at turnConnsPerAddr each would
+//     otherwise fill the table, and with credentials free to anyone, keep
+//     everybody else out for as long as they liked;
 //   - what a client sends is read at no more than turnInRate. Past it the
 //     relay reads more slowly and TCP holds the sender back, so one
 //     connection cannot make the node parse at the speed of its link;
@@ -60,6 +66,14 @@ const (
 	turnWriteWithin = 5 * time.Second
 
 	turnMaxConns = 256
+	// turnConnSlack is how many connections past the ceiling may wait to say
+	// where they come from when every connection in the table has
+	// authenticated: each is cut within turnAuthWithin if it does not.
+	turnConnSlack = 32
+	// turnAuthGrace is how long a connection let in past the ceiling is
+	// spared the ceiling's eviction while the slack has room: long enough for
+	// its address to be read and judged (add).
+	turnAuthGrace = 2 * time.Second
 	// A call asks a handful of things a minute once it is up, and a dozen
 	// while ICE gathers.
 	turnAuthedAnswerRate  = 10.0
@@ -122,6 +136,7 @@ type connTable struct {
 	perKey map[string]int        // limitKey -> connections
 	byAddr map[string]*relayConn // addrKey of the client's address -> connection
 	all    map[*relayConn]struct{}
+	max    int // the ceiling, as wrap last read it
 }
 
 // wrap takes a connection just accepted, or returns nil when the relay holds
@@ -136,22 +151,38 @@ func (tb *connTable) wrap(c net.Conn, t *turnServer) *relayConn {
 	}
 	var evict *relayConn
 	tb.mu.Lock()
+	tb.max = max
 	if tb.all == nil {
 		tb.all = map[*relayConn]struct{}{}
 	}
 	if len(tb.all) >= max {
+		// The oldest connection that has not authenticated makes way, but
+		// not one let in past the ceiling within turnAuthGrace, until the
+		// slack is full: that newcomer waits to be judged by its address
+		// (add), and the next arrival must not take its place before it has
+		// had the chance.
+		full := len(tb.all) >= max+turnConnSlack
+		now := time.Now()
 		for o := range tb.all {
-			if !o.authed.Load() && (evict == nil || o.since.Before(evict.since)) {
+			if o.authed.Load() || (!full && o.over && now.Sub(o.since) < turnAuthGrace) {
+				continue
+			}
+			if evict == nil || o.since.Before(evict.since) {
 				evict = o
 			}
 		}
-		if evict == nil {
+		if evict == nil && full {
 			tb.mu.Unlock()
 			return nil
 		}
 		// Out of the table now, so that two arrivals do not both count on
-		// the one departure; Close does the rest.
-		delete(tb.all, evict)
+		// the one departure; Close does the rest. With none to evict, the
+		// newcomer waits past the ceiling for add to judge it by its address.
+		if evict != nil {
+			tb.dropLocked(evict)
+		} else {
+			rc.over = true
+		}
 	}
 	tb.all[rc] = struct{}{}
 	tb.mu.Unlock()
@@ -186,10 +217,35 @@ func (tb *connTable) add(rc *relayConn) error {
 	// pion keys an allocation on the client's address and port (the
 	// 5-tuple), so two live connections claiming one would share an
 	// allocation. Over a socket that cannot happen; behind the edge only a
-	// forged PROXY header could do it, and the second is refused.
+	// forged PROXY header could do it, and the second is refused, before it
+	// can make anyone else give way.
 	k := addrKeyOf(rc.client)
 	if tb.byAddr[k] != nil {
 		return errDupAddr
+	}
+	var evict *relayConn
+	if len(tb.all) > tb.max {
+		// Past the ceiling, let in by wrap with every connection authenticated.
+		heavy, most := "", 0
+		for k, n := range tb.perKey {
+			if n > most {
+				heavy, most = k, n
+			}
+		}
+		if most <= tb.perKey[rc.key]+1 {
+			return errTooManyConns
+		}
+		for o := range tb.all {
+			if o.added && o.key == heavy && (evict == nil || o.since.Before(evict.since)) {
+				evict = o
+			}
+		}
+		if evict == nil {
+			return errTooManyConns
+		}
+		tb.dropLocked(evict)
+		// Closed off the table's lock: Close takes it again in remove.
+		go func() { _ = evict.Close() }()
 	}
 	tb.perKey[rc.key]++
 	tb.byAddr[k] = rc
@@ -202,6 +258,12 @@ func (tb *connTable) add(rc *relayConn) error {
 func (tb *connTable) remove(rc *relayConn) {
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
+	tb.dropLocked(rc)
+}
+
+// dropLocked takes rc out of the table, so that two arrivals do not both count
+// on one departure; closing it is the caller's.
+func (tb *connTable) dropLocked(rc *relayConn) {
 	rc.dead = true
 	delete(tb.all, rc)
 	if !rc.added {
@@ -255,6 +317,7 @@ type relayConn struct {
 	last   atomic.Int64 // unix nanoseconds of the last byte either way
 	closed sync.Once
 	since  time.Time // when it was accepted
+	over   bool      // let in past the ceiling (wrap); set before it is shared
 
 	// The pace of reading, touched only by the goroutine that reads.
 	inTokens float64
