@@ -167,7 +167,7 @@ func (s *Service) pageFeedContacts() []pageFeedContact {
 		fc := pageFeedContact{id: id, met: c.Met, noStore: cl != nil && cl.Grant != nil && len(cl.Grant.Stores) == 0,
 			shut: s.pageContactShut(id)}
 		if cl != nil && fc.shut {
-			fc.name = cl.Name
+			fc.name = pageCardLine(cl.Name)
 		}
 		out = append(out, fc)
 	}

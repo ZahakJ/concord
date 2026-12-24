@@ -600,13 +600,16 @@ func (s *Service) PageShutStatus() ([]PageShutPerson, error) {
 	for key, a := range st.self.Acts {
 		cid, ok := pageContactID(key)
 		c, have := st.contacts[key]
-		if !ok || (have && c.Gone && !a.Full) {
+		// Gone without a shut-out is no longer a contact. Disconnected for want
+		// of room and here again is someone who connected anew: they are in,
+		// and must not be shown as out.
+		if !ok || (have && c.Gone != a.Full) {
 			continue
 		}
 		p := PageShutPerson{ID: key, Out: a.Full || pageOutOf(&st.self.Rec, cid), Full: a.Full,
 			Stores: []PageShutStore{}, Waiting: []PageShutDevice{}}
 		if cl := st.claims[key]; cl != nil {
-			p.Name = cl.Name
+			p.Name = pageCardLine(cl.Name)
 		}
 		p.Lost = a.Mine && !a.Full && !a.holds(&st.self.Rec, cid)
 		p.Done = !p.Lost

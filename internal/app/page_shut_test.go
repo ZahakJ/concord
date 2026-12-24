@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1034,7 +1035,7 @@ func TestPageShutFullSetDisconnects(t *testing.T) {
 	n := newPg5Net(t)
 	s := n.store()
 	a := shutOwner(t, n, 1, s)[0]
-	_, gone, _, P := shutReader(t, n, a, "Gil")
+	g, gone, _, P := shutReader(t, n, a, "Gil")
 	done, err := a.s.pageReady()
 	if err != nil {
 		t.Fatal(err)
@@ -1074,6 +1075,43 @@ func TestPageShutFullSetDisconnects(t *testing.T) {
 	}
 	if err := a.s.PageLetBack(shutCtx, gone); !errors.Is(err, ErrPageNoContact) {
 		t.Fatalf("let back a disconnected contact: %v", err)
+	}
+	// A new code lets them in, as the screen said it would: they have a row,
+	// and nothing says they are shut out.
+	pgConnect(t, a, g, pages.ModeLink)
+	_, P, _ = a.s.pg.st.contacts[gone].ContactKey()
+	if _, _, ok := shutRow(t, s, a.owner(), pages.RingPage, P); !ok {
+		t.Fatal("setup: connected again without a row")
+	}
+	if p := shutOf(t, a, gone); p != nil {
+		t.Fatalf("in again, and still said to be out: %+v", p)
+	}
+}
+
+// TestPageShutNameIsCleaned: the name kept for a contact who is not read is
+// the contact's own text, and is shown only as any card's name is.
+func TestPageShutNameIsCleaned(t *testing.T) {
+	n := newPg5Net(t)
+	s := n.store()
+	a := shutOwner(t, n, 1, s)[0]
+	_, gone, _, _ := shutReader(t, n, a, "Gil")
+	a.s.pageKeepName(gone, "a\u202egnp\nb")
+	if err := a.s.PageShutOut(shutCtx, gone); err != nil {
+		t.Fatal(err)
+	}
+	want := pageCardLine("a\u202egnp\nb")
+	if want == "" || strings.ContainsAny(want, "\u202e\n") {
+		t.Fatalf("setup: %q", want)
+	}
+	if p := shutOf(t, a, gone); p == nil || p.Name != want {
+		t.Fatalf("status %+v, want %q", p, want)
+	}
+	feed, err := a.s.PageFeedCached()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(feed.People, func(p PageFeedPerson) bool { return p.ID == gone && p.Shut && p.Name == want }) {
+		t.Fatalf("feed %+v, want %q", feed.People, want)
 	}
 }
 
