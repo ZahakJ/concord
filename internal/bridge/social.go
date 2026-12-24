@@ -23,6 +23,7 @@ type socialCore interface {
 	SocialOn() bool
 	PageCard() (*pages.Card, error)
 	PageSetCard(ctx context.Context, name, note string) error
+	PageSetCardUnheard(ctx context.Context, name, note string) error
 	PagePosts() ([]appsvc.PagePostView, error)
 	PagePost(ctx context.Context, in appsvc.PagePostInput) (string, error)
 	PageEdit(ctx context.Context, id, text string) error
@@ -181,15 +182,23 @@ func (b *Bridge) SocialCard() (SocialCardView, error) {
 	return SocialCardView{Name: card.Name, Note: card.Note}, nil
 }
 
-// SocialSetCard sets this account's card.
-func (b *Bridge) SocialSetCard(name, note string) (SocialSaved, error) {
+// SocialSetCard sets this account's card. unheard is as SocialPost's.
+func (b *Bridge) SocialSetCard(name, note string, unheard bool) (SocialSaved, error) {
 	c, err := b.social()
 	if err != nil {
 		return SocialSaved{}, err
 	}
 	ctx, cancel := b.socialContext()
 	defer cancel()
-	err = c.PageSetCard(ctx, name, note)
+	set := c.PageSetCard
+	if unheard {
+		set = c.PageSetCardUnheard
+	}
+	err = set(ctx, name, note)
+	if errors.Is(err, appsvc.ErrPageUnheard) {
+		// Held, not kept: said even when the card asked for is the one there.
+		return SocialSaved{}, socialError(err)
+	}
 	if err != nil {
 		// Kept here and not sent is not a failure to save: see which.
 		if card, cerr := c.PageCard(); cerr != nil || card == nil || card.Name != name || card.Note != note {
@@ -313,6 +322,9 @@ func (b *Bridge) SocialEdit(id, text string, unheard bool) (SocialSaved, error) 
 		edit = c.PageEditUnheard
 	}
 	err = edit(ctx, id, text)
+	if errors.Is(err, appsvc.ErrPageUnheard) {
+		return SocialSaved{}, socialError(err) // held, as in SocialSetCard
+	}
 	if err != nil {
 		if p, ok := socialPost(c, id); !ok || p.Text != text {
 			return SocialSaved{}, socialError(err)

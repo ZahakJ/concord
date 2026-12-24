@@ -1,22 +1,29 @@
 <script>
   // A contact's menu on their page: shut them out or let them back in, one
   // plain question first, and where the change has got to.
+  import { tick } from "svelte";
   import Icon from "../Icon.svelte";
   import { openContextMenu } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
   import { pushLayer } from "../lib/navstack.svelte.js";
-  import { shutState, shutStoreLine, shutWaiting } from "../lib/social.js";
+  import { LET_BACK, shutState, shutStoreLine, shutWaiting } from "../lib/social.js";
 
   let { id, name, shut, entry, onchanged } = $props();
 
   let asking = $state(false);
   let busy = $state(false);
   let failed = $state("");
+  let options = $state(null);
   // Escape and the system back give up the question, not the page.
   $effect(() => {
-    if (asking) return pushLayer("social-shut", () => (asking = false));
+    if (asking) return pushLayer("social-shut", leave);
   });
+  // The question's buttons go with it: focus returns to what opened it.
+  function leave() {
+    asking = false;
+    tick().then(() => options?.focus());
+  }
 
   function menu(e) {
     const ask = () => ((failed = ""), (asking = true));
@@ -36,7 +43,7 @@
     failed = "";
     try {
       await (shut ? api.socialLetBack(id) : api.socialShutOut(id));
-      asking = false;
+      leave();
       await onchanged();
     } catch (err) {
       failed = `Not done: ${humanError(err)}`;
@@ -53,18 +60,17 @@
 </script>
 
 <div class="shut">
-  <button type="button" class="ghost options" aria-haspopup="menu" onclick={menu}>
-    <Icon name="dots" size={16} /> Contact options
-  </button>
+  {#if !entry?.full}
+    <button bind:this={options} type="button" class="ghost options" aria-haspopup="menu" onclick={menu}>
+      <Icon name="dots" size={16} /> Contact options
+    </button>
+  {/if}
 
   {#if asking}
     <div class="confirm" role="group" aria-label="{shut ? 'Let back in' : 'Shut out'} {name}?">
       <p class="title">{shut ? `Let ${name} back in?` : `Shut out ${name}?`}</p>
       {#if shut}
-        <p>
-          They can read your page again, including posts still on it from while they were shut out. You read theirs
-          again.
-        </p>
+        <p>{LET_BACK}</p>
       {:else}
         <p>
           Nothing new of yours will open for them, and you stop reading their posts. They keep what they have already
@@ -72,7 +78,7 @@
         </p>
       {/if}
       <div class="row">
-        <button type="button" class="link" onclick={() => (asking = false)} use:focus>Cancel</button>
+        <button type="button" class="link" onclick={leave} use:focus>Cancel</button>
         <button type="button" class={shut ? "primary" : "ghost danger"} disabled={busy} onclick={act}>
           {#if shut}
             {busy ? "Letting back…" : "Let back in"}

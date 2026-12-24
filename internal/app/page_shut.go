@@ -212,7 +212,7 @@ func (s *Service) pageShut(ctx context.Context, contact string, out bool) error 
 }
 
 // PageKeepAsItIs is the person's answer to an act a merge undid, when they
-// let the merge's result stand.
+// let the merge's result stand. With nothing undone it changes nothing.
 func (s *Service) PageKeepAsItIs(contact string) error {
 	done, err := s.pageReady()
 	if err != nil {
@@ -228,6 +228,9 @@ func (s *Service) PageKeepAsItIs(contact string) error {
 	if a == nil || !ok {
 		return ErrPageNoContact
 	}
+	if !a.Mine || a.Full || a.holds(&st.self.Rec, cid) {
+		return nil
+	}
 	cp := *a
 	cp.Mine, cp.Out, cp.Waiting, cp.Unknown = false, pageOutOf(&st.self.Rec, cid), nil, false
 	cp.Ctr, cp.Good = map[pages.Ring]uint32{}, nil
@@ -235,7 +238,11 @@ func (s *Service) PageKeepAsItIs(contact string) error {
 		cp.Ctr[ring] = st.self.Rec.ring(ring).removed()[cid]
 	}
 	st.self.Acts[contact] = &cp
-	return s.pageSave()
+	if err := s.pageSave(); err != nil {
+		st.self.Acts[contact] = a
+		return err
+	}
+	return nil
 }
 
 // pageActHeads adds the doors of the record as it is now to every act it
@@ -287,17 +294,18 @@ func pageLanded(ps *pageStore, a *pageAct) bool {
 }
 
 // pageCounts says whether a store may be serving a door from before the
-// act: not one that removed the page, nor one the page was never put on for
-// want of a token, nor one waiting for a code once every older door has
-// expired.
+// act: not one that removed the page, nor one waiting for a code once every
+// older door has expired, nor one the page was never put on for want of a
+// token. A store that asked for a new code and was given a token is of the
+// second kind: it may still serve the old door.
 func (s *Service) pageCounts(ps *pageStore, a *pageAct) bool {
 	switch {
-	case ps.Removed, ps.Token && !ps.Admitted:
+	case ps.Removed:
 		return false
-	case ps.NeedCode && s.pageNow().Unix()-a.At > pageDoorDays*86400:
-		return false
+	case ps.NeedCode:
+		return s.pageNow().Unix()-a.At <= pageDoorDays*86400
 	}
-	return true
+	return !ps.Token || ps.Admitted
 }
 
 // pageActPending says whether ps has yet to show an act.
@@ -441,18 +449,21 @@ func (s *Service) pageHeardFrom(from string, rec *pageRecord) (changed bool) {
 // pageCarryShut takes the shut-outs of a page that lost to another into the
 // winner (of two pages made apart, §3.9): the contacts come across with this
 // device, and must not come back in by it. It is the merge of §3.6, so a
-// later act in the winner still wins, and a change starts a new epoch.
+// later act in the winner still wins, and a change starts a new epoch. On an
+// error win is as it was.
 func pageCarryShut(win, lost *pageRecord, today int64) (changed bool, err error) {
+	merged := map[pages.Ring]pages.Removed{}
 	for _, ring := range pageRings {
-		a, b := win.ring(ring), lost.ring(ring)
-		merged, err := pages.Merge(a.removed(), b.removed())
-		if err != nil {
+		if merged[ring], err = pages.Merge(win.ring(ring).removed(), lost.ring(ring).removed()); err != nil {
 			return false, err
 		}
-		if merged.Equal(a.removed()) {
+	}
+	for _, ring := range pageRings {
+		a := win.ring(ring)
+		if merged[ring].Equal(a.removed()) {
 			continue
 		}
-		a.Removed, a.Start = merged.Encode(), today
+		a.Removed, a.Start = merged[ring].Encode(), today
 		a.Epoch++
 		changed = true
 	}
@@ -461,8 +472,9 @@ func pageCarryShut(win, lost *pageRecord, today int64) (changed bool, err error)
 
 // pageUnheard says whether this device must ask before it posts: the account
 // has other devices, none has sent the record for longer than Notes keeps
-// mail, and no store shows a door of this page at this device's epoch or
-// later that would tell it otherwise (§3.6).
+// mail, and the stores do not tell it otherwise (pageOwnDoorSeen, §3.6). Any
+// sibling's record counts as hearing, though that sibling may itself be
+// behind a third device: nothing in a record says how far it has heard.
 func (s *Service) pageUnheard(ctx context.Context) bool {
 	sibs, known := s.pageSiblings()
 	if known && len(sibs) == 0 {
@@ -474,9 +486,14 @@ func (s *Service) pageUnheard(ctx context.Context) bool {
 	return !s.pageOwnDoorSeen(ctx)
 }
 
-// pageOwnDoorSeen reads the page's own doors from its stores until one
-// verifies: signed by this page's door key, not expired, and of this
-// device's epoch or a later one (which then holds the publish back).
+// pageOwnDoorSeen reads the page's own doors from every store it can reach
+// and says whether they show this device is not behind. A door counts if it
+// is signed by this page's door key, has not expired, and is the one this
+// device would write or of a later epoch, which then holds the publish back.
+// All stores are read, not the first that answers: one that missed another
+// device's act still serves this device's own door. A door of this epoch with
+// another removed set is another device's act not heard of (a fork): with one
+// on any store the person is asked.
 func (s *Service) pageOwnDoorSeen(ctx context.Context) bool {
 	st := s.pg.st
 	ids := make([]string, 0, len(st.stores))
@@ -484,7 +501,7 @@ func (s *Service) pageOwnDoorSeen(ctx context.Context) bool {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	found := false
+	found, forked := false, false
 	for _, id := range ids {
 		ps := st.stores[id]
 		if ps.Removed || ps.NeedCode || ps.Token {
@@ -515,24 +532,26 @@ func (s *Service) pageOwnDoorSeen(ctx context.Context) bool {
 					continue
 				}
 				d, err := pages.ParseDoor(b, slot)
-				if err != nil || int64(d.Expiry) <= s.pageNow().Unix() || d.Epoch < st.self.Rec.ring(ring).Epoch {
+				rr := st.self.Rec.ring(ring)
+				if err != nil || int64(d.Expiry) <= s.pageNow().Unix() || d.Epoch < rr.Epoch {
+					continue
+				}
+				w.doorServed(ring, slot, b)
+				if d.Epoch == rr.Epoch && d.THead != pages.HeadOf(w.O, ring, rr.Epoch, rr.removed().Hash()) {
+					forked = true
 					continue
 				}
 				if st.self.Seen == nil {
 					st.self.Seen = map[pages.Ring]uint32{}
 				}
 				st.self.Seen[ring] = max(st.self.Seen[ring], d.Epoch)
-				w.doorServed(ring, slot, b)
 				found = true
 			}
 		}
 		_ = conn.Close()
 		_ = s.pageSave(pageOp(pkStore, id, ps))
-		if found {
-			return true
-		}
 	}
-	return false
+	return found && !forked
 }
 
 // pageAskAfter asks the other devices for the record when a post was held

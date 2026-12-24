@@ -6,11 +6,12 @@
   import Icon from "../Icon.svelte";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
-  import { nameOf, shutLost, shutWaiting } from "../lib/social.js";
+  import { LET_BACK, nameOf, shutLost, shutWaiting } from "../lib/social.js";
 
   let { entries, people, onchanged, onperson = null } = $props();
 
   let busy = $state("");
+  let asking = $state(""); // whose let-back is about to be done
   let failed = $state("");
   const who = (e) => nameOf({ name: people.get(e.id)?.name || e.name });
 
@@ -19,6 +20,7 @@
     failed = "";
     try {
       await call(e.id);
+      asking = "";
       await onchanged();
     } catch (err) {
       failed = `Not done: ${humanError(err)}`;
@@ -26,6 +28,7 @@
       busy = "";
     }
   }
+  const focus = (node) => node.focus();
 </script>
 
 {#if entries.length}
@@ -37,18 +40,30 @@
           {#if e.lost}
             {@const ask = shutLost(e, who(e))}
             <p>{ask.line}</p>
-            <div class="row">
-              <!-- out is how the record has them: the act undone was the other one. -->
-              <button
-                type="button"
-                class="link"
-                disabled={busy === e.id}
-                onclick={() => answer(e, e.out ? api.socialLetBack : api.socialShutOut)}>{ask.again}</button
-              >
-              <button type="button" class="link" disabled={busy === e.id} onclick={() => answer(e, api.socialKeepAsItIs)}>
-                Keep it as it is
-              </button>
-            </div>
+            <!-- out is how the record has them: the act undone was the other
+                 one. Letting back opens the page to them, so it is asked as it
+                 is on their page; shutting out again only closes it. -->
+            {#if asking === e.id && e.out}
+              <p>{LET_BACK}</p>
+              <div class="row">
+                <button type="button" class="link" onclick={() => (asking = "")} use:focus>Cancel</button>
+                <button type="button" class="link" disabled={busy === e.id} onclick={() => answer(e, api.socialLetBack)}>
+                  Let back in
+                </button>
+              </div>
+            {:else}
+              <div class="row">
+                <button
+                  type="button"
+                  class="link"
+                  disabled={busy === e.id}
+                  onclick={() => (e.out ? (asking = e.id) : answer(e, api.socialShutOut))}>{ask.again}{e.out ? "…" : ""}</button
+                >
+                <button type="button" class="link" disabled={busy === e.id} onclick={() => answer(e, api.socialKeepAsItIs)}>
+                  Keep it as it is
+                </button>
+              </div>
+            {/if}
           {:else}
             {#if !e.done}
               <p>{e.out ? "Shutting out" : "Letting back in"} {who(e)} is not finished.</p>

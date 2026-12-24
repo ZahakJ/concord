@@ -138,6 +138,10 @@ export function shutState(e) {
 
 export const shutStoreLine = (store) => `Store …${store.id.slice(-6)}: ${store.has ? "has the change" : "not there yet"}`;
 
+// What letting someone back in gives them, said before it is done.
+export const LET_BACK =
+  "They can read your page again, including posts still on it from while they were shut out. You read theirs again.";
+
 export function shutLost(e, name) {
   return e.out
     ? { line: `${name} is shut out again. Let them back in again?`, again: "Let them back in again" }

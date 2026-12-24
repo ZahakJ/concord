@@ -3929,18 +3929,24 @@ relay or gate change.
    served and, per act, the heads made with the act in force. A store has the
    change when both rings' doors it serves are among them, read back after the
    put. "Shut out" is not shown until every store that could serve an older
-   door has it: all but one that removed the page, one whose token was never
-   admitted, and one that has needed a code for longer than a door lasts.
+   door has it: all but one that removed the page, one the page was never on
+   for want of a token, and one that has needed a code for longer than a door
+   lasts.
 3. *Not heard.* The act lists the account's other devices; each leaves the
    list when a record from it holds the act. The screen names the rest.
 4. *Undone.* A merge that reverses an act made on this device raises a warning
    until the person acts again or keeps the result. It is read from the record
-   (`pages.Flipped`'s cases), so it survives a restart.
+   (`pages.Flipped`'s cases), so it survives a restart. Of two pages made
+   apart, the winner takes the loser's shut-outs as soon as it has the loser's
+   record, whether or not that device ever takes the winner over.
 5. *Stale device* (3.6, "The case that remains"). With other devices, no
    record from one for 14 days, and no store showing its own door at this
-   device's epoch or later, a post or edit is held (`social-unheard`) and goes
-   only with an explicit yes. A post already queued still goes out on its
-   retry.
+   device's epoch or later, a post, an edit or a new card is held
+   (`social-unheard`) and goes only with an explicit yes. Every store that
+   answers is read, not the first: one that missed the act still serves this
+   device's own door. A door of this epoch with another removed set, on any
+   store, is a fork and not hearing. A post already queued still goes out on
+   its retry.
 6. *Fork.* The reader's read path returns `ErrFork` before the pre-read door
    check can raise its floor to either branch, keeps the last good page, says
    "forked", and follows the heal at `e + 1`.

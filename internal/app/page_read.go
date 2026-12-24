@@ -743,13 +743,9 @@ func (s *Service) PageContactPage(ctx context.Context, contact string, ring page
 		if pg.Card != nil {
 			s.pageKeepName(contact, pg.Card.Name)
 		}
-		rd := &s.pg.rd
-		rd.mu.Lock()
-		if rd.cache == nil {
-			rd.cache = map[string]*PageContactView{}
+		if err := s.pageKeepView(v); err != nil {
+			return nil, err
 		}
-		rd.cache[pageCacheKey(contact, ring)] = v
-		rd.mu.Unlock()
 		s.pageCompareArm(contact, ring, path)
 		return v, nil
 	}
@@ -867,6 +863,31 @@ func (s *Service) pageSeen(contact string, ring pages.Ring, seen pages.Seen) err
 	}
 	cl.Seen[k] = seen
 	return s.pageSave(pageOp(pkClaim, contact, cl))
+}
+
+// pageKeepView holds a page read for the screen, unless the contact was shut
+// out or disconnected while the read ran. pg.mu is held across both, so a
+// shut-out either is seen here or drops the page after (pageReadForget).
+func (s *Service) pageKeepView(v *PageContactView) error {
+	done, err := s.pageView()
+	if err != nil {
+		return err
+	}
+	defer done()
+	if s.pageContactShut(v.Contact) {
+		return ErrPageShutOut
+	}
+	if c, ok := s.pg.st.contacts[v.Contact]; !ok || c.Gone {
+		return ErrPageNoContact
+	}
+	rd := &s.pg.rd
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	if rd.cache == nil {
+		rd.cache = map[string]*PageContactView{}
+	}
+	rd.cache[pageCacheKey(v.Contact, v.Ring)] = v
+	return nil
 }
 
 // pageKeepName keeps the name on a contact's card beside what reading them

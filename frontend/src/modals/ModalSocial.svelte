@@ -60,6 +60,12 @@
   });
 
   const people = $derived(new Map((feed?.people || []).map((p) => [p.id, p])));
+  // Someone disconnected for want of room is no longer among the people: what
+  // is held of the act still has their name.
+  function personOf(id) {
+    const e = !people.get(id) && shut.find((x) => x.id === id);
+    return e ? { id, name: e.name, shut: e.out, full: e.full } : people.get(id);
+  }
   const contacts = $derived((feed?.people || []).filter((p) => p.id));
   const list = $derived(visiblePosts(feed?.posts || [], shown));
   const offline = $derived(offlineNow({ unreached, people: feed?.people }));
@@ -206,7 +212,7 @@
   const title = $derived(
     view.kind === "person"
       ? view.id
-        ? nameOf(people.get(view.id))
+        ? nameOf(personOf(view.id))
         : "You"
       : { connect: "Connect", stores: "Stores", picture: "Picture" }[view.kind] || "Social",
   );
@@ -356,14 +362,14 @@
           <EmptyState compact icon="bubble" headline="No posts yet" sub="What you and your contacts post shows up here." />
         {/if}
       {:else if view.kind === "person"}
-        {@const person = people.get(view.id)}
+        {@const person = personOf(view.id)}
         {@const theirs = postsBy(list.posts, view.id)}
         <div class="profile">
           <SocialPicture face author={view.id} hasPic={!!person?.pic} name={nameOf(person)} size={56} />
           <div>
             <p class="who">{nameOf(person)}</p>
             {#if person?.note}<p class="bio">{person.note}</p>{/if}
-            {#if view.id}
+            {#if view.id && !person?.full}
               <p class="note">
                 {person?.met
                   ? "You met in person."

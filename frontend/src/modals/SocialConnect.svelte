@@ -6,6 +6,7 @@
   import Segmented from "../Segmented.svelte";
   import QRScanner from "../QRScanner.svelte";
   import SocialPicture from "./SocialPicture.svelte";
+  import SocialUnheard from "./SocialUnheard.svelte";
   import { S, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
@@ -21,6 +22,7 @@
   let cardKept = $state(true); // false until a name has been saved
   let cardBusy = $state(false);
   let cardSaid = $state("");
+  let cardAsk = $state(false); // held: this device may be out of date
   api
     .socialCard()
     .then((c) => {
@@ -31,18 +33,21 @@
     .catch((err) => (cardSaid = humanError(err)));
   const cardOk = $derived(!!cardName.trim() && bytesOf(cardName) <= MAX_NAME && bytesOf(cardNote) <= MAX_NOTE);
 
-  async function saveCard(e) {
-    e.preventDefault();
+  async function saveCard(e, unheard = false) {
+    e?.preventDefault();
+    if (cardBusy || !cardOk) return;
     cardBusy = true;
     cardSaid = "";
+    cardAsk = false;
     try {
-      const res = await api.socialSetCard(cardName.trim(), cardNote);
+      const res = await api.socialSetCard(cardName.trim(), cardNote, unheard);
       cardKept = true;
       cardSaid = res?.unsent ? "Saved here. No store has it yet." : "Saved.";
       await onchanged();
     } catch (err) {
       if (err?.code === "social-no-notes") onnonotes();
-      cardSaid = `Not saved: ${humanError(err)}`;
+      if (err?.code === "social-unheard") cardAsk = true;
+      else cardSaid = `Not saved: ${humanError(err)}`;
     } finally {
       cardBusy = false;
     }
@@ -160,6 +165,9 @@
       About you (optional)
       <input bind:value={cardNote} autocomplete="off" />
     </label>
+    {#if cardAsk}
+      <SocialUnheard verb="Save anyway" busy={cardBusy || !cardOk} onyes={() => saveCard(null, true)} onno={() => (cardAsk = false)} />
+    {/if}
     <div class="row">
       <button type="submit" class={cardKept ? "link" : "primary"} disabled={cardBusy || !cardOk}>
         {cardBusy ? "Saving…" : "Save"}

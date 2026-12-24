@@ -42,10 +42,18 @@ func (f *fakeSocial) SocialOn() bool                 { f.note("SocialOn"); retur
 func (f *fakeSocial) PageCard() (*pages.Card, error) { f.note("card"); return f.card, nil }
 func (f *fakeSocial) PageSetCard(_ context.Context, name, note string) error {
 	f.note("setcard %s %s", name, note)
+	if f.held {
+		return appsvc.ErrPageUnheard
+	}
 	if f.err == nil || f.keep {
 		f.card = &pages.Card{Name: name, Note: note}
 	}
 	return f.err
+}
+func (f *fakeSocial) PageSetCardUnheard(ctx context.Context, name, note string) error {
+	f.note("setcard-unheard %s", name)
+	f.held = false
+	return f.PageSetCard(ctx, name, note)
 }
 func (f *fakeSocial) PagePosts() ([]appsvc.PagePostView, error) { f.note("posts"); return f.posts, nil }
 func (f *fakeSocial) PagePost(_ context.Context, in appsvc.PagePostInput) (string, error) {
@@ -500,7 +508,7 @@ func TestSocialChangesThatDidNotReachAStore(t *testing.T) {
 	down := errors.New("store x: down")
 	f := &fakeSocial{on: true, stores: []appsvc.PageStoreView{{Admitted: true}}}
 	b := socialBridge(f)
-	set := func() (SocialSaved, error) { return b.SocialSetCard("n", "o") }
+	set := func() (SocialSaved, error) { return b.SocialSetCard("n", "o", false) }
 	edit := func() (SocialSaved, error) { return b.SocialEdit("p1", "new", false) }
 	erase := func() (SocialSaved, error) { return b.SocialErase("p1") }
 	for name, call := range map[string]func() (SocialSaved, error){"card": set, "edit": edit, "erase": erase} {
@@ -525,10 +533,10 @@ func TestSocialChangesThatDidNotReachAStore(t *testing.T) {
 	}
 	// An edit to nothing: refused in its own words, unless a picture is left.
 	f.err, f.keep, f.posts = nil, false, []appsvc.PagePostView{{ID: "p1", Text: "old"}, {ID: "p2", Text: "old", Pictures: []pages.Media{{}}}}
-	if _, err := b.SocialEdit("p1", " \n"); err == nil || !strings.Contains(err.Error(), "Erase it") || f.did("edit p1  ") != 0 {
+	if _, err := b.SocialEdit("p1", " \n", false); err == nil || !strings.Contains(err.Error(), "Erase it") || f.did("edit p1  ") != 0 {
 		t.Fatalf("edit to nothing: %v", err)
 	}
-	if _, err := b.SocialEdit("p2", ""); err != nil {
+	if _, err := b.SocialEdit("p2", "", false); err != nil {
 		t.Fatalf("a picture with no words: %v", err)
 	}
 	f.err, f.posts = nil, nil
@@ -706,7 +714,8 @@ func TestSocialErrorWords(t *testing.T) {
 // A held post says so with its own code, and goes only when the page passes
 // the person's yes, which nothing does for it.
 func TestSocialUnheardNeedsTheYes(t *testing.T) {
-	f := &fakeSocial{on: true, held: true, stores: []appsvc.PageStoreView{{Admitted: true}}, posts: []appsvc.PagePostView{{ID: "p1", Text: "old"}}}
+	f := &fakeSocial{on: true, held: true, stores: []appsvc.PageStoreView{{Admitted: true}}, posts: []appsvc.PagePostView{{ID: "p1", Text: "old"}},
+		card: &pages.Card{Name: "N", Note: "O"}}
 	b := socialBridge(f)
 	arg := func(v ...any) (out []json.RawMessage) {
 		for _, a := range v {
@@ -720,7 +729,10 @@ func TestSocialUnheardNeedsTheYes(t *testing.T) {
 	for _, c := range []struct {
 		method string
 		args   []any
-	}{{"SocialPost", []any{"T", []string{}}}, {"SocialPost", []any{"T", []string{}, false}}, {"SocialEdit", []any{"p1", "E"}}} {
+	}{{"SocialPost", []any{"T", []string{}}}, {"SocialPost", []any{"T", []string{}, false}}, {"SocialEdit", []any{"p1", "E"}},
+		{"SocialSetCard", []any{"M", "O"}},
+		// Held is said even when the change asked for is what is there.
+		{"SocialEdit", []any{"p1", "old"}}, {"SocialSetCard", []any{"N", "O"}}} {
 		if _, err := b.Dispatch(c.method, arg(c.args...)); !errors.As(err, &coded) || coded.Code != CodeSocialUnheard {
 			t.Errorf("%s %v: %v", c.method, c.args, err)
 		}
@@ -730,6 +742,10 @@ func TestSocialUnheardNeedsTheYes(t *testing.T) {
 	}
 	if _, err := b.Dispatch("SocialEdit", arg("p1", "E", true)); err != nil || f.posts[0].Text != "E" {
 		t.Fatalf("edit with the yes: %v %v", err, f.posts[0])
+	}
+	f.held = true
+	if _, err := b.Dispatch("SocialSetCard", arg("M", "O", true)); err != nil || f.card.Name != "M" {
+		t.Fatalf("card with the yes: %v %v", err, f.card)
 	}
 }
 
@@ -743,6 +759,7 @@ func TestSocialDispatchArguments(t *testing.T) {
 		want   string
 	}{
 		{"SocialSetCard", []any{"N", "O"}, "setcard N O"},
+		{"SocialSetCard", []any{"N", "O", true}, "setcard-unheard N"},
 		{"SocialPost", []any{"T", []string{dataURL(1)}}, "post T 1"},
 		{"SocialEdit", []any{"p1", "E"}, "edit p1 E"},
 		{"SocialEdit", []any{"p1", "E", true}, "edit-unheard p1"},

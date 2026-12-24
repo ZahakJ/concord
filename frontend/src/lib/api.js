@@ -457,8 +457,8 @@ export const api = {
   // screen open under its clientID for as long as it goes on refreshing.
   socialStatus: () => call("SocialStatus"),
   socialCard: () => call("SocialCard"),
-  socialSetCard: (name, note) => call("SocialSetCard", name, note),
   // unheard is the person's yes to "social-unheard", never a default.
+  socialSetCard: (name, note, unheard = false) => call("SocialSetCard", name, note, unheard),
   socialPost: (text, pictures, unheard = false) => call("SocialPost", text, pictures, unheard),
   socialEdit: (id, text, unheard = false) => call("SocialEdit", id, text, unheard),
   socialErase: (id) => call("SocialErase", id),

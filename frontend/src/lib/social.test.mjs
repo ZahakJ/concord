@@ -19,6 +19,7 @@ import {
   postTime,
   postsBy,
   sendDraft,
+  LET_BACK,
   shutLost,
   shutNotices,
   shutState,
@@ -116,7 +117,9 @@ test("offline is the browser, the core out of reach, or every store silent", () 
   assert.equal(offlineNow({ people: [{ id: "" }, away] }), false, "one contact's store down is not this device offline");
   assert.equal(offlineNow({ people: [{ id: "" }, away, fine] }), false);
   assert.equal(offlineNow({ people: [{ id: "" }] }), false);
-  assert.equal(offlineNow({ people: [{ id: "" }, away, { id: "c", shut: true }] }), true);
+  // A shut-out contact is not read: neither an answer nor a silence.
+  assert.equal(offlineNow({ people: [{ id: "" }, away, away, { id: "c", shut: true }] }), true);
+  assert.equal(offlineNow({ people: [{ id: "" }, away, { id: "c", shut: true, why: "unreachable" }] }), false);
 });
 
 test("a shut-out not on every store is never worded as done", () => {
@@ -156,6 +159,19 @@ test("a held post goes only on a yes", () => {
   assert.match(src("lib/api.js"), /socialEdit: \(id, text, unheard = false\)/);
   assert.match(src("modals/SocialComposer.svelte"), /onyes=\{\(\) => send\(null, true\)\}/);
   assert.match(src("modals/SocialPost.svelte"), /onyes=\{\(\) => save\(null, true\)\}/);
+  assert.match(src("lib/api.js"), /socialSetCard: \(name, note, unheard = false\)/);
+  assert.match(src("modals/SocialConnect.svelte"), /onyes=\{\(\) => saveCard\(null, true\)\}/);
+  assert.equal(src("modals/SocialConnect.svelte").match(/saveCard\([^)]*true\)/g).length, 1);
+});
+
+test("letting back is asked wherever it is offered, in the same words", () => {
+  assert.match(LET_BACK, /posts still on it from while they were shut out/);
+  for (const f of ["modals/SocialShutContact.svelte", "modals/SocialShutNotices.svelte"]) assert.match(src(f), /<p>\{LET_BACK\}<\/p>/);
+  // In a notice the call is behind the question, and only there.
+  const notices = src("modals/SocialShutNotices.svelte");
+  assert.equal(notices.match(/api\.socialLetBack/g).length, 1);
+  const asked = notices.slice(notices.indexOf("{#if asking === e.id && e.out}"));
+  assert.ok(asked.indexOf("api.socialLetBack") > 0 && asked.indexOf("api.socialLetBack") < asked.indexOf("{:else}"));
 });
 
 test("sizes, names and a code's time", () => {

@@ -930,12 +930,12 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 		if pageRecordWins(in, *cur) {
 			// The other page is the account's: this device's posts go into it
 			// at the next publish. Its own record is kept (M3).
-			lost := cur.clone()
-			st.self.Rec = in.clone()
-			carried, err := pageCarryShut(&st.self.Rec, &lost, dayStart(s.pageNow()))
+			lost, win := cur.clone(), in.clone()
+			carried, err := pageCarryShut(&win, &lost, dayStart(s.pageNow()))
 			if err != nil {
 				return err
 			}
+			st.self.Rec = win
 			st.self.Heard = s.pageNow().Unix()
 			st.self.Seen = map[pages.Ring]uint32{}
 			st.self.DoorAt, st.self.DoorHigh, st.self.HeadHigh = nil, nil, nil
@@ -958,13 +958,26 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 			}
 			return nil
 		}
-		if _, ok := st.lost[hex.EncodeToString(in.O)]; !ok {
-			if err := s.pageSave(s.pageKeepLost(in)...); err != nil {
+		var ops []pageOpT
+		_, had := st.lost[hex.EncodeToString(in.O)]
+		if !had {
+			ops = s.pageKeepLost(in)
+		}
+		// Whoever the other page shut out is out of this one from now, not
+		// from when that device has taken it over: it may never publish again.
+		before := cur.clone()
+		carried, cerr := pageCarryShut(cur, &in, dayStart(s.pageNow()))
+		if carried {
+			s.pageActsFollow(&before, cur)
+			st.self.NextRefresh = s.pageNow().Unix()
+		}
+		if carried || !had {
+			if err := s.pageSave(ops...); err != nil {
 				return err
 			}
 		}
 		s.pageTellNotes() // ours wins: tell the other
-		return nil
+		return cerr
 	}
 	changed := false
 	today := dayStart(s.pageNow())
@@ -1368,6 +1381,18 @@ func (s *Service) pageGonePrune(now int64) []pageOpT {
 
 // PageSetCard sets what every contact sees: a name and a note.
 func (s *Service) PageSetCard(ctx context.Context, name, note string) error {
+	return s.pageSetCard(ctx, name, note, false)
+}
+
+// PageSetCardUnheard is PageSetCard with the person's yes to ErrPageUnheard:
+// a shut-out covers the card too, so a new one is published as a post is.
+func (s *Service) PageSetCardUnheard(ctx context.Context, name, note string) error {
+	return s.pageSetCard(ctx, name, note, true)
+}
+
+func (s *Service) pageSetCard(ctx context.Context, name, note string, unheard bool) error {
+	var ask bool
+	defer func() { s.pageAskAfter(ask) }() // after the locks are let go
 	done, err := s.pageReady()
 	if err != nil {
 		return err
@@ -1375,6 +1400,10 @@ func (s *Service) PageSetCard(ctx context.Context, name, note string) error {
 	defer done()
 	if err := s.pageEnsure(); err != nil {
 		return err
+	}
+	if !unheard && s.pageUnheard(ctx) {
+		ask = true
+		return ErrPageUnheard
 	}
 	c := &pages.Card{Name: name, Note: note}
 	if err := pageChunkOK(pages.Chunk{Card: c}); err != nil {

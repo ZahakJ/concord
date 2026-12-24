@@ -5843,7 +5843,7 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "SocialCard":
 		return b.SocialCard()
 	case "SocialSetCard":
-		return b.SocialSetCard(argStr(args, 0), argStr(args, 1))
+		return b.SocialSetCard(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "SocialPosts":
 		return b.SocialPosts()
 	case "SocialPost":

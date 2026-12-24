@@ -411,7 +411,7 @@ func TestPageR3FastClockOnceMerged(t *testing.T) {
 	t.Run("later contact", func(t *testing.T) {
 		p := r3FastPair(t)
 		p.dc.add(30 * r3Day)
-		if err := p.b.s.PageSetCard(ctx, "a name", "a note"); r3Code(err) != pagestore.CodeExpired {
+		if err := p.b.s.PageSetCardUnheard(ctx, "a name", "a note"); r3Code(err) != pagestore.CodeExpired {
 			t.Fatalf("setup: %v", err)
 		}
 		p.dc.add(-30 * r3Day)
