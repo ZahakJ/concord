@@ -389,6 +389,23 @@ func TestSocialLeaseHeldByACallAndReleasedUnderOne(t *testing.T) {
 	}
 }
 
+// The timer that ends one page's lease leaves another page alone whose call has
+// run past its own time.
+func TestSocialLeaseUnderACallOutlivesAnothersLapse(t *testing.T) {
+	f, b, c, refresh := leaseRig(t)
+	refresh("b")
+	f.refresh = func() {
+		c.pass(10 * time.Minute)
+		if b.screens.leases["b"] != nil || b.screens.leases["a"] == nil {
+			t.Errorf("under a's call: leases %v", b.screens.leases)
+		}
+	}
+	refresh("a")
+	if f.did("close") != 0 || f.did("open") != 1 {
+		t.Fatalf("the screen closed under a call: %v", f.calls)
+	}
+}
+
 func TestSocialLeaseBounds(t *testing.T) {
 	f, b, c, refresh := leaseRig(t)
 	for _, page := range []string{"", strings.Repeat("x", maxClientIDLen+1)} {

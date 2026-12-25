@@ -461,12 +461,36 @@ func TestPageSpendWaitsForKeyShown(t *testing.T) {
 	if pgSteps(tk) != 1 || ps.Held != PageWarnKeyUnnamed || ps.KeyAt != clk.Now().Unix() {
 		t.Fatalf("the spend before the key was shown: %d steps, held %q, KeyAt %d", pgSteps(tk), ps.Held, ps.KeyAt-clk.Now().Unix())
 	}
+	_, unnamed := pgDoor(home, a.owner(), pages.RingCard)
 	blind = true
 	pgDue(a) // named and put on home, but not read back
 	if pgSteps(tk) != 1 || len(ps.KeyShown) != 0 {
 		t.Fatalf("a spend with no read back: %d steps, shown %x", pgSteps(tk), ps.KeyShown)
 	}
 	blind = false
+	// The store answers the pass's first read with the door that names the key,
+	// and the read back with the one before it: that door reads back well, and
+	// does not show the key.
+	reads, served := 0, 0
+	home.lie = func(sl pages.Slot, name string) []byte {
+		if sl != cardSlot || name != pagestore.HeadName {
+			return nil
+		}
+		if reads++; reads == 1 {
+			return nil
+		}
+		served++
+		return unnamed
+	}
+	clk.add(pageUnnamedRetry)
+	pgDue(a)
+	if served == 0 {
+		t.Fatal("setup: the old door was not read back")
+	}
+	if pgSteps(tk) != 1 || len(ps.KeyShown) != 0 {
+		t.Fatalf("a spend on a door without the key: %d steps, shown %x", pgSteps(tk), ps.KeyShown)
+	}
+	home.lie = nil
 	clk.add(pageUnnamedRetry)
 	pgDue(a)
 	// The spend: pg5IssueDev's step and the allocation's open, two counts.
