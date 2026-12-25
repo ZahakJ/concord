@@ -924,6 +924,7 @@ func TestPageShutDevicesNotHeard(t *testing.T) {
 	devs := shutOwner(t, n, 3, s)
 	a, b, c := devs[0], devs[1], devs[2]
 	_, gone, _, _ := shutReader(t, n, a, "Gil")
+	old := b.s.pg.st.self.Rec.clone()
 	if err := a.s.PageShutOut(shutCtx, gone); err != nil {
 		t.Fatal(err)
 	}
@@ -940,6 +941,13 @@ func TestPageShutDevicesNotHeard(t *testing.T) {
 	}
 	if got := waiting(); !slices.Equal(got, []string{b.key, c.key}) {
 		t.Fatalf("waiting %v", got)
+	}
+	// A record b sent before it heard of the act is no word of it.
+	if err := a.s.applyPageRecordFrom(b.key, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := waiting(); !slices.Equal(got, []string{b.key, c.key}) {
+		t.Fatalf("after b's record from before the act: waiting %v", got)
 	}
 	b.outbox = nil
 	act := a.lastRecord(t)
@@ -1308,6 +1316,7 @@ func TestPageShutWinnerTakesTheLosersShutOuts(t *testing.T) {
 	}
 	a.gone, b.gone = false, false
 	O, was := a.owner(), shutEpochs(a)
+	a.s.pg.st.self.NextRefresh = w.clk.Now().Add(20 * time.Hour).Unix()
 	b.hand(t, a)
 	if a.owner() != O || b.owner() == O {
 		t.Fatal("setup: a does not hold the winning page alone")
