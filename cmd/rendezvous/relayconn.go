@@ -28,10 +28,12 @@ package main
 //     limit is no limit to someone with a routed IPv6 prefix. At the ceiling
 //     the oldest connection that has not authenticated makes way for a new
 //     one. When every connection has authenticated, the new one waits (one of
-//     at most turnConnSlack) until its address is known, and then takes the
-//     place of the oldest connection of the address holding the most, if
-//     that address holds more than the newcomer's would; otherwise it is
-//     refused. A handful of addresses at turnConnsPerAddr each would
+//     at most turnConnSlack) until its address is known, and is refused then
+//     unless some address holds more authenticated connections than the
+//     newcomer's would. Once it authenticates it takes the place of the
+//     oldest authenticated connection of the address holding the most, or is
+//     cut if by then none would make way; until then nobody makes way for
+//     it, so a connection without a credential cannot cut one with. A handful of addresses at turnConnsPerAddr each would
 //     otherwise fill the table, and with credentials free to anyone, keep
 //     everybody else out for as long as they liked;
 //   - what a client sends is read at no more than turnInRate. Past it the
@@ -223,29 +225,16 @@ func (tb *connTable) add(rc *relayConn) error {
 	if tb.byAddr[k] != nil {
 		return errDupAddr
 	}
-	var evict *relayConn
 	if len(tb.all) > tb.max {
-		// Past the ceiling, let in by wrap with every connection authenticated.
-		heavy, most := "", 0
-		for k, n := range tb.perKey {
-			if n > most {
-				heavy, most = k, n
-			}
-		}
-		if most <= tb.perKey[rc.key]+1 {
+		// Past the ceiling, let in by wrap with every connection
+		// authenticated. Refused now if it could not take anyone's place;
+		// otherwise it waits to authenticate, and only then does anyone make
+		// way for it (authed). A connection that has said nothing but its
+		// address must not cut one that has authenticated.
+		if tb.heaviestLocked(rc, tb.perKey[rc.key]+1) == nil {
 			return errTooManyConns
 		}
-		for o := range tb.all {
-			if o.added && o.key == heavy && (evict == nil || o.since.Before(evict.since)) {
-				evict = o
-			}
-		}
-		if evict == nil {
-			return errTooManyConns
-		}
-		tb.dropLocked(evict)
-		// Closed off the table's lock: Close takes it again in remove.
-		go func() { _ = evict.Close() }()
+		rc.waiting = true
 	}
 	tb.perKey[rc.key]++
 	tb.byAddr[k] = rc
@@ -278,13 +267,76 @@ func (tb *connTable) dropLocked(rc *relayConn) {
 	}
 }
 
-// authed marks the connection of the client at a as authenticated.
+// heaviestLocked is the connection that would make way for rc past the
+// ceiling: the oldest authenticated connection of the address holding the most
+// authenticated connections, when that address holds more than mine, the
+// connections rc's address would hold with rc; mine < 0 counts those as the
+// address's authenticated connections and rc. Nil when there is none. Only
+// authenticated connections count towards an address's weight and only they
+// are chosen: a connection still waiting for its credential neither makes an
+// address heavy nor is cut for a newcomer here (wrap cuts those).
+func (tb *connTable) heaviestLocked(rc *relayConn, mine int) *relayConn {
+	weight := map[string]int{}
+	heavy, most := "", 0
+	for o := range tb.all {
+		if o == rc || !o.added || !o.authed.Load() {
+			continue
+		}
+		weight[o.key]++
+		if n := weight[o.key]; n > most {
+			heavy, most = o.key, n
+		}
+	}
+	if mine < 0 {
+		mine = weight[rc.key] + 1
+	}
+	if most <= mine {
+		return nil
+	}
+	var evict *relayConn
+	for o := range tb.all {
+		if o != rc && o.added && o.authed.Load() && o.key == heavy && (evict == nil || o.since.Before(evict.since)) {
+			evict = o
+		}
+	}
+	return evict
+}
+
+// authed marks the connection of the client at a as authenticated. One let in
+// past the ceiling (add) takes its place now, from the heaviest address, or is
+// cut when, by now, it could not.
 func (tb *connTable) authed(a net.Addr) {
 	tb.mu.Lock()
 	rc := tb.byAddr[addrKeyOf(a)]
-	tb.mu.Unlock()
-	if rc != nil {
+	if rc == nil || rc.authed.Load() {
+		tb.mu.Unlock()
+		return
+	}
+	var evict *relayConn
+	refuse := false
+	if rc.waiting {
+		rc.waiting = false
+		if len(tb.all) > tb.max {
+			// Its address's other newcomers, still unauthenticated, do not
+			// count against it: several connections opened at once from one
+			// host are each judged as they authenticate.
+			if evict = tb.heaviestLocked(rc, -1); evict == nil {
+				refuse = true
+			} else {
+				tb.dropLocked(evict)
+			}
+		}
+	}
+	if !refuse {
 		rc.authed.Store(true)
+	}
+	tb.mu.Unlock()
+	// Closed off the table's lock: Close takes it again in remove.
+	if evict != nil {
+		_ = evict.Close()
+	}
+	if refuse {
+		_ = rc.Close()
 	}
 }
 
@@ -310,8 +362,9 @@ type relayConn struct {
 	remote   atomic.Pointer[net.TCPAddr]
 	key      string // limitKey of client
 
-	// Under the table's lock.
-	added, dead bool
+	// Under the table's lock. waiting: added past the ceiling, and owed a
+	// place by the heaviest address once it authenticates (authed).
+	added, dead, waiting bool
 
 	authed atomic.Bool
 	last   atomic.Int64 // unix nanoseconds of the last byte either way

@@ -214,3 +214,55 @@ func TestFewAddressesCannotFillTheConnectionTable(t *testing.T) {
 		t.Fatalf("%d allocations live, want %d", liveAllocs(r), max)
 	}
 }
+
+// A newcomer past the ceiling takes a place only once it has authenticated:
+// one that never sends a credential, or sends a wrong one, cuts nobody. It
+// cut the heaviest address's oldest connection as soon as its own address was
+// read, before it had shown it could authenticate.
+func TestNewcomerPastTheCeilingCutsNobodyUntilItAuthenticates(t *testing.T) {
+	const max = 8
+	r := newRig(t, rigOpts{advertise: true, noCheck: true, maxConns: max})
+	for i := 0; i < max; i++ {
+		from := "127.0.13.1" // five
+		if i >= 5 {
+			from = "127.0.13.2" // three
+		}
+		e, err := r.try("", from)
+		if err != nil {
+			t.Fatalf("allocation %d from %s: %v", i+1, from, err)
+		}
+		t.Cleanup(e.Close)
+	}
+	if liveAllocs(r) != max {
+		t.Fatalf("%d allocations live, want %d", liveAllocs(r), max)
+	}
+	// Three that say only where they come from.
+	for _, from := range []string{"127.0.13.3", "127.0.13.4", "127.0.13.5"} {
+		bindingConn(t, r, from, nil)
+	}
+	// One with a credential that does not check.
+	user, _, _ := r.ts.credentials(randomRoom())
+	if e, err := r.tryCred(user, "not-the-password", "127.0.13.6", nil); err == nil {
+		e.Close()
+		t.Fatal("a wrong credential was taken")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := liveAllocs(r); n != max {
+		t.Fatalf("%d allocations live, want %d: a newcomer that had not authenticated cut one", n, max)
+	}
+	if n := r.ts.conns.count(limitKey(net.ParseIP("127.0.13.1"))); n != 5 {
+		t.Fatalf("the heaviest address holds %d connections, want 5", n)
+	}
+	// One that authenticates still gets its place.
+	e, err := r.try("", "127.0.13.7")
+	if err != nil {
+		t.Fatalf("an authenticated newcomer was refused: %v", err)
+	}
+	t.Cleanup(e.Close)
+	waitFor(t, "the heaviest address's oldest connection to make way", func() bool {
+		return r.ts.conns.count(limitKey(net.ParseIP("127.0.13.1"))) == 4
+	})
+	if n := liveAllocs(r); n != max {
+		t.Fatalf("%d allocations live, want %d", n, max)
+	}
+}
