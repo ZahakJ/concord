@@ -1,7 +1,8 @@
 // Social between two people, through the screens and nothing else: a store and
 // the relay that lists it, a page for each on that store, a connect code typed
 // across, then a post with a picture read on the other side, edited, held over
-// a restart while its author is away, and erased.
+// a restart while its author is away, and erased; then one shuts the other out
+// and lets them back in.
 //
 // A device dials a store's relay only at a public address, so this runs under
 // scripts/e2e/social-net.sh, which names one in E2E_SOCIAL_HOST.
@@ -74,7 +75,9 @@ async function storeAndRelay(world, waitFor) {
 }
 
 for (const viewport of ["desktop", "phone"]) {
-  test(`two people connect by code and read each other's page (${viewport})`, async ({ world, assert, step, waitFor, shot }) => {
+  // The screen comes first in the name: the runner names a test's folder by the
+  // first 60 letters, and two tests in one folder share their accounts.
+  test(`${viewport}: two people connect by code and read each other's page`, async ({ world, assert, step, waitFor, shot }) => {
     if (!HOST) {
       step("E2E_SOCIAL_HOST is not set: skipped (run it under scripts/e2e/social-net.sh)");
       return;
@@ -205,5 +208,42 @@ for (const viewport of ["desktop", "phone"]) {
     await mine.waitFor({ state: "detached", timeout: 60000 });
     await seen(b2, async () => (await postOn(b2, "Second light").count()) === 0 && (await b2.s.getByText("No posts yet").isVisible()), "Bashir's screen to let go of the erased post");
     await shot(b2.app, "bashir after the erase");
-  }, { timeout: 420000 });
+
+    step("alice shuts bashir out, and what she posts next does not open for him");
+    const post = async (text) => {
+      await a2.s.getByRole("textbox", { name: "Write a post" }).fill(text);
+      await a2.s.getByRole("button", { name: "Post", exact: true }).click();
+      await postOn(a2, text).waitFor({ timeout: 60000 });
+    };
+    // One act from the menu on Bashir's page, and its question answered yes.
+    const door = async (item, question, yes) => {
+      await a2.page.getByRole("button", { name: "Connect", exact: true }).first().click();
+      await a2.s.locator("li button", { hasText: "Bashir" }).click();
+      await a2.s.getByRole("button", { name: "Contact options" }).click();
+      await a2.page.getByRole("menuitem", { name: item }).click();
+      const ask = a2.s.getByRole("group", { name: question });
+      await shot(a2.app, `alice asked ${yes}`);
+      await ask.getByRole("button", { name: yes, exact: true }).click();
+      await ask.waitFor({ state: "detached", timeout: 60000 });
+    };
+    await post("While the door is open");
+    await seen(b2, () => postOn(b2, "While the door is open").isVisible(), "Bashir to read the post before the shut-out");
+    await door("Shut out…", "Shut out Bashir?", "Shut out");
+    await a2.s.getByText("Shut out. Nothing new of yours opens for them.").waitFor({ timeout: 60000 });
+    await shot(a2.app, "alice shut bashir out");
+    await reopen(a2);
+    await post("Behind the closed door");
+    // What he had read goes only when a read finds no row for him, so this
+    // waits for a read that reached her new page and not for one that failed.
+    await seen(b2, async () => (await postOn(b2, "While the door is open").count()) === 0, "Bashir's read to find that the page no longer opens");
+    assert.equal(await postOn(b2, "Behind the closed door").count(), 0, "a post made after the shut-out opened for him");
+    await b2.s.getByText("Alice: Their page no longer opens for you.").waitFor({ timeout: 20000 });
+    await shot(b2.app, "bashir shut out");
+
+    step("alice lets him back in and he reads again");
+    await door("Let back in…", "Let back in Bashir?", "Let back in");
+    await reopen(a2);
+    await seen(b2, () => postOn(b2, "Behind the closed door").isVisible(), "Bashir to read again after being let back in");
+    await shot(b2.app, "bashir let back in");
+  }, { timeout: 600000 });
 }
