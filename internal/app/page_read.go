@@ -435,7 +435,7 @@ func (s *Service) pageSession(ctx context.Context, path string) (pageReader, err
 
 // pageReadOpen opens a read session to the store at path. A contact's
 // store is named by the contact's path, through the contact's relay; a
-// device dials only through its own rendezvous relays (pagenet,
+// device dials only through its own relays (pageRelays; pagenet,
 // ErrUnknownRelay), so such a store is tried through each of this
 // device's relays in turn, the store's own id kept.
 func (s *Service) pageReadOpen(ctx context.Context, path string) (pageReader, error) {
@@ -451,7 +451,7 @@ func (s *Service) pageReadOpen(ctx context.Context, path string) (pageReader, er
 		return nil, perr
 	}
 	errs := []error{err}
-	for _, relay := range s.bootstrapPeers() {
+	for _, relay := range s.pageRelays() {
 		dev, err := s.pageDev("/p2p/" + relay.ID.String() + "/p2p-circuit/p2p/" + store)
 		if err != nil {
 			errs = append(errs, err)

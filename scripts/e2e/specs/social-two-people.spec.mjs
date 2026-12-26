@@ -85,7 +85,7 @@ for (const viewport of ["desktop", "phone"]) {
     const node = await storeAndRelay(world, waitFor);
     const [alice, bashir] = await world.peers(2, { start: false });
     for (const p of [alice, bashir]) {
-      p.env = { CONCORD_SOCIAL: "1", CONCORD_BOOTSTRAP: node.relayAddr };
+      p.env = { CONCORD_SOCIAL: "1", CONCORD_SOCIAL_RELAY: node.relayAddr };
       await p.start();
       await p.unlock();
     }

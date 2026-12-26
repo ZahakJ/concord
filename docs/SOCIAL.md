@@ -781,7 +781,11 @@ screen's close. It does not learn any slot. It learned every
 device's address already: a device opens a store's circuit only through a
 relay on its own rendezvous list, never one a path or a contact names, and
 dials that relay only at the addresses its list gives, never at one a path
-names (slice 3a fix round, item F4; fix round 2, item R1).
+names (slice 3a fix round, item F4; fix round 2, item R1). Its owner can also
+name relays for Social alone in `CONCORD_SOCIAL_RELAY` (`pages.SocialRelayEnv`,
+`pageRelays`). The rendezvous list serves the mailbox and calls, and goes into
+invites, contact links and device-link codes, so a relay private to one machine
+is named there and not on it.
 
 **One relay per device, stated.** A device reaches a store through one
 relay for all its sessions, token, write and read alike (`pagenet.Device`).

@@ -11,10 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -101,8 +104,21 @@ func (n netDevice) CancelToken() error { return n.d.CancelToken() }
 func (n netDevice) TokenKey() ([]byte, bool, error) { return n.d.TokenKey() }
 func (n netDevice) TokenSpendNext() (bool, error)   { return n.d.TokenSpendNext() }
 
-// pageDev is the device for a store: through the device's own rendezvous
-// relays only (pagenet.New refuses a path through any other, slice 3a F4,
+// pageRelays is the relays a store is reached through: the device's
+// rendezvous list, and the relays its owner named for Social alone
+// (pages.SocialRelayEnv), which nothing outside Social is told of. A value
+// that does not parse is left out whole and logged.
+func (s *Service) pageRelays() []peer.AddrInfo {
+	own, err := parseBootstrapPeers(strings.Split(os.Getenv(pages.SocialRelayEnv), ","))
+	if err != nil {
+		log.Printf("concord/app: %s left out: %v", pages.SocialRelayEnv, err)
+		return s.bootstrapPeers()
+	}
+	return append(s.bootstrapPeers(), own...)
+}
+
+// pageDev is the device for a store: through the device's own relays only
+// (pageRelays; pagenet.New refuses a path through any other, slice 3a F4,
 // R1), its token state in the profile.
 func (s *Service) pageDev(path string) (pageDevice, error) {
 	if s.pg.device != nil {
@@ -112,7 +128,7 @@ func (s *Service) pageDev(path string) (pageDevice, error) {
 	if err != nil {
 		return nil, err
 	}
-	d, err := pagenet.New(filepath.Join(s.dataDir, "pagenet"), p, s.bootstrapPeers(), s.pg.now)
+	d, err := pagenet.New(filepath.Join(s.dataDir, "pagenet"), p, s.pageRelays(), s.pg.now)
 	if err != nil {
 		return nil, err
 	}
