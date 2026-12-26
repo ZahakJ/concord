@@ -153,7 +153,7 @@ type pageFeedContact struct {
 	met     bool
 	noStore bool
 	shut    bool
-	name    string // kept for a contact who is not read
+	name    string // as last read, for a contact whose card is not held
 }
 
 // pageFeedContacts is the contacts not gone. Callers hold pg.mu.
@@ -166,7 +166,7 @@ func (s *Service) pageFeedContacts() []pageFeedContact {
 		cl := s.pg.st.claims[id]
 		fc := pageFeedContact{id: id, met: c.Met, noStore: cl != nil && cl.Grant != nil && len(cl.Grant.Stores) == 0,
 			shut: s.pageContactShut(id)}
-		if cl != nil && fc.shut {
+		if cl != nil {
 			fc.name = pageCardLine(cl.Name)
 		}
 		out = append(out, fc)
@@ -197,9 +197,9 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	f := &s.pg.feed
 	others := []PageFeedPerson{}
 	for _, c := range contacts {
-		who := PageFeedPerson{ID: c.id, Met: c.met}
+		who := PageFeedPerson{ID: c.id, Met: c.met, Name: c.name}
 		if c.shut {
-			who.Name, who.Shut = c.name, true
+			who.Shut = true
 			others = append(others, who)
 			continue
 		}

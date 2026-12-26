@@ -1240,10 +1240,16 @@ func TestPageShutNameIsCleaned(t *testing.T) {
 	a := shutOwner(t, n, 1, s)[0]
 	_, gone, _, _ := shutReader(t, n, a, "Gil")
 	a.s.pageKeepName(gone, "a\u202egnp\nb")
+	want := pageCardLine("a\u202egnp\nb")
+	// Not shut out here, but with no card held, as when their page no longer
+	// opens for this account: the kept name still says who it is.
+	a.s.pageCacheDrop(gone)
+	if feed, err := a.s.PageFeedCached(); err != nil || !slices.ContainsFunc(feed.People, func(p PageFeedPerson) bool { return p.ID == gone && !p.Shut && p.Name == want }) {
+		t.Fatalf("no card held: %+v %v, want %q", feed, err, want)
+	}
 	if err := a.s.PageShutOut(shutCtx, gone); err != nil {
 		t.Fatal(err)
 	}
-	want := pageCardLine("a\u202egnp\nb")
 	if want == "" || strings.ContainsAny(want, "\u202e\n") {
 		t.Fatalf("setup: %q", want)
 	}

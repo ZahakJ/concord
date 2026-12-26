@@ -891,7 +891,7 @@ func (s *Service) pageKeepView(v *PageContactView) error {
 }
 
 // pageKeepName keeps the name on a contact's card beside what reading them
-// needs, so a contact who is shut out, and so read no more, still has one.
+// needs, so one who is read no more, or whose page no longer opens, still has one.
 func (s *Service) pageKeepName(contact, name string) {
 	done, err := s.pageReady()
 	if err != nil {
