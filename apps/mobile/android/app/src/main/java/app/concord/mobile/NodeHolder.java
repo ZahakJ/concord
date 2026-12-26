@@ -40,6 +40,9 @@ final class NodeHolder {
             // foreground service because this is the one place whose lifetime
             // is the core's own — see NetworkWatch.
             NetworkWatch.attach(app, node);
+            // A share that arrived while no core ran is given its account
+            // now, before anything can ask this core to unlink or erase.
+            ShareIntake.coreStarted(app);
         }
         return node;
     }

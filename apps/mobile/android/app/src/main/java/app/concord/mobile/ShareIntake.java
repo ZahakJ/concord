@@ -487,12 +487,23 @@ final class ShareIntake {
          * the page hearing of it.
          */
         final String account;
+        /**
+         * Whose it is was not known when it arrived: no core was running to
+         * ask, or the core could not say. It is given the account on the
+         * device as soon as a core can name it (attributeHeld), before any
+         * page can be offered it, and until then it is offered to nobody.
+         */
+        final boolean unknown;
 
         Held(Uri uri, String intentType, String name, String type, long size) {
             this(uri, intentType, name, type, size, "", "");
         }
 
         Held(Uri uri, String intentType, String name, String type, long size, String channel, String account) {
+            this(uri, intentType, name, type, size, channel, account, false);
+        }
+
+        Held(Uri uri, String intentType, String name, String type, long size, String channel, String account, boolean unknown) {
             this.uri = uri;
             this.intentType = intentType;
             this.name = name;
@@ -500,6 +511,7 @@ final class ShareIntake {
             this.size = size;
             this.channel = channel == null ? "" : channel;
             this.account = account == null ? "" : account;
+            this.unknown = unknown && this.account.isEmpty();
         }
     }
 
@@ -518,20 +530,68 @@ final class ShareIntake {
     private static boolean heldLoaded;
 
     /**
-     * The account on the device as a share arrives, or "" with none (or none
-     * the core can name). Replaced by tests, which have no core.
+     * The account on the device, as its fingerprint; "" when the core says
+     * the device has none; null when that is not known: no core is running,
+     * or the core holds an account it cannot name without the passphrase, or
+     * did not answer. Replaced by tests, which have no core.
      */
     static java.util.function.Supplier<String> accountNow = ShareIntake::deviceAccount;
 
     private static String deviceAccount() {
         Node n = NodeHolder.get();
-        if (n == null) return "";
+        if (n == null) return null;
         try {
             JSONObject r = new JSONObject(n.dispatchJSON("LockedAccount", "[]")).optJSONObject("result");
-            String fp = r == null ? "" : r.optString("fingerprint", "");
-            return accountId(fp) ? fp : "";
+            if (r == null) return null;
+            String fp = r.optString("fingerprint", "");
+            if (accountId(fp)) return fp;
+            if (!fp.isEmpty()) return null;
+            // No fingerprint: either no account at all, or one whose keystore
+            // names it only once unlocked. Only the first is nobody's.
+            JSONObject st = new JSONObject(n.dispatchJSON("SessionState", "[]")).optJSONObject("result");
+            if (st == null || !st.has("hasIdentity")) return null;
+            return st.optBoolean("hasIdentity", true) ? null : "";
         } catch (Exception e) {
-            return "";
+            return null;
+        }
+    }
+
+    /**
+     * Gives every held share whose account was not known when it arrived
+     * (Held.unknown) the account on the device now, when that can be named.
+     * Called when a core starts (coreStarted), when the held shares are read
+     * back (loadHeld), after a share is held unknown (deferred), and before a
+     * page is offered them (heldShares). An account changes only through a
+     * running core, and coreStarted runs before anything can ask that core to
+     * unlink or erase, so the account named is the one the share arrived to.
+     * The exception is a keystore the core cannot name while locked: such a
+     * share stays unknown past the start, and if the account is replaced from
+     * the lock screen it is the page's clearHeld that keeps it from the new
+     * one. Never while holding {@code held}: it asks the core.
+     */
+    static void attributeHeld() {
+        synchronized (held) {
+            boolean any = false;
+            for (Held h : held.values()) {
+                if (h.unknown) {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any) return;
+        }
+        String acct = accountNow.get();
+        if (acct == null || !(acct.isEmpty() || accountId(acct))) return;
+        synchronized (held) {
+            boolean changed = false;
+            for (java.util.Map.Entry<String, Held> e : held.entrySet()) {
+                Held h = e.getValue();
+                if (!h.unknown) continue;
+                // Same key: the map keeps its order.
+                e.setValue(new Held(h.uri, h.intentType, h.name, h.type, h.size, h.channel, acct, false));
+                changed = true;
+            }
+            if (changed) saveHeld();
         }
     }
 
@@ -540,15 +600,20 @@ final class ShareIntake {
         // Whose share it is from the start: one never placed in a tray would
         // otherwise carry no account, and an unlink or erase while no page
         // was open would hand it to the next account on the phone.
+        // Not known (no core to ask): attributeHeld names it when one starts.
         String acct = accountNow.get();
+        boolean unknown = acct == null || !(acct.isEmpty() || accountId(acct));
         synchronized (held) {
-            held.put(token, new Held(uri, intentType, name, type, size, "", accountId(acct) ? acct : ""));
+            held.put(token, new Held(uri, intentType, name, type, size, "", unknown ? "" : acct, unknown));
             while (held.size() > MAX_DEFERRED) {
                 String oldest = held.keySet().iterator().next();
                 held.remove(oldest);
             }
             saveHeld();
         }
+        // A core that finished starting between the question and the put
+        // found nothing to name; ask again now that the share is held.
+        if (unknown) attributeHeld();
         return heldEntry(token, name, type, size);
     }
 
@@ -576,9 +641,12 @@ final class ShareIntake {
         String acct = accountId(account) ? account : "";
         synchronized (held) {
             Held h = held.get(token);
-            if (h == null || (channel.equals(h.channel) && acct.equals(h.account))) return;
+            // A page that names no account leaves a share whose account is
+            // not known as it was: placing it does not make it anyone's.
+            boolean unknown = h != null && h.unknown && acct.isEmpty();
+            if (h == null || (channel.equals(h.channel) && acct.equals(h.account) && unknown == h.unknown)) return;
             // Same key: the map keeps its order, so the oldest still goes first.
-            held.put(token, new Held(h.uri, h.intentType, h.name, h.type, h.size, channel, acct));
+            held.put(token, new Held(h.uri, h.intentType, h.name, h.type, h.size, channel, acct, unknown));
             saveHeld();
         }
     }
@@ -590,6 +658,26 @@ final class ShareIntake {
      * file then could bring back a share taken or removed since.
      */
     static void loadHeld(Context ctx) {
+        readHeld(ctx);
+        // A share that arrived while no core ran, read back after a core
+        // started in this process: named on the worker, not on the main
+        // thread, and before any heldShares queued behind it offers it.
+        exec.execute(ShareIntake::attributeHeld);
+    }
+
+    /**
+     * A core has just started (NodeHolder): read back what earlier processes
+     * held, if the plugin has not, and name the account of every share that
+     * arrived while no core ran, before this core can be asked to unlink or
+     * erase. A core started by the service with no page has not loaded the
+     * held file otherwise.
+     */
+    static void coreStarted(Context ctx) {
+        readHeld(ctx);
+        attributeHeld();
+    }
+
+    private static void readHeld(Context ctx) {
         File f = new File(ctx.getApplicationContext().getNoBackupFilesDir(), HELD_FILE);
         synchronized (held) {
             heldFile = f;
@@ -676,6 +764,7 @@ final class ShareIntake {
                 o.put("size", h.size);
                 if (!h.channel.isEmpty()) o.put("channel", h.channel);
                 if (!h.account.isEmpty()) o.put("account", h.account);
+                if (h.unknown) o.put("unknown", true);
                 a.put(o);
             } catch (Exception ignored) {
                 // a record that will not encode is not kept
@@ -707,7 +796,8 @@ final class ShareIntake {
             String account = o.optString("account", "");
             m.put(token, new Held(Uri.parse(uri), intentType.isEmpty() ? null : intentType,
                 o.optString("name", "shared"), type, o.optLong("size", -1),
-                channelId(channel) ? channel : "", accountId(account) ? account : ""));
+                channelId(channel) ? channel : "", accountId(account) ? account : "",
+                o.optBoolean("unknown", false)));
         }
         return m;
     }
@@ -730,6 +820,7 @@ final class ShareIntake {
         final Context app = ctx.getApplicationContext();
         final ContentResolver cr = app.getContentResolver();
         exec.execute(() -> {
+            attributeHeld();
             java.util.LinkedHashMap<String, Held> now;
             synchronized (held) {
                 now = new java.util.LinkedHashMap<>(held);
@@ -739,6 +830,9 @@ final class ShareIntake {
             List<String> gone = new ArrayList<>();
             for (java.util.Map.Entry<String, Held> e : now.entrySet()) {
                 Held h = e.getValue();
+                // Whose it is still cannot be said: offered to nobody, and
+                // kept for attributeHeld.
+                if (h.unknown) continue;
                 // Another account's: forgotten, and not named to this one.
                 if (!h.account.isEmpty() && !asker.isEmpty() && !h.account.equals(asker)) {
                     gone.add(e.getKey());

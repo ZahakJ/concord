@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.json.JSONArray;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -65,6 +67,23 @@ public class ShareHeldTest {
         @Override public Uri insert(Uri uri, ContentValues v) { return null; }
         @Override public int delete(Uri uri, String s, String[] a) { return 0; }
         @Override public int update(Uri uri, ContentValues v, String s, String[] a) { return 0; }
+    }
+
+    private java.util.function.Supplier<String> accountWas;
+
+    /**
+     * There is no core here; unless a test says otherwise, the device is one
+     * the core says has no account yet.
+     */
+    @Before
+    public void noAccountYet() {
+        accountWas = ShareIntake.accountNow;
+        ShareIntake.accountNow = () -> "";
+    }
+
+    @After
+    public void restoreAccount() {
+        ShareIntake.accountNow = accountWas;
     }
 
     private static final String KEPT = "0123456789abcdef0123456789abcdef";
@@ -248,6 +267,104 @@ public class ShareHeldTest {
         JSONArray left = held(ctx, ALICE).getJSONArray("files");
         assertEquals(1, left.length());
         assertEquals("quiet.mp4", left.getJSONObject(0).getString("name"));
+        ShareIntake.clearHeld();
+    }
+
+    /**
+     * A share that arrives while no core is running cannot be told whose it
+     * is. It was recorded as nobody's, which any account set up next could
+     * take; now it waits, offered to nobody, until a core names the account
+     * on the device, and is that account's from then on, across a restart.
+     */
+    @Test
+    public void aShareThatArrivesWithNoCoreIsTheAccountsTheCoreNames() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        ShareIntake.accountNow = () -> null; // no core
+        ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1);
+
+        // A fresh process that still cannot name the account: offered to
+        // nobody, not even by name as expired, and kept.
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        JSObject r = held(ctx, BOB);
+        assertEquals(0, r.getJSONArray("files").length());
+        assertEquals(0, r.getJSONArray("expired").length());
+        assertEquals(0, held(ctx, null).getJSONArray("files").length());
+        assertTrue(new File(ctx.getNoBackupFilesDir(), ShareIntake.HELD_FILE).exists());
+
+        // The core starts, with no page (the service), and names Alice: the
+        // held file is read for it.
+        ShareIntake.forgetForTest();
+        ShareIntake.accountNow = () -> ALICE;
+        ShareIntake.coreStarted(ctx);
+        // From then on it is hers, whoever the core names later.
+        ShareIntake.accountNow = () -> BOB;
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        assertEquals(1, held(ctx, ALICE).getJSONArray("files").length());
+        assertEquals(0, held(ctx, BOB).getJSONArray("files").length());
+        assertFalse(new File(ctx.getNoBackupFilesDir(), ShareIntake.HELD_FILE).exists());
+    }
+
+    /**
+     * Read back by a process whose core is already up, a share from a
+     * process that had none is given the account then; and a core that says
+     * the device has no account makes it whoever's sets one up, as before.
+     */
+    @Test
+    public void aShareReadBackIsGivenTheAccountOfTheRunningCore() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        ShareIntake.accountNow = () -> null;
+        ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1);
+
+        ShareIntake.forgetForTest();
+        ShareIntake.accountNow = () -> ALICE;
+        ShareIntake.loadHeld(ctx);
+        // Named at load: the core naming someone else later changes nothing.
+        assertEquals(1, held(ctx, ALICE).getJSONArray("files").length());
+        ShareIntake.accountNow = () -> BOB;
+        assertEquals(0, held(ctx, BOB).getJSONArray("files").length());
+
+        ShareIntake.accountNow = () -> null;
+        ShareIntake.deferred(Uri.parse("content://test.gallery/video/quiet.mp4"), "video/*", "quiet.mp4", "video/mp4", 1);
+        ShareIntake.forgetForTest();
+        ShareIntake.accountNow = () -> "";
+        ShareIntake.loadHeld(ctx);
+        JSONArray files = held(ctx, BOB).getJSONArray("files");
+        assertEquals(1, files.length());
+        assertEquals("quiet.mp4", files.getJSONObject(0).getString("name"));
+        ShareIntake.clearHeld();
+    }
+
+    /**
+     * Placing a share whose account is not known, by a page that names no
+     * account, does not make it anyone's; placing it by a page signed in as
+     * Alice makes it hers.
+     */
+    @Test
+    public void placingWithNoAccountLeavesItUnknown() throws Exception {
+        Robolectric.setupContentProvider(Gallery.class, "test.gallery");
+        Context ctx = RuntimeEnvironment.getApplication();
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        ShareIntake.accountNow = () -> null;
+        String token = ShareIntake.deferred(Uri.parse("content://test.gallery/video/trip.mp4"), "video/*", "trip.mp4", "video/mp4", 1).getString("deferred");
+        ShareIntake.placeDeferred(token, "c-family", null);
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        assertEquals(0, held(ctx, BOB).getJSONArray("files").length());
+
+        ShareIntake.placeDeferred(token, "c-family", ALICE);
+        ShareIntake.forgetForTest();
+        ShareIntake.loadHeld(ctx);
+        assertEquals(1, held(ctx, ALICE).getJSONArray("files").length());
+        assertEquals(0, held(ctx, BOB).getJSONArray("files").length());
         ShareIntake.clearHeld();
     }
 
