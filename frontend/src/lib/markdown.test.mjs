@@ -2,7 +2,8 @@
 // safety rests on one invariant — user input is HTML-escaped before any tags
 // are added — so this suite feeds it hostile input and asserts the output can
 // only contain our whitelisted tags with safe attributes.
-import { renderMarkdown, containsMention, MAX_MARKDOWN_CHARS } from "./markdown.js";
+import { renderMarkdown, containsMention, emojiBudget, MAX_MARKDOWN_CHARS, MAX_EMOJI_SRC_CHARS } from "./markdown.js";
+import { embedHtml, encodeEmbed, parseEmbed } from "./richembed.js";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -386,6 +387,13 @@ assert(renderMarkdown(">>> a\n>>> b").match(/<blockquote>/g).length === 2, "a qu
   out = renderMarkdown("see (https://en.wikipedia.org/wiki/Foo_(bar)), and https://a.example/x)). ok");
   assert(out.includes('href="https://en.wikipedia.org/wiki/Foo_(bar)"'), `a bracket the address opened stays: ${out}`);
   assert(out.includes('href="https://a.example/x"') && out.includes("</a>)). ok"), `brackets it did not open go: ${out}`);
+  // An address in single quotes: the quote is the sentence's, whole, and no ";" is left behind.
+  out = renderMarkdown("see 'https://example.org/a' ok, and 'https://b.example'.");
+  assert(out === 'see &#39;<a href="https://example.org/a" target="_blank" rel="noopener noreferrer">https://example.org/a</a>&#39; ok, and &#39;<a href="https://b.example" target="_blank" rel="noopener noreferrer">https://b.example</a>&#39;.', `an address in single quotes: ${out}`);
+  out = renderMarkdown("https://a.example/?x=1&y=2& then https://en.wikipedia.org/wiki/Bailey's; (www.a.example/it's')");
+  assert(out.includes('href="https://a.example/?x=1&amp;y=2&amp;"') && out.includes("</a> then "), `an address ending in "&" keeps it: ${out}`);
+  assert(out.includes('href="https://en.wikipedia.org/wiki/Bailey&#39;s"') && out.includes("Bailey&#39;s</a>; ("), `an apostrophe inside an address stays: ${out}`);
+  assert(out.includes('href="https://www.a.example/it&#39;s"') && out.endsWith("</a>&#39;)"), `and a www address the same: ${out}`);
   out = renderMarkdown("[[[a [wiki](https://en.wikipedia.org/wiki/Foo_\\(bar\\)) [b](https://a.example ] [c](https://c.example/)");
   assert(out.includes('<a href="https://en.wikipedia.org/wiki/Foo_(bar)"') && out.includes(">[[a [wiki</a>"), `the text opens at the first bracket: ${out}`);
   assert(out.includes('<a href="https://c.example/" target="_blank" rel="noopener noreferrer">c</a>'), `a link after one that never closed: ${out}`);
@@ -422,6 +430,72 @@ out = renderMarkdown("@Bob@Ann and @Ann@Bob", ["Ann", "Bob"]);
 assert(out === '<span class="mention" data-mention="Bob">@Bob</span>@Ann and <span class="mention" data-mention="Ann">@Ann</span>@Bob', `whichever name is the longer: ${out}`);
 out = renderMarkdown("@Ann Lee, @Ann and @Annabel", ["Ann", "Ann Lee"]);
 assert(out.includes('data-mention="Ann Lee">@Ann Lee</span>, <span class="mention" data-mention="Ann">@Ann</span> and @Annabel'), `the longest name first, a longer word not at all: ${out}`);
+
+// Custom emoji pictures: the image is written out whole at every use, so what
+// one message may spend on them is bounded, however many calls draw it.
+{
+  const pic = (n) => "data:image/gif;base64," + "A".repeat(n - 22);
+  const drawn = (html) => html.split('<img class="cemoji"').length - 1;
+  const big = { ab: pic(256 << 10) }; // the largest the core stores (internal/app/emoji.go maxEmojiBytes)
+  // One call: the picture is drawn while the budget lasts and the name is shown as typed after.
+  out = renderMarkdown(":ab:".repeat(5000), [], big);
+  assert(drawn(out) === 8 && out.endsWith(":ab:") && out.length < MAX_EMOJI_SRC_CHARS + MAX_MARKDOWN_CHARS + 1000, `a message of one large emoji: ${drawn(out)} drawn, ${out.length} characters`);
+  // The pictures the app makes itself (ModalEmoji: 64x64 png, a few KB) are far inside it.
+  const small = { ab: pic(8000) };
+  out = renderMarkdown(Array(27).fill(":ab:").join(" "), [], small);
+  assert(drawn(out) === 27, `an emoji-only message of 27 small emoji is drawn whole: ${drawn(out)}`);
+  // A smaller picture is still drawn after a larger one no longer fits.
+  out = renderMarkdown(":ab: ".repeat(7) + ":big: :sm:", [], { ab: pic(256 << 10), big: pic((256 << 10) + 1), sm: pic(1000) });
+  assert(drawn(out) === 8 && out.includes(":big:") && out.includes('alt=":sm:"'), "what does not fit is skipped, what fits after it is drawn");
+  // A budget handed in is shared by every call it is handed to, and a call given none has its own.
+  const budget = emojiBudget();
+  out = renderMarkdown(":ab:".repeat(8), [], big, null, { emojiBudget: budget });
+  assert(drawn(out) === 8 && budget.left === 0, `eight of the largest use the budget up: ${budget.left} left`);
+  out = renderMarkdown("hi :ab:", [], big, null, { emojiBudget: budget });
+  assert(out === "hi :ab:", `a spent budget draws nothing more: ${out.slice(0, 80)}`);
+  assert(drawn(renderMarkdown("hi :ab:", [], big)) === 1, "a call given no budget has a whole one");
+  assert(emojiBudget(1e12).left === MAX_EMOJI_SRC_CHARS && emojiBudget(-5).left === -5 && emojiBudget("x").left === MAX_EMOJI_SRC_CHARS, "a budget is never more than the limit");
+  assert(drawn(renderMarkdown(":ab:", [], big, null, { emojiBudget: { left: "lots" } })) === 1, "a budget that is not one is not used");
+  // An image that fails the shape check is charged for all the same: it was read whole at every use.
+  const bad = { ab: pic((256 << 10) - 1) + "!" };
+  const t0 = performance.now();
+  out = renderMarkdown(":ab:".repeat(5000), [], bad);
+  const ms = performance.now() - t0;
+  assert(out === ":ab:".repeat(5000) && ms < 300, `an image that is not one, used 5000 times: ${ms.toFixed(0)}ms`);
+
+  // A card (EmbedView) is eighteen calls. All of them, and the body above them, draw on one budget.
+  const e8 = ":ab:".repeat(8);
+  const token = encodeEmbed({ title: e8, desc: e8, fields: Array.from({ length: 8 }, () => ({ name: e8, value: e8 })) });
+  const card = parseEmbed(`${e8} ${token}`);
+  assert(card && card.fields.length === 8, "the card parses");
+  const total = (h) => h.title.length + h.desc.length + h.fields.reduce((n, f) => n + f.name.length + f.value.length, 0);
+  let h = embedHtml(card, [], big);
+  assert(drawn(h.title) === 8 && drawn(h.desc) === 0 && total(h) < MAX_EMOJI_SRC_CHARS + 2000, `a card spends one budget, not one for each part: ${total(h)} characters`);
+  const row = emojiBudget();
+  const body = renderMarkdown(e8, [], big, null, { emojiBudget: row });
+  h = embedHtml(card, [], big, null, row.left);
+  assert(drawn(body) === 8 && total(h) < 2000 && h.fields[7].value === e8, `the card has what the body left: ${body.length + total(h)} characters for the row`);
+  // Inside the budget a card reads as it always did: each part what renderMarkdown makes of it.
+  const refs = { roles: [{ name: "mods", color: "#e0555b" }], channels: [{ id: "c1", name: "general" }] };
+  const plain = { title: "**Release** :ab:", desc: "see #general, @mods and @Ann\n- one\n- two", fields: [{ name: "when", value: "*9pm* :ab:" }, { name: "", value: "x" }, { name: "only a name", value: "" }] };
+  h = embedHtml(plain, ["Ann"], small, refs);
+  assert(h.title === renderMarkdown(plain.title, ["Ann"], small, refs) && h.desc === renderMarkdown(plain.desc, ["Ann"], small, refs), "a card's title and description are drawn as before");
+  assert(h.fields.length === 3 && h.fields.every((f, i) => f.name === (plain.fields[i].name ? renderMarkdown(plain.fields[i].name, ["Ann"], small, refs) : "") && f.value === (plain.fields[i].value ? renderMarkdown(plain.fields[i].value, ["Ann"], small, refs) : "")), "and each field, an empty part as nothing, in its own place");
+  h = embedHtml({ title: "t" }, [], null);
+  assert(h.title === "t" && h.desc === "" && h.fields.length === 0, "a card of a title alone");
+
+  // An inline picture is not free: each counts a hundred characters toward the limit.
+  const img = "![image](data:image/png;base64,AAAA)";
+  out = renderMarkdown(img.repeat(200) + "x".repeat(MAX_MARKDOWN_CHARS - 200 * 100));
+  assert(out.split('<img class="attachment"').length - 1 === 200, "two hundred pictures and the text beside them are drawn");
+  out = renderMarkdown(img.repeat(MAX_MARKDOWN_CHARS / 100 + 1) + "x".repeat(MAX_MARKDOWN_CHARS));
+  assert(!out.includes("<img"), "a body of more pictures than the limit holds is shown as typed");
+}
+
+// Text that is not a string (an announcement token's note may be anything) is
+// drawn as the string it makes, not thrown on.
+assert(renderMarkdown(5) === "5" && renderMarkdown(null) === "" && renderMarkdown(undefined) === "", "a number or nothing for a body");
+assert(renderMarkdown({ a: 1 }) === "[object Object]" && renderMarkdown(["**a**"]) === "<strong>a</strong>", "an object or a list for a body");
 
 if (failures) {
   console.error(`${failures} failure(s)`);

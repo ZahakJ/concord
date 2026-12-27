@@ -4,6 +4,8 @@
 // needs zero backend changes and syncs like any other message. Rendering lives
 // in EmbedView.svelte.
 
+import { renderMarkdown, emojiBudget } from "./markdown.js";
+
 export const EMBED_RE = /\[embed\]\(concord:\/\/embed\/v1\/([A-Za-z0-9_-]+)\)/;
 
 const MAX_TITLE = 200;
@@ -84,4 +86,20 @@ export function parseEmbed(content) {
 // without the raw concord:// link showing.
 export function stripEmbedToken(content) {
   return content ? content.replace(EMBED_RE, "").trim() : content;
+}
+
+// embedHtml: every part of a card as HTML, { title, desc, fields: [{ name,
+// value }] }, drawn in one pass and out of ONE budget of custom emoji pictures
+// (lib/markdown.js emojiBudget). EmbedView called renderMarkdown for each part
+// on its own, each with a budget of its own. emojiLeft is what the row the
+// card stands in has left once its body is drawn; without one the card has a
+// whole budget.
+export function embedHtml(embed, mentionNames = [], customEmoji = null, refs = null, emojiLeft) {
+  const opts = { emojiBudget: emojiBudget(emojiLeft) };
+  const md = (t) => (t ? renderMarkdown(t, mentionNames, customEmoji, refs, opts) : "");
+  return {
+    title: md(embed?.title),
+    desc: md(embed?.desc),
+    fields: (Array.isArray(embed?.fields) ? embed.fields : []).map((f) => ({ name: md(f?.name), value: md(f?.value) })),
+  };
 }

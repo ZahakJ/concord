@@ -96,7 +96,7 @@
   import InstagramEmbed from "./InstagramEmbed.svelte";
   import LinkPreview from "./LinkPreview.svelte";
   import { untrack, tick, flushSync } from "svelte";
-  import { renderMarkdown, emojiOnly, animatedEmojiSrc, twemojiCode } from "./lib/markdown.js";
+  import { renderMarkdown, emojiOnly, animatedEmojiSrc, twemojiCode, emojiBudget } from "./lib/markdown.js";
   import PanelCard from "./PanelCard.svelte";
   import { isPanelAnchor, PANEL_MARKER } from "./lib/panels.js";
   import { markInHtml } from "./lib/alertwords.js";
@@ -415,12 +415,17 @@
           : restForDisplay(bodyText, embed.url)
         : bodyText,
   );
-  const bodyHtml = $derived.by(() => {
+  const bodyDrawn = $derived.by(() => {
+    // One budget of custom emoji pictures for the whole row (lib/markdown.js
+    // emojiBudget): the body draws on it first, and the card under it
+    // (EmbedView) has what is left.
+    const budget = emojiBudget();
     // The author's own direction for the whole message (m.dir) wins over the
     // per-line one (lib/bidi.js).
-    const html = renderMarkdown(shownText, mentionNames, cemoji, refs, { cardUrl: card?.url || "", lineDir: !m.dir });
-    return alertHit ? markInHtml(html, alertHit) : html;
+    const html = renderMarkdown(shownText, mentionNames, cemoji, refs, { cardUrl: card?.url || "", lineDir: !m.dir, emojiBudget: budget });
+    return { html: alertHit ? markInHtml(html, alertHit) : html, emojiLeft: budget.left };
   });
+  const bodyHtml = $derived(bodyDrawn.html);
 
   // @mentions open a floating profile card — on hover (with intent delay) and
   // immediately on click.
@@ -2007,7 +2012,7 @@
       {/if}
       {#if ownInDM && !bodyText && (atts.length || files.length)}<ReceiptTick id={m.id} />{/if}
       {#if richEmbed}
-        <EmbedView embed={richEmbed} {mentionNames} customEmoji={cemoji} {refs} />
+        <EmbedView embed={richEmbed} {mentionNames} customEmoji={cemoji} {refs} emojiLeft={bodyDrawn.emojiLeft} />
       {/if}
       {#if card && !card.above}
         <LinkPreview {card} channelId={m.channelId} />

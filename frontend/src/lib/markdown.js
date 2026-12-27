@@ -114,7 +114,13 @@ function splitTrail(url) {
   let unopened = count(url, ")") - count(url, "(");
   for (;;) {
     const c = url[end - 1];
-    if (/[.,;:!?'"]/.test(c)) end--;
+    // The text is escaped: an apostrophe is "&#39;" and goes as one. Taking
+    // its ";" alone left "&#39" on the address, so 'https://x.org' linked to
+    // "https://x.org'" and showed a ";" nobody typed. The ";" of "&amp;" is
+    // the address's own for the same reason.
+    if (url.endsWith("&#39;", end)) end -= 5;
+    else if (c === ";" && url.endsWith("&amp;", end)) break;
+    else if (/[.,;:!?'"]/.test(c)) end--;
     else if (c === ")" && unopened > 0) {
       end--;
       unopened--;
@@ -263,9 +269,13 @@ function renderInline(s, tables, customEmoji, refs, opts) {
       // The image is written out whole at every use, and it may be a quarter
       // of a megabyte: what one message may spend on them is bounded, and past
       // that the name is shown as typed. The budget is asked first, so a
-      // picture that will not be drawn is not read either.
-      if (typeof img !== "string" || img.length > tables.emojiLeft || !EMOJI_IMAGE_RE.test(img)) return whole;
-      tables.emojiLeft -= img.length;
+      // picture that will not be drawn is not read either, and it is charged
+      // before the image is checked: one that fails the check was read whole
+      // at every use and cost nothing, a second a message.
+      const budget = tables.emoji;
+      if (typeof img !== "string" || img.length > budget.left) return whole;
+      budget.left -= img.length;
+      if (!EMOJI_IMAGE_RE.test(img)) return whole;
       return `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`;
     });
   }
@@ -462,10 +472,19 @@ function byLongest(list) {
 // seventy, an empty code fence six and its block a hundred and fifty. A
 // megabyte of either is the tens of megabytes of HTML this file is bounded
 // against. Five times the length the editor starts to warn at (postdraft.js
-// BODY_SOFT_MAX); an inline picture does not count.
+// BODY_SOFT_MAX); an inline picture counts as PICTURE_COST, not as its length.
 export const MAX_MARKDOWN_CHARS = 20000;
 // What one message may write as custom emoji images, in characters of src.
 export const MAX_EMOJI_SRC_CHARS = 2 << 20;
+// emojiBudget: what is left of that for one message. A message is drawn by
+// more than one call of renderMarkdown when it carries a card (EmbedView: a
+// title, a description and eight fields of two parts, eighteen calls), and a
+// budget each was forty megabytes from a message of a kilobyte. The row makes
+// one and hands it to every call that draws a part of it (opts.emojiBudget);
+// a call given none has one of its own.
+export function emojiBudget(chars = MAX_EMOJI_SRC_CHARS) {
+  return { left: Number.isFinite(chars) ? Math.min(chars, MAX_EMOJI_SRC_CHARS) : MAX_EMOJI_SRC_CHARS };
+}
 // An inline picture is not free either: each counts as this many characters.
 const PICTURE_COST = "x".repeat(100);
 const INLINE_IMAGE_RE = /!\[image\]\(data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+\)/g;
@@ -476,12 +495,15 @@ function tooLong(text) {
 // renderMarkdown converts a message body to safe HTML. mentionNames (optional)
 // highlights @mentions; customEmoji (optional, {name: dataURI}) renders :name:.
 export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs = null, opts = null) {
+  // A caller that read its text out of a token (an announcement's note) may
+  // hold a number or an object: that threw here, inside the row's template.
+  if (typeof text !== "string") text = text == null ? "" : String(text);
   if (tooLong(text)) return escapeHtml(text);
   const tables = {
     people: mentionTable("@", mentionNames),
     roles: mentionTable("@", refs?.roles),
     channels: mentionTable("#", refs?.channels),
-    emojiLeft: MAX_EMOJI_SRC_CHARS,
+    emoji: typeof opts?.emojiBudget?.left === "number" ? opts.emojiBudget : emojiBudget(),
   };
   const parts = text.split("```");
   let out = "";
