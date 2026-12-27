@@ -318,9 +318,11 @@
     gap: var(--sp-1);
     padding: 3px 8px;
     border-radius: 999px;
-    background: rgb(0 0 0 / 0.55);
+    background: rgb(0 0 0 / 0.72);
+    border: 1px solid rgb(255 255 255 / 0.18);
     backdrop-filter: blur(6px);
     color: #fff;
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
     font-size: var(--fs-small);
     text-decoration: none;
     opacity: 0;
