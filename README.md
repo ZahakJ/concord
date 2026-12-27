@@ -112,19 +112,19 @@ the Ctrl+K palette tells you which case you are in, and
 ## Get it
 
 The current release is
-[v0.69.32](https://github.com/ZahakJ/concord/releases/tag/v0.69.32).
+[v0.69.33](https://github.com/ZahakJ/concord/releases/tag/v0.69.33).
 
-- **Linux:** the [desktop app](https://github.com/ZahakJ/concord/releases/download/v0.69.32/concord-desktop-linux-v0.69.32)
+- **Linux:** the [desktop app](https://github.com/ZahakJ/concord/releases/download/v0.69.33/concord-desktop-linux-v0.69.33)
   (needs WebKitGTK 4.1), or a single file that opens in your browser, for
-  [x86-64](https://github.com/ZahakJ/concord/releases/download/v0.69.32/concord-linux-amd64-v0.69.32) or
-  [ARM64](https://github.com/ZahakJ/concord/releases/download/v0.69.32/concord-linux-arm64-v0.69.32).
+  [x86-64](https://github.com/ZahakJ/concord/releases/download/v0.69.33/concord-linux-amd64-v0.69.33) or
+  [ARM64](https://github.com/ZahakJ/concord/releases/download/v0.69.33/concord-linux-arm64-v0.69.33).
 - **macOS:** a single file that opens in your browser, for
-  [Apple silicon](https://github.com/ZahakJ/concord/releases/download/v0.69.32/concord-macos-arm64-v0.69.32) or
-  [Intel](https://github.com/ZahakJ/concord/releases/download/v0.69.32/concord-macos-intel-v0.69.32).
-- **Windows:** the [installer](https://github.com/ZahakJ/concord/releases/download/v0.69.32/Concord-Setup-v0.69.32.exe),
+  [Apple silicon](https://github.com/ZahakJ/concord/releases/download/v0.69.33/concord-macos-arm64-v0.69.33) or
+  [Intel](https://github.com/ZahakJ/concord/releases/download/v0.69.33/concord-macos-intel-v0.69.33).
+- **Windows:** the [installer](https://github.com/ZahakJ/concord/releases/download/v0.69.33/Concord-Setup-v0.69.33.exe),
   which needs no administrator rights. It is not code-signed, and
   [WINDOWS.md](docs/WINDOWS.md) explains the warnings Windows shows.
-- **Android** 8.0 or later: the [APK](https://github.com/ZahakJ/concord/releases/download/v0.69.32/concord-0.69.32-android.apk).
+- **Android** 8.0 or later: the [APK](https://github.com/ZahakJ/concord/releases/download/v0.69.33/concord-0.69.33-android.apk).
 
 On Linux or macOS, this installs the single-file build into `~/.local/bin`
 after checking it against the release's `SHA256SUMS`:
