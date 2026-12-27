@@ -84,6 +84,20 @@ eq(stripForeignDomains("Rick Astley \u00b7 3:33", "evil.example"), "Rick Astley 
 eq(stripForeignDomains("Col\u00b7lecci\u00f3 d'art", "evil.example"), "Col\u00b7lecci\u00f3 d'art", "a Catalan middle dot is a letter's");
 eq(stripForeignDomains("Rick Astley youtube\u00b7com", "youtube.com"), "Rick Astley youtube\u00b7com", "its own domain stays");
 
+// A host of thousands of labels, and a text that is one long run of
+// punctuation, are read in time that grows with their length: both cost its
+// square, a second and more for sixteen thousand characters.
+{
+  const host = `${"a.".repeat(8000)}example.co.uk`;
+  let t0 = performance.now();
+  eq(linkDomain(`https://${host}/`), "example.co.uk", "a long host has the registrable domain of its end");
+  eq(etld1(`${"a.".repeat(8000)}ck`), "a.a.ck", "and a wildcard rule still reaches it");
+  eq(textDomain(`a${".".repeat(16000)}a`), "", "a long run of dots names no site");
+  eq(textDomain(`(("paypal.com${"!?.".repeat(5000)}`), "paypal.com", "wrapping punctuation goes, however much of it");
+  const ms = performance.now() - t0;
+  eq(ms < 600, true, `long hosts and long runs of punctuation: ${ms.toFixed(0)}ms`);
+}
+
 if (failures) {
   console.error(`${failures} regdomain test(s) failed`);
   process.exit(1);

@@ -15,6 +15,7 @@ let exact = null; // Set of normal rules of two or more labels
 let wild = null; // Set of parents P for which "*.P" is a rule
 let except = null; // Set of exception rules, without the "!"
 let tlds = null;
+let ruleLabels = 0; // labels in the longest rule
 
 function load() {
   if (exact) return;
@@ -24,7 +25,9 @@ function load() {
   for (const group of RULES.split(";")) {
     const at = group.indexOf(":");
     const parent = group.slice(0, at);
+    const parentLabels = parent.split(".").length;
     for (const first of group.slice(at + 1).split(",")) {
+      ruleLabels = Math.max(ruleLabels, parentLabels + first.split(".").length);
       if (first === "*") wild.add(parent);
       else if (first.startsWith("!")) except.add(`${first.slice(1)}.${parent}`);
       else exact.add(`${first}.${parent}`);
@@ -42,7 +45,10 @@ function publicSuffix(labels) {
   load();
   // Single-label TLD rules are implied by the default rule; wildcards on a
   // TLD itself ("*.ck") still have to be looked at, which the loop does.
-  for (let i = 0; i < labels.length; i++) {
+  // No rule is longer than ruleLabels, so no longer end of the host matches
+  // one. Trying every end of it, each joined afresh, cost the square of the
+  // labels in an address whose host was thousands of them.
+  for (let i = Math.max(0, labels.length - ruleLabels); i < labels.length; i++) {
     const cand = labels.slice(i).join(".");
     if (except.has(cand)) return labels.slice(i + 1);
     if (exact.has(cand)) return labels.slice(i);
@@ -122,15 +128,22 @@ export function foldForCheck(text) {
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const HOSTISH_RE = /^(?:www\.)?((?:[\p{L}\p{N}-]+\.)+([\p{L}\p{N}-]{2,}))(?::\d+)?(?:[/?#]\S*)?$/u;
 
+const TRAILING_RE = /[\s"'`*_~|)\]}>»”’.,:;!?]/u;
+
 // textDomain: when `text` reads as a web address, the registrable domain it
 // names (or "?" when it plainly is one but cannot be parsed); "" when it does
 // not read as an address at all.
 export function textDomain(text) {
   // Wrapping punctuation is not part of what the words name: "*paypal.com*",
   // "(paypal.com)" and "paypal.com." all name paypal.com.
-  const t = foldForCheck(text)
+  // The trailing run is cut by hand: as `[…]+$` in a pattern it was read to
+  // its end from every character of every run of punctuation in the text.
+  let t = foldForCheck(text)
     .trim()
-    .replace(/^[\s"'`*_~|([{<«“‘]+|[\s"'`*_~|)\]}>»”’.,:;!?]+$/gu, "");
+    .replace(/^[\s"'`*_~|([{<«“‘]+/u, "");
+  let end = t.length;
+  while (end > 0 && TRAILING_RE.test(t[end - 1])) end--;
+  t = t.slice(0, end);
   if (!t || /\s/.test(t)) return "";
   if (SCHEME_RE.test(t) || /^www\./i.test(t)) {
     const host = hostOf(SCHEME_RE.test(t) ? t : `https://${t}`);

@@ -47,6 +47,7 @@ const EMOJI_RE =
 // :name: shortcodes) and whitespace, so the caller can render it "jumbo".
 // Bounded to a handful of emoji.
 const CUSTOM_EMOJI_RE = /:[a-z0-9_]{2,32}:/gi;
+const EMOJI_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 export function emojiOnly(text) {
   const stripped = text.replace(EMOJI_RE, "").replace(CUSTOM_EMOJI_RE, "").trim();
   if (stripped) return false;
@@ -107,11 +108,17 @@ const URL_RE = new RegExp(URL_SRC, "g");
 const count = (s, c) => s.split(c).length - 1;
 function splitTrail(url) {
   let end = url.length;
+  // Closing brackets nothing before `end` opened. Counted once and kept as
+  // `end` moves: counting again at every step made ten thousand of them cost
+  // a hundred million.
+  let unopened = count(url, ")") - count(url, "(");
   for (;;) {
     const c = url[end - 1];
     if (/[.,;:!?'"]/.test(c)) end--;
-    else if (c === ")" && count(url.slice(0, end), ")") > count(url.slice(0, end), "(")) end--;
-    else break;
+    else if (c === ")" && unopened > 0) {
+      end--;
+      unopened--;
+    } else break;
   }
   return [url.slice(0, end), url.slice(end)];
 }
@@ -124,18 +131,82 @@ function unescapeHtml(s) {
 // plainOf: the words a reader sees in a fragment of renderInline's working
 // string — backslash-escaped literals restored, our own tags dropped (an emoji
 // image reads as its alt text), entities decoded.
-function plainOf(html, literals) {
+function plainOf(html, literals, codeSpans) {
   return unescapeHtml(
     html
       .replace(/\x03(\d+)\x03/g, (_, i) => literals[+i] ?? "")
+      .replace(/\x00(\d+)\x00/g, (_, i) => codeSpans[+i] ?? "")
       .replace(/<img[^>]*\salt="([^"]*)"[^>]*>/g, "$1")
       .replace(/<[^>]*>/g, ""),
   );
 }
 
+// The address of a masked link: no space, no closing bracket, and nothing this
+// file wrote, a tag or the mark of a code span or a held span, so an href
+// holds the text that was typed and only that. A backslash-escaped character
+// (\x03) may stand in it: [x](https://a.example/Foo_\(bar\)).
+const LINK_URL = /https?:\/\/[^\s)<\x00-\x02]+/y;
+
+// maskedLinks: every [text](https://address) in a line, each replaced by
+// fn(text, address), in one pass. As a pattern this read on from every "["
+// to the line's end, and once more from every "](" through an address with no
+// ")" after it: a line of brackets cost the square of its length.
+function maskedLinks(s, fn) {
+  if (!s.includes("](")) return s;
+  let out = "";
+  let done = 0; // s before here is in `out`
+  let open = -1; // the first "[" since the last "]": where a text would start
+  let dead = 0; // an address begun before here runs on to a space or the end
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "[") {
+      if (open < 0) open = i;
+    } else if (c === "\n" || c === "\x01") {
+      // A held span is not link text: it is put back once, at the end, and one
+      // inside another would be left as its mark.
+      open = -1;
+    } else if (c === "]") {
+      const from = open;
+      open = -1;
+      if (from < 0 || from === i - 1 || s[i + 1] !== "(" || i + 2 < dead) continue;
+      LINK_URL.lastIndex = i + 2;
+      const m = LINK_URL.exec(s);
+      if (!m) continue;
+      const end = i + 2 + m[0].length;
+      if (s[end] !== ")") {
+        dead = end;
+        continue;
+      }
+      out += s.slice(done, from) + fn(s.slice(from + 1, i), m[0]);
+      done = end + 1;
+      i = end;
+    }
+  }
+  return out + s.slice(done);
+}
+
+// mentionTable: one list of names (people, roles or channels) as a single
+// pattern, the longest name first, and each name's entry by its escaped text.
+// Built once for a message: built in renderInline it was built for every line,
+// and a pattern compiled and run for every name on every line.
+function mentionTable(sigil, list) {
+  const rows = byLongest(list);
+  if (!rows.length) return null;
+  const by = new Map();
+  for (const r of rows) if (!by.has(r.lit)) by.set(r.lit, r);
+  return { sigil, by, re: new RegExp(`${sigil}(${rows.map((r) => r.esc).join("|")})(?![\\w])`, "g") };
+}
+
+// eachMention: fn(entry, whole, name, at, str) for every name of the table
+// standing after its sigil in s.
+function eachMention(s, table, fn) {
+  if (!table || !s.includes(table.sigil)) return s;
+  return s.replace(table.re, (whole, name, at, str) => fn(table.by.get(name), whole, name, at, str));
+}
+
 // Inline rules applied to already-escaped text (code spans are cut out first
 // so *bold* inside backticks stays literal).
-function renderInline(s, mentionNames, customEmoji, refs, opts) {
+function renderInline(s, tables, customEmoji, refs, opts) {
   const codeSpans = [];
   s = s.replace(/`([^`]+)`/g, (_, code) => {
     codeSpans.push(code);
@@ -183,10 +254,13 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // base64 data:image URI, but we still escape it here (defense in depth) so a
   // malformed value that somehow reaches this sink can't break out of the src
   // attribute and inject script. The name charset ([a-z0-9_]) can't break out.
+  // It is held to the core's own shape as well (internal/app/emoji.go
+  // emojiImageRe): this tag is written before the link passes, and an image
+  // that was a web address would have a link written into its src.
   if (customEmoji) {
     s = s.replace(/:([a-z0-9_]{2,32}):/g, (whole, name) => {
       const img = own(customEmoji, name);
-      return img
+      return typeof img === "string" && EMOJI_IMAGE_RE.test(img)
         ? `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`
         : whole;
     });
@@ -271,8 +345,8 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // words that name a DIFFERENT site — "[paypal.com](https://evil.example)" —
   // are not allowed to be the link's face at all: they print as plain text and
   // the real address is the link.
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text, url) => {
-    const plain = plainOf(text, literals);
+  s = maskedLinks(s, (text, url) => {
+    const plain = plainOf(text, literals, codeSpans);
     const dest = unescapeHtml(url);
     const a = (face) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${face}</a>`;
     if (sameAsURL(plain, dest)) return stash(a(text));
@@ -317,46 +391,44 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // People. Longest name first so "@Ann Lee" wins over "@Ann". Names arrive
   // escaped with the same escapeHtml, so they match the escaped text. `self`
   // (the viewer's own name) gets an extra class so their mentions stand out.
-  for (const n of byLongest(mentionNames)) {
-    // data-mention carries the raw name so the click handler can resolve the
-    // member; it's escaped, so it's inert as an attribute value.
-    s = s.replace(new RegExp(`@(${n.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
-      standsAlone(str, at)
-        ? stash(
-            `<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}${
-              n.mark ? `<span class="name-mark">${escapeHtml(n.mark)}</span>` : ""
-            }</span>`,
-          )
-        : whole,
-    );
-  }
+  // data-mention carries the raw name so the click handler can resolve the
+  // member; it's escaped, so it's inert as an attribute value.
+  s = eachMention(s, tables.people, (n, whole, name, at, str) =>
+    standsAlone(str, at)
+      ? stash(
+          `<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}${
+            n.mark ? `<span class="name-mark">${escapeHtml(n.mark)}</span>` : ""
+          }</span>`,
+        )
+      : whole,
+  );
 
   // Roles. Same shape as a person — "@movie-night, 9pm?" is the whole point of
   // having roles in a group too small to need permissions. People are matched
   // first, so a role that shares a member's name loses, which is the safer way
   // round: a ping aimed at one person must never quietly become a broadcast.
-  for (const r of byLongest(refs?.roles)) {
+  s = eachMention(s, tables.roles, (r, whole, name, at, str) => {
+    if (!standsAlone(str, at)) return whole;
     // The role's own colour tints the pill — but ONLY through the strict hex
     // check, because this is the one place a user-supplied string would reach
     // a style attribute. Anything else renders uncoloured rather than raw.
     const hex = /^#[0-9a-fA-F]{3,6}$/.test(r.color || "") ? r.color : "";
-    s = s.replace(new RegExp(`@(${r.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
-      standsAlone(str, at)
-        ? stash(
-            `<span class="mention mention-role${r.self ? " mention-self" : ""}"` +
-              `${hex ? ` style="color:${hex}"` : ""} data-role="${name}">@${name}</span>`,
-          )
-        : whole,
+    return stash(
+      `<span class="mention mention-role${r.self ? " mention-self" : ""}"` +
+        `${hex ? ` style="color:${hex}"` : ""} data-role="${name}">@${name}</span>`,
     );
-  }
+  });
 
   // #channel. Carries the channel id, not the name, so clicking one still lands
   // in the right place after somebody renames it.
-  for (const c of byLongest(refs?.channels)) {
-    s = s.replace(new RegExp(`#(${c.esc})(?![\\w])`, "g"), (_, name) =>
-      stash(`<span class="mention mention-channel" data-channel="${escapeHtml(c.id)}">#${name}</span>`),
-    );
-  }
+  // A "#" this file wrote is not a channel's: the one in an escaped apostrophe
+  // (&#39;, which a channel named "39" took in every message) and the one in a
+  // colour ({#abc|text} beside a channel named "abc").
+  s = eachMention(s, tables.channels, (c, whole, name, at, str) =>
+    str[at - 1] === "&" || str.slice(Math.max(0, at - 6), at) === "color:"
+      ? whole
+      : stash(`<span class="mention mention-channel" data-channel="${escapeHtml(c.id)}">#${name}</span>`),
+  );
 
   // Restore the stashed spans (after every pass) and code spans.
   s = s.replace(/\x01(\d+)\x01/g, (_, i) => held[+i]);
@@ -372,13 +444,36 @@ function byLongest(list) {
   return (Array.isArray(list) ? list : [list])
     .map((n) => (typeof n === "string" ? { name: n } : n))
     .filter((n) => n?.name)
-    .map((n) => ({ ...n, esc: escapeHtml(n.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") }))
+    .map((n) => ({ ...n, lit: escapeHtml(n.name) }))
+    // A name of nothing but control characters is empty once escaped, and an
+    // empty name stands after every "@".
+    .filter((n) => n.lit)
+    .map((n) => ({ ...n, esc: n.lit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") }))
     .sort((a, b) => b.esc.length - a.esc.length);
+}
+
+// A body longer than this is shown as typed, escaped and nothing more. The
+// core puts no limit on a body short of a megabyte, and what the rules below
+// write is many times what they read: an emoji is one character and its image
+// seventy, an empty code fence six and its block a hundred and fifty. A
+// megabyte of either is the tens of megabytes of HTML this file is bounded
+// against. Five times the length the editor starts to warn at (postdraft.js
+// BODY_SOFT_MAX); an inline picture does not count.
+export const MAX_MARKDOWN_CHARS = 20000;
+const INLINE_IMAGE_RE = /!\[image\]\(data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+\)/g;
+function tooLong(text) {
+  return text.length > MAX_MARKDOWN_CHARS && text.replace(INLINE_IMAGE_RE, "").length > MAX_MARKDOWN_CHARS;
 }
 
 // renderMarkdown converts a message body to safe HTML. mentionNames (optional)
 // highlights @mentions; customEmoji (optional, {name: dataURI}) renders :name:.
 export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs = null, opts = null) {
+  if (tooLong(text)) return escapeHtml(text);
+  const tables = {
+    people: mentionTable("@", mentionNames),
+    roles: mentionTable("@", refs?.roles),
+    channels: mentionTable("#", refs?.channels),
+  };
   const parts = text.split("```");
   let out = "";
   for (let i = 0; i < parts.length; i++) {
@@ -399,7 +494,7 @@ export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs
         `<button class="code-copy" type="button" data-code-copy aria-label="Copy code">` +
         `<span>Copy</span></button></div>`;
     } else {
-      out += renderBlocks(escapeHtml(parts[i]), mentionNames, customEmoji, refs, opts);
+      out += renderBlocks(escapeHtml(parts[i]), tables, customEmoji, refs, opts);
     }
   }
   return out;
@@ -423,7 +518,7 @@ function dirLine(raw, html, opts) {
 const MAX_QUOTES = 8;
 
 // Block rules (quotes, lists) over escaped text, line by line.
-function renderBlocks(s, mentionNames, customEmoji, refs, opts, quotes = 0) {
+function renderBlocks(s, tables, customEmoji, refs, opts, quotes = 0) {
   const lines = s.split("\n");
   let out = "";
   // Open lists, outermost first: { kind: "ul"|"ol", indent }. A list item
@@ -441,7 +536,7 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts, quotes = 0) {
     if (bq3) {
       closeList();
       const rest = [bq3[1], ...lines.slice(i + 1)].join("\n");
-      out += `<blockquote>${renderBlocks(rest, mentionNames, customEmoji, refs, opts, quotes + 1)}</blockquote>`;
+      out += `<blockquote>${renderBlocks(rest, tables, customEmoji, refs, opts, quotes + 1)}</blockquote>`;
       return out;
     }
     // Headers # / ## / ### (mapped to h3–h5 so they stay chat-sized).
@@ -452,7 +547,7 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts, quotes = 0) {
     if (hdr) {
       closeList();
       const tag = ["h3", "h4", "h5"][hdr[1].length - 1];
-      out += `<${tag} class="md-h">${dirLine(hdr[2], renderInline(hdr[2], mentionNames, customEmoji, refs, opts), opts)}</${tag}>`;
+      out += `<${tag} class="md-h">${dirLine(hdr[2], renderInline(hdr[2], tables, customEmoji, refs, opts), opts)}</${tag}>`;
     } else if (ul || ol) {
       const kind = ul ? "ul" : "ol";
       const [, lead, body] = ul || ol;
@@ -480,13 +575,13 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts, quotes = 0) {
         out += `<${kind}>`;
         lists.push({ kind, indent });
       }
-      out += `<li>${dirLine(body, renderInline(body, mentionNames, customEmoji, refs, opts), opts)}`;
+      out += `<li>${dirLine(body, renderInline(body, tables, customEmoji, refs, opts), opts)}`;
     } else if (quote) {
       closeList();
-      out += `<blockquote>${dirLine(quote[1], renderInline(quote[1], mentionNames, customEmoji, refs, opts), opts)}</blockquote>`;
+      out += `<blockquote>${dirLine(quote[1], renderInline(quote[1], tables, customEmoji, refs, opts), opts)}</blockquote>`;
     } else {
       closeList();
-      out += dirLine(line, renderInline(line, mentionNames, customEmoji, refs, opts), opts);
+      out += dirLine(line, renderInline(line, tables, customEmoji, refs, opts), opts);
       if (i < lines.length - 1) out += "\n";
     }
   }

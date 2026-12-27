@@ -2,7 +2,7 @@
 // safety rests on one invariant — user input is HTML-escaped before any tags
 // are added — so this suite feeds it hostile input and asserts the output can
 // only contain our whitelisted tags with safe attributes.
-import { renderMarkdown, containsMention } from "./markdown.js";
+import { renderMarkdown, containsMention, MAX_MARKDOWN_CHARS } from "./markdown.js";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -136,7 +136,11 @@ assert(!/<img[^>]*src="(?!data:image\/)/.test(out), "no non-image emoji src");
 const evil = { evilblob: 'data:image/png;base64,A" onerror="alert(1)' };
 out = renderMarkdown("boom :evilblob:", [], evil);
 assert(!out.includes('onerror="alert(1)"'), `emoji src must be escaped: ${out}`);
-assert(out.includes("&quot;"), "emoji src quote is entity-escaped");
+assert(out === "boom :evilblob:", `an image that is not a base64 picture is not drawn: ${out}`);
+// The tag is written before the link passes: a web address for an image had a
+// link written into its src, and the address's own text read as attributes.
+out = renderMarkdown("hi :web:", [], { web: "https://x.example/onerror=alert(1)//" });
+assert(!out.includes("<img") && !out.includes("<a "), `an emoji image is never a web address: ${out}`);
 
 assert(containsMention("yo @euclid", ["euclid"]), "containsMention positive");
 assert(!containsMention("yo @euclidian", ["euclid"]), "containsMention word boundary");
@@ -335,7 +339,7 @@ for (const n of [0, 1, 2, 3]) {
 assert(renderMarkdown("a\tb").includes("a\tb"), "a tab stays");
 
 // Quotes within quotes stop somewhere, on one line or on many.
-for (const deep of [">>>".repeat(20000) + "a", ">>> a\n".repeat(20000)]) {
+for (const deep of [">>>".repeat(6000) + "a", ">>> a\n".repeat(3000)]) {
   out = renderMarkdown(deep);
   let open = 0;
   let deepest = 0;
@@ -343,6 +347,81 @@ for (const deep of [">>>".repeat(20000) + "a", ">>> a\n".repeat(20000)]) {
   assert(deepest <= 9, `quotes to the end nest a few deep at most: ${deepest}`);
 }
 assert(renderMarkdown(">>> a\n>>> b").match(/<blockquote>/g).length === 2, "a quote within a quote still shows");
+
+// What one message may cost its reader. The core takes a body of up to a
+// megabyte, so each of these is a message anyone in the chat can send.
+{
+  // Past the limit a body is shown as typed.
+  out = renderMarkdown("☺".repeat(MAX_MARKDOWN_CHARS + 1));
+  assert(!out.includes("<img") && out.length === MAX_MARKDOWN_CHARS + 1, `a body past the limit is not drawn: ${out.length}`);
+  out = renderMarkdown("<b>**x**</b>\n".repeat(MAX_MARKDOWN_CHARS / 10));
+  assert(!out.includes("<") && out.startsWith("&lt;b&gt;**x**"), "and is escaped all the same");
+  assert(renderMarkdown("```".repeat(MAX_MARKDOWN_CHARS)).indexOf("<") < 0, "fences past the limit open no blocks");
+  // At the limit it is drawn in full.
+  out = renderMarkdown("**b** ".repeat(MAX_MARKDOWN_CHARS / 6));
+  assert(out.match(/<strong>/g).length === Math.floor(MAX_MARKDOWN_CHARS / 6), "a body at the limit is drawn");
+  // A picture carried in the body is not what the limit counts.
+  out = renderMarkdown(`![image](data:image/png;base64,${"A".repeat(3 * MAX_MARKDOWN_CHARS)}) **b**`);
+  assert(out.includes('<img class="attachment"') && out.includes("<strong>b</strong>"), "an inline picture does not use the limit up");
+
+  // Under the limit, every line of it is read in time that grows with its
+  // length and not with the square of it. Each of these took one to fourteen
+  // seconds at this size; the bound is far above what they take now.
+  const crowd = Array.from({ length: 1000 }, (_, i) => ({ name: `member_${i}_name` }));
+  const n = MAX_MARKDOWN_CHARS - 100;
+  for (const [what, body, names] of [
+    ["closing brackets after an address", `https://a.example/${")".repeat(n)}`],
+    ["closing brackets after a www address", `www.a.example/${")".repeat(n)}`],
+    ["an address of ten thousand labels", `[x](https://${"a.".repeat(n / 2)}com/)`],
+    ["a link text of ten thousand labels", `[https://${"a.".repeat(n / 2)}com](https://b.example)`],
+    ["empty lines in a guild of a thousand", "\n".repeat(n), crowd],
+    ["a lone @ on every line in a guild of a thousand", "@\n".repeat(n / 2), crowd],
+  ]) {
+    const t0 = performance.now();
+    renderMarkdown(body, names || []);
+    const ms = performance.now() - t0;
+    assert(ms < 600, `${what}: ${ms.toFixed(0)}ms`);
+  }
+  // The same passes still give the same answers.
+  out = renderMarkdown("see (https://en.wikipedia.org/wiki/Foo_(bar)), and https://a.example/x)). ok");
+  assert(out.includes('href="https://en.wikipedia.org/wiki/Foo_(bar)"'), `a bracket the address opened stays: ${out}`);
+  assert(out.includes('href="https://a.example/x"') && out.includes("</a>)). ok"), `brackets it did not open go: ${out}`);
+  out = renderMarkdown("[[[a [wiki](https://en.wikipedia.org/wiki/Foo_\\(bar\\)) [b](https://a.example ] [c](https://c.example/)");
+  assert(out.includes('<a href="https://en.wikipedia.org/wiki/Foo_(bar)"') && out.includes(">[[a [wiki</a>"), `the text opens at the first bracket: ${out}`);
+  assert(out.includes('<a href="https://c.example/" target="_blank" rel="noopener noreferrer">c</a>'), `a link after one that never closed: ${out}`);
+  assert(renderMarkdown("[a]\n(https://a.example)").indexOf("<a href") > 3, "a link does not cross a line");
+}
+
+// An href holds the address that was typed and nothing this file wrote.
+out = renderMarkdown("[x](https://a.example/`c`) [y](https://a.example/concord://msg/aaaa/bbbb) [z](https://a.example/\"*b*\")");
+assert(!/href="[^"]*[<\x00-\x08]/.test(out), `no tag and no mark inside an href: ${out}`);
+// A message link is not link text, and leaves no mark behind in it.
+out = renderMarkdown("[see concord://msg/aaaa/bbbb](https://a.example)");
+assert(!/[\x00-\x08]/.test(out) && out.includes('class="msg-link"'), `a held span inside link text: ${JSON.stringify(out)}`);
+// A site named in a code span is named all the same.
+for (const face of ["`paypal.com`", "paypal.`com`", "`paypal`.com"]) {
+  out = renderMarkdown(`[${face}](https://evil.example/login)`);
+  assert(/^[^<]*(<code>[^<]*<\/code>[^<]*)+ <a href="https:\/\/evil\.example\/login"[^>]*>https:\/\/evil\.example\/login<\/a>$/.test(out), `a code span is not a way round the address check: ${out}`);
+}
+
+// A "#" this file wrote is not a channel's.
+out = renderMarkdown("don't {#abc|hi} #39 #abc", [], null, { channels: [{ id: "c1", name: "39" }, { id: "c2", name: "abc" }] });
+assert(out.startsWith('don&#39;t <span style="color:#abc">hi</span> '), `an apostrophe and a colour stay whole: ${out}`);
+assert(out.includes('data-channel="c1">#39</span>') && out.includes('data-channel="c2">#abc</span>'), `the channels themselves still link: ${out}`);
+// A name that is empty once escaped stands nowhere.
+out = renderMarkdown("mail me @ noon, issue # 5", [{ name: "\x01" }], null, { roles: [{ name: "\x02" }], channels: [{ id: "c1", name: "\x03" }] });
+assert(out === "mail me @ noon, issue # 5", `a name of control characters: ${out}`);
+// A mention glued behind another is not one, the way it is not one to
+// containsMention: what is drawn as a mention is what pinged.
+for (const body of ["@Ann Lee@Ann", "@Ann@Ann Lee", "@Ann Lee@Ann Lee"]) {
+  out = renderMarkdown(body, ["Ann", "Ann Lee"]);
+  assert(out.match(/class="mention"/g).length === 1 && out.startsWith('<span class="mention"'), `${body}: ${out}`);
+}
+assert(containsMention("@Bob@Ann", ["Bob"]) && !containsMention("@Bob@Ann", ["Ann"]), "containsMention draws the same edge");
+out = renderMarkdown("@Bob@Ann and @Ann@Bob", ["Ann", "Bob"]);
+assert(out === '<span class="mention" data-mention="Bob">@Bob</span>@Ann and <span class="mention" data-mention="Ann">@Ann</span>@Bob', `whichever name is the longer: ${out}`);
+out = renderMarkdown("@Ann Lee, @Ann and @Annabel", ["Ann", "Ann Lee"]);
+assert(out.includes('data-mention="Ann Lee">@Ann Lee</span>, <span class="mention" data-mention="Ann">@Ann</span> and @Annabel'), `the longest name first, a longer word not at all: ${out}`);
 
 if (failures) {
   console.error(`${failures} failure(s)`);
