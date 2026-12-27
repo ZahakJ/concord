@@ -355,6 +355,7 @@ func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 		// allocation days later and puts the page there then.
 		return s.pageStartToken(id, code)
 	}
+	s.pageDoorsFirst(ctx, id)
 	err = s.pagePublishTo(ctx, id, ps, false, code)
 	_ = s.pageSave(pageOp(pkStore, id, ps))
 	return err
@@ -364,6 +365,7 @@ func (s *Service) PageAddStore(ctx context.Context, path, code string) error {
 // now gets it at the next publish or the daily refresh.
 func (s *Service) pagePublish(ctx context.Context, refresh bool) error {
 	st := s.pg.st
+	s.pageDoorsFirst(ctx, "")
 	ids := make([]string, 0, len(st.stores))
 	for id := range st.stores {
 		ids = append(ids, id)
@@ -653,7 +655,6 @@ type pageWriter struct {
 	read    map[string]uint64
 	missing map[string]bool
 	unknown map[string]bool
-	forked  map[pages.Ring]bool
 	// What the heads read hold, to put a head only where it differs from
 	// what this device would write (L10).
 	doors map[pages.Ring]*pages.Door
@@ -835,7 +836,7 @@ var (
 func (w *pageWriter) sync(ctx context.Context) error {
 	s := w.s
 	st := s.pg.st
-	w.read, w.missing, w.unknown, w.forked = map[string]uint64{}, map[string]bool{}, map[string]bool{}, map[pages.Ring]bool{}
+	w.read, w.missing, w.unknown = map[string]uint64{}, map[string]bool{}, map[string]bool{}
 	w.doors, w.owner, w.roomD = map[pages.Ring]*pages.Door{}, nil, map[string][]byte{}
 	w.goneBlobs = nil
 	m := newPageMerge(s)
@@ -876,7 +877,7 @@ func (w *pageWriter) sync(ctx context.Context) error {
 					st.self.Seen[ring] = d.Epoch
 				}
 				if d.Epoch == rr.Epoch && d.THead != pages.HeadOf(w.O, ring, rr.Epoch, T.Hash()) {
-					w.forked[ring] = true // slice 6 heals it; no door is written over it
+					s.pageForkSeen(ring, d) // slice 6 heals it; no door is written over it
 				}
 			}
 		}
@@ -1506,7 +1507,7 @@ func (w *pageWriter) put(ctx context.Context, refresh bool) error {
 	written := map[pages.Ring]bool{} // rings whose room holds this device's content
 	for _, ring := range pageRings {
 		rr := st.self.Rec.ring(ring)
-		if st.self.Seen[ring] > rr.Epoch {
+		if st.self.Seen[ring] > rr.Epoch || s.pageForkNow(ring, rr.Epoch) {
 			errs = append(errs, ErrPageBehind)
 			continue
 		}
@@ -1557,9 +1558,6 @@ func (w *pageWriter) put(ctx context.Context, refresh bool) error {
 			w.ps.addRoom(ring, rr.Epoch, rr.Removed)
 		}
 		written[ring] = true
-		if w.forked[ring] {
-			continue
-		}
 		// The door: one row for every member, every replaced pair key from
 		// the record refused (§3.8). On ErrReplacedKey nothing is written
 		// for the ring's door until the contact table has the new key.
@@ -2196,6 +2194,7 @@ func (s *Service) pageTokenStep(ctx context.Context, id string, ps *pageStore) {
 		ps.Token, ps.Admitted, ps.NeedCode = false, true, false
 		ps.KeyAt = 0
 		s.pageKeyTaken(id, ps.Key)
+		s.pageDoorsFirst(ctx, id)
 		_ = s.pagePublishTo(ctx, id, ps, false, "")
 	case err != nil && next.IsZero():
 		ps.Token, ps.Held, ps.KeyAt = false, "", 0 // the way ended (a lapsed or refused token, a refused code)

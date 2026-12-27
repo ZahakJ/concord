@@ -183,7 +183,9 @@ func (s *Service) PageScreenCloseStart() {
 }
 
 // pageScreenDrop ends the screen with no compare run, for a service that is
-// closing: no read session outlives it and no timer of it fires later.
+// closing: no read session outlives it and no timer of it fires later. A
+// daily compare that was due is not made up for: the next read of that
+// contact sets it again.
 func (s *Service) pageScreenDrop() {
 	rd := &s.pg.rd
 	rd.mu.Lock()

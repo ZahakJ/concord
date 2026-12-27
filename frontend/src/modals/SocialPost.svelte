@@ -102,7 +102,7 @@
 
 <article class="post" aria-label={own ? "Your post" : `Post by ${name}`}>
   <header>
-    <SocialPicture face author={post.author} hasPic={!!person?.pic} {name} size={36} />
+    <SocialPicture face author={post.author} hasPic={!!person?.pic} look={person?.face} {name} size={36} />
     <div class="who">
       <!-- A contact may call themselves "You": the mark is not a name. -->
       <button type="button" class="name" onclick={() => onperson(post.author)}>{own ? person?.name || "You" : name}</button>

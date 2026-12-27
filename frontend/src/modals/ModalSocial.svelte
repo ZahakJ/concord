@@ -38,6 +38,10 @@
   // {kind: "connect"}, {kind: "stores"} or {kind: "picture", post, n}.
   let trail = $state([]);
   const view = $derived(trail.at(-1) || { kind: "feed" });
+  // How many posts each view draws: a page may hold 500, of 4,000 characters.
+  const STEP = 30;
+  let room = $state({});
+  const roomKey = $derived(view.kind === "person" ? view.id : "feed");
   // Each view is a layer of its own, so Escape and the system back take one
   // step at a time and the dialog stays on the stack under them.
   const layers = [];
@@ -254,7 +258,8 @@
   {#if list.held}
     <button type="button" class="ghost held" onclick={showNew}>Show {plural(list.held, "new post")}</button>
   {/if}
-  {#each posts as post (postKey(post))}
+  {@const most = room[roomKey] || STEP}
+  {#each posts.slice(0, most) as post (postKey(post))}
     <SocialPost
       {post}
       {now}
@@ -264,6 +269,9 @@
       onpicture={(p, n) => open({ kind: "picture", post: p, n })}
     />
   {/each}
+  {#if posts.length > most}
+    <button type="button" class="ghost held" onclick={() => (room[roomKey] = most + STEP)}>Show older posts</button>
+  {/if}
 {/snippet}
 
 <Modal {title} size="l" {onClose} onBack={trail.length ? back : undefined} action={connectButton}>
@@ -286,7 +294,7 @@
           Refreshing…
         {/if}
       </p>
-      <p class="state" role="status">{said}</p>
+      <p class="state said" role="status">{said}</p>
       {#if problem}
         <p class="warn" role="alert">{problem} <button type="button" class="link" onclick={refresh}>Try again</button></p>
       {/if}
@@ -372,7 +380,7 @@
         {@const person = personOf(view.id)}
         {@const theirs = postsBy(list.posts, view.id)}
         <div class="profile">
-          <SocialPicture face author={view.id} hasPic={!!person?.pic} name={nameOf(person)} size={56} />
+          <SocialPicture face author={view.id} hasPic={!!person?.pic} look={person?.face} name={nameOf(person)} size={56} />
           <div>
             <p class="who">{nameOf(person)}</p>
             {#if person?.note}<p class="bio">{person.note}</p>{/if}
@@ -453,6 +461,18 @@
   }
   .state:empty {
     margin: 0;
+  }
+  /* It says what a change left undone, and the post changed may be far down:
+     it stays under the header while the list scrolls. */
+  .said:not(:empty) {
+    position: sticky;
+    top: 60px;
+    z-index: 1;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    color: var(--text);
   }
   .lead {
     font-size: var(--fs-ui);

@@ -4,6 +4,7 @@
   // the account's sealed page values; chosen pictures only while the page is.
   let draft = $state({ text: "", shots: [] }); // shots are data URLs
   let sending = $state(false);
+  let choosing = $state(0); // choices of pictures still being read
   let outcome = $state({ error: "", note: "", ask: false });
 </script>
 
@@ -25,7 +26,6 @@
   }
 
   const left = $derived(MAX_TEXT - bytesOf(draft.text));
-  let choosing = $state(false); // chosen pictures still being read
   const ready = $derived(!sending && !choosing && left >= 0 && (!!draft.text.trim() || draft.shots.length > 0));
   let input = $state(null);
   let box = $state(null);
@@ -34,7 +34,7 @@
     const files = [...(e.target.files || [])];
     e.target.value = "";
     outcome = { error: "", note: "", ask: false };
-    choosing = true;
+    choosing++;
     for (const file of files) {
       try {
         let url = await pickedPicture(file);
@@ -50,7 +50,7 @@
         outcome.error = `${file.name || "That picture"} could not be read as a picture.`;
       }
     }
-    choosing = false;
+    choosing--;
   }
 
   async function remove(i) {
@@ -110,7 +110,7 @@
   {/if}
   <div class="row">
     <input bind:this={input} type="file" accept="image/*" multiple hidden onchange={choose} />
-    <button type="button" class="link add" disabled={sending} onclick={() => input.click()}>
+    <button type="button" class="link add" disabled={sending || choosing > 0} onclick={() => input.click()}>
       <Icon name="image" size={16} /> Add pictures
     </button>
     <span class="grow"></span>

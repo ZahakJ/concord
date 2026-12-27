@@ -332,6 +332,9 @@ type pageSelf struct {
 	// record (unix seconds); both page_shut.go.
 	Acts  map[string]*pageAct `json:"acts,omitempty"`
 	Heard int64               `json:"heard,omitempty"`
+	// Forks is the doors met that show an act of another device this one has
+	// not heard of (pageForkSeen, page_shut.go).
+	Forks []pageFork `json:"forks,omitempty"`
 }
 
 // pageLocal is everything the page keeps, loaded.
@@ -391,9 +394,9 @@ type pageRuntime struct {
 	// notes, when set (tests), is handed every record this device would put
 	// in Notes, instead of Notes.
 	notes func(pageRecord)
-	// tokenWayShut, when set (tests), shuts the token way's gate
-	// (pageTokenWayOffered, fix round 4b, L6), as a build before slice 5.
-	tokenWayShut bool
+	// tokenWayOpen, when set (tests), opens the token way's gate
+	// (pageTokenWayOffered).
+	tokenWayOpen bool
 
 	// Slice 5: connecting (page_connect.go) and reading (page_read.go).
 	pair pagePairState
@@ -937,7 +940,7 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 			}
 			st.self.Rec = win
 			st.self.Heard = s.pageNow().Unix()
-			st.self.Seen = map[pages.Ring]uint32{}
+			st.self.Seen, st.self.Forks = map[pages.Ring]uint32{}, nil
 			st.self.DoorAt, st.self.DoorHigh, st.self.HeadHigh = nil, nil, nil
 			for _, ps := range st.stores {
 				// What the losing page put on this store is dropped at the
@@ -971,6 +974,9 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 			s.pageActsFollow(&before, cur)
 			st.self.NextRefresh = s.pageNow().Unix()
 		}
+		if !had {
+			s.pageActsLost(cur, &in)
+		}
 		if carried || !had {
 			if err := s.pageSave(ops...); err != nil {
 				return err
@@ -979,7 +985,7 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 		s.pageTellNotes() // ours wins: tell the other
 		return cerr
 	}
-	changed := false
+	changed, keyed := false, false
 	today := dayStart(s.pageNow())
 	before := cur.clone()
 	for _, ring := range pageRings {
@@ -1018,6 +1024,7 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 		}
 		if added {
 			changed = true
+			keyed = keyed || len(merged) >= pages.MaxRemoved
 			// A replaced key this device's door of this epoch may still hold
 			// (its door was written before it heard): the next epoch (L7).
 			if at, ok := st.self.DoorAt[ring]; ok && at == a.Epoch {
@@ -1048,6 +1055,9 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 	if s.pageHeardFrom(from, &in) {
 		changed = true
 	}
+	if s.pageForksHeard(&in) {
+		changed = true
+	}
 	if changed {
 		if err := s.pageSave(s.pageStoreOps()...); err != nil {
 			return err
@@ -1056,8 +1066,9 @@ func (s *Service) applyPageRecordFrom(from string, in pageRecord) error {
 	s.pageMarkUsed()
 	// Answered only when the merge differs from what came (N3): a record
 	// that adds nothing to the sender's gets no answer, so two devices go
-	// quiet once both hold the merge.
-	if shut || !cur.equal(in) {
+	// quiet once both hold the merge. With the removed set full, a new pair
+	// key to refuse is answered once: a shut-out (pageAct.Full) waits for it.
+	if shut || keyed || !cur.equal(in) {
 		s.pageTellNotes()
 	}
 	return nil
@@ -1167,7 +1178,7 @@ func (s *Service) PagePost(ctx context.Context, in PagePostInput) (string, error
 	if err := s.pageEnsure(); err != nil {
 		return "", err
 	}
-	if !in.Unheard && s.pageUnheard(ctx) {
+	if s.pageAskFirst(ctx, in.Unheard) {
 		ask = true
 		return "", ErrPageUnheard
 	}
@@ -1236,7 +1247,7 @@ func (s *Service) pageEdit(ctx context.Context, id, text string, unheard bool) e
 	if p == nil {
 		return ErrPageNoPost
 	}
-	if !unheard && s.pageUnheard(ctx) {
+	if s.pageAskFirst(ctx, unheard) {
 		ask = true
 		return ErrPageUnheard
 	}
@@ -1401,7 +1412,7 @@ func (s *Service) pageSetCard(ctx context.Context, name, note string, unheard bo
 	if err := s.pageEnsure(); err != nil {
 		return err
 	}
-	if !unheard && s.pageUnheard(ctx) {
+	if s.pageAskFirst(ctx, unheard) {
 		ask = true
 		return ErrPageUnheard
 	}

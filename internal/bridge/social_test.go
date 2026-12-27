@@ -645,13 +645,39 @@ func TestSocialAddStore(t *testing.T) {
 	if got, err = b.SocialAddStore(testStorePath, "CS2"); err != nil || !got.Unsent {
 		t.Fatalf("%+v %v", got, err)
 	}
+	// A code that only began the token's way: no error, and no page there yet.
+	f.err = nil
+	if got, err = b.SocialAddStore(testStorePath, "CS2"); err != nil || !got.Unsent {
+		t.Fatalf("%+v %v", got, err)
+	}
 	f.stores = nil
-	if _, err = b.SocialAddStore(testStorePath, "CS1"); err == nil {
-		t.Fatal("a store that was not saved")
+	f.err = errors.New("store 12D3KooWsecret: dial")
+	if _, err = b.SocialAddStore(testStorePath, "CS1"); err == nil || strings.Contains(err.Error(), "12D3") {
+		t.Fatalf("a store that was not saved: %v", err)
 	}
 	f.err = appsvc.ErrPageNoNotes
 	if _, err = b.SocialAddStore(testStorePath, "CS1"); coded(err) != CodeSocialNoNotes {
 		t.Fatalf("%v", err)
+	}
+}
+
+// TestSocialCallOfAnEndedSession: a call that took its core before a logout
+// and got to the lease after the next login leaves the new screen alone.
+func TestSocialCallOfAnEndedSession(t *testing.T) {
+	was, now := &fakeSocial{on: true}, &fakeSocial{on: true}
+	b := socialBridge(was)
+	turn := b.screens.session()
+	b.screens.drop()
+	done, err := b.screens.hold(now, "new", b.screens.session())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if _, err := b.screens.hold(was, "old", turn); err == nil {
+		t.Fatal("held for a session that ended")
+	}
+	if b.screens.leases["new"] == nil || b.screens.core != socialCore(now) || len(was.calls) != 0 {
+		t.Fatalf("the new screen: %v, old calls %v", b.screens.leases, was.calls)
 	}
 }
 
@@ -722,9 +748,13 @@ func TestSocialErrorWords(t *testing.T) {
 			t.Errorf("%v: %v", c.err, got)
 		}
 	}
-	plain := errors.New("disk")
-	if socialError(plain) != plain || socialError(nil) != nil {
-		t.Fatal("an unknown error or none changed")
+	// One without words names nothing of the machine; one already in words stays.
+	if got := socialError(errors.New("open /home/ana/page.db: disk")); got == nil || strings.Contains(got.Error(), "ana") {
+		t.Fatalf("an unknown error: %v", got)
+	}
+	said := &CodedError{Code: CodeSocialCode, Msg: "words"}
+	if socialError(said) != error(said) || socialError(nil) != nil {
+		t.Fatal("an error in words, or none, changed")
 	}
 }
 

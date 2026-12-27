@@ -484,20 +484,19 @@ func TestPageTokenGoThenNewKeyHolds(t *testing.T) {
 	}
 }
 
-// TestPageTokenWayGate (L6): slice 5 holds the conditions and offers the
-// token's way (pageTokenWayOffered). With the gate shut, as in a build
-// before slice 5, a CS2 code is refused with a typed error and no way
-// under way is stepped.
+// TestPageTokenWayGate (L6): the token's way is not offered. A CS2 code is
+// refused with a typed error, and no way under way is stepped. Offering it is
+// a change to this test, after SOCIAL §10, "Before the token's way is offered".
 func TestPageTokenWayGate(t *testing.T) {
-	if !pageTokenWayOffered {
-		t.Fatal("slice 5 holds the conditions, and the token's way is not offered")
+	if pageTokenWayOffered || (&Service{}).pageTokenWayOpen() {
+		t.Fatal("the token's way is offered")
 	}
 	w := newPgWorld(t)
 	srv := w.store()
 	a := w.device()
 	tk := &pgTok{key: pgKey(5, 5)}
 	withTok(a, srv, tk)
-	a.s.pg.tokenWayShut = true
+	a.s.pg.tokenWayOpen = false
 	ctx := context.Background()
 	if err := a.s.PageAddStore(ctx, srv.path, pgCS2(t, tk.key, w.clk.Now())); !errors.Is(err, ErrPageTokenNotYet) {
 		t.Fatalf("a CS2 code with the gate shut: %v", err)
@@ -505,16 +504,16 @@ func TestPageTokenWayGate(t *testing.T) {
 	if tk.code != "" || a.s.pg.st.stores[srv.node.String()] != nil {
 		t.Fatal("the way started, or the store was added")
 	}
-	a.s.pg.tokenWayShut = false
+	a.s.pg.tokenWayOpen = true
 	if err := a.s.PageAddStore(ctx, srv.path, pgCS2(t, tk.key, w.clk.Now())); err != nil {
 		t.Fatal(err)
 	}
-	a.s.pg.tokenWayShut = true
+	a.s.pg.tokenWayOpen = false
 	pgDue(a)
 	if pgSteps(tk) != 0 {
 		t.Fatal("a way was stepped with the gate shut")
 	}
-	a.s.pg.tokenWayShut = false
+	a.s.pg.tokenWayOpen = true
 	pgDue(a)
 	if pgSteps(tk) != 1 {
 		t.Fatal("the control: no step with the gate open")

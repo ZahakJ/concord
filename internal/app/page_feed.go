@@ -8,6 +8,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	goimage "image"
 	_ "image/jpeg" // the two picture kinds a page holds
@@ -62,6 +64,9 @@ const (
 	// decode: about twice the most a page's own pictures are scaled to
 	// (2,048 pixels a side).
 	pageMaxPixels = 8_000_000
+	// pageClockAhead is how far ahead of this device's clock a contact's may
+	// run and their posts still have a time here.
+	pageClockAhead = 10 * time.Minute
 )
 
 // pageFeedState is the feed's own state, under its own lock (held for no
@@ -73,9 +78,6 @@ type pageFeedState struct {
 	tried map[string]time.Time // contact → when it was last tried
 	ok    map[string]time.Time // contact → when its posts were last read
 	card  map[string]time.Time // contact → when its card was last read
-	// first is when a contact's post dated ahead of this device's clock was
-	// first seen here: contact → post → unix seconds.
-	first map[string]map[string]int64
 }
 
 // pageFeedRun is one round: err may be read once done is closed.
@@ -91,10 +93,13 @@ type PageFeedPerson struct {
 	Name string `json:"name,omitempty"`
 	Note string `json:"note,omitempty"`
 	Pic  bool   `json:"pic,omitempty"`
+	Face string `json:"face,omitempty"` // changes when their picture does
 	Met  bool   `json:"met"`
 	Why  string `json:"why,omitempty"`
 	Read bool   `json:"read"`           // their posts have been read since Concord started
 	Shut bool   `json:"shut,omitempty"` // shut out by this account: not read
+	// Link changes when they connect again by a new code.
+	Link string `json:"link,omitempty"`
 }
 
 // PageFeedPicture is a post's picture as the screen lays it out; the bytes
@@ -153,6 +158,7 @@ type pageFeedContact struct {
 	met     bool
 	noStore bool
 	shut    bool
+	link    string
 	name    string // as last read, for a contact whose card is not held
 }
 
@@ -168,6 +174,10 @@ func (s *Service) pageFeedContacts() []pageFeedContact {
 			shut: s.pageContactShut(id)}
 		if cl != nil {
 			fc.name = pageCardLine(cl.Name)
+		}
+		if _, pair, ok := c.ContactKey(); ok {
+			k := pages.MemberKeyID(pair)
+			fc.link = hex.EncodeToString(digest([]byte("concord page link"), k[:])[:6])
 		}
 		out = append(out, fc)
 	}
@@ -185,6 +195,7 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	posts := []PageFeedPost{}
 	if self := s.pg.st.self; self != nil && self.Card != nil {
 		me.Name, me.Note, me.Pic = self.Card.Name, self.Card.Note, self.Card.Pic != nil
+		me.Face = pageFace(self.Card)
 	}
 	for _, p := range s.pageLive() {
 		it := p.Item
@@ -197,7 +208,7 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	f := &s.pg.feed
 	others := []PageFeedPerson{}
 	for _, c := range contacts {
-		who := PageFeedPerson{ID: c.id, Met: c.met, Name: c.name}
+		who := PageFeedPerson{ID: c.id, Met: c.met, Name: c.name, Link: c.link}
 		if c.shut {
 			who.Shut = true
 			others = append(others, who)
@@ -205,15 +216,15 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 		}
 		if v := s.PageContactCached(c.id, pages.RingCard); v != nil && v.Card != nil {
 			who.Name, who.Note, who.Pic = pageCardLine(v.Card.Name), pageCardLine(v.Card.Note), v.Card.Pic != nil
+			who.Face = pageFace(v.Card)
 		}
 		if v := s.PageContactCached(c.id, pages.RingPage); v != nil {
 			who.Read = true
-			at := s.pageFeedTimes(c.id, v.Items, now)
-			for i, it := range v.Items {
+			for _, it := range v.Items {
 				if it.Exp != 0 && it.Exp <= now {
 					continue
 				}
-				posts = append(posts, pageFeedPost(c.id, it.ID, at[i], it.Text, it.Media, it.Exp))
+				posts = append(posts, pageFeedPost(c.id, it.ID, pageFeedTime(it.At, now), it.Text, it.Media, it.Exp))
 			}
 		}
 		f.mu.Lock()
@@ -235,32 +246,24 @@ func (s *Service) PageFeedCached() (*PageFeed, error) {
 	return &PageFeed{People: append([]PageFeedPerson{me}, others...), Posts: posts}, nil
 }
 
-// pageFeedTimes is the time to show for each of a contact's posts. The time
-// is the contact's word: one ahead of this device's clock is held at when
-// the post was first seen here, so a wrong clock or a lie keeps no post on
-// top of the feed, and none is a date a screen cannot write.
-func (s *Service) pageFeedTimes(contact string, items []pages.Item, now int64) []int64 {
-	f := &s.pg.feed
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	was, held := f.first[contact], map[string]int64{}
-	out := make([]int64, len(items))
-	for i, it := range items {
-		out[i] = max(it.At, 0)
-		first, ok := was[it.ID]
-		if !ok && it.At > now {
-			first, ok = now, true
-		}
-		if ok {
-			held[it.ID] = first
-			out[i] = min(out[i], first)
-		}
+// pageFeedTime is the time to show for a contact's post, which is the
+// contact's word. One a little ahead of this device's clock is now; one far
+// ahead is none (0), and the post comes last until its time does, so a wrong
+// clock or a lie keeps no post on top of the feed, however often the app is
+// started, and none is a date a screen cannot write.
+func pageFeedTime(at, now int64) int64 {
+	if at < 0 || at > now+int64(pageClockAhead/time.Second) {
+		return 0
 	}
-	if f.first == nil {
-		f.first = map[string]map[string]int64{}
+	return min(at, now)
+}
+
+// pageFace names a card's picture for the screen's own cache of pictures.
+func pageFace(c *pages.Card) string {
+	if c.Pic == nil {
+		return ""
 	}
-	f.first[contact] = held
-	return out
+	return hex.EncodeToString(digest([]byte("concord page face"), []byte(c.Pic.Blob))[:6])
 }
 
 // pageCardLine is a contact's name or note as the screen may show it: one
@@ -463,12 +466,37 @@ func (s *Service) PageFeedImage(ctx context.Context, author, post string, n int,
 	if err != nil {
 		return nil, "", err
 	}
-	// The kind and the size are the publisher's word until looked at.
-	cfg, format, err := goimage.DecodeConfig(bytes.NewReader(data))
-	if err != nil || format != m.Type || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > pageMaxPixels/cfg.Height {
+	if !pageShows(data, m.Type) {
 		return nil, "", ErrPageNoPicture
 	}
-	return data, "image/" + format, nil
+	return data, "image/" + m.Type, nil
+}
+
+// pageShows says whether a picture may be shown: the kind and the size are
+// the publisher's word until looked at.
+func pageShows(data []byte, kind string) bool {
+	cfg, format, err := goimage.DecodeConfig(bytes.NewReader(data))
+	return err == nil && format == kind && !pageMoves(data) &&
+		cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= pageMaxPixels/cfg.Height
+}
+
+// pageMoves says whether a PNG is an animation, which a page never makes and
+// a screen would play with no way to stop it. The chunk that says so comes
+// before the picture's data.
+func pageMoves(data []byte) bool {
+	const sig = 8
+	for at := sig; len(data) >= at+8 && bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")); {
+		kind := string(data[at+4 : at+8])
+		if kind == "acTL" {
+			return true
+		}
+		n := int64(binary.BigEndian.Uint32(data[at:]))
+		if kind == "IDAT" || n > int64(len(data)) {
+			return false
+		}
+		at += int(n) + 12
+	}
+	return false
 }
 
 func (s *Service) pageFeedMedia(author, post string, n int) (pages.Media, error) {

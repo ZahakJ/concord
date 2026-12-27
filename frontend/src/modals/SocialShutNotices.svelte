@@ -3,6 +3,7 @@
   // (docs/SOCIAL.md §3.6): an act another device undid, which stays up until
   // the person answers, one that is not on every store, and devices that have
   // not confirmed it.
+  import { tick } from "svelte";
   import Icon from "../Icon.svelte";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
@@ -13,7 +14,20 @@
   let busy = $state("");
   let asking = $state(""); // whose let-back is about to be done
   let failed = $state("");
+  let list = $state(null);
   const who = (e) => nameOf({ name: people.get(e.id)?.name || e.name });
+
+  // The question's buttons go with it: focus returns to what opened it, or, with
+  // that notice answered, to the next one's first button.
+  function leave(e) {
+    asking = "";
+    refocus(e.id);
+  }
+  async function refocus(id) {
+    await tick();
+    const at = [...(list?.children || [])].find((li) => li.dataset.id === id) || list;
+    at?.querySelector("button")?.focus();
+  }
 
   async function answer(e, call) {
     busy = e.id;
@@ -22,6 +36,7 @@
       await call(e.id);
       asking = "";
       await onchanged();
+      refocus(e.id);
     } catch (err) {
       failed = `Not done: ${humanError(err)}`;
     } finally {
@@ -32,9 +47,9 @@
 </script>
 
 {#if entries.length}
-  <ul class="notices" aria-label="Shut out">
+  <ul class="notices" aria-label="Shut out" bind:this={list}>
     {#each entries as e (e.id)}
-      <li class:lost={e.lost}>
+      <li class:lost={e.lost} data-id={e.id}>
         <span class="mark" aria-hidden="true"><Icon name="alert" size={14} /></span>
         <div>
           {#if e.lost}
@@ -46,7 +61,7 @@
             {#if asking === e.id && e.out}
               <p>{LET_BACK}</p>
               <div class="row">
-                <button type="button" class="link" onclick={() => (asking = "")} use:focus>Cancel</button>
+                <button type="button" class="link" onclick={() => leave(e)} use:focus>Cancel</button>
                 <button type="button" class="link" disabled={busy === e.id} onclick={() => answer(e, api.socialLetBack)}>
                   Let back in
                 </button>

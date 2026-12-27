@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -94,14 +95,27 @@ func (b *Bridge) socialContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(b.ctx, socialCallTime)
 }
 
-// socialError puts a core failure in words for the screen, with a code.
+// socialError puts a core failure in words for the screen, with a code. One
+// it has no words for may name a store, a contact or a file: that goes to the
+// log, and the screen gets a plain sentence.
 func socialError(err error) error {
-	coded := func(code, msg string) error { return &CodedError{Code: code, Msg: msg} }
+	known, e := socialWords(err)
+	if !known {
+		log.Printf("social: %v", err)
+	}
+	return e
+}
+
+func socialWords(err error) (known bool, e error) {
+	coded := func(code, msg string) (bool, error) { return true, &CodedError{Code: code, Msg: msg} }
+	var said *CodedError
 	switch {
 	case err == nil:
-		return nil
+		return true, nil
+	case errors.As(err, &said):
+		return true, said
 	case errors.Is(err, appsvc.ErrSocialOff):
-		return errSocialOff
+		return true, errSocialOff
 	case errors.Is(err, appsvc.ErrPageNoNotes):
 		return coded(CodeSocialNoNotes, "This device has not joined your Notes yet.")
 	case errors.Is(err, pages.ErrCodeBad):
@@ -138,7 +152,7 @@ func socialError(err error) error {
 	case errors.Is(err, appsvc.ErrPageTokenAlone), errors.Is(err, appsvc.ErrPageTokenNotYet):
 		return coded(CodeSocialStore, err.Error())
 	}
-	return err
+	return false, errors.New("Concord could not do that. Try again in a moment.")
 }
 
 // ---- own card and posts ----
@@ -399,18 +413,19 @@ func (b *Bridge) SocialAddStore(path, code string) (SocialSaved, error) {
 	ctx, cancel := b.socialContext()
 	defer cancel()
 	err = c.PageAddStore(ctx, path, code)
-	if err == nil {
-		return SocialSaved{}, nil
-	}
-	if e := socialError(err); e != err {
+	if known, e := socialWords(err); known && err != nil {
 		return SocialSaved{}, e
 	}
-	// A store that has the page and did not answer now still has it; one that
-	// asked for a new code did not take this one.
+	// No error is not yet the page on the store: a code may only have begun
+	// the token's way. A store that has the page and did not answer now still
+	// has it; one that asked for a new code did not take this one.
 	stores, serr := c.PageStores()
 	if serr == nil {
 		for _, s := range stores {
 			if s.ID == where.Store.String() {
+				if err == nil {
+					return SocialSaved{Unsent: s.Token || !s.Admitted}, nil
+				}
 				if (s.Admitted && !s.NeedCode) || s.Token {
 					return SocialSaved{Unsent: true}, nil
 				}
@@ -418,7 +433,7 @@ func (b *Bridge) SocialAddStore(path, code string) (SocialSaved, error) {
 			}
 		}
 	}
-	return SocialSaved{}, err
+	return SocialSaved{}, socialError(err)
 }
 
 // SocialTokenGo goes on with a store's token that a warning holds back.
@@ -509,11 +524,12 @@ func (b *Bridge) SocialFeed() (*appsvc.PageFeed, error) {
 // SocialFeedRefresh reads the contacts' pages and returns the feed. page is
 // the calling page's id: the screen stays open while it goes on asking.
 func (b *Bridge) SocialFeedRefresh(page string) (*appsvc.PageFeed, error) {
+	turn := b.screens.session()
 	c, err := b.social()
 	if err != nil {
 		return nil, err
 	}
-	done, err := b.screens.hold(c, page)
+	done, err := b.screens.hold(c, page, turn)
 	if err != nil {
 		return nil, err
 	}
@@ -535,12 +551,13 @@ type SocialPictureData struct {
 // is empty; author is empty for this account. A contact's is fetched from
 // their store, so it holds the screen open for page as a refresh does.
 func (b *Bridge) SocialPicture(page, author, post string, n int, preview bool) (SocialPictureData, error) {
+	turn := b.screens.session()
 	c, err := b.social()
 	if err != nil {
 		return SocialPictureData{}, err
 	}
 	if author != "" {
-		done, err := b.screens.hold(c, page)
+		done, err := b.screens.hold(c, page, turn)
 		if err != nil {
 			return SocialPictureData{}, err
 		}
@@ -596,6 +613,7 @@ type socialLease struct {
 type socialScreens struct {
 	mu     sync.Mutex
 	core   socialCore // the session whose screen is open
+	turn   int        // counts the sessions that ended
 	leases map[string]*socialLease
 	stop   func() bool // the timer that ends lapsed leases
 	// Tests: the clock and the timer.
@@ -610,14 +628,25 @@ func (s *socialScreens) clock() time.Time {
 	return time.Now()
 }
 
+// session is asked before a call takes its core, and given to hold.
+func (s *socialScreens) session() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turn
+}
+
 // hold renews page's lease, opening the screen if it is the first, and
-// returns what the call does when it is over.
-func (s *socialScreens) hold(c socialCore, page string) (done func(), err error) {
+// returns what the call does when it is over. A call that began in a session
+// that has ended since holds nothing: it would end the next one's leases.
+func (s *socialScreens) hold(c socialCore, page string, turn int) (done func(), err error) {
 	if page == "" || len(page) > maxClientIDLen {
 		return nil, errors.New("that page has no name")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if turn != s.turn {
+		return nil, errors.New("that account is no longer open here")
+	}
 	if s.core != c {
 		s.dropLocked()
 		s.core = c
@@ -716,6 +745,7 @@ func (s *socialScreens) armLocked() {
 func (s *socialScreens) drop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.turn++
 	s.dropLocked()
 }
 

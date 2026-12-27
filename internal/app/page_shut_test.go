@@ -166,7 +166,15 @@ func TestPageShutOldKeysOpenNothingSealedLater(t *testing.T) {
 	a := shutOwner(t, n, 1, s)[0]
 	_, gone, _, Pg := shutReader(t, n, a, "Gil")
 	q, _, aInQ, Pq := shutReader(t, n, a, "Quin")
-	pgPost(t, a, "before")
+	// Enough near the longest text that a sealed older chunk is there before the
+	// act: one handed back from what was kept would open with the old secret.
+	const earlier = 20
+	for i := range earlier {
+		pgPost(t, a, fmt.Sprintf("before %02d %s", i, strings.Repeat("x", pages.MaxText-100)))
+	}
+	if len(a.s.pg.st.self.Chunks) == 0 {
+		t.Fatal("setup: no older chunk before the act")
+	}
 	O := a.owner()
 	old := map[pages.Ring]pages.Entry{}
 	for _, ring := range pageRings {
@@ -259,7 +267,7 @@ func TestPageShutOldKeysOpenNothingSealedLater(t *testing.T) {
 		}
 	}
 	v, err := pgRead5(t, q, aInQ, pages.RingPage)
-	if err != nil || len(v.Items) != 1+later {
+	if err != nil || len(v.Items) != earlier+later {
 		t.Fatalf("the contact who stays reads %v: %v", v, err)
 	}
 }
@@ -662,7 +670,7 @@ func TestPageShutStaleDeviceReadsEveryStore(t *testing.T) {
 	if first.node.String() > second.node.String() {
 		first, second = second, first
 	}
-	for _, missed := range []*pgSrv{first, second} {
+	for i, missed := range []*pgSrv{first, second, first, second} {
 		took := second
 		if missed == second {
 			took = first
@@ -681,7 +689,9 @@ func TestPageShutStaleDeviceReadsEveryStore(t *testing.T) {
 		if !ok {
 			t.Fatal("setup: no row before the act")
 		}
-		n.clk.add(15 * 24 * time.Hour)
+		if i < 2 {
+			n.clk.add(15 * 24 * time.Hour) // else within the fortnight: not asked, and still not written
+		}
 		missed.down = true
 		if err := a.s.PageShutOut(shutCtx, x); err != nil {
 			t.Fatal(err)
@@ -706,6 +716,100 @@ func TestPageShutStaleDeviceReadsEveryStore(t *testing.T) {
 			}
 		}
 		missed.seen = nil
+	}
+}
+
+// TestPageShutForkHoldsEveryStore: a door of this epoch with another removed
+// set, on one store, holds the ring back on the store that does not have it
+// as well: a door put there would give a row to whoever was shut out.
+func TestPageShutForkHoldsEveryStore(t *testing.T) {
+	n := newPg5Net(t)
+	first, second := n.store(), n.store()
+	if first.node.String() > second.node.String() {
+		first, second = second, first
+	}
+	devs := shutOwner(t, n, 2, first, second)
+	a, b := devs[0], devs[1]
+	b.s.pg.say = func(pageSay) {}
+	_, x, _, Px := shutReader(t, n, a, "Xan")
+	_, y, _, _ := shutReader(t, n, b, "Yui")
+	first.down, second.down = true, true
+	if err := b.s.PageShutOut(shutCtx, y); err != nil {
+		t.Fatal(err)
+	}
+	second.down = false
+	if err := a.s.PageShutOut(shutCtx, x); err != nil {
+		t.Fatal(err)
+	}
+	first.down = false
+	rec := shutRecord(first)
+	err := b.publish(t)
+	if !errors.Is(err, ErrPageBehind) {
+		t.Errorf("publish beside a fork: %v, want ErrPageBehind", err)
+	}
+	for _, w := range *rec {
+		if d, err := pages.ParseDoor(w.body, w.slot); err == nil {
+			if _, ok := d.Open(Px); ok {
+				t.Error("a door with a row for the one shut out went to the store that missed the act")
+			}
+		}
+	}
+	first.seen = nil
+	// The records cross: both write again, and neither of the two is in.
+	a.hand(t, b)
+	b.hand(t, a)
+	a.hand(t, b)
+	if len(b.s.pg.st.self.Forks) != 0 {
+		t.Fatalf("still marked after the record: %+v", b.s.pg.st.self.Forks)
+	}
+	pgPost(t, b, "healed")
+	for _, srv := range []*pgSrv{first, second} {
+		if _, _, ok := shutRow(t, srv, b.owner(), pages.RingPage, Px); ok {
+			t.Fatal("a row for the one shut out after the heal")
+		}
+	}
+}
+
+// TestPageShutForkIsRemembered: the door that showed another device's act is
+// written over once this device starts a later epoch. It still asks, after a
+// restart too, until the act is heard of or the person says to go on.
+func TestPageShutForkIsRemembered(t *testing.T) {
+	for _, heard := range []bool{true, false} {
+		n := newPg5Net(t)
+		s := n.store()
+		devs := shutOwner(t, n, 2, s)
+		a, b := devs[0], devs[1]
+		b.s.pg.say = func(pageSay) {}
+		_, x, _, _ := shutReader(t, n, a, "Xan")
+		_, y, _, _ := shutReader(t, n, b, "Yui")
+		s.down = true
+		if err := b.s.PageShutOut(shutCtx, y); err != nil {
+			t.Fatal(err)
+		}
+		s.down = false
+		if err := a.s.PageShutOut(shutCtx, x); err != nil {
+			t.Fatal(err)
+		}
+		_ = b.publish(t) // meets the door
+		if err := b.s.PageLetBack(shutCtx, y); err != nil {
+			t.Fatal(err)
+		}
+		slot := shutDoorSlot(b.owner(), pages.RingPage)
+		if d, err := pages.ParseDoor(s.get(slot, pagestore.HeadName), slot); err != nil || d.Epoch != shutEpochs(b)[1] {
+			t.Fatalf("setup: the store does not show the later door: %v", err)
+		}
+		b.s.pg.st = nil // a new start: only the file
+		if _, err := b.s.PagePost(shutCtx, PagePostInput{Text: "held"}); !errors.Is(err, ErrPageUnheard) {
+			t.Fatalf("a post after the fork was written over: %v", err)
+		}
+		if heard {
+			a.hand(t, b)
+		} else if _, err := b.s.PagePost(shutCtx, PagePostInput{Text: "yes", Unheard: true}); err != nil {
+			t.Fatalf("after the yes: %v", err)
+		}
+		if _, err := b.s.PagePost(shutCtx, PagePostInput{Text: "next"}); err != nil {
+			t.Fatalf("heard %v: asked again: %v", heard, err)
+		}
 	}
 }
 
@@ -1202,7 +1306,7 @@ func TestPageShutFullSetDisconnects(t *testing.T) {
 	if err := a.s.PageShutOut(shutCtx, gone); err != nil {
 		t.Fatal(err)
 	}
-	if got := shutEpochs(a); got[0] != was[0]+1 || got[1] != was[1]+1 {
+	if got := shutEpochs(a); got[0] <= was[0]+1 || got[1] <= was[1]+1 {
 		t.Fatalf("epochs %v from %v", got, was)
 	}
 	for _, ring := range pageRings {
@@ -1229,6 +1333,59 @@ func TestPageShutFullSetDisconnects(t *testing.T) {
 	}
 	if p := shutOf(t, a, gone); p != nil {
 		t.Fatalf("in again, and still said to be out: %+v", p)
+	}
+}
+
+// TestPageShutFullSetDeviceBehind: with no room in the removed set the set
+// does not change, so a device that has not heard and starts the next epoch
+// by its clock must not come to the secret the act's epoch has.
+func TestPageShutFullSetDeviceBehind(t *testing.T) {
+	n := newPg5Net(t)
+	s1, s2 := n.store(), n.store()
+	devs := shutOwner(t, n, 2, s1, s2)
+	a, b := devs[0], devs[1]
+	b.s.pg.say = func(pageSay) {}
+	_, x, _, P := shutReader(t, n, a, "Xan")
+	shutFill(t, a)
+	shutFill(t, b)
+	s2.down = true
+	if err := a.s.PageShutOut(shutCtx, x); err != nil {
+		t.Fatal(err)
+	}
+	// A record from the other device that does not have the act is no word of it.
+	done, err := b.s.pageReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.s.pageTellNotes()
+	done()
+	b.hand(t, a)
+	if p := shutOf(t, a, x); p == nil || !p.Full || len(p.Waiting) != 1 {
+		t.Fatalf("after a record without the act: %+v", p)
+	}
+	if _, err := a.s.PagePost(shutCtx, PagePostInput{Text: "after"}); err == nil {
+		t.Fatal("setup: the store that is down took it")
+	}
+	s1.down, s2.down = true, false
+	n.clk.add(31 * 24 * time.Hour)
+	b.s.pageDue(shutCtx)
+	_, d, _ := shutRow(t, s2, a.owner(), pages.RingPage, P)
+	s1.down = false
+	room := pages.RoomSigner(a.owner(), pages.RingPage, shutEpochs(a)[1], a.s.pg.st.self.Rec.ring(pages.RingPage).removed().Hash())
+	slot := pages.SlotOf(room.Public().(ed25519.PublicKey))
+	r, err := pages.ParseRoom(s1.get(slot, pagestore.HeadName), slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := d.Open(P); ok {
+		if _, err := r.Open(e.S); err == nil {
+			t.Fatal("a door from the device behind opens what was posted after the act")
+		}
+	}
+	a.hand(t, b)
+	b.hand(t, a)
+	if p := shutOf(t, a, x); p == nil || len(p.Waiting) != 0 {
+		t.Fatalf("after a record with the act: %+v", p)
 	}
 }
 
@@ -1358,6 +1515,49 @@ func TestPageShutWinnerTakesTheLosersShutOuts(t *testing.T) {
 	b.hand(t, a)
 	if a.s.pg.st.self.Rec.ring(pages.RingPage).removed().Out(x) {
 		t.Fatal("the losing page's record undid the let-back")
+	}
+}
+
+// TestPageShutWinnerAsksAboutALowerCounter: counters of two pages made apart
+// say nothing about which act came later. Someone the losing page held out and
+// the winner lets in is asked about, once.
+func TestPageShutWinnerAsksAboutALowerCounter(t *testing.T) {
+	w := newPgWorld(t)
+	a, b := w.device(), w.device()
+	a.gone, b.gone = true, true
+	x, P := pgContact(t, a)
+	key := contactKey(x)
+	if err := a.s.PageShutOut(shutCtx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.s.PageLetBack(shutCtx, key); err != nil {
+		t.Fatal(err)
+	}
+	w.clk.add(time.Hour)
+	pgContact(t, b)
+	done, err := b.s.pageReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = b.s.pageAddContact(x, P, true)
+	done()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.s.PageShutOut(shutCtx, key); err != nil {
+		t.Fatal(err)
+	}
+	a.gone, b.gone = false, false
+	b.hand(t, a)
+	if p := shutOf(t, a, key); p == nil || !p.Lost || p.Out {
+		t.Fatalf("not asked about: %+v", p)
+	}
+	if err := a.s.PageKeepAsItIs(key); err != nil {
+		t.Fatal(err)
+	}
+	b.hand(t, a)
+	if p := shutOf(t, a, key); p != nil {
+		t.Fatalf("asked again after the answer: %+v", p)
 	}
 }
 

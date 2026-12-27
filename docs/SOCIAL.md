@@ -3604,8 +3604,9 @@ slice 5. App-level API and tests; no UI (slice 8).
     (`PageContactCached`).
 
 *The conditions before the token's way, and the gate.*
-`pageTokenWayOffered` is now **true**: every condition below is built and
-tested. `pageRuntime.tokenWayShut` remains for tests.
+Every condition below is built and tested. The gate is **false** all the same:
+the token's own review found more (below, "Before the token's way is
+offered"). Tests open it with `pageRuntime.tokenWayOpen`.
 
 13. **N1.** A claim keeps a union of the non-zero keys its doors named,
     each with its own age (`pageKey.At`, the last door that named it): a
@@ -3917,6 +3918,36 @@ Android; the screens over them, with before and after shots. Tests: bots are
 denied every page method; app lock denies by default; the shells hold no
 page logic.
 
+**Before the token's way is offered.** `pageTokenWayOffered` is false: a CS2
+code is refused and no way is stepped. The review of the RFC 9474 code found
+the signature scheme right (the RSABSSA-SHA384-PSS-Randomized variant, all four
+vectors of the RFC's appendix, one signature a code, no double spend) and these
+faults around it. Each is closed, or put before the person, before the gate
+opens.
+
+1. *The counter tells when the code was typed.* `pageTokenStep` draws the
+   allocation's counter at the first step, seeded from that minute, and the
+   token's `open` carries it days later. The store can match it with the time
+   of the code's `issue`. No counter may be drawn before the spend.
+2. *A clock more than five minutes off at `issue` strands the way:* the app
+   takes it for ended, the code stays in pagenet's file, and it cannot be added
+   again or cancelled.
+3. *A second device writes to the store under A before the spend,* since the
+   record names the store and not that a token is on its way.
+4. *A contact's grant that names another key than the code's* is passed over
+   without a word. It is the best sign there is of a key made for one person.
+5. *The compare finds a per-person key only where the proof is already here.*
+   The first person on a store, and one given a node id of their own, are told
+   `store-alone` and not held.
+6. *Slot ids are the same on every store.* Two stores that compare, or an
+   operator who is a contact, can tell whose allocation it is with no help
+   from the token. That is the design of the slots; the person must be told
+   before they use a token.
+7. Small: a held way's code outlives its deadline on the device; a contact's
+   malformed key ends the way instead of being passed over; pagenet's token
+   file is not sealed; steps overdue after a sleep run in one burst; one client
+   can use up the relayed key budget.
+
 **Later, each through the gate on its own:** lists; hiding a shut-out;
 offline code redemption; guild use of the store.
 
@@ -3942,15 +3973,24 @@ relay or gate change.
    until the person acts again or keeps the result. It is read from the record
    (`pages.Flipped`'s cases), so it survives a restart. Of two pages made
    apart, the winner takes the loser's shut-outs as soon as it has the loser's
-   record, whether or not that device ever takes the winner over.
+   record, whether or not that device ever takes the winner over. Counters of
+   two pages say nothing about which act was the later: someone the loser held
+   out and the winner lets in is shown as undone, once.
 5. *Stale device* (3.6, "The case that remains"). With other devices, no
    record from one for 14 days, and no store showing its own door at this
    device's epoch or later, a post, an edit or a new card is held
    (`social-unheard`) and goes only with an explicit yes. Every store that
    answers is read, not the first: one that missed the act still serves this
    device's own door. A door of this epoch with another removed set, on any
-   store, is a fork and not hearing. A post already queued still goes out on
-   its retry.
+   store, is a fork and not hearing. The device writes it down: its own next
+   epoch goes over that door at the store, and it must still ask then. The
+   note goes when a record with that removed set arrives, or with the person's
+   yes. A post already queued still goes out on its retry.
+   *Read before write, on every store.* An account with other devices and more
+   than one store reads its doors on all of them before it writes the first.
+   What any of them shows, a later epoch or a fork, holds the ring back on
+   all: no room and no door. So a device that has not heard gives a new post to
+   a shut-out contact only if no store it can reach has the act.
 6. *Fork.* The reader's read path returns `ErrFork` before the pre-read door
    check can raise its floor to either branch, keeps the last good page, says
    "forked", and follows the heal at `e + 1`.
@@ -3959,7 +3999,12 @@ relay or gate change.
    the page from the new epoch, posts made while they were out included; the
    screen says so before the act.
 8. *A full removed set* cannot take another entry and would fail open, so the
-   contact is disconnected instead and their pair key refused.
+   contact is disconnected instead and their pair key refused. The set stays as
+   it was, so the epoch moves on by 64 and not by one: a device that has not
+   heard and starts the next epoch by its own clock does not come to the same
+   secret. Another device has confirmed the act when its record refuses the key.
+   It takes 1024 people connected and shut out by hand to get here; a contact
+   cannot add an entry.
 
 ---
 

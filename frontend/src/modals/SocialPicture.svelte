@@ -17,6 +17,8 @@
     // face: draw a person's avatar, with their card picture if they have one.
     face = false,
     hasPic = false,
+    // what their picture is now: another one is not the one held
+    look = "",
     name = "",
     size = 36,
   } = $props();
@@ -44,7 +46,7 @@
   }
 
   const wanted = $derived(near && (!face || hasPic));
-  const key = $derived(`${author}/${post}/${n}/${preview}`);
+  const key = $derived(`${author}/${post}/${n}/${preview}/${look}`);
   $effect(() => {
     if (!wanted) return;
     void tries;

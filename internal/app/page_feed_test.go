@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	goimage "image"
+	"image/png"
 	"slices"
 	"strings"
 	"sync"
@@ -525,9 +528,9 @@ func TestPageScreenCloseStartAndDrop(t *testing.T) {
 	}
 }
 
-// TestPageFeedPostDatedAhead: a post dated ahead of this device's clock is
-// shown at the time it was first seen, and stays there; every other keeps its
-// own time.
+// TestPageFeedPostDatedAhead: a contact's word on when they posted keeps no
+// post on top. A clock a little ahead of this one is now; a time far ahead is
+// none, and the post comes last, after a restart of the app as before it.
 func TestPageFeedPostDatedAhead(t *testing.T) {
 	net, a, others, _, ids := feedPair(t, "Bo")
 	for _, text := range []string{"real", "ahead", "far", "before"} {
@@ -538,42 +541,75 @@ func TestPageFeedPostDatedAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	feedRefresh(t, a)
+	now := net.clk.Now().Unix()
 	rd := &a.s.pg.rd
 	rd.mu.Lock()
-	want, seen := map[string]int64{}, net.clk.Now().Unix()
-	for i := range rd.cache[pageCacheKey(ids[0], pages.RingPage)].Items {
-		it := &rd.cache[pageCacheKey(ids[0], pages.RingPage)].Items[i]
-		switch it.Text {
+	items := rd.cache[pageCacheKey(ids[0], pages.RingPage)].Items
+	real := int64(0)
+	for i := range items {
+		switch items[i].Text {
 		case "ahead":
-			it.At, want[it.Text] = seen+3600, seen
+			items[i].At = now + 300
 		case "far":
-			it.At, want[it.Text] = 1<<50, seen
+			items[i].At = 1 << 50
 		case "before":
-			it.At, want[it.Text] = -5, 0
+			items[i].At = -5
 		default:
-			want[it.Text] = it.At
+			real = items[i].At
 		}
 	}
 	rd.mu.Unlock()
-	a.s.pg.feed.mu.Lock()
-	a.s.pg.feed.first = nil // as if first seen now
-	a.s.pg.feed.mu.Unlock()
-	for range 3 { // now, in half an hour, and past the time it named
+	look := func(want map[string]int64, order ...string) {
+		t.Helper()
 		f, err := a.s.PageFeedCached()
 		if err != nil {
 			t.Fatal(err)
 		}
+		var got []string
 		for _, p := range f.Posts {
 			if p.At != want[p.Text] {
-				t.Fatalf("%q at %d, want %d", p.Text, p.At, want[p.Text])
+				t.Errorf("%q at %d, want %d", p.Text, p.At, want[p.Text])
+			}
+			if p.At != 0 {
+				got = append(got, p.Text)
 			}
 		}
-		net.clk.add(50 * time.Minute)
+		if len(f.Posts) != 4 || !slices.Equal(got, order) || f.Posts[2].At != 0 || f.Posts[3].At != 0 {
+			t.Errorf("order: %+v", f.Posts)
+		}
 	}
-	// What is gone from the page is not remembered.
-	a.s.pageFeedTimes(ids[0], nil, seen)
-	if n := len(a.s.pg.feed.first[ids[0]]); n != 0 {
-		t.Fatalf("%d times kept of posts that are gone", n)
+	look(map[string]int64{"real": real, "ahead": now}, "ahead", "real")
+	net.clk.add(time.Hour) // the time it named has come
+	look(map[string]int64{"real": real, "ahead": now + 300}, "ahead", "real")
+}
+
+// TestPageMoves: an animated PNG is told from a still one, and bytes that
+// are neither end the look.
+func TestPageMoves(t *testing.T) {
+	var still bytes.Buffer
+	if err := png.Encode(&still, goimage.NewGray(goimage.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	b := still.Bytes()
+	const ihdr = 8 + 25
+	moving := slices.Concat(b[:ihdr], []byte{0, 0, 0, 8}, []byte("acTL"), make([]byte, 12), b[ihdr:])
+	for name, c := range map[string]struct {
+		data []byte
+		want bool
+	}{
+		"still":         {b, false},
+		"moving":        {moving, true},
+		"cut short":     {moving[:ihdr+6], false},
+		"a huge length": {slices.Concat(b[:8], []byte{255, 255, 255, 255}, []byte("tEXt"), make([]byte, 40)), false},
+		"jpeg":          {[]byte("\xff\xd8\xff\xe0 acTL acTL acTL"), false},
+		"nothing":       {nil, false},
+	} {
+		if got := pageMoves(c.data); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if !pageShows(b, "png") || pageShows(b, "jpeg") || pageShows(moving, "png") {
+		t.Error("shown: want the still png as a png, and nothing else")
 	}
 }
 

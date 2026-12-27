@@ -47,7 +47,22 @@ const (
 	// pageActHeadsKept is how many door heads an act remembers as carrying
 	// it: a store not reached across that many epochs counts as not landed.
 	pageActHeadsKept = 32
+	// pageFullJump is how far a shut-out with no room in the removed set
+	// moves the epoch. The set stays as it was, so a device that has not
+	// heard and starts the next epoch by its own clock would make the same
+	// secret, with a row for the one shut out. It does not get this far.
+	pageFullJump = 64
+	// maxPageForks is how many unheard doors a device remembers.
+	maxPageForks = 8
 )
+
+// pageFork is a door of this page that this device did not make and could
+// not have made: one of an epoch it was at, with another removed set.
+type pageFork struct {
+	Ring  pages.Ring `json:"ring"`
+	Epoch uint32     `json:"epoch"`
+	Head  []byte     `json:"head"`
+}
 
 // pageAct is the last change to one contact's place that this device knows
 // of. It stays on this device.
@@ -69,6 +84,9 @@ type pageAct struct {
 	// Full is a shut-out the removed set had no room for: the contact was
 	// disconnected instead.
 	Full bool `json:"full,omitempty"`
+	// Key is, for a Full act, the id of the pair key it refuses: a record
+	// holds the act if it refuses that key too.
+	Key []byte `json:"key,omitempty"`
 }
 
 // holds says whether the record still says what the act said.
@@ -169,10 +187,11 @@ func (s *Service) pageShut(ctx context.Context, contact string, out bool) error 
 		// key refused to a device that still lists them, and a new epoch.
 		st.self.Rec = before.clone()
 		old := pages.MemberKeyID(pair)
+		act.Key = old[:]
 		for _, ring := range pageRings {
 			rr := st.self.Rec.ring(ring)
 			rr.Replaced = addReplaced(rr.Replaced, old[:])
-			rr.Epoch++
+			rr.Epoch += pageFullJump
 			rr.Start = dayStart(now)
 		}
 		c.Gone, c.Rev = true, s.pageRev(c.Rev)
@@ -435,6 +454,10 @@ func (s *Service) pageHeardFrom(from string, rec *pageRecord) (changed bool) {
 		}
 		has := true
 		for _, ring := range pageRings {
+			if a.Full {
+				has = has && slices.ContainsFunc(rec.ring(ring).Replaced, func(k []byte) bool { return bytes.Equal(k, a.Key) })
+				continue
+			}
 			n := rec.ring(ring).removed()[cid]
 			has = has && n >= a.Ctr[ring] && n%2 == a.Ctr[ring]%2
 		}
@@ -470,12 +493,82 @@ func pageCarryShut(win, lost *pageRecord, today int64) (changed bool, err error)
 	return changed, nil
 }
 
-// pageUnheard says whether this device must ask before it posts: the account
+// pageActsLost notes, on the page that won over another, whom the losing
+// page held out and this one still lets in: counters of two pages made apart
+// say nothing about which act was the later, so the person is asked.
+func (s *Service) pageActsLost(win, lost *pageRecord) {
+	st := s.pg.st
+	for key, c := range st.contacts {
+		cid, ok := pageContactID(key)
+		if !ok || c.Gone || !pageOutOf(lost, cid) || pageOutOf(win, cid) {
+			continue
+		}
+		a := &pageAct{Mine: true, Out: true, At: s.pageNow().Unix(), Ctr: map[pages.Ring]uint32{}}
+		for _, ring := range pageRings {
+			a.Ctr[ring] = win.ring(ring).removed()[cid] + 1
+		}
+		if st.self.Acts == nil {
+			st.self.Acts = map[string]*pageAct{}
+		}
+		st.self.Acts[key] = a
+	}
+}
+
+// pageForkSeen notes a door whose epoch is the record's and whose removed set
+// is not. It is kept until another device's record shows that set, or the
+// person says to go on: this device's own next epoch goes over the door at
+// the store, and would take the only sign of the act with it.
+func (s *Service) pageForkSeen(ring pages.Ring, d *pages.Door) {
+	self := s.pg.st.self
+	for _, f := range self.Forks {
+		if f.Ring == ring && f.Epoch == d.Epoch && bytes.Equal(f.Head, d.THead[:]) {
+			return
+		}
+	}
+	if len(self.Forks) < maxPageForks {
+		self.Forks = append(self.Forks, pageFork{Ring: ring, Epoch: d.Epoch, Head: bytes.Clone(d.THead[:])})
+	}
+}
+
+// pageForkNow says whether an unheard door is of the epoch the ring is at.
+// Nothing of that ring is written then: another store may not have the door,
+// and would take this device's, with a row for whoever was shut out.
+func (s *Service) pageForkNow(ring pages.Ring, epoch uint32) bool {
+	return slices.ContainsFunc(s.pg.st.self.Forks, func(f pageFork) bool { return f.Ring == ring && f.Epoch == epoch })
+}
+
+// pageForksHeard drops the unheard doors whose removed set rec has.
+func (s *Service) pageForksHeard(rec *pageRecord) bool {
+	self := s.pg.st.self
+	n := len(self.Forks)
+	self.Forks = slices.DeleteFunc(self.Forks, func(f pageFork) bool {
+		h := pages.HeadOf(rec.owner(), f.Ring, f.Epoch, rec.ring(f.Ring).removed().Hash())
+		return bytes.Equal(f.Head, h[:])
+	})
+	return len(self.Forks) != n
+}
+
+// pageAskFirst says whether a post, an edit or a card is held to ask the
+// person. yes is their answer: what is unheard is then settled, unless a
+// store still shows it.
+func (s *Service) pageAskFirst(ctx context.Context, yes bool) bool {
+	if yes {
+		s.pg.st.self.Forks = nil
+		return false
+	}
+	return s.pageUnheard(ctx)
+}
+
+// pageUnheard says whether this device must ask before it posts: a door
+// showed an act it has not heard of, or the account
 // has other devices, none has sent the record for longer than Notes keeps
 // mail, and the stores do not tell it otherwise (pageOwnDoorSeen, §3.6). Any
 // sibling's record counts as hearing, though that sibling may itself be
 // behind a third device: nothing in a record says how far it has heard.
 func (s *Service) pageUnheard(ctx context.Context) bool {
+	if len(s.pg.st.self.Forks) > 0 {
+		return true
+	}
 	sibs, known := s.pageSiblings()
 	if known && len(sibs) == 0 {
 		return false
@@ -501,7 +594,7 @@ func (s *Service) pageOwnDoorSeen(ctx context.Context) bool {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	found, forked := false, false
+	found := false
 	for _, id := range ids {
 		ps := st.stores[id]
 		if ps.Removed || ps.NeedCode || ps.Token {
@@ -538,7 +631,7 @@ func (s *Service) pageOwnDoorSeen(ctx context.Context) bool {
 				}
 				w.doorServed(ring, slot, b)
 				if d.Epoch == rr.Epoch && d.THead != pages.HeadOf(w.O, ring, rr.Epoch, rr.removed().Hash()) {
-					forked = true
+					s.pageForkSeen(ring, d)
 					continue
 				}
 				if st.self.Seen == nil {
@@ -551,7 +644,28 @@ func (s *Service) pageOwnDoorSeen(ctx context.Context) bool {
 		_ = conn.Close()
 		_ = s.pageSave(pageOp(pkStore, id, ps))
 	}
-	return found && !forked
+	return found && len(st.self.Forks) == 0
+}
+
+// pageDoorsFirst reads the page's doors on every store before the first is
+// written (§3.6 rule 2). With more than one store, one that missed another
+// device's act would otherwise take this device's old door and new posts
+// before the store that has the act is asked. only is a store about to be
+// written that need not be one of the page's yet.
+func (s *Service) pageDoorsFirst(ctx context.Context, only string) {
+	if sibs, known := s.pageSiblings(); known && len(sibs) == 0 {
+		return
+	}
+	n := 0
+	for id, ps := range s.pg.st.stores {
+		if id != only && !ps.Removed && !ps.NeedCode && !ps.Token {
+			n++
+		}
+	}
+	// One store is read by its own write session (pageWriter.sync).
+	if n > 1 || (n == 1 && only != "") {
+		s.pageOwnDoorSeen(ctx)
+	}
 }
 
 // pageAskAfter asks the other devices for the record when a post was held

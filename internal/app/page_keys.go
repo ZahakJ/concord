@@ -108,10 +108,9 @@ var (
 	// doors of that contact taken before: it changes nothing, and the
 	// contact is shown as key-changed (fix round 4b, M2).
 	ErrPageDoorMoved = errors.New("that door is signed by another key than your contact's doors: it changes nothing")
-	// ErrPageTokenNotYet is the token's way asked for before this build
-	// reads contacts' doors (fix round 4b, L6): until slice 5, nothing
-	// could compare its key.
-	ErrPageTokenNotYet = errors.New("a store's token cannot be used yet: this version does not read your contacts' doors")
+	// ErrPageTokenNotYet is a code for the token's way in a build that does
+	// not offer it (pageTokenWayOffered).
+	ErrPageTokenNotYet = errors.New("that is a token code, and this version does not take those yet. Ask the store's operator for an ordinary code")
 	// ErrPageTokenAlone is a CS2 code for a page with no other store that
 	// holds it (slice 5, N2): the way's key would be in no door before the
 	// token is spent, so no contact could check it. Add a store by an
@@ -121,12 +120,12 @@ var (
 
 // pageTokenWayOffered is the gate on the token's way (fix round 4b, L6):
 // false refuses PageAddStore with a CS2 code and every step of a way.
-// Slice 5 reads contacts' doors (PageContactPage hands each to
-// PageContactDoor) and holds the conditions SOCIAL §10 set for it (N1,
-// N2, N3, N5 and the rest of L2: "Slice 5 as built"), so it is true.
-const pageTokenWayOffered = true
+// The way is built and tested and is not offered: SOCIAL §10, "Before the
+// token's way is offered", lists what its own review found that must be
+// closed first. Nothing on a device or a store sets it; only a test opens it.
+const pageTokenWayOffered = false
 
-func (s *Service) pageTokenWayOpen() bool { return pageTokenWayOffered && !s.pg.tokenWayShut }
+func (s *Service) pageTokenWayOpen() bool { return pageTokenWayOffered || s.pg.tokenWayOpen }
 
 // pageClaimLife is how long what a contact's door named counts (fix round
 // 4b, L3): a little past an epoch, after which every page writes a new

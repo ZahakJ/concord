@@ -436,12 +436,12 @@ func TestOneOperatorSetting(t *testing.T) {
 		relay, store string
 		same         bool
 	}{
-		{"Brahma", "Brahma", true},
-		{" brahma ", "BRAHMA", true},
-		{"Brahma  Node", "brahma node", true},
-		{"Brahma", "Jabir", false},
+		{"Operator", "Operator", true},
+		{" operator ", "OPERATOR", true},
+		{"Node  One", "node one", true},
+		{"Operator", "Another", false},
 		{"", "", false},
-		{"Brahma", "", false},
+		{"Operator", "", false},
 	} {
 		got := OneOperator(c.relay, c.store)
 		if (got == OneOperatorText) != c.same || (got != "" && got != OneOperatorText) {

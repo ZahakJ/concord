@@ -81,12 +81,13 @@
 
   // While a code is out, look for whoever takes it. The held feed is read,
   // which fetches nothing.
-  let before = new Set();
+  let before = new Map();
   $effect(() => {
     if (!code) return;
     const watch = setInterval(async () => {
       await onchanged();
-      const fresh = contacts.find((c) => !before.has(c.id));
+      // Someone connecting again has a new link and not a new id.
+      const fresh = contacts.find((c) => before.get(c.id) !== c.link);
       if (!fresh) return;
       newest = fresh.id;
       code = null;
@@ -107,7 +108,7 @@
     qr = "";
     copied = false;
     try {
-      before = new Set(contacts.map((c) => c.id));
+      before = new Map(contacts.map((c) => [c.id, c.link]));
       const made = await api.socialCodeMake(meet);
       now = Date.now();
       code = made;
@@ -253,7 +254,7 @@
       {#each contacts as c (c.id)}
         <li>
           <button type="button" onclick={() => onperson(c.id)}>
-            <SocialPicture face author={c.id} hasPic={c.pic} name={nameOf(c)} size={32} />
+            <SocialPicture face author={c.id} hasPic={c.pic} look={c.face} name={nameOf(c)} size={32} />
             <span class="who">
               <span class="name">{nameOf(c)}</span>
               <span class="note">{c.shut ? "Shut out" : c.met ? "You met in person" : "You have not met in person"}</span>

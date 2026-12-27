@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -107,8 +108,8 @@ func TestPageR5OffReceivesNothing(t *testing.T) {
 
 // TestPageR5ForkedDoorNotWrittenOver: b holds the record's epoch with
 // another removed set than the door a put on the store (the fork of §3.6,
-// before Notes settles it). b's publish writes its room at that epoch, and
-// no door over a's: the door on the store is still a's.
+// before Notes settles it). b's publish says it is behind and writes neither
+// room nor door: the door on the store is still a's.
 func TestPageR5ForkedDoorNotWrittenOver(t *testing.T) {
 	_, srv, a, b := pgPair(t)
 	pgContact(t, a)
@@ -154,12 +155,12 @@ func TestPageR5ForkedDoorNotWrittenOver(t *testing.T) {
 			roomAt = append(roomAt, r.Epoch)
 		}
 	}
-	if _, err := b.s.PagePost(context.Background(), PagePostInput{Text: "on the fork"}); err != nil {
-		t.Logf("b's post: %v", err)
+	if _, err := b.s.PagePost(context.Background(), PagePostInput{Text: "on the fork"}); !errors.Is(err, ErrPageBehind) {
+		t.Errorf("b's post on a fork: %v, want ErrPageBehind", err)
 	}
 	srv.seen = nil
-	if len(roomAt) == 0 {
-		t.Fatal("b wrote no room at its epoch: the ring was not reached")
+	if len(roomAt) != 0 {
+		t.Errorf("b wrote %d rooms next to the fork (epochs %v)", len(roomAt), roomAt)
 	}
 	if len(doors) != 0 {
 		t.Errorf("b put %d doors over the fork (epochs %v)", len(doors), doors)

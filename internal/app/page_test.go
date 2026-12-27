@@ -333,6 +333,7 @@ func (w *pgWorld) device() *pgDevice {
 	d := &pgDevice{dbPath: p}
 	d.s = &Service{store: st, ctx: context.Background()}
 	d.s.pg.getenv = pgOn
+	d.s.pg.tokenWayOpen = true
 	d.s.pg.now = w.clk.Now
 	d.s.pg.rd.after = func(_ time.Duration, f func()) func() bool {
 		d.mu.Lock()
