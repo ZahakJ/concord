@@ -1480,6 +1480,57 @@ over 50 ms are the frames a page lands in, in both builds. Breaking groups
 on provenance costs one comparison per row. The folded name map behind the
 guard was measured with slice 1 (2.16): one lookup per drawn name.
 
+### 2.19 Slice 5: spike S2, and the plan for offers
+
+Added 27 December 2026. Slice 5 of the design that replaces this document
+(its 4.7 and 11.2) hands a persona to an account by a blind offer: the table
+carries `to`, a commitment to the addressee, and `seal`, the 16-byte offer
+id sealed to the addressee's account, which only that account can open.
+Spike S2 asked whether a seal can be made from the owner's device with no
+interaction.
+
+**Spike S2, run 27 December 2026** (`internal/mbxseal/spike_s2_test.go`).
+Yes, with the mailbox seal, not the sealed welcome. The sealed welcome
+(`internal/pqwelcome`) seals to a one-use offer the joiner makes with each
+key package, so it needs the addressee to have spoken first. The mailbox
+seal (`internal/mbxseal`, version 2) uses the same hybrid construction
+(ML-KEM-768 and X25519 through `internal/hybrid`) to a key pair derived from
+the account seed: every device of the account holds the same pair, and every
+device publishes its public half in an advert signed by the account key,
+which travels in profile announces and so already reaches the owner for
+every member he shares a guild with. The owner checks the advert against
+the account key the offer names and seals to it; the member's other device,
+which never sent an advert, opens it; another account does not. Measured: a
+seal is 1,165 bytes, so the table's 64 offers take 72 KiB of its 384 KiB;
+64 trial openings, the most one edition can ask of a member, take 21 ms on
+this desktop.
+
+What this changes in the design: `seal` names the mailbox seal, version 2.
+A member whose advert the owner has not seen (no profile announce yet, or a
+build from before the hybrid mailbox) gets no seal: the offer waits until
+an advert arrives, and the owner's sheet says so. There is no version 1
+seal for offers; a classical seal recorded in the table would stay open to
+a recorder for as long as the table is kept.
+
+**The build, in steps.** Each step is one commit with its tests; the slice
+ships after the last and one security review pass, as the design's 11.2
+requires. Estimates are working hours for one builder, already multiplied
+by the measured ratio of actual to estimated time on this project's
+recent slices (about 1.3).
+
+| Step | What | Tests | Estimate |
+|---|---|---|---|
+| 1 | Offer record in the table: `offers`, at most 64, each `{to, seal, pid, at}`; the commitment and the seal; 90 days in force; relayed byte for byte by older builds (S3) | golden vector for `to`; a seal for one account does not open for another; an offer past 90 days is not in force; table size at 64 offers | 5 h |
+| 2 | The member's device: trial-open the seals of each new edition, keep its own offer, show it; **Accept** signs consent v2 with `offer id = o`; **No thanks** gossips `{guild, to, mac}` | no key but the addressee's satisfies an offer; the table before acceptance does not let anyone with the member list find the addressee; a decline is unreadable and unforgeable without `o` | 6 h |
+| 3 | The owner's device folds a satisfying consent into the next edition by itself | the link exists only once an edition carries it; a consent for another offer is not folded | 3 h |
+| 4 | **Give to…** for a member (an offer) and for someone not here (a personal invite for the persona, confirmed by the four digits read back to the owner); **Move** as one edition; take back and restore | a move is one edition; take back then restore returns the earlier link; a forwarded invite does not carry a name without the digits | 8 h |
+| 5 | Roles at confirmation, with the permission tick and take-back | an unconfirmed link grants no role; a role that gained a permission after the offer waits for the owner; the member's leaving takes no role back | 5 h |
+| 6 | The member's sheet and its one quiet line; the owner's Give to… and Move sheets; before/after pairs | e2e on three peers: offer, accept, the link drawn everywhere; decline leaves nothing visible to others | 8 h |
+| 7 | Security review (one pass), fixes, release | the review's findings | 4 h |
+
+About 39 working hours in all: five working days for one builder, or two
+to three calendar days with builders working in turn.
+
 ## 3. Onboarding
 
 Benzene's final export and import are done, and no claim window was run
