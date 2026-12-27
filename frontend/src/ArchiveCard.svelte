@@ -25,9 +25,10 @@
   import { acct } from "./lib/pagestore.js";
   import { noteDraft } from "./lib/drafts.svelte.js";
   import { api } from "./lib/api.js";
-  import { cardState, claimOffer, linkSelf } from "./lib/chronlink.js";
+  import { cardState, claimOffer, linkedElsewhere, linkSelf } from "./lib/chronlink.js";
   import { cardLines, privateLine } from "./lib/oldname.js";
   import { historyLine } from "./lib/people.js";
+  import { message as inviteMessage } from "./lib/handinvite.js";
 
   let {
     authorIx = -1,
@@ -96,7 +97,9 @@
   let busy = $state(false);
 
   // The owner's own old name is one tap. A member asks with "This was me".
-  const offer = $derived(bot ? "" : claimOffer({ isOwner, canClaim: !!cs.canClaim }));
+  const offer = $derived(
+    bot ? "" : claimOffer({ isOwner, canClaim: !!cs.canClaim, ownerLinked: isOwner && linkedElsewhere(S.chronLinks, authorIx, viewer) }),
+  );
 
   async function claimSelf(pending = "") {
     if (busy) return;
@@ -110,6 +113,32 @@
       await refreshChronLinks().catch(() => {});
     } finally {
       busy = false;
+    }
+  }
+
+  // The owner's personal invite for this name (PERSONAL-INVITES 13), from
+  // the card itself: minted, and the message naming the person copied in
+  // one tap, ready to paste into a chat he knows is theirs. The same link
+  // People mints; anything past the first link is managed there.
+  const canInvite = $derived(isOwner && !bot && authorIx >= 0 && cs.state === "unclaimed" && !cs.closed);
+  let inviting = $state(false);
+  async function invite() {
+    if (inviting) return;
+    inviting = true;
+    try {
+      const gid = S.activeGuildId;
+      const [l] = await api.invitesMintFor(gid, authorIx);
+      const guildName = (S.guilds || []).find((x) => x.id === gid)?.name || "the guild";
+      try {
+        await navigator.clipboard.writeText(inviteMessage(l, guildName));
+        flash(`Invite for ${l.name || name} copied. Send it to them yourself.`, "success");
+      } catch {
+        flash("The invite is made, but copying was refused. Copy it from Manage.", "info");
+      }
+    } catch (err) {
+      flash(err);
+    } finally {
+      inviting = false;
     }
   }
 
@@ -276,7 +305,9 @@
     </div>
   {:else if cs.state === "pending" && isOwner}
     <div class="acts">
-      <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf(cs.pending.claimId)} data-testid="arc-self">This is me</button>
+      {#if !linkedElsewhere(S.chronLinks, authorIx, viewer)}
+        <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf(cs.pending.claimId)} data-testid="arc-self">This is me</button>
+      {/if}
       <button type="button" class="plink danger" disabled={busy} onclick={() => withdraw(cs.pending.claimId, false)}>Withdraw</button>
     </div>
   {:else if cs.state === "pending"}
@@ -318,9 +349,16 @@
            yourself off makes it final. -->
       <p class="say" data-testid="arc-unlinked">Unlinked by {ownerName}, who can restore it.</p>
     {/if}
-    {#if offer === "self"}
+    {#if offer === "self" || canInvite}
       <div class="acts">
-        <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf()} data-testid="arc-self">This is me</button>
+        {#if offer === "self"}
+          <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf()} data-testid="arc-self">This is me</button>
+        {/if}
+        {#if canInvite}
+          <button type="button" class="plink" class:strong={offer !== "self"} disabled={inviting} onclick={invite} data-testid="arc-invite">
+            <Icon name="copy" size={12} /> Invite
+          </button>
+        {/if}
       </div>
     {:else if offer === "code"}
       <div class="acts">
