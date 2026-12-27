@@ -117,10 +117,9 @@ type linkCustody struct {
 	Entries []custodyEntry `json:"entries"`
 }
 
-// custodyEntry is one name's explicit state. Offer, Roles and Keeps belong
-// to later parts of the design (offers, roles, retirement); this build
-// carries them as they are and reads an offer in force as closed to
-// everyone, which is safe until offers can be opened.
+// custodyEntry is one name's explicit state. Offer is a blind offer
+// (chronlink_offer.go); Roles and Keeps belong to later parts of the design
+// (roles, retirement) and are carried as they are.
 type custodyEntry struct {
 	Pid   string          `json:"pid"`
 	Base  string          `json:"base"`
@@ -167,8 +166,10 @@ func custodyEntryOK(e custodyEntry) bool {
 			return false
 		}
 	}
-	if e.hasOffer() && !json.Valid(e.Offer) {
-		return false
+	if e.hasOffer() {
+		if _, ok := parseOffer(e.Offer); !ok {
+			return false
+		}
 	}
 	return true
 }
@@ -188,6 +189,8 @@ type custodyReg struct {
 	// Alt is the register of the other edition of a fork standing against
 	// the held table: a name is closed if either edition closes it.
 	Alt []custodyReg
+	// Offers is each valid entry's offer, in force or not.
+	Offers map[string]custodyOffer
 }
 
 // baseRank orders bases from open to retired, for the stricter of two.
@@ -245,6 +248,12 @@ func parseCustody(raw json.RawMessage) custodyReg {
 		r.ByPid[e.Pid] = e
 		if e.hasOffer() {
 			offers++
+			if o, ok := parseOffer(e.Offer); ok {
+				if r.Offers == nil {
+					r.Offers = map[string]custodyOffer{}
+				}
+				r.Offers[e.Pid] = o
+			}
 		}
 	}
 	if offers > maxCustodyOffers {
@@ -277,7 +286,7 @@ func (r custodyReg) base(pid string) (base, kind string, explicit bool) {
 // offer stands on it: the stricter of this register and any fork's.
 func (r custodyReg) state(pid string) (base, kind string, explicit, offer bool) {
 	base, kind, explicit = r.base(pid)
-	if e, ok := r.ByPid[pid]; ok && e.hasOffer() && !r.Bad {
+	if o, ok := r.offer(pid); ok && !r.Bad && o.inForce(time.Now().Unix()) {
 		offer = true
 	}
 	for _, a := range r.Alt {
@@ -291,8 +300,14 @@ func (r custodyReg) state(pid string) (base, kind string, explicit, offer bool) 
 	return base, kind, explicit, offer
 }
 
-// closed: nobody may ask for pid. An offer in force closes it to everyone
-// until this build can tell its addressee.
+// offer is the offer on pid's entry, in force or not.
+func (r custodyReg) offer(pid string) (custodyOffer, bool) {
+	o, ok := r.Offers[pid]
+	return o, ok
+}
+
+// closed: nobody may ask for pid. An offer in force closes it to everyone;
+// its addressee's consent is let through by custodyClosedOffer.
 func (r custodyReg) closed(pid string) bool {
 	b, _, _, offer := r.state(pid)
 	return b != baseOpen || offer

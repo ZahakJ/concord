@@ -654,7 +654,9 @@ func TestCustodyLargeHistoryKeepsRoom(t *testing.T) {
 	owner := fixedID(t, 0x0a)
 	s := peopleBenchSetup(t, owner, 4096)
 	v := s.guildLinkView("g1")
-	if n := len(v.Pids); n < 2000 || n >= 4096 {
+	// The reserve holds 64 offers in force too (chronlink_offer.go), so
+	// about 1,800 ids fit.
+	if n := len(v.Pids); n < 1500 || n >= 4096 {
 		t.Fatalf("%d ids", n)
 	}
 	if len(v.Links) != 64 {

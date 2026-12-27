@@ -222,6 +222,11 @@ func (k *Keys) Open(env []byte) (payload []byte, version int, err error) {
 	return nil, 0, ErrNotForUs
 }
 
+// OpenV2 opens a version 2 envelope only. A caller that must never accept
+// the classical format (a persona offer, whose seal is kept in a table for
+// as long as the table is) uses it in place of Open.
+func (k *Keys) OpenV2(env []byte) ([]byte, error) { return k.openV2(env) }
+
 func (k *Keys) openV2(env []byte) ([]byte, error) {
 	if len(env) < V2Overhead || env[0] != v2 {
 		return nil, ErrNotForUs

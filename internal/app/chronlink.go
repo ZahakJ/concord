@@ -64,7 +64,9 @@ const (
 	maxLinkTableBytes  = maxChronicleManifestBytes
 	// linkTableReserve is the room ids never take, so the owner can still
 	// link, hold and decline on a history whose ids would fill the table.
-	linkTableReserve = 96 << 10
+	// It holds 64 offers in force (about 106 KiB with their seals) and the
+	// links.
+	linkTableReserve = 160 << 10
 
 	maxLinkPendingPerAccount = 4
 	maxLinkPendingPerGuild   = 256
