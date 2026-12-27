@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/mbxseal"
 )
 
 // The two ends of a blind offer (chronlink_offer.go).
@@ -49,7 +50,8 @@ type openedOffers struct {
 type openedOffer struct {
 	Author int
 	Pid    string
-	O      []byte
+	S      []byte // the secret the seal held
+	O      []byte // the offer id it gives
 	Offer  custodyOffer
 }
 
@@ -60,7 +62,7 @@ func (s *Service) myOffers(guildID string) []openedOffer {
 		return nil
 	}
 	v := s.guildLinkView(guildID)
-	if !v.HasTable || len(v.Reg.Offers) == 0 {
+	if !v.HasTable || len(v.Reg.Offers) == 0 || v.Reg.Bad {
 		return nil
 	}
 	s.offers.mu.Lock()
@@ -71,15 +73,17 @@ func (s *Service) myOffers(guildID string) []openedOffer {
 	s.offers.mu.Unlock()
 	key := s.id.PublicKey()
 	var mine []openedOffer
+	now := time.Now().Unix()
 	for pid, off := range v.Reg.Offers {
-		if off.Via != offerViaMember {
+		// At most 64 in force: only those are tried.
+		if off.Via != offerViaMember || !off.inForce(now) {
 			continue
 		}
-		o, ok := openOffer(s.mbxKeys, guildID, pid, key, off)
+		sec, ok := openOffer(s.mbxKeys, guildID, pid, key, off)
 		if !ok {
 			continue
 		}
-		mine = append(mine, openedOffer{Author: v.pidAuthor(pid), Pid: pid, O: o, Offer: off})
+		mine = append(mine, openedOffer{Author: v.pidAuthor(pid), Pid: pid, S: sec, O: offerIDOf(sec), Offer: off})
 	}
 	s.offers.mu.Lock()
 	if s.offers.opened == nil {
@@ -107,6 +111,9 @@ type MyOffer struct {
 // viewer has not turned down and that has not yet become a link.
 func (s *Service) ChronicleMyOffers(guildID string) ([]MyOffer, error) {
 	out := []MyOffer{}
+	if s.id == nil {
+		return out, nil
+	}
 	v := s.guildLinkView(guildID)
 	now := time.Now().Unix()
 	declined := s.ownOfferDeclines(guildID)
@@ -118,7 +125,7 @@ func (s *Service) ChronicleMyOffers(guildID string) ([]MyOffer, error) {
 	}
 	self := s.id.Fingerprint()
 	for _, o := range s.myOffers(guildID) {
-		if !o.Offer.inForce(now) || declined[o.Offer.To] != nil {
+		if !o.Offer.inForce(now) || declined[o.Offer.To] != "" {
 			continue
 		}
 		if l, ok := v.Links[o.Author]; ok && l.KeyFpr == self {
@@ -205,70 +212,96 @@ func (s *Service) ChronicleOfferAccept(guildID, pid string) (LinkClaimResult, er
 
 // ---- No thanks ----
 
-// offerDecline is the record No thanks gossips. Only the owner, who can
-// make o again, checks it; every other device drops it unread.
+// offerDecline is the record No thanks gossips: the commitment and the tag,
+// sealed (mailbox seal, version 2) to the owner's account, so that no other
+// member can tell which offer was turned down. Every device but the
+// owner's drops it unread. The relaying member is visible to the guild as
+// the sender of a sealed record, and nothing more.
 type offerDecline struct {
 	V     int    `json:"v"`
 	Guild string `json:"guild"`
-	To    string `json:"to"`
-	MAC   string `json:"mac"`
+	Env   []byte `json:"env"`
 }
 
-const maxOfferDeclineBytes = 512
+// offerDeclineBody is what the seal holds.
+type offerDeclineBody struct {
+	To  string `json:"to"`
+	MAC string `json:"mac"`
+}
+
+const (
+	offerDeclineVersion  = 2
+	maxOfferDeclineBytes = 2 << 10
+)
 
 func ownOfferDeclinesSetting(guildID string) string { return "chronlink.offer.declined." + guildID }
 
-// ownOfferDeclines is this account's declines in the guild, by commitment:
-// the record to send again while the offer stands.
-func (s *Service) ownOfferDeclines(guildID string) map[string][]byte {
-	out := map[string][]byte{}
+// ownOfferDeclines is this account's declines in the guild: the tag by
+// commitment, kept to send again while the offer stands.
+func (s *Service) ownOfferDeclines(guildID string) map[string]string {
+	out := map[string]string{}
 	if v, err := s.store.GetSetting(ownOfferDeclinesSetting(guildID)); err == nil && v != "" {
-		var m map[string]string
-		if json.Unmarshal([]byte(v), &m) == nil {
-			for to, raw := range m {
-				out[to] = []byte(raw)
-			}
-		}
+		_ = json.Unmarshal([]byte(v), &out)
 	}
 	return out
 }
 
-// ChronicleOfferDecline is No thanks: the offer leaves the account's
-// devices, and the owner's device, once it hears, takes it out of the
-// register. Nothing about it is published that anyone else can read.
+// sealDecline is the record for one decline, sealed to the owner's account,
+// or nil when no advert of the owner's has reached this device yet.
+func (s *Service) sealDecline(guildID, to, mac string) []byte {
+	owner := s.effectiveOwner(guildID)
+	ms := s.guildMemberSet(guildID)
+	if owner == "" || ms == nil || len(ms.keys[owner]) != 32 {
+		return nil
+	}
+	pub, ok := s.offerAdvert(ms.keys[owner])
+	if !ok {
+		return nil
+	}
+	body, _ := json.Marshal(offerDeclineBody{To: to, MAC: mac})
+	env, err := mbxseal.Seal(pub, body)
+	if err != nil {
+		return nil
+	}
+	raw, _ := json.Marshal(offerDecline{V: offerDeclineVersion, Guild: guildID, Env: env})
+	return raw
+}
+
+// ChronicleOfferDecline is No thanks: the offer leaves this device, and the
+// owner's device, once it hears, takes it out of the register. Only the
+// owner can read which offer was turned down.
 func (s *Service) ChronicleOfferDecline(guildID, pid string) error {
 	o, err := s.findMyOffer(guildID, pid)
 	if err != nil {
 		return err
 	}
-	d := offerDecline{V: 1, Guild: guildID, To: o.Offer.To, MAC: hex.EncodeToString(offerDeclineMAC(o.O, guildID, o.Offer.To))}
-	raw, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
+	mac := hex.EncodeToString(offerDeclineMAC(o.S, guildID, o.Offer.To))
 	have := s.ownOfferDeclines(guildID)
 	// Only those whose offer still stands are kept: the list stays as long
 	// as the register's offers, at most.
 	now := time.Now().Unix()
-	keep := map[string]string{o.Offer.To: string(raw)}
+	keep := map[string]string{o.Offer.To: mac}
 	v := s.guildLinkView(guildID)
 	for _, off := range v.Reg.Offers {
-		if r, ok := have[off.To]; ok && off.inForce(now) {
-			keep[off.To] = string(r)
+		if m, ok := have[off.To]; ok && off.inForce(now) {
+			keep[off.To] = m
 		}
 	}
 	b, _ := json.Marshal(keep)
 	if err := s.store.SetSetting(ownOfferDeclinesSetting(guildID), string(b)); err != nil {
 		return err
 	}
-	s.publishLinkRecord(guildID, "link_offer_decline", raw)
+	if raw := s.sealDecline(guildID, o.Offer.To, mac); raw != nil {
+		s.publishLinkRecord(guildID, "link_offer_decline", raw)
+	}
 	s.emitGuildUpdate()
 	return nil
 }
 
 // resendOfferDeclines sends this account's declines again when an edition
 // arrives that still carries their offers: the owner's device may have
-// been away when they were first sent. Once per edition.
+// been away, or its advert not yet here, when they were first sent. Once
+// per edition.
 func (s *Service) resendOfferDeclines(guildID string) {
 	have := s.ownOfferDeclines(guildID)
 	if len(have) == 0 {
@@ -286,26 +319,35 @@ func (s *Service) resendOfferDeclines(guildID string) {
 	s.offers.resent[guildID] = v.TableID
 	s.offers.mu.Unlock()
 	for _, off := range v.Reg.Offers {
-		if raw, ok := have[off.To]; ok {
-			s.publishLinkRecord(guildID, "link_offer_decline", raw)
+		if mac, ok := have[off.To]; ok {
+			if raw := s.sealDecline(guildID, off.To, mac); raw != nil {
+				s.publishLinkRecord(guildID, "link_offer_decline", raw)
+			}
 		}
 	}
 }
 
-// ingestOfferDecline is the owner's device checking a decline: the
-// commitment must be an offer in force in his table, and the tag must be
-// one only the addressee could make, with the offer id his persona key
-// makes again for one of the guild's members. Any other device, and any
-// decline that does not check, is dropped: nothing is stored or relayed.
+// ingestOfferDecline is the owner's device checking a decline: it must open
+// for his account, name an offer in force in his table that he made, and
+// carry the tag only its addressee could make. Any other device, and any
+// decline that does not check, drops it: nothing is stored or relayed.
 func (s *Service) ingestOfferDecline(guildID string, raw []byte) bool {
-	if s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() || len(raw) == 0 || len(raw) > maxOfferDeclineBytes {
+	if s.id == nil || s.mbxKeys == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() || len(raw) == 0 || len(raw) > maxOfferDeclineBytes {
 		return false
 	}
 	var d offerDecline
-	if json.Unmarshal(raw, &d) != nil || d.V != 1 || d.Guild != guildID || !hex64Re.MatchString(d.To) || !hex64Re.MatchString(d.MAC) {
+	if json.Unmarshal(raw, &d) != nil || d.V != offerDeclineVersion || d.Guild != guildID {
 		return false
 	}
-	if _, ok := s.offerByTo(guildID, d.To, d.MAC); !ok {
+	plain, err := s.mbxKeys.OpenV2(d.Env)
+	if err != nil {
+		return false
+	}
+	var b offerDeclineBody
+	if json.Unmarshal(plain, &b) != nil || !hex64Re.MatchString(b.To) || !hex64Re.MatchString(b.MAC) {
+		return false
+	}
+	if _, ok := s.offerByTo(guildID, b.To, b.MAC); !ok {
 		return false
 	}
 	s.offers.mu.Lock()
@@ -315,14 +357,15 @@ func (s *Service) ingestOfferDecline(guildID string, raw []byte) bool {
 	if s.offers.declines[guildID] == nil {
 		s.offers.declines[guildID] = map[string]bool{}
 	}
-	s.offers.declines[guildID][d.To] = true
+	s.offers.declines[guildID][b.To] = true
 	s.offers.mu.Unlock()
 	s.kickCustodyJob(guildID, "offerdecline", s.takeDeclinedOffers)
 	return true
 }
 
-// offerByTo finds the offer in force with commitment to, and checks mac
-// against the offer id made again for each member. It returns the pid.
+// offerByTo finds the offer in force with commitment to that this account
+// made, and checks mac under the secret made again for its addressee. It
+// returns the pid.
 func (s *Service) offerByTo(guildID, to, mac string) (string, bool) {
 	v := s.guildLinkView(guildID)
 	k := s.personaKey(guildID)
@@ -337,9 +380,9 @@ func (s *Service) offerByTo(guildID, to, mac string) (string, bool) {
 			continue
 		}
 		for _, key := range ms.keys {
-			o := offerID(k, pid, key, off.At)
-			if offerTo(guildID, pid, o, key) == to {
-				return pid, hmac.Equal(offerDeclineMAC(o, guildID, to), want)
+			sec := offerKeySecret(k, pid, key, off.At)
+			if offerTo(guildID, pid, offerIDOf(sec), key) == to {
+				return pid, hmac.Equal(offerDeclineMAC(sec, guildID, to), want)
 			}
 		}
 	}
@@ -348,6 +391,8 @@ func (s *Service) offerByTo(guildID, to, mac string) (string, bool) {
 
 // takeDeclinedOffers takes the declined offers out of the register in one
 // edition. The name goes back to its base; the owner may offer it again.
+// An offer its addressee has also accepted is folded first and stays a
+// link: the acceptance is the later word only if it is the one stored.
 func (s *Service) takeDeclinedOffers(guildID string) {
 	s.offers.mu.Lock()
 	tos := s.offers.declines[guildID]
@@ -356,6 +401,7 @@ func (s *Service) takeDeclinedOffers(guildID string) {
 	if len(tos) == 0 || s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return
 	}
+	s.foldOffers(guildID)
 	var gone []string
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		doc := custodyDoc(t.Custody)
@@ -376,6 +422,18 @@ func (s *Service) takeDeclinedOffers(guildID string) {
 	if err != nil {
 		if !errors.Is(err, errNoEdition) {
 			log.Printf("link table: taking declined offers out: %v", err)
+			// Kept for the next try: a decline is not sent twice.
+			s.offers.mu.Lock()
+			if s.offers.declines == nil {
+				s.offers.declines = map[string]map[string]bool{}
+			}
+			if s.offers.declines[guildID] == nil {
+				s.offers.declines[guildID] = map[string]bool{}
+			}
+			for to := range tos {
+				s.offers.declines[guildID][to] = true
+			}
+			s.offers.mu.Unlock()
 		}
 		return
 	}
@@ -410,7 +468,7 @@ func (s *Service) foldOffers(guildID string) {
 			continue
 		}
 		author, pid := claimPersona(v, c)
-		if author < 0 || seen[pid] || !v.offerAccepts(pid, c) {
+		if author < 0 || seen[pid] || !v.offerAccepts(pid, c) || !s.madeOffer(guildID, v, pid, c) {
 			continue
 		}
 		if s.linkRefusal(guildID, v, author, identity.FingerprintOf(c.Key)) != nil {
@@ -499,6 +557,8 @@ func (s *Service) foldOffers(guildID string) {
 		return
 	}
 	for _, f := range made {
+		// A move's earlier holder is not put back over the name's new one.
+		_ = s.setMoved(guildID, f.pid, nil)
 		s.noteOfferEnd(guildID, f.pid, offerEndAccepted)
 		s.logLinkOpPid(guildID, "link_add", identity.FingerprintOf(f.c.Key), f.c.Name, f.pid)
 	}
@@ -522,7 +582,13 @@ func offerEndsSetting(guildID string) string { return "chronlink.offer.ends." + 
 // ended, for his sheet. A decline names nobody.
 func (s *Service) noteOfferEnd(guildID, pid, how string) {
 	ends := s.offerEnds(guildID)
-	ends[pid] = offerEnd{How: how, At: time.Now().Unix()}
+	now := time.Now().Unix()
+	for p, e := range ends {
+		if now-e.At > maxOfferAge {
+			delete(ends, p)
+		}
+	}
+	ends[pid] = offerEnd{How: how, At: now}
 	if len(ends) > maxCustodyEntries {
 		return
 	}
@@ -537,4 +603,16 @@ func (s *Service) offerEnds(guildID string) map[string]offerEnd {
 		_ = json.Unmarshal([]byte(v), &out)
 	}
 	return out
+}
+
+// madeOffer: the offer c accepts on pid is one this account made, for c's
+// key, at its time. An offer left in the register by a former owner is not
+// this owner's decision, and his device folds nothing on it.
+func (s *Service) madeOffer(guildID string, v linkView, pid string, c linkClaim) bool {
+	off, ok := v.Reg.offer(pid)
+	k := s.personaKey(guildID)
+	if !ok || k == nil {
+		return false
+	}
+	return hmac.Equal(offerIDOf(offerKeySecret(k, pid, c.Key, off.At)), c.offerBytes())
 }

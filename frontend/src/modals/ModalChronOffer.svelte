@@ -19,7 +19,7 @@
   // After Accept the offer leaves the list once the link lands; the sheet
   // keeps what it showed, now accepted.
   let kept = $state(null);
-  const offer = $derived((S.chronOffers || []).find((o) => o.pid === start.pid) || kept || start.offer || null);
+  const offer = $derived((S.chronOffers || []).find((o) => o.pid === start.pid) || kept || null);
   const guild = $derived((S.guilds || []).find((g) => g.id === gid));
   const owner = $derived(guild?.ownerFingerprint ? faceFor(guild.ownerFingerprint).name : "The owner");
   let err = $state("");
@@ -71,7 +71,7 @@
         </p>
         <p class="note">
           <span class="note-ic" aria-hidden="true"><Icon name="lock" size={15} /></span>
-          <span>Only you can see this offer. No thanks tells {owner} and nobody else. It stays open until {offerEnds(offer, appLocale())}.</span>
+          <span>The offer does not say it is for you; only your devices can open it. If you turn it down, only {owner} can read which name. It stays open until {offerEnds(offer, appLocale())}.</span>
         </p>
         {#if err}<p class="err" role="alert">{err}</p>{/if}
         <div class="actions">

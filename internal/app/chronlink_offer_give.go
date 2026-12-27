@@ -36,6 +36,7 @@ var (
 	errOfferNoID     = errors.New("app: that name has no id yet, so it cannot be given. Locate the export this archive was made from first")
 	errOfferSelf     = errors.New("app: you cannot give a name to yourself; This is me links your own")
 	errOfferNoMember = errors.New("app: that account is not in this guild")
+	errOfferOut      = errors.New("app: that name already has an offer or an invite out; take it back first")
 	errOfferNoAdvert = errors.New("app: that account's devices have not said yet how to seal to them; give it once their profile has reached this device")
 )
 
@@ -96,6 +97,17 @@ func (s *Service) ChronicleOfferGive(guildID string, author int, member string) 
 	if _, linked := v.Links[author]; linked {
 		return OfferGiveResult{}, errOfferLinked
 	}
+	// One offer, one holder: an offer out, waiting, or an invite out for
+	// the name is taken back first, never replaced unseen.
+	if _, _, _, offer := v.Reg.state(pid); offer {
+		return OfferGiveResult{}, errOfferOut
+	}
+	if _, waiting := s.waitingGives(guildID)[pid]; waiting {
+		return OfferGiveResult{}, errOfferOut
+	}
+	if s.nameInviteOut(guildID, author) {
+		return OfferGiveResult{}, errOfferOut
+	}
 	key, err := s.giveTarget(guildID, v, author, member)
 	if err != nil {
 		return OfferGiveResult{}, err
@@ -123,8 +135,9 @@ func (s *Service) placeOffer(guildID, pid string, key []byte, pub mbxseal.Public
 		return errors.New("app: no persona key")
 	}
 	at := time.Now().Unix()
-	o := offerID(k, pid, key, at)
-	seal, err := sealOffer(pub, o)
+	sec := offerKeySecret(k, pid, key, at)
+	o := offerIDOf(sec)
+	seal, err := sealOffer(pub, sec)
 	if err != nil {
 		return err
 	}
@@ -151,6 +164,11 @@ func (s *Service) placeOffer(guildID, pid string, key []byte, pub mbxseal.Public
 						return errors.New("app: that account already holds this name")
 					}
 					move.entry, found = e, true
+					// Kept before the edition goes out, so a crash after it
+					// cannot lose the earlier link.
+					if err := s.setMoved(guildID, pid, &e); err != nil {
+						return err
+					}
 					continue
 				}
 				kept = append(kept, e)
@@ -281,23 +299,32 @@ func (s *Service) ChronicleOfferMove(guildID string, author int, member string) 
 	if !ok {
 		return errOfferNoAdvert
 	}
-	mv := &moveSpec{}
-	if err := s.placeOffer(guildID, pid, key, pub, mv); err != nil {
-		return err
+	if _, waiting := s.waitingGives(guildID)[pid]; waiting {
+		return errOfferOut
 	}
-	if err := s.setMoved(guildID, pid, &mv.entry); err != nil {
-		log.Printf("link table: keeping the moved entry for restore: %v", err)
-	}
-	return nil
+	return s.placeOffer(guildID, pid, key, pub, &moveSpec{})
 }
 
 func movedSetting(guildID string) string { return "chronlink.offer.moved." + guildID }
 
-// moved is every entry a Move took off, by pid, kept for Restore.
-func (s *Service) moved(guildID string) map[string]linkEntry {
-	out := map[string]linkEntry{}
+// movedEntry is an entry a Move took off, and when.
+type movedEntry struct {
+	Entry linkEntry `json:"entry"`
+	At    int64     `json:"at"`
+}
+
+// moved is every entry a Move took off in the last 90 days, by pid, kept
+// for Restore. Older ones are no longer offered.
+func (s *Service) moved(guildID string) map[string]movedEntry {
+	out := map[string]movedEntry{}
 	if v, err := s.store.GetSetting(movedSetting(guildID)); err == nil && v != "" {
 		_ = json.Unmarshal([]byte(v), &out)
+	}
+	now := time.Now().Unix()
+	for p, e := range out {
+		if now-e.At > maxOfferAge {
+			delete(out, p)
+		}
 	}
 	return out
 }
@@ -313,7 +340,7 @@ func (s *Service) setMoved(guildID, pid string, e *linkEntry) error {
 		if _, ok := m[pid]; !ok && len(m) >= maxCustodyEntries {
 			return errors.New("app: too many moved links kept")
 		}
-		m[pid] = *e
+		m[pid] = movedEntry{Entry: *e, At: time.Now().Unix()}
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -332,14 +359,32 @@ func (s *Service) ChronicleOfferRestore(guildID string, author int) error {
 	}
 	v := s.guildLinkView(guildID)
 	pid := v.pid(author)
-	e, ok := s.moved(guildID)[pid]
+	me, ok := s.moved(guildID)[pid]
 	if pid == "" || !ok {
 		return errors.New("app: there is no earlier link of that name to restore")
 	}
+	e := me.Entry
 	if b, _, _, offer := v.Reg.state(pid); offer || b == baseRetired {
 		return errors.New("app: take back the offer on that name first")
 	}
+	// The earlier holder must still be someone the name may be drawn as.
+	holder := identity.FingerprintOf(e.Key)
+	if !s.linkSeated(guildID, holder) {
+		return errors.New("app: the earlier holder is not in the guild any more")
+	}
+	if err := s.linkRefusal(guildID, v, author, holder); err != nil {
+		return err
+	}
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
+		doc := custodyDoc(t.Custody)
+		if i := doc.find(pid); i >= 0 {
+			if doc.Entries[i].Base == baseRetired {
+				return errOfferRetired
+			}
+			if off, ok := parseOffer(doc.Entries[i].Offer); ok && off.inForce(time.Now().Unix()) {
+				return errors.New("app: take back the offer on that name first")
+			}
+		}
 		pids := t.pidIndex(len(m.Authors) - len(t.MirrorAuthors))
 		if pids[e.Author] != pid {
 			return errors.New("app: the archive has changed since the move; the earlier link cannot be put back as it was")
@@ -383,6 +428,9 @@ func (s *Service) ChronicleOfferInvite(guildID string, author int) (InviteHandLi
 	}
 	if s.liveInviteUsers(guildID)[id] {
 		return InviteHandLine{}, errors.New("app: that name already has an invite out; take it back first")
+	}
+	if _, waiting := s.waitingGives(guildID)[v.pid(author)]; waiting {
+		return InviteHandLine{}, errOfferOut
 	}
 	// Held first, so nobody else can ask for it while the link is out.
 	pid := v.pid(author)
@@ -484,7 +532,8 @@ func (s *Service) placeWaitingGives(guildID string) {
 	for pid, g := range s.waitingGives(guildID) {
 		v := s.guildLinkView(guildID)
 		author := v.pidAuthor(pid)
-		if author < 0 {
+		// Gone stale, or another offer stands on the name: dropped.
+		if _, _, _, offer := v.Reg.state(pid); offer || time.Now().Unix()-g.At > maxOfferAge || author < 0 {
 			s.dropWaitingGive(guildID, pid)
 			continue
 		}
@@ -518,7 +567,11 @@ func (s *Service) offersAwaitAdvert(account string) {
 		guilds = append(guilds, id)
 	}
 	s.mu.RUnlock()
+	me := s.id.Fingerprint()
 	for _, g := range guilds {
+		if s.effectiveOwner(g) != me {
+			continue
+		}
 		for _, w := range s.waitingGives(g) {
 			if w.Member == account {
 				s.kickCustodyJob(g, "offerwait", s.placeWaitingGives)
@@ -573,7 +626,7 @@ func (s *Service) ChronicleOwnerOffers(guildID string) ([]OwnerOfferView, error)
 		ov := OwnerOfferView{Author: a, Pid: pid, Name: name(a), State: offerStateOffered, Since: off.At, Expires: off.At + maxOfferAge}
 		if k != nil && ms != nil {
 			for fpr, key := range ms.keys {
-				if offerTo(guildID, pid, offerID(k, pid, key, off.At), key) == off.To {
+				if offerTo(guildID, pid, offerIDOf(offerKeySecret(k, pid, key, off.At)), key) == off.To {
 					ov.Member = fpr
 					break
 				}
@@ -583,7 +636,7 @@ func (s *Service) ChronicleOwnerOffers(guildID string) ([]OwnerOfferView, error)
 		out = append(out, ov)
 	}
 	for pid, w := range s.waitingGives(guildID) {
-		if seen[pid] {
+		if seen[pid] || now-w.At > maxOfferAge {
 			continue
 		}
 		a := v.pidAuthor(pid)
@@ -619,4 +672,15 @@ func (s *Service) ChronicleOwnerOffers(guildID string) ([]OwnerOfferView, error)
 		}
 	}
 	return out, nil
+}
+
+// nameInviteOut: a personal invite for the author's export account is out
+// or redeemed and standing.
+func (s *Service) nameInviteOut(guildID string, author int) bool {
+	amap, _ := s.loadAuthorMap(guildID)
+	e, ok := amap.author(author)
+	if !ok || e.discordID() == "" {
+		return false
+	}
+	return s.liveInviteUsers(guildID)[e.discordID()]
 }

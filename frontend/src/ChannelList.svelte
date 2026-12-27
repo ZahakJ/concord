@@ -392,12 +392,12 @@
     const gg = activeGuild();
     if (!gg || gg.kind === "dm" || gg.isOwner || !acct.ready) return null;
     const gone = { ...offerGone };
-    for (const o of S.chronOffers || []) if (acct.getItem(`offerHint:${gg.id}:${o.pid}:${o.accepted ? 1 : 0}`) === "1") gone[o.pid] = true;
+    for (const o of S.chronOffers || []) if (acct.getItem(`offerHint:${gg.id}:${o.pid}:${o.since}:${o.accepted ? 1 : 0}`) === "1") gone[o.pid] = true;
     return nudgeOffer(S.chronOffers, gone);
   });
   function offerHintDone(o) {
     const gg = activeGuild();
-    if (gg && o) acct.setItem(`offerHint:${gg.id}:${o.pid}:${o.accepted ? 1 : 0}`, "1");
+    if (gg && o) acct.setItem(`offerHint:${gg.id}:${o.pid}:${o.since}:${o.accepted ? 1 : 0}`, "1");
     if (o) offerGone = { ...offerGone, [o.pid]: true };
   }
   const offerOwner = $derived.by(() => {

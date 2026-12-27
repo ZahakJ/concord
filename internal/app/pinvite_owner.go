@@ -207,7 +207,13 @@ func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration,
 		Supersedes: supersedes, Delivery: sp.Delivery, NoRoles: sp.NoRoles,
 	}
 	if supersedes != "" {
-		if prev, _, ok := s.pinvLoad(supersedes); ok && prev.NoRoles {
+		prev, _, ok := s.pinvLoad(supersedes)
+		if !ok {
+			// Whether the link it replaces brought roles is not known: no
+			// re-issue that could bring roles a name was given without.
+			return InviteOutboxLine{}, errors.New("app: the invite this replaces could not be read")
+		}
+		if prev.NoRoles {
 			row.NoRoles, row.Roles = true, nil
 		}
 	}

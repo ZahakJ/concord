@@ -31,7 +31,8 @@
     act(async () => {
       const r = await api.chronicleOfferGive(gid, row.author, m.fingerprint);
       close();
-      return r;
+      // Waiting for their devices: the sheet's line says so, not a toast.
+      return r?.state === "waiting" ? { quiet: true } : r;
     }, `${row.name} is offered to ${m.name}`);
   const giveAbsent = () =>
     act(async () => {

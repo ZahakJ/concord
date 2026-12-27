@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 
 	"github.com/ZahakJ/concord/internal/mbxseal"
 )
@@ -19,9 +20,11 @@ import (
 //
 //	"offer": { "to": "<hex>", "seal": "<base64>", "at": 1797120000, "via": "member" }
 //
-//	o    = 16 bytes, the offer id; the consent that accepts it cites it
+//	s    = 16 bytes, the offer's secret, made by the owner's device
+//	o    = HMAC(s, "concord-persona-offer-id/v1")[0:16], the offer id;
+//	       the consent that accepts it cites it, and so publishes it
 //	to   = SHA-256("concord-persona-offer/v1" | guild | pid | o | K)
-//	seal = o sealed to the account K with the mailbox seal, version 2
+//	seal = s sealed to the account K with the mailbox seal, version 2
 //
 // every field length-prefixed as every signed string is. The seal is made to
 // the keys of a mailbox advert signed by K (internal/mbxseal): every device
@@ -43,6 +46,8 @@ const (
 	offerDomain        = "concord-persona-offer/v1"
 	offerDeclineDomain = "concord-persona-offer-decline/v1"
 	offerIDDomain      = "concord-persona-offer-id/v1"
+	offerSecretDomain  = "concord-persona-offer-secret/v1"
+	offerDeclineKeyDom = "concord-persona-offer-decline-key/v1"
 
 	offerViaMember = "member"
 	// offerViaInvite is read for the design's offer to someone not here:
@@ -74,22 +79,35 @@ func offerTo(guildID, pid string, o, key []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// offerDeclineMAC is the decline's tag: only someone who holds o (the
-// addressee, and the owner who made it) can make or check it.
-func offerDeclineMAC(o []byte, guildID, to string) []byte {
-	m := hmac.New(sha256.New, o)
+// offerDeclineMAC is the decline's tag, under a key derived from the
+// offer's secret s: only the addressee, who opened s, and the owner, who
+// made it, can make or check it. It is not keyed by the offer id, which an
+// acceptance publishes: a decline must stay unforgeable after that too.
+func offerDeclineMAC(s []byte, guildID, to string) []byte {
+	k := hmac.New(sha256.New, s)
+	k.Write([]byte(offerDeclineKeyDom))
+	m := hmac.New(sha256.New, k.Sum(nil))
 	m.Write(lpString([]byte(offerDeclineDomain), []byte(guildID), []byte(to)))
 	return m.Sum(nil)
 }
 
-// offerID is the owner's o for an offer of pid to the account key at a
-// time: derived from his persona key, so every device of his account can
-// make it again to check a decline, and nobody else can.
-func offerID(personaKey []byte, pid string, key []byte, at int64) []byte {
+// offerIDOf is the offer id o an offer's secret gives.
+func offerIDOf(s []byte) []byte {
+	m := hmac.New(sha256.New, s)
+	m.Write([]byte(offerIDDomain))
+	return m.Sum(nil)[:offerIDSize]
+}
+
+// offerKeySecret is the owner's s for an offer of pid to the account key at a
+// time: derived from his persona key, which only his account's seed gives,
+// so every device of his account can make it again (to check a decline, to
+// tell him whom an offer is for, and to know an acceptance answers an offer
+// he made), and nobody else can.
+func offerKeySecret(personaKey []byte, pid string, key []byte, at int64) []byte {
 	var t [8]byte
 	binary.BigEndian.PutUint64(t[:], uint64(at))
 	m := hmac.New(sha256.New, personaKey)
-	m.Write(lpString([]byte(offerIDDomain), pidBytes(pid), key, t[:]))
+	m.Write(lpString([]byte(offerSecretDomain), pidBytes(pid), key, t[:]))
 	return m.Sum(nil)[:offerIDSize]
 }
 
@@ -142,29 +160,33 @@ func (o custodyOffer) raw() json.RawMessage {
 	return b
 }
 
-// sealOffer seals o to an account's mailbox keys, version 2 only.
-func sealOffer(to mbxseal.Public, o []byte) (string, error) {
-	env, err := mbxseal.Seal(to, o)
+// sealOffer seals an offer's secret to an account's mailbox keys, version
+// 2 only, and checks that what it made is a seal every client will read.
+func sealOffer(to mbxseal.Public, s []byte) (string, error) {
+	env, err := mbxseal.Seal(to, s)
 	if err != nil {
 		return "", err
+	}
+	if len(env) != offerSealSize || env[0] != 0x02 {
+		return "", errors.New("app: the offer's seal came out malformed")
 	}
 	return base64.StdEncoding.EncodeToString(env), nil
 }
 
-// openOffer is the offer id inside a seal this account opens, version 2
-// only, and only when the commitment then names this account for pid.
+// openOffer is the secret inside a seal this account opens, version 2 only,
+// and only when the commitment then names this account for pid.
 func openOffer(keys *mbxseal.Keys, guildID, pid string, key []byte, off custodyOffer) ([]byte, bool) {
 	if keys == nil || off.Via != offerViaMember {
 		return nil, false
 	}
-	o, err := keys.OpenV2(off.sealBytes())
-	if err != nil || len(o) != offerIDSize {
+	s, err := keys.OpenV2(off.sealBytes())
+	if err != nil || len(s) != offerIDSize {
 		return nil, false
 	}
-	if !hmac.Equal([]byte(offerTo(guildID, pid, o, key)), []byte(off.To)) {
+	if !hmac.Equal([]byte(offerTo(guildID, pid, offerIDOf(s), key)), []byte(off.To)) {
 		return nil, false
 	}
-	return o, true
+	return s, true
 }
 
 // offerSatisfied: a consent by key citing offer id o satisfies off on pid.

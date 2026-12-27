@@ -240,3 +240,39 @@ func TestOfferInviteNoRoleAndDigits(t *testing.T) {
 		t.Fatal("a re-issued link given by invite brought roles back")
 	}
 }
+
+// Review 5-10 and 5-7: a second Give on a name with an offer out is refused,
+// and once the new account holds a moved name, the earlier link cannot be
+// put back over it.
+func TestOfferGiveExclusiveAndRestoreAfterAccept(t *testing.T) {
+	c := giveCast(t)
+	pinAdvert(t, c.o, c.alice)
+	pinAdvert(t, c.o, c.bob)
+	if _, err := c.o.ChronicleOfferGive("g1", 1, c.alice.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.o.ChronicleOfferGive("g1", 1, c.bob.Fingerprint()); !errors.Is(err, errOfferOut) {
+		t.Fatalf("a second offer replaced the first: %v", err)
+	}
+	r := c.claim(t, c.b, 2, "")
+	if err := c.o.ChronicleLinkConfirm("g1", c.bob.Fingerprint(), r.ClaimID, basisWord, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.o.ChronicleOfferMove("g1", 2, c.alice.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	c.spread(t)
+	pid2 := c.o.guildLinkView("g1").pid(2)
+	res, err := c.a.ChronicleOfferAccept("g1", pid2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.o.ingestLinkClaim("g1", claimRaw(t, c.a, res.ClaimID))
+	eventually(t, "the fold", func() bool { l, ok := c.o.guildLinkView("g1").Links[2]; return ok && l.KeyFpr == c.alice.Fingerprint() })
+	if err := c.o.ChronicleLinkRemove("g1", 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.o.ChronicleOfferRestore("g1", 2); err == nil {
+		t.Fatal("the earlier holder was put back after the name went to someone else")
+	}
+}

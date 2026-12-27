@@ -1543,22 +1543,36 @@ afterwards; a Move takes no role back. Decisions taken in the build:
   knows the register and not offers reads it as closing the name to
   everyone, which is the safe direction. A malformed offer voids its
   entry, as any malformed entry does: the name reads as held.
-- The seal is the mailbox envelope, version 2, of the 16-byte offer id,
-  exactly 1,165 bytes; any other length or a version 1 envelope is
-  refused, and the member opens it with the version 2 path only. The
-  offer id is derived from the owner's persona key, the pid, the
-  addressee's key and the offer's time, so every device of the owner can
-  make it again to check a decline and to tell the owner whom an offer is
-  for, and the table never says.
+- The seal holds a 16-byte secret `s`, not the offer id: the mailbox
+  envelope, version 2, exactly 1,165 bytes; any other length or a version
+  1 envelope is refused, and the member opens it with the version 2 path
+  only. The offer id is `o = HMAC(s, "concord-persona-offer-id/v1")[0:16]`
+  and the decline's tag is keyed by another key derived from `s`, so the
+  acceptance, which publishes `o`, does not let anyone forge a decline
+  (security review, finding 1). `s` is derived from the owner's persona
+  key, the pid, the addressee's key and the offer's time, so every device
+  of the owner can make it again to check a decline, to tell the owner
+  whom an offer is for (the table never says), and to fold only offers his
+  account made: an offer a former owner left in the register is never
+  folded by the new owner's device.
 - The table's reserve beside the ids grows from 96 to 160 KiB, since 64
   offers with their seals take about 106 KiB.
 - A link folded from an accepted offer is hand evidence, basis `word`,
   read by every build, with the member's v2 signature over the offer id
   beside it (`offer`); a build that knows offers checks that signature.
-- No thanks is gossiped as `link_offer_decline` and kept by nobody but the
-  owner's device, which checks the tag against the offer ids it can make
-  for the guild's members. The member's device sends it again with each
-  edition that still carries the offer.
+- No thanks is gossiped as `link_offer_decline`, its commitment and tag
+  sealed (mailbox seal, version 2) to the owner's account, so other members
+  see only that the member sent a sealed record, not which offer it
+  answers. Only the owner's device opens and checks it and nobody stores
+  it. The member's device sends it again with each edition that still
+  carries the offer. A decline that arrives after an acceptance the
+  owner's device holds leaves the link standing. The member's other
+  devices learn of the decline only when the offer leaves the register.
+- A consent that cites an offer is kept only while that offer is in force:
+  with the offer taken back it does not become an ordinary request.
+- Give to... is refused while the name has an offer, a waiting offer or an
+  invite out; a waiting offer and a moved link are kept 90 days at most,
+  and a moved link is forgotten once the name is linked to its new holder.
 - **Give to… someone not here** holds the name and mints a personal
   invite for it that confers no role (`noRoles` on the invite row, kept by
   a re-issue), confirmed by the four digits as every hand invite is. The

@@ -1154,6 +1154,11 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 			s.noteStray(guildID, c)
 			return errClaimHeld
 		}
+		// A consent that cites an offer is an answer to that offer and
+		// nothing else: with the offer gone it is not kept as a request.
+		if author, pid := claimPersona(v, c); c.Offer != "" && (author < 0 || !v.offerAccepts(pid, c)) {
+			return errClaimHeld
+		}
 	}
 	// Stale rows of this account leave first (not a mark: the claim is
 	// refused again from its own date wherever it comes back), so asking

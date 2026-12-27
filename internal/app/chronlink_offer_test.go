@@ -62,7 +62,8 @@ func TestOfferSealOpensOnlyForAddressee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off := custodyOffer{To: offerTo("g1", pid, o, alice.PublicKey()), Seal: seal, At: time.Now().Unix(), Via: offerViaMember}
+	id := offerIDOf(o)
+	off := custodyOffer{To: offerTo("g1", pid, id, alice.PublicKey()), Seal: seal, At: time.Now().Unix(), Via: offerViaMember}
 	if _, ok := parseOffer(off.raw()); !ok {
 		t.Fatal("a well-made offer does not parse")
 	}
@@ -92,7 +93,7 @@ func TestOfferSealOpensOnlyForAddressee(t *testing.T) {
 	if _, ok := openOffer(ka, "g1", pid, alice.PublicKey(), bad); ok {
 		t.Fatal("a classical seal opened as an offer")
 	}
-	if !offerSatisfied("g1", pid, o, alice.PublicKey(), off) || offerSatisfied("g1", pid, o, bob.PublicKey(), off) ||
+	if !offerSatisfied("g1", pid, id, alice.PublicKey(), off) || offerSatisfied("g1", pid, id, bob.PublicKey(), off) || offerSatisfied("g1", pid, o, alice.PublicKey(), off) ||
 		offerSatisfied("g1", pid, make([]byte, 16), alice.PublicKey(), off) {
 		t.Fatal("offerSatisfied is wrong")
 	}
@@ -107,8 +108,8 @@ func offerEntry(t *testing.T, guild, pid string, to *identity.Identity, at int64
 	if err != nil {
 		t.Fatal(err)
 	}
-	off := custodyOffer{To: offerTo(guild, pid, o, to.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
-	return custodyEntry{Pid: pid, Base: baseOpen, Offer: off.raw()}, o
+	off := custodyOffer{To: offerTo(guild, pid, offerIDOf(o), to.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
+	return custodyEntry{Pid: pid, Base: baseOpen, Offer: off.raw()}, offerIDOf(o)
 }
 
 func setCustody(t *testing.T, tb *linkTable, entries ...custodyEntry) {
@@ -206,7 +207,8 @@ func TestOfferTableSizeAt64(t *testing.T) {
 // offer ids made as the owner's device makes them.
 type offerCast struct {
 	*linkCast
-	oAlice, oBob []byte
+	oAlice, oBob []byte // the offer ids, public once accepted
+	sAlice, sBob []byte // the secrets the seals hold
 }
 
 func newOfferCast(t *testing.T) *offerCast {
@@ -218,23 +220,26 @@ func newOfferCast(t *testing.T) *offerCast {
 	k := c.o.personaKey("g1")
 	mk := func(author int, to *identity.Identity) (custodyEntry, []byte) {
 		pid := v.pid(author)
-		o := offerID(k, pid, to.PublicKey(), at)
-		seal, err := sealOffer(mbxKeysOf(t, to).Public(), o)
+		sec := offerKeySecret(k, pid, to.PublicKey(), at)
+		seal, err := sealOffer(mbxKeysOf(t, to).Public(), sec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		off := custodyOffer{To: offerTo("g1", pid, o, to.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
-		return custodyEntry{Pid: pid, Base: baseOpen, Offer: off.raw()}, o
+		off := custodyOffer{To: offerTo("g1", pid, offerIDOf(sec), to.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
+		return custodyEntry{Pid: pid, Base: baseOpen, Offer: off.raw()}, sec
 	}
-	eb, ob := mk(1, c.bob)
-	ea, oa := mk(2, c.alice)
+	eb, sb := mk(1, c.bob)
+	ea, sa := mk(2, c.alice)
 	raw := c.hostile(t, func(tb *linkTable) { setCustody(t, tb, eb, ea) })
 	for name, s := range map[string]*Service{"owner": c.o, "Alice": c.a, "Bob": c.b} {
 		if !s.ingestLinkTable("g1", raw) {
 			t.Fatalf("%s's client did not take the edition with offers", name)
 		}
 	}
-	return &offerCast{linkCast: c, oAlice: oa, oBob: ob}
+	// The owner's keys reach his members, as his profile carries them.
+	pinAdvert(t, c.a, c.owner)
+	pinAdvert(t, c.b, c.owner)
+	return &offerCast{linkCast: c, oAlice: offerIDOf(sa), oBob: offerIDOf(sb), sAlice: sa, sBob: sb}
 }
 
 func offerClaim(t *testing.T, c *linkCast, as *identity.Identity, author int, pid string, o []byte) ([]byte, linkClaim) {
@@ -297,7 +302,7 @@ func TestOfferTableHidesAddressee(t *testing.T) {
 	v := c.b.guildLinkView("g1")
 	pid := v.pid(2)
 	off, _ := v.Reg.offer(pid)
-	guesses := [][]byte{make([]byte, 16), pidBytes(pid), []byte(off.To)[:16], offerID(c.b.personaKey("g1"), pid, c.alice.PublicKey(), off.At)}
+	guesses := [][]byte{make([]byte, 16), pidBytes(pid), []byte(off.To)[:16], offerIDOf(offerKeySecret(c.b.personaKey("g1"), pid, c.alice.PublicKey(), off.At))}
 	for _, m := range []*identity.Identity{c.owner, c.alice, c.bob, c.mallory} {
 		for _, g := range guesses {
 			if offerTo("g1", pid, g, m.PublicKey()) == off.To {
@@ -389,9 +394,9 @@ func TestOfferConsentForAnotherOfferNotFolded(t *testing.T) {
 	}
 	raw := claimRaw(t, c.a, res.ClaimID)
 	at := time.Now().Unix() + 5
-	o2 := offerID(c.o.personaKey("g1"), pid2, c.alice.PublicKey(), at)
-	seal, _ := sealOffer(mbxKeysOf(t, c.alice).Public(), o2)
-	off := custodyOffer{To: offerTo("g1", pid2, o2, c.alice.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
+	s2 := offerKeySecret(c.o.personaKey("g1"), pid2, c.alice.PublicKey(), at)
+	seal, _ := sealOffer(mbxKeysOf(t, c.alice).Public(), s2)
+	off := custodyOffer{To: offerTo("g1", pid2, offerIDOf(s2), c.alice.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
 	next := c.hostile(t, func(tb *linkTable) { setCustody(t, tb, custodyEntry{Pid: pid2, Base: baseOpen, Offer: off.raw()}) })
 	c.o.ingestLinkTable("g1", next)
 	seq := c.o.guildLinkView("g1").Table.Seq
@@ -413,15 +418,20 @@ func TestOfferDecline(t *testing.T) {
 	off, _ := v0.Reg.offer(pid2)
 	offBob, _ := v0.Reg.offer(v0.pid(1))
 	ops := len(opsOf(c.o, opPersonaOffer))
-	forge := func(o []byte, to string) []byte {
-		raw, _ := json.Marshal(offerDecline{V: 1, Guild: "g1", To: to, MAC: hex.EncodeToString(offerDeclineMAC(o, "g1", to))})
+	ownerKeys := mbxKeysOf(t, c.owner).Public()
+	forge := func(sec []byte, to string) []byte {
+		body, _ := json.Marshal(offerDeclineBody{To: to, MAC: hex.EncodeToString(offerDeclineMAC(sec, "g1", to))})
+		env, _ := mbxseal.Seal(ownerKeys, body)
+		raw, _ := json.Marshal(offerDecline{V: offerDeclineVersion, Guild: "g1", Env: env})
 		return raw
 	}
 	for name, raw := range map[string][]byte{
-		"random id":       forge(make([]byte, 16), off.To),
-		"Bob's own id":    forge(c.oBob, off.To),
-		"to of no offer":  forge(c.oAlice, hex.EncodeToString(make([]byte, 32))),
-		"Alice's for Bob": forge(c.oAlice, offBob.To),
+		"random secret": forge(make([]byte, 16), off.To),
+		"Bob's own":     forge(c.sBob, off.To),
+		// The offer id is public once Alice accepts: it must not make a decline.
+		"the public offer id": forge(c.oAlice, off.To),
+		"to of no offer":      forge(c.sAlice, hex.EncodeToString(make([]byte, 32))),
+		"Alice's for Bob":     forge(c.sAlice, offBob.To),
 	} {
 		if c.o.ingestOfferDecline("g1", raw) {
 			t.Fatalf("the owner took a forged decline (%s)", name)
@@ -433,9 +443,14 @@ func TestOfferDecline(t *testing.T) {
 	if ma, _ := c.a.ChronicleMyOffers("g1"); len(ma) != 0 {
 		t.Fatal("the offer still shows on Alice's device after No thanks")
 	}
-	real := forge(c.oAlice, off.To)
+	real := forge(c.sAlice, off.To)
 	if c.b.ingestOfferDecline("g1", real) {
 		t.Fatal("Bob's device took a decline it cannot check")
+	}
+	// What Alice's device sends is sealed: it names neither the offer nor her.
+	sent := c.a.sealDecline("g1", off.To, "00")
+	if sent == nil || bytes.Contains(sent, []byte(off.To)) {
+		t.Fatal("the decline's record is not sealed to the owner")
 	}
 	seq := c.o.guildLinkView("g1").Table.Seq
 	if !c.o.ingestOfferDecline("g1", real) {
@@ -457,5 +472,57 @@ func TestOfferDecline(t *testing.T) {
 	}
 	if bytes.Contains(real, []byte(c.alice.Fingerprint())) || bytes.Contains(real, c.alice.PublicKey()) {
 		t.Fatal("the decline names the member")
+	}
+}
+
+// Review 5-1: once Alice accepts, her offer id is public; a decline made
+// with it is refused, and a real decline arriving after her acceptance
+// leaves the link standing.
+func TestOfferDeclineAfterAcceptKeepsTheLink(t *testing.T) {
+	c := newOfferCast(t)
+	v := c.o.guildLinkView("g1")
+	pid2 := v.pid(2)
+	off, _ := v.Reg.offer(pid2)
+	res, err := c.a.ChronicleOfferAccept("g1", pid2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := v.Table.Seq
+	c.o.ingestLinkClaim("g1", claimRaw(t, c.a, res.ClaimID))
+	body, _ := json.Marshal(offerDeclineBody{To: off.To, MAC: hex.EncodeToString(offerDeclineMAC(c.sAlice, "g1", off.To))})
+	env, _ := mbxseal.Seal(mbxKeysOf(t, c.owner).Public(), body)
+	raw, _ := json.Marshal(offerDecline{V: offerDeclineVersion, Guild: "g1", Env: env})
+	c.o.ingestOfferDecline("g1", raw)
+	eventually(t, "the fold", func() bool { return c.o.guildLinkView("g1").Table.Seq > seq })
+	time.Sleep(200 * time.Millisecond)
+	if l, ok := c.o.guildLinkView("g1").Links[2]; !ok || l.KeyFpr != c.alice.Fingerprint() {
+		t.Fatal("a decline after the acceptance undid the link")
+	}
+}
+
+// Review 5-5: an offer this owner's account did not make (a former owner's,
+// carried in the register) is never folded by his device.
+func TestOfferNotMadeByThisOwnerIsNotFolded(t *testing.T) {
+	c := newOfferCast(t)
+	pid2 := c.o.guildLinkView("g1").pid(2)
+	other := make([]byte, 32)
+	_, _ = rand.Read(other)
+	at := time.Now().Unix()
+	sec := offerKeySecret(other, pid2, c.alice.PublicKey(), at)
+	seal, _ := sealOffer(mbxKeysOf(t, c.alice).Public(), sec)
+	off := custodyOffer{To: offerTo("g1", pid2, offerIDOf(sec), c.alice.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
+	raw := c.hostile(t, func(tb *linkTable) { setCustody(t, tb, custodyEntry{Pid: pid2, Base: baseOpen, Offer: off.raw()}) })
+	for _, s := range []*Service{c.o, c.a} {
+		s.ingestLinkTable("g1", raw)
+	}
+	res, err := c.a.ChronicleOfferAccept("g1", pid2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := c.o.guildLinkView("g1").Table.Seq
+	c.o.ingestLinkClaim("g1", claimRaw(t, c.a, res.ClaimID))
+	c.o.foldOffers("g1")
+	if v := c.o.guildLinkView("g1"); v.Table.Seq != seq || len(v.Links) != 0 {
+		t.Fatal("the owner's device folded an offer his account did not make")
 	}
 }
