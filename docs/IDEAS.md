@@ -222,3 +222,204 @@ links; the owner has already hit it. (2) Raise the default lifetime to a
 week. Cheaper, but keeps every throwaway room on every disk seven times
 longer. (3) Extend automatically while the room is used. Surprising, and
 makes "temporary" mean nothing; rejected.
+
+## Pulling the video behind an Instagram link
+
+*Asked by the owner on 2026-12-26: for an Instagram link he would rather
+"just pull the video" than watch a cropped embed, fetched and cleaned by
+the sender's own app with no proxy service between. Not built. Revised
+after critique; see the note at the end. The click-to-play embed ships in
+0.69.32 and stays as the fallback whatever is decided here.*
+
+**Problem.** A reel linked in a channel plays today inside Instagram's own
+frame, cropped to the picture, and only after each reader taps and so tells
+Meta their address and the reel they watched. The owner wants the video
+itself in the message. The people with the problem are a few friends who
+pass reels around, mostly from phones; nobody else needs it, so it must
+cost nothing and contact nobody while unused.
+
+**Prior art.** Link cards here already set the pattern: the sender's
+device fetches once at send, the result rides in the message as a sealed
+attachment, and readers contact nobody (`internal/app/linkcard.go`).
+Open-source extractors such as yt-dlp show how the fetch is done and how
+it ages: they imitate the site's web client, and their Instagram code is
+patched many times a year. Scraping proxies that hand back a plain video
+file when the link's domain is swapped show the other route, and its
+weakness: one of them has already gone dark. Repost bots on hosted chat
+platforms do the same work on a server, which we do not have.
+
+**How a fetch can work at all.** Instagram publishes no address for the
+raw video, and its official embed interface needs a registered app token
+and returns only the frame we already use. What remains is unofficial, and
+it means imitating Instagram's signed-out web client: (a) read the public
+embed page, which for some posts carries the video's address in its inline
+data and for many reels does not; (b) ask that client's query endpoint
+with the identifiers and the tokens a first page load hands out. Either
+yields a signed, expiring address on Meta's CDN. Both break whenever Meta
+changes a field, are rate-limited by address, are often refused from VPN
+and datacentre addresses, and may be refused to a Go TLS stack whatever it
+sends. Reels are often served as separate picture and sound streams, and
+not always as H.264; version one takes only a single H.264 and AAC file,
+so the share of reels that qualify is unknown. Private, age-gated and
+sign-in-only posts cannot be fetched at all. I expect it to work for many
+public reels from a home or mobile address and to stop entirely a few
+times a year until a release repairs it, but none of this is measured,
+and step 0 decides whether there is a feature here.
+
+**Shape.** In the composer, an Instagram link gets an action, "Attach the
+video", which shows what it will contact and, once known, the size.
+Tapping it is the consent for that one send. The fetch runs in the
+composer before the message goes, with a progress line, a cancel and
+"send without"; nothing is attached after the fact, and the text is never
+held against the person's will. The sender's core fetches the reel once,
+passes it through the metadata strip every sent video already gets, and
+attaches it as an ordinary sealed video, with a flag bit marking it as the
+media of the link in the same message, as `attachCardThumb` marks a card's
+picture. The link stays in the text in canonical form, rebuilt from the
+post id, so the sharer-identifying parameters of a share link (`igsh` and
+its kin) never reach readers. Short `/share/` links carry no post id and
+are not supported in version one. A reader's client draws the video in
+place of the embed; an older client draws a link and a video. Nothing is
+ever fetched because a message arrived, a link was pasted, a bot asked or
+another device asked, nothing retries by itself, and after a refusal the
+core backs off for an hour. There is no standing "always pull" switch.
+
+**Fit.** The logic is in the core, next to the link card code, on the same
+SSRF-guarded client. The core's surface is generic: one command,
+`LinkMedia(url)`, which returns an attachment or a typed reason (not
+supported, not public, too large, split streams, blocked, changed). Which
+sites it knows is a table inside the core; the client knows no site names
+beyond what the command reports. No server of ours, no sign-in, no stored
+credential. It holds DESIGN section 1 only as link cards do: off until
+asked for, and the reach is the sender's alone.
+
+**Threat model.** *Meta* learns the sender's address, the time and the
+reel, and can tell an imitation from its own client. The same address
+carries the sender's and the household's signed-in Instagram use, so Meta
+can tie the fetch to real accounts and could challenge or flag them; the
+consent text says so. It learns nothing about any reader, which is better
+than the embed, where every reader who taps is seen. The file might carry
+a per-request mark in the picture that ties a forwarded copy to the
+sender; the strip removes container metadata only. *An observer of the
+network* sees the sender talk to Instagram, as for a tap on the embed.
+*A member* cannot make anyone fetch; a member can attach any video beside
+any link, as today, so the reader's label says who attached it and never
+"from Instagram". *A hostile or confused response* meets: https and port
+443 only; the page from `www.instagram.com` alone with no redirect
+followed, a redirect to sign-in being "not public"; the file only from
+Meta's two CDN domains, matched on a label boundary and on every hop, with
+the dialled address checked after DNS as today; a cookie jar that lives in
+memory for the one fetch and is then dropped, and never any credential;
+the user's own proxy or Tor setting honoured, the environment's ignored;
+1 MiB and a decompression limit on page and query answers; 10 s to first
+byte and 60 s in all; the declared length checked before the body and the
+cap enforced while streaming; and a bounded, fuzzed reading of the MP4's
+boxes that admits H.264 with AAC and nothing else. The command takes a
+link, never a media address, and rebuilds the page address from the
+checked post id (`lib/embeds.js`), so it cannot be aimed elsewhere.
+
+**Terms and copyright, plainly.** The fetch imitates a client and collects
+by automation, which Instagram's terms forbid; whether those terms bind
+someone who never signed in is arguable, and I do not lean on it. The
+realistic consequences are a blocked address and trouble for accounts used
+from it. It also copies someone's work and hands the copy to a group.
+Among a few friends in a private guild that is close to showing a friend
+your phone, and the practical risk is small, but it is not licensed and I
+will not call it legal; and the project, which is public, would be
+distributing the tool. The store exposure is the largest: Apple's review
+guideline 5.2.3 bars downloading media from third-party sources without
+their authorisation, in terms, and Play's rules are to be read in step 0.
+Receiving works everywhere, since it is an ordinary video; sending is
+likely to exist only on desktop and sideloaded Android, behind a build tag
+that store builds leave out. If the owner's friends send from store builds
+on phones, that alone may make this not worth building. The posture I
+recommend: off by default, one deliberate tap per send, public posts only,
+link and author kept with the video, nothing stored beyond the ordinary
+attachment cache. What I would refuse: signing in or carrying anyone's
+cookies between fetches, private or age-gated posts, any decryption,
+stripping the source, automatic or bulk fetching, a bot command for it,
+public or large guilds as a target, and growing the table into a general
+downloader.
+
+**Numbers.** A reel is portrait 720p at roughly 1 to 2.5 Mbit/s: 30 s is 4
+to 9 MB and 90 s is 11 to 28 MB. The cap is the existing file cap of 25
+MiB (`maxFilePlain`), which bites between about 80 and 200 seconds, so
+there is no separate duration cap and long reels at the high rate fall
+back; where a lower rendition is listed the core takes the largest that
+fits. There is no transcoding: a software encode on a phone costs about
+the clip's own duration and a visible slice of battery, so an oversized
+reel is refused, not shrunk. The sender pays the download once, then an
+upload to each member who opens it, possibly on a mobile plan, and must be
+reachable to serve it until another member holds a copy. The 1 GiB
+attachment cache bounds storage.
+
+**Failure.** Every failure, and a cancel, ends in the message going with
+the embed exactly as in 0.69.32, with one quiet line to the sender giving
+the reason. When the extractor is broken everywhere, the feature degrades
+to the stopgap without anyone doing anything.
+
+**Alternatives.** (1) *Do not build; polish the embed's crop.* Lawful, no
+upkeep, allowed in every store, and what happens anyway on failure. It
+leaves the frame's furniture and every reader seen by Meta. This is the
+outcome if step 0 fails. (2) *Attach the video from the share sheet.*
+Works today and is the lawful route where the creator allows saving, but
+it is several steps, carries a watermark, and many reels cannot be saved.
+(3) *A link card with a still picture.* Instagram has no picture host a
+signed-out sender can rely on: the same fragility for less. (4) *A
+domain-swap scraping proxy.* On the reader's side it is out: every member
+would show a new third party their address (DESIGN sections 1 and 13). On
+the sender's side it would spare us the extractor, and the owner does not
+want it, for the reason that decides it: a stranger's server sees the
+sender and the link, chooses the bytes we then seal and send to friends,
+scrapes with accounts of its own, and disappears without notice. The
+embed is already the fallback, so a proxy is not needed as one. (5) *Use
+yt-dlp if the desktop has it.* The sharing happens on phones, and it
+breaks "self-contained".
+
+**Recommendation.** Do step 0 and decide on its numbers. If it passes,
+build it small, on the sender's device, without a proxy; if it fails on
+success rate, split streams or the stores, polish the embed and stop. It
+is worth trying because it is the only form in which readers contact
+nobody and failure is already designed. The upkeep is real and each repair
+is a release on every platform, so it gets a rule: a break is a canary
+failure on a home line that lasts a day, each one is logged in
+`docs/GAPS.md` with the hours it took, and at the third break in 90 days
+or four hours in any month the sending side is removed.
+
+**Plan.**
+0. Measure, nothing shipped, with a throwaway Go client on the real TLS
+   stack: 50 public reels over five days from a home line, a mobile
+   carrier and a VPN. Success means a single H.264 and AAC file under 25
+   MiB; losses to split streams, codec and size counted apart. Read both
+   stores' rules and write down which builds may send. Go at 70% on home
+   and carrier with a platform the owner's friends send from. Four hours
+   of work across the five days.
+1. Core: `LinkMedia`, the site table, the guards, the bounded MP4 reader
+   with a fuzz target, a refusing test for each guard, fixtures. Two days.
+2. Client: the composer action with consent text, size, progress, cancel,
+   the reader's label, fallback; before-and-after shots. One day.
+3. One security review of the fetcher and the MP4 reader, and its fixes.
+   Half a day.
+4. Phone check, the build tag, release notes that say what it contacts.
+   Half a day.
+5. A live canary (`make link-media-canary`, never in CI) weekly and before
+   each release; fixtures only prove the parser reads yesterday's page.
+   Ten minutes each.
+
+**Critique (December 2026).** A blind review changed the design in these
+ways. The fetch is now described as what it is, an imitation of the web
+client, with a cookie jar that lives for one fetch where the first draft
+said "no cookies" and could not have worked. Split streams and codecs,
+which may sink the feature alone, moved from a footnote to the gate. Step
+0 grew from 20 reels in an afternoon to 50 over five days on the real
+client, with success defined, and now reads the stores' rules first;
+Apple's guideline and the fact that sharing happens on phones are stated,
+with the consequence that sending may exist only outside the stores. Added:
+the risk to accounts used from the same address, the stripping of share
+parameters from the link, short links, the fetch running before send with
+a cancel, label-boundary matching, limits on page answers, no redirect on
+the page, a fuzzed MP4 reader, the user's proxy setting, and the sender's
+upload cost. The three-minute cap was decorative and is gone. The upkeep
+rule now defines a break and where it is logged. Polishing the embed
+became the stated outcome of a failed step 0, and the core estimate
+doubled. The review agreed with rejecting the proxy.
