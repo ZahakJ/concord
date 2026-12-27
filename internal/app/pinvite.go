@@ -294,6 +294,11 @@ type pinvRow struct {
 	// Dead: the row arrived by a restore or a host move and was issued then;
 	// it redeems nothing and is listed for re-issue.
 	Dead bool `json:"dead,omitempty"`
+	// NoRoles: minted by Give to… for someone not here (chronlink_offer_give.go).
+	// A link made through it confers no role and no permission by itself,
+	// confirmed or not; the owner gives roles afterwards, the ordinary way.
+	// A re-issue keeps it.
+	NoRoles bool `json:"noRoles,omitempty"`
 
 	// CodeTries counts wrong codes the owner typed for a link he handed out
 	// (13.2); the third closes the code box.

@@ -135,6 +135,7 @@ func (s *Service) learnMailboxAdverts(fingerprint string, raws [][]byte) {
 		known[string(a.Raw)] = true
 	}
 	s.mbxPinMu.RUnlock()
+	learned := false
 	for _, raw := range raws {
 		if known[string(raw)] {
 			continue // already pinned, byte for byte: nothing to verify
@@ -144,6 +145,12 @@ func (s *Service) learnMailboxAdverts(fingerprint string, raws [][]byte) {
 			continue
 		}
 		s.pinMailboxAdvert(fingerprint, a)
+		learned = true
+	}
+	// An offer of a name may be waiting for this account's keys
+	// (chronlink_offer_give.go).
+	if learned {
+		s.offersAwaitAdvert(fingerprint)
 	}
 }
 

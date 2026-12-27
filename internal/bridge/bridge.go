@@ -3819,6 +3819,87 @@ func (b *Bridge) ChronicleRegisterCheck(guildID string) ([]appsvc.CustodyDisagre
 	return svc.ChronicleRegisterCheck(guildID)
 }
 
+// ChronicleMyOffers lists the names offered to this account (blind offers).
+func (b *Bridge) ChronicleMyOffers(guildID string) ([]appsvc.MyOffer, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleMyOffers(guildID)
+}
+
+// ChronicleOfferAccept accepts a name offered to this account.
+func (b *Bridge) ChronicleOfferAccept(guildID, pid string) (appsvc.LinkClaimResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkClaimResult{}, err
+	}
+	return svc.ChronicleOfferAccept(guildID, pid)
+}
+
+// ChronicleOfferDecline turns down a name offered to this account.
+func (b *Bridge) ChronicleOfferDecline(guildID, pid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleOfferDecline(guildID, pid)
+}
+
+// ChronicleOwnerOffers is the owner's list of offers out, waiting or ended.
+func (b *Bridge) ChronicleOwnerOffers(guildID string) ([]appsvc.OwnerOfferView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleOwnerOffers(guildID)
+}
+
+// ChronicleOfferGive is Give to… a member.
+func (b *Bridge) ChronicleOfferGive(guildID string, author int, member string) (appsvc.OfferGiveResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.OfferGiveResult{}, err
+	}
+	return svc.ChronicleOfferGive(guildID, author, member)
+}
+
+// ChronicleOfferInvite is Give to… someone not here.
+func (b *Bridge) ChronicleOfferInvite(guildID string, author int) (appsvc.InviteHandLine, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.InviteHandLine{}, err
+	}
+	return svc.ChronicleOfferInvite(guildID, author)
+}
+
+// ChronicleOfferTakeBack takes back the offer on a name.
+func (b *Bridge) ChronicleOfferTakeBack(guildID string, author int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleOfferTakeBack(guildID, author)
+}
+
+// ChronicleOfferMove moves a linked name to another account, as an offer.
+func (b *Bridge) ChronicleOfferMove(guildID string, author int, member string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleOfferMove(guildID, author, member)
+}
+
+// ChronicleOfferRestore puts back the link a move took off.
+func (b *Bridge) ChronicleOfferRestore(guildID string, author int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleOfferRestore(guildID, author)
+}
+
 // ChronicleCustodyHold holds names back: nobody may ask for them.
 func (b *Bridge) ChronicleCustodyHold(guildID string, authors []int) error {
 	svc, err := b.service()
@@ -6193,6 +6274,24 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleClosedNames(argStr(args, 0))
 	case "InvitesMintFor":
 		return b.InvitesMintFor(argStr(args, 0), argInts(args, 1))
+	case "ChronicleMyOffers":
+		return b.ChronicleMyOffers(argStr(args, 0))
+	case "ChronicleOfferAccept":
+		return b.ChronicleOfferAccept(argStr(args, 0), argStr(args, 1))
+	case "ChronicleOfferDecline":
+		return nil, b.ChronicleOfferDecline(argStr(args, 0), argStr(args, 1))
+	case "ChronicleOwnerOffers":
+		return b.ChronicleOwnerOffers(argStr(args, 0))
+	case "ChronicleOfferGive":
+		return b.ChronicleOfferGive(argStr(args, 0), argInt(args, 1), argStr(args, 2))
+	case "ChronicleOfferInvite":
+		return b.ChronicleOfferInvite(argStr(args, 0), argInt(args, 1))
+	case "ChronicleOfferTakeBack":
+		return nil, b.ChronicleOfferTakeBack(argStr(args, 0), argInt(args, 1))
+	case "ChronicleOfferMove":
+		return nil, b.ChronicleOfferMove(argStr(args, 0), argInt(args, 1), argStr(args, 2))
+	case "ChronicleOfferRestore":
+		return nil, b.ChronicleOfferRestore(argStr(args, 0), argInt(args, 1))
 	case "InvitesMintAll":
 		return b.InvitesMintAll(argStr(args, 0))
 	case "InvitesNewLink":

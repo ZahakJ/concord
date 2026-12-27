@@ -89,6 +89,8 @@ type InviteMintSpec struct {
 	DiscordUser string     `json:"discordUser"`
 	Roles       []linkRole `json:"roles,omitempty"`
 	Delivery    string     `json:"delivery,omitempty"`
+	// NoRoles: see pinvRow.NoRoles. Never set from outside the core.
+	NoRoles bool `json:"-"`
 }
 
 // InviteOutboxLine is one line of the outbox handed to Binary. It is the
@@ -202,7 +204,15 @@ func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration,
 		IID: iid, IPK: append([]byte(nil), keys.ipk...), Guild: guildID, Host: ic.OwnerID,
 		DiscordServer: amap.DiscordServer, DiscordUser: sp.DiscordUser, DiscordName: name, Display: entry.Display,
 		AuthorKey: key, Roles: sp.Roles, MintedAt: now.Unix(), ExpiresAt: expires, State: pinvIssued,
-		Supersedes: supersedes, Delivery: sp.Delivery,
+		Supersedes: supersedes, Delivery: sp.Delivery, NoRoles: sp.NoRoles,
+	}
+	if supersedes != "" {
+		if prev, _, ok := s.pinvLoad(supersedes); ok && prev.NoRoles {
+			row.NoRoles, row.Roles = true, nil
+		}
+	}
+	if row.NoRoles {
+		row.Roles = nil
 	}
 	plain, err := json.Marshal(row)
 	if err != nil {

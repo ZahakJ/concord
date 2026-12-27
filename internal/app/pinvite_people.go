@@ -142,7 +142,7 @@ func (s *Service) personInvites(guildID string, amap *authorMap) map[int]*Person
 				}
 			}
 		}
-		if ix, ok := s.rowAuthor(guildID, r); ok && r.State == pinvRedeemed && r.Confirm == pinvConfirmed && !r.dead() && r.Unlinked == 0 && p.Member != "" {
+		if ix, ok := s.rowAuthor(guildID, r); ok && !r.NoRoles && r.State == pinvRedeemed && r.Confirm == pinvConfirmed && !r.dead() && r.Unlinked == 0 && p.Member != "" {
 			held := s.memberRoleSet(guildID, p.Member)
 			_, waiting := s.inviteRoles(guildID, ix)
 			for _, id := range waiting {
@@ -563,7 +563,7 @@ func (s *Service) reconcileInviteRoles(guildID string) error {
 		fpr := identity.FingerprintOf(r.RedeemedBy)
 		author, standing := stands(r)
 		switch {
-		case standing && !r.RolesDone:
+		case standing && !r.RolesDone && !r.NoRoles:
 			if !s.guildHasMember(guildID, fpr) {
 				continue
 			}
