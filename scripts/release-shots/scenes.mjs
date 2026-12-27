@@ -11,6 +11,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CAST, quietMic, speakingMic } from "./kit.mjs";
 import { avatarURI } from "./avatars.mjs";
+import { PEOPLE, writePeopleExport } from "../e2e/fixtures/people-export.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CAST_MAYA = CAST.maya.name;
@@ -1808,6 +1809,101 @@ export const SCENES = [
     },
   },
   {
+    version: "0.69.33",
+    name: "people-no-bots",
+    async run(k) {
+      // Maya owns Benzene, brought over with its old messages and a bot
+      // among them. People lists the people and says the bot is left out.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Benzene", members: [maya, tomas] });
+      await peopleImport(k, maya, g);
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Benzene");
+        await openPeopleRail(m);
+        const bots = m.page.getByTestId("people-bots");
+        await bots.waitFor({ timeout: 30000 });
+        const list = m.page.getByTestId("people-list");
+        await list.waitFor();
+        const a = await bots.boundingBox();
+        const l = await list.boundingBox();
+        await k.capture(m, "people-no-bots", { x: l.x - 16, y: a.y - 12, width: l.width + 32, height: Math.min(l.y + l.height, a.y + 420) - a.y + 12 }, { settle: 400 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.33",
+    name: "give-to",
+    async run(k) {
+      // Maya gives an old name, deuterium, to one member from its sheet in
+      // People: the members, or someone not here, who gets a link.
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Benzene", members: [maya, tomas, lina] });
+      await peopleImport(k, maya, g);
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Benzene");
+        await openPeopleRail(m);
+        await m.page.getByTestId("people-row").filter({ has: m.page.locator(".nm", { hasText: /^deuterium$/ }) }).click();
+        const sheet = m.page.getByTestId("people-sheet");
+        await sheet.getByTestId("people-give-open").click();
+        const pick = sheet.getByTestId("people-give-pick");
+        await pick.waitFor();
+        await k.capture(m, "give-to", pick, { pad: 16, settle: 400 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.33",
+    name: "invite-why",
+    async run(k) {
+      // Maya owns Night Owls, brought over with its old messages. Grace's
+      // card draws Invite off, with the core's reason under it, rather than
+      // a button that fails and points elsewhere.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const dir = path.join(k.world.dir, "night-owls-export");
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: ROOT, stdio: "ignore" });
+      for (const [file, look] of [["u1", "priya"], ["u2", "lina"]]) {
+        fs.writeFileSync(path.join(dir, "assets", "avatars", `${file}.png`), Buffer.from(avatarURI(look, 128).split(",")[1], "base64"));
+      }
+      // An export that did not record Grace's account, as older exporters
+      // sometimes did not: her messages carry a name and no id.
+      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".json") && x !== "guild.json")) {
+        const doc = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+        for (const msg of doc.messages || []) if (msg.author?.id === "u2") msg.author.id = "";
+        fs.writeFileSync(path.join(dir, f), JSON.stringify(doc));
+      }
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+      await k.waitFor(async () => {
+        const st = await maya.rpc("ChronicleImportStatus", job);
+        if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
+        return st && !st.running && st.finished;
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      // So the core refuses Grace an invite: noid.
+      const grace = (await maya.rpc("ChronicleAuthors", g.id, "", 50)).find((a) => a.name === "Grace");
+      const why = await maya.rpc("InvitesWhyNot", g.id, grace.index);
+      if (!why) throw new Error("Grace is invitable; the scene draws a refusal");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const sender = m.page.locator(".arc-sender", { hasText: "Grace" }).first();
+        await sender.waitFor({ timeout: 30000 });
+        await sender.click();
+        const card = m.page.locator(".arc-card", { has: m.page.locator(".pname", { hasText: "Grace" }) }).first();
+        await card.waitFor();
+        await card.getByTestId("arc-invite-why").waitFor();
+        await m.page.waitForTimeout(700);
+        const cb = await card.boundingBox();
+        await k.capture(m, "invite-why", { x: cb.x - 20, y: cb.y, width: cb.width + 40, height: cb.height + 14 }, { settle: 300 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.32",
     name: "claim-invite",
     async run(k) {
@@ -1973,4 +2069,24 @@ export function writeExport(dir) {
     { id: "902", type: "GuildTextChat", categoryId: "800", category: "Text Channels", name: "reading-list", topic: "One title per message", position: 1 },
     [msg("kofi", "The Dispossessed"), msg("hana", "A Psalm for the Wild-Built"), msg("sam", "Station Eleven")],
   );
+}
+
+// The People fixture (scripts/e2e/fixtures/people-export.mjs), imported and
+// located, for the 0.69.33 People scenes.
+async function peopleImport(k, owner, g) {
+  const dir = path.join(k.world.dir, "people-export");
+  fs.mkdirSync(dir, { recursive: true });
+  writePeopleExport(dir, PEOPLE);
+  const job = await owner.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+  await k.waitFor(async () => {
+    const st = await owner.rpc("ChronicleImportStatus", job);
+    if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
+    return st && !st.running && st.finished;
+  }, { timeout: 180000, message: "the import to finish", fatal: (e) => e.fatal });
+}
+
+async function openPeopleRail(app) {
+  await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+  await app.dialog().locator("button.r-item", { hasText: /^\s*People\s*$/ }).first().click();
+  await app.page.getByTestId("people-mode").waitFor({ timeout: 30000 });
 }
