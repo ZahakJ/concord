@@ -260,9 +260,13 @@ function renderInline(s, tables, customEmoji, refs, opts) {
   if (customEmoji) {
     s = s.replace(/:([a-z0-9_]{2,32}):/g, (whole, name) => {
       const img = own(customEmoji, name);
-      return typeof img === "string" && EMOJI_IMAGE_RE.test(img)
-        ? `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`
-        : whole;
+      // The image is written out whole at every use, and it may be a quarter
+      // of a megabyte: what one message may spend on them is bounded, and past
+      // that the name is shown as typed. The budget is asked first, so a
+      // picture that will not be drawn is not read either.
+      if (typeof img !== "string" || img.length > tables.emojiLeft || !EMOJI_IMAGE_RE.test(img)) return whole;
+      tables.emojiLeft -= img.length;
+      return `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`;
     });
   }
 
@@ -460,9 +464,13 @@ function byLongest(list) {
 // against. Five times the length the editor starts to warn at (postdraft.js
 // BODY_SOFT_MAX); an inline picture does not count.
 export const MAX_MARKDOWN_CHARS = 20000;
+// What one message may write as custom emoji images, in characters of src.
+export const MAX_EMOJI_SRC_CHARS = 2 << 20;
+// An inline picture is not free either: each counts as this many characters.
+const PICTURE_COST = "x".repeat(100);
 const INLINE_IMAGE_RE = /!\[image\]\(data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+\)/g;
 function tooLong(text) {
-  return text.length > MAX_MARKDOWN_CHARS && text.replace(INLINE_IMAGE_RE, "").length > MAX_MARKDOWN_CHARS;
+  return text.length > MAX_MARKDOWN_CHARS && text.replace(INLINE_IMAGE_RE, PICTURE_COST).length > MAX_MARKDOWN_CHARS;
 }
 
 // renderMarkdown converts a message body to safe HTML. mentionNames (optional)
@@ -473,6 +481,7 @@ export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs
     people: mentionTable("@", mentionNames),
     roles: mentionTable("@", refs?.roles),
     channels: mentionTable("#", refs?.channels),
+    emojiLeft: MAX_EMOJI_SRC_CHARS,
   };
   const parts = text.split("```");
   let out = "";
