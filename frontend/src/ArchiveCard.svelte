@@ -136,7 +136,13 @@
         flash("The invite is made, but copying was refused. Copy it from Manage.", "info");
       }
     } catch (err) {
-      flash(err);
+      // The two refusals the owner can act on point at Manage, where the
+      // name's sheet has New link and says what is missing.
+      const msg = String(err?.message || err || "");
+      const go = { label: "Manage", run: manage };
+      if (/already has an invite/.test(msg)) flash(`${name} already has an invite out. Manage has New link.`, "info", go);
+      else if (/cannot be invited/.test(msg)) flash(`${name} can't get a personal invite yet. Manage says why.`, "info", go);
+      else flash(err);
     } finally {
       inviting = false;
     }
@@ -356,7 +362,7 @@
         {/if}
         {#if canInvite}
           <button type="button" class="plink" class:strong={offer !== "self"} disabled={inviting} onclick={invite} data-testid="arc-invite">
-            <Icon name="copy" size={12} /> Invite
+            <Icon name="link" size={12} /> Invite
           </button>
         {/if}
       </div>

@@ -39,7 +39,13 @@ window.addEventListener(
       delete t.dataset.anim;
       delete t.dataset.playing;
       t.setAttribute("src", t.dataset.still);
-    } else if (how === "text") t.replaceWith(t.alt);
+    } else if (how === "text") {
+      // A reaction pill's picture is Svelte's to remove: replacing it here
+      // would leave a stray character when the pill redraws. The pill
+      // listens for this and draws the character itself.
+      if (t.classList.contains("remoji-img")) t.dispatchEvent(new CustomEvent("emojifail", { bubbles: true }));
+      else t.replaceWith(t.alt);
+    }
   },
   true,
 );

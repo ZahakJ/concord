@@ -157,7 +157,10 @@
 
     {#if notes && (stage === "offer" || busy)}
       <div class="notes" data-testid="update-notes">
-        {#each sheet.lead as p, i (i)}<p class="lead">{@render runs(p)}</p>{/each}
+        <!-- With one feature, its headline says what the lead says. -->
+        {#if sheet.features.length !== 1}
+          {#each sheet.lead as p, i (i)}<p class="lead">{@render runs(p)}</p>{/each}
+        {/if}
         {#if sheet.features.length}
           <ul class="feats">
             {#each sheet.features as f, i (i)}
@@ -342,11 +345,11 @@
     flex-direction: column;
     gap: var(--sp-1);
     font-size: var(--fs-small);
-    color: var(--text-muted);
+    color: var(--text);
   }
   .fine p {
     font-size: var(--fs-small);
-    color: var(--text-muted);
+    color: var(--text);
   }
   @media (max-width: 768px) {
     .notes {

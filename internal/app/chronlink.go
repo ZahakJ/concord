@@ -2274,6 +2274,16 @@ func (s *Service) confirmClaim(guildID, member, claimID, basis, pastedText, mess
 			makeDeclineRoom(t, len(others), time.Now().Unix())
 			t.Declined = append(t.Declined, others...)
 		}
+		// Again on the edition itself, under the publish lock: the view
+		// leaves out a link in conflict or in a fork, and two confirms can
+		// both pass the check above.
+		if selfClaim {
+			for _, e := range t.Links {
+				if e.Author != c.Claim.Author && bytes.Equal(e.Key, c.Claim.Key) {
+					return fmt.Errorf("app: you are already linked to another old name in this archive; unlink it first")
+				}
+			}
+		}
 		for i := range t.Links {
 			e := &t.Links[i]
 			if e.Author == c.Claim.Author && bytes.Equal(e.Key, c.Claim.Key) {

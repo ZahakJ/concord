@@ -404,7 +404,17 @@
   // Above a card, the words as the feed shows them: the card's own URL is
   // dropped where it ends them and printed short, as its domain, elsewhere
   // (lib/linkcard.js restForDisplay). Copy and edit keep the words as sent.
-  const shownText = $derived(card ? restForDisplay(bodyText, card.url) : bodyText);
+  // An Instagram player stands for its link the same way: a message that was
+  // only the link is only the player, and a link ending the words goes.
+  const shownText = $derived(
+    card
+      ? restForDisplay(bodyText, card.url)
+      : embed?.kind === "ig" && !embed.above
+        ? bodyText.trim() === embed.url
+          ? ""
+          : restForDisplay(bodyText, embed.url)
+        : bodyText,
+  );
   const bodyHtml = $derived.by(() => {
     // The author's own direction for the whole message (m.dir) wins over the
     // per-line one (lib/bidi.js).
@@ -752,6 +762,9 @@
   // their account. With no card, a YouTube link gets a placeholder that
   // contacts Google only if you click it, and an Instagram post or reel one
   // that contacts Meta only if you click it.
+  // Reaction emoji whose picture failed to load (main.js sends emojifail):
+  // the pill draws the character instead.
+  let failedRemoji = $state(new Set());
   const embedFor = (url) => {
     const yt = youtubeID(url);
     if (yt) return { kind: "yt", id: yt, url };
@@ -2035,9 +2048,9 @@
               use:stopTouch
               use:longpress={{ handler: whoReacted(emoji, fprs) }}
             >
-              <span class="remoji" class:bounce={bounced === emoji}>
+              <span class="remoji" class:bounce={bounced === emoji} onemojifail={() => (failedRemoji = new Set(failedRemoji).add(emoji))}>
                 {#if cimg}<img class="cemoji" src={cimg} alt={emoji} draggable="false" />
-                {:else if animFor(emoji)}<img
+                {:else if animFor(emoji) && !failedRemoji.has(emoji)}<img
                     class="remoji-img"
                     draggable="false"
                     src="/twemoji/{twemojiCode(emoji)}.svg"
