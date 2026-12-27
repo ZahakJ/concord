@@ -70,6 +70,20 @@ if [[ -z "$DEV" ]] && ! grep -q "releases/download/$VERSION/" docs/index.html; t
   exit 1
 fi
 
+# The GPU render check (scripts/gpu-check.mjs) must have passed on this very
+# commit: the built app scrolled on the real GPU, every frame checked for
+# bands and flicker, layers held to a budget, once under video-memory
+# pressure. A full-width band drawn wrong under memory pressure shipped once
+# (2026-12-26) because nothing looked at real frames. A skipped check (a game
+# on the card) is not a pass: run it again when the card is free.
+if [[ -z "$DEV" ]]; then
+  GPU_LAST=.dev/gpu-check/last.json
+  [[ -f "$GPU_LAST" ]] || { echo "error: no GPU render check on record; run: node scripts/gpu-check.mjs" >&2; exit 1; }
+  GPU_STATUS=$(node -e 'const r=require("./"+process.argv[1]); console.log(r.status+" "+r.commit)' "$GPU_LAST")
+  [[ "$GPU_STATUS" == "pass $(git rev-parse HEAD)" ]] || { echo "error: the GPU render check has not passed on HEAD ($GPU_STATUS); run: node scripts/gpu-check.mjs" >&2; exit 1; }
+  echo "==> GPU render check passed on $(git rev-parse --short HEAD)"
+fi
+
 # The rendezvous built in to every binary of this release (see the Makefile's
 # RENDEZVOUS): $RENDEZVOUS, else the repository variable CONCORD_RENDEZVOUS.
 # An empty one is refused unless --no-rendezvous is given: a build that names

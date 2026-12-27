@@ -164,6 +164,16 @@ async function getBrowser() {
   // The system Chromium when there is one; otherwise whatever browser the
   // borrowed playwright-core install has downloaded.
   const exe = fs.existsSync(CHROMIUM) ? CHROMIUM : undefined;
+  // E2E_GPU=1: the new headless mode on the real GPU (ANGLE over Vulkan), so
+  // the page is composited in hardware exactly as a headed browser would,
+  // with no window on anyone's screen. The default headless shell
+  // rasterises in software and cannot show a GPU-memory fault at all
+  // (scripts/gpu-check.mjs).
+  if (process.env.E2E_GPU === "1") {
+    args.push("--headless=new", "--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--enable-gpu-rasterization");
+    browser = await chromium.launch({ executablePath: exe, args: exe ? ["--no-sandbox", ...args] : args, ignoreDefaultArgs: ["--headless"] });
+    return browser;
+  }
   browser = await chromium.launch({ headless: true, executablePath: exe, args: exe ? ["--no-sandbox", ...args] : args });
   return browser;
 }

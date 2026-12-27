@@ -527,6 +527,9 @@ export class App {
       // Release shots take the page at 2x, so the What's new deck can draw
       // them crisp on a high-density screen.
       deviceScaleFactor: o.scale || 1,
+      // A spec's own recording of the page ({ dir, size }), for a before and
+      // after of something that moves.
+      ...(o.recordVideo ? { recordVideo: o.recordVideo } : {}),
       // WebKit refuses permission names it does not know rather than ignoring
       // them, and grants none of these: under BROWSER=webkit, ask for none.
       permissions:

@@ -213,25 +213,38 @@
   background: radial-gradient(130% 92% at 50% -8%, #16505a 0%, #0a2f39 45%, #04161d 100%);
 }
 :root[data-theme-pack="aurora"] .tb-a {
+  /* The curtain, drawn exactly where it was on the old 220% sheet, on a strip
+     only as wide as the band: --sw is that sheet's gradient line (2.2 x
+     (100vw sin 103 + 100vh |cos 103|)), and every stop sits where it sat
+     along it, measured from the centre, which the strip shares. The strip is
+     wide enough for the widest band (Shine off: 30% to 68%) at every row of
+     the window. Same picture, a third of the GPU memory (app.css). */
+  --sw: calc(214.36vw + 49.49vh);
+  left: calc(50% - 45vw - 22vh);
+  right: calc(50% - 45vw - 22vh);
   background: linear-gradient(
     103deg,
-    transparent 0 34%,
-    rgba(41, 214, 158, 0.46) 41%,
-    rgba(122, 246, 214, 0.72) 47%,
-    rgba(70, 226, 255, 0.55) 53%,
-    rgba(41, 214, 158, 0.34) 59%,
-    transparent 66% 100%
+    transparent calc(50% - 0.16 * var(--sw)),
+    rgba(41, 214, 158, 0.46) calc(50% - 0.09 * var(--sw)),
+    rgba(122, 246, 214, 0.72) calc(50% - 0.03 * var(--sw)),
+    rgba(70, 226, 255, 0.55) calc(50% + 0.03 * var(--sw)),
+    rgba(41, 214, 158, 0.34) calc(50% + 0.09 * var(--sw)),
+    transparent calc(50% + 0.16 * var(--sw))
   );
   mix-blend-mode: screen;
   animation: sheen-sweep 12s linear infinite;
 }
 :root[data-theme-pack="aurora"] .tb-b {
+  /* As .tb-a, at 98 degrees: 2.2 x (100vw sin 98 + 100vh |cos 98|). */
+  --sw: calc(217.86vw + 30.62vh);
+  left: calc(50% - 45vw - 14vh);
+  right: calc(50% - 45vw - 14vh);
   background: linear-gradient(
     98deg,
-    transparent 0 30%,
-    rgba(118, 104, 255, 0.42) 40%,
-    rgba(56, 200, 220, 0.34) 52%,
-    transparent 64% 100%
+    transparent calc(50% - 0.2 * var(--sw)),
+    rgba(118, 104, 255, 0.42) calc(50% - 0.1 * var(--sw)),
+    rgba(56, 200, 220, 0.34) calc(50% + 0.02 * var(--sw)),
+    transparent calc(50% + 0.14 * var(--sw))
   );
   mix-blend-mode: screen;
   animation: sheen-sweep-back 19s linear infinite;
@@ -243,6 +256,9 @@
     radial-gradient(1.5px 1.5px at 280px 40px, #fff, transparent),
     radial-gradient(1px 1px at 220px 220px, rgba(220, 240, 255, 0.7), transparent);
   background-size: 320px 320px;
+  /* The field is the window now; its tiles keep the origin the 220% sheet
+     gave them (-60% of the window each way), so every star stays put. */
+  background-position: -60vw -60vh;
   opacity: 0.5;
   animation: twinkle 5s ease-in-out infinite alternate;
 }
@@ -259,11 +275,11 @@
 :root[data-theme-shine="off"][data-theme-pack="aurora"] .tb-a {
   background: linear-gradient(
     103deg,
-    transparent 0 30%,
-    rgba(41, 214, 158, 0.2) 42%,
-    rgba(52, 220, 178, 0.26) 50%,
-    rgba(56, 200, 220, 0.18) 58%,
-    transparent 68% 100%
+    transparent calc(50% - 0.2 * var(--sw)),
+    rgba(41, 214, 158, 0.2) calc(50% - 0.08 * var(--sw)),
+    rgba(52, 220, 178, 0.26) calc(50% + 0 * var(--sw)),
+    rgba(56, 200, 220, 0.18) calc(50% + 0.08 * var(--sw)),
+    transparent calc(50% + 0.18 * var(--sw))
   );
 }
 

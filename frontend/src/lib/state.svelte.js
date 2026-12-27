@@ -4716,6 +4716,8 @@ const OLDER_PAGE_TRIES = 5;
 
 // onApply, if given, runs synchronously right before the older rows go in:
 // the moment the caller must read where the reader is (MessageList pageBack).
+// If it returns a promise, the rows wait for it, and onApply(true) is then
+// called once more, synchronously, right before they go in.
 export async function loadOlder(onApply) {
   const id = S.activeChannelId;
   if (!id || S.loadingOlder || S.feedReachedStart || S.historyError) return 0;
@@ -4742,11 +4744,21 @@ export async function loadOlder(onApply) {
       break;
     }
     feedOldest = older[0].sent;
-    const have = new Set(S.messages.map((m) => m.id));
-    const fresh = older.filter((m) => !have.has(m.id));
+    let have = new Set(S.messages.map((m) => m.id));
+    let fresh = older.filter((m) => !have.has(m.id));
     if (fresh.length) {
-      onApply?.();
-      S.messages = [...fresh, ...S.messages];
+      // onApply may ask to wait (an engine without scroll anchoring puts the
+      // page in only when the scroller is at rest, lib/scrollrest.js). The
+      // feed can change while it waits: ask again what is still ours.
+      const wait = onApply?.();
+      if (wait && typeof wait.then === "function") {
+        await wait;
+        if (S.activeChannelId !== id || seq !== feedSeq) return prepended;
+        have = new Set(S.messages.map((m) => m.id));
+        fresh = older.filter((m) => !have.has(m.id));
+        onApply?.(true);
+      }
+      if (fresh.length) S.messages = [...fresh, ...S.messages];
     }
     prepended = fresh.length;
     if (older.length < 200) {

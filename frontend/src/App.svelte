@@ -1118,6 +1118,23 @@
   // prefers-reduced-motion.
   // True until the session probe answers — see clearBootMark below.
   let booting = $state(true);
+
+  // The live theme backdrop holds still while nobody is looking (the window
+  // unfocused or the tab hidden), as the window effects do (FxOverlay): its
+  // layers stop asking the compositor for a frame sixty times a second.
+  let bgPaused = $state(false);
+  $effect(() => {
+    const sync = () => (bgPaused = document.hidden || !document.hasFocus());
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("blur", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("blur", sync);
+      window.removeEventListener("focus", sync);
+    };
+  });
   let resumeBackup = $state(false);
   let flyIn = $state(false);
   function playFlyIn() {
@@ -2660,7 +2677,7 @@
 {#if S.ready}
   <!-- Live backdrop for animated theme packs; inert/hidden otherwise (CSS gates
        it on [data-anim-bg]). Sits behind the app; surfaces go translucent. -->
-  <div class="theme-bg" aria-hidden="true">
+  <div class="theme-bg" class:paused={bgPaused} aria-hidden="true">
     <span class="tb-a"></span>
     <span class="tb-b"></span>
     <span class="tb-c"></span>

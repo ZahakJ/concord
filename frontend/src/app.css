@@ -591,11 +591,22 @@
   isolation: isolate; /* keep blend-modes compositing within the backdrop */
   contain: layout paint;
 }
-/* Oversized so a drift transform never reveals an edge. */
+/* Each layer is the size of what it draws and no larger. They used to be
+   220% of the window each way (inset: -60%) so that a drift could never
+   reveal an edge: three layers of 4.84 windows' worth of tiles, 14.5 windows
+   in all, on the GPU for a backdrop that shows one. Under video-memory
+   pressure (another program holding most of the card) a tile of a layer
+   that size failed to allocate, and a full-width strip of the window drew
+   stale and misregistered (2026-12-26). A pack now sizes each layer to its
+   art: a sweep is a strip as wide as its band and as tall as the window,
+   moving sideways; a field that only twinkles is the window. */
 .theme-bg > span {
   position: absolute;
-  inset: -60%;
+  inset: 0;
   display: block;
+}
+.theme-bg.paused > span {
+  animation-play-state: paused;
 }
 /* The mobile shell (MobileShell .mshell) goes fully TRANSPARENT under a live
    pack — only its inner panels tint anything — so the message feed sits
@@ -633,35 +644,40 @@
    the translucent UI above just composites over a cached layer — that is what
    keeps animated themes cheap. Textured packs leave the spans empty and get no
    promotion at all, and the reduced-motion block below hands the layers back:
-   holding three ~2.2x-viewport surfaces for animations that have been frozen
-   is pure cost with nothing bought. */
+   holding window-sized surfaces for animations that have been frozen is pure
+   cost with nothing bought. */
 :root[data-anim-bg] .theme-bg > span {
   will-change: transform, opacity;
   backface-visibility: hidden;
 }
 
 /* A high-contrast band crossing the whole window and re-entering from the
-   other side. The span is 220% of the viewport (inset: -60%), so a ±58%
-   translate parks the band completely off-screen at both ends and the loop
-   restarts unseen: no alternate, no visible snap back.
+   other side, parked completely off-screen at both ends so the loop restarts
+   unseen: no alternate, no visible snap back.
 
-   Aurora's curtain, the one animated pack, is named for it. */
+   The layer is a strip as tall as the window (themepacks.css sizes it to its
+   band), so it moves only sideways. It used to be a 220% sheet moving on the
+   diagonal; a band is the same everywhere along its own length, so its
+   sideways position is all the diagonal ever changed, and these distances
+   are that motion's: 58% and 20% of a 220% sheet is 127.6vw and 44vh, and
+   44vh along a band tilted 13 degrees from the vertical is 44vh x tan 13 =
+   10.16vh sideways. Aurora's curtain, the one animated pack, is named for it. */
 @keyframes sheen-sweep {
   0% {
-    transform: translate3d(-58%, -20%, 0);
+    transform: translate3d(calc(-127.6vw - 10.16vh), 0, 0);
   }
   100% {
-    transform: translate3d(58%, 20%, 0);
+    transform: translate3d(calc(127.6vw + 10.16vh), 0, 0);
   }
 }
-/* Same idea, other way along the diagonal, so two layers cross instead of
-   travelling together. */
+/* Same idea, other way, so two layers cross instead of travelling together:
+   52% and 18% of a 220% sheet, the band tilted 8 degrees (tan 8 = 0.1405). */
 @keyframes sheen-sweep-back {
   0% {
-    transform: translate3d(52%, 18%, 0);
+    transform: translate3d(calc(114.4vw + 5.565vh), 0, 0);
   }
   100% {
-    transform: translate3d(-52%, -18%, 0);
+    transform: translate3d(calc(-114.4vw - 5.565vh), 0, 0);
   }
 }
 @keyframes crt-roll {

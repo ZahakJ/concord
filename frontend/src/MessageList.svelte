@@ -74,10 +74,13 @@
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
   import { pointOf } from "./lib/place.js";
+  import { atRest, noScrollAnchor } from "./lib/scrollrest.js";
   import { continuesGroup } from "./lib/grouping.js";
   import { dayLabel } from "./lib/daylabel.js";
   import { refreshReceipts } from "./lib/receipts.svelte.js";
   import { showInspectorTab } from "./lib/inspector.svelte.js";
+  // WebKit has no scroll anchoring: older pages go in only at rest (pageBack).
+  const waitForRest = noScrollAnchor();
 
   let { onDropFiles, onJoinVoice } = $props();
 
@@ -1506,7 +1509,7 @@
     let anchor = null;
     let firstKey = "";
     let firstAt = 0; // how far into the window that row sat
-    const mark = () => {
+    const take = () => {
       if (!feedEl) return;
       anchor = takeAnchor({ pastOldest: true });
       firstKey = "";
@@ -1516,7 +1519,19 @@
           firstAt = i - lo;
         }
     };
-    mark();
+    // Without scroll anchoring (WebKit: every iPhone, the app inside Pocket)
+    // holding the place means writing scrollTop, and a write during a fling
+    // stops it dead or fights it. There the page waits for the scroller to
+    // come to rest (lib/scrollrest.js), the "Loading older messages" row
+    // standing at the top meanwhile, and the place is read and restored at
+    // the moment the rows go in. A fetcher that does not wait (the archive)
+    // still gets the place read now.
+    const mark = (final) => {
+      take();
+      if (final || !waitForRest || !feedEl) return;
+      return atRest(feedEl);
+    };
+    take();
     const added = await fetchOlder(mark);
     if (added > 0) {
       await tick();
@@ -1548,7 +1563,10 @@
   // the scroll handler, the wheel at the very top, and the follow-up after a
   // page lands.
   async function pageMore() {
-    if (!feedEl || feedEl.scrollTop >= 240) return;
+    // Where to start fetching. Without scroll anchoring the page goes in only
+    // at rest, so it is asked for early, a few screens before the top, to be
+    // ready by the time the fling ends.
+    if (!feedEl || feedEl.scrollTop >= (waitForRest ? Math.max(240, 3 * (viewH || 600)) : 240)) return;
     if (!S.feedLoading && !S.loadingOlder && !S.feedReachedStart && !S.historyError) {
       await pageBack((mark) => loadOlder(mark));
       return;
@@ -2068,6 +2086,11 @@
     </div>
   {:else if S.loadingOlder}
     <div class="older-loading"><span class="ol-spin"></span> Loading older messages…</div>
+  {:else if waitForRest && !S.feedReachedStart && S.messages.length > 0}
+    <!-- The loading row's room, held while nothing loads. Without scroll
+         anchoring a row appearing above the reader pushes everything under
+         them down by its height, mid-fling; held empty, it only fills in. -->
+    <div class="older-loading" aria-hidden="true" style="visibility:hidden"><span class="ol-spin"></span> Loading older messages…</div>
   {:else if showArchive}
     <!-- Above the seam: whatever of the archive has been paged in so far, and
          the state of the fetch that would bring more. -->

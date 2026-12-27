@@ -136,9 +136,28 @@ the rare case where you want CI-built Windows and macOS desktop apps.
 
 ```sh
 scripts/stamp-site.sh v0.9.0 && git commit -am "Point the site at v0.9.0"
+npm --prefix frontend run build && node scripts/gpu-check.mjs   # mandatory, on the final commit
 git tag v0.9.0 && git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional
 ```
+
+**The GPU render check is mandatory.** `scripts/gpu-check.mjs` opens the built
+app on this machine's real GPU (Chromium's new headless mode on ANGLE/Vulkan:
+hardware compositing, no window on anyone's screen) against fixture guilds,
+scrolls a text channel, a channel of pictures and a channel of link cards
+under the live Aurora pack, Aurora with snow, and an opaque pack, and
+screencasts every frame. It fails on a band (a strip of rows that differs from
+the reference while the rows around it match), on flicker in a region that
+does not move, and on composited layers over budget (6 viewports in all, 1.6
+for any one). It proves its own detector each run by planting a band in the
+page and finding it. Then it runs again while a throwaway process holds video
+memory down to 1.5 GB free, the condition a full-width band shipped under on
+2026-12-26. `publish-release.sh` refuses a release whose HEAD has no pass
+(`.dev/gpu-check/last.json`), so run it after the last commit before the tag.
+It will not start while a game is running (exit 3, "skipped", which is not a
+pass) and skips only the pressure run, with a note in the record, when less
+than 4 GB is free or the card is busy. `node scripts/e2e/frames.test.mjs` tests
+the detector on synthetic frames without a GPU.
 
 **The built-in rendezvous.** Every binary and the APK are linked with the
 rendezvous list a fresh install starts from: `$RENDEZVOUS`, or when that is
