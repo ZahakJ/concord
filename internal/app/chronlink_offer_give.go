@@ -649,7 +649,7 @@ func (s *Service) ChronicleOwnerOffers(guildID string) ([]OwnerOfferView, error)
 		}
 		a := v.pidAuthor(pid)
 		seen[pid] = true
-		out = append(out, OwnerOfferView{Author: a, Pid: pid, Name: name(a), State: e.How, Since: e.At})
+		out = append(out, OwnerOfferView{Author: a, Pid: pid, Name: name(a), Member: e.Member, State: e.How, Since: e.At})
 	}
 	moved := s.moved(guildID)
 	for pid := range moved {

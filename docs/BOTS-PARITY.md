@@ -132,11 +132,18 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleClosedNames` | `call` |
 | `ChronicleInfo` | `call` |
 | `ChronicleCustodyHold` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleOfferGive` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleOfferInvite` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleOfferMove` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleOfferRestore` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleOfferTakeBack` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleCustodyMode` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleCustodyRelease` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkAttachPictures` | `call` |
 | `ChronicleLinkCheckedBatch` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkClaim` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
+| `ChronicleOfferAccept` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
+| `ChronicleOfferDecline` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkConfirm` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkDecline` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkLookPreview` | `call` |
@@ -159,6 +166,8 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleMessagesAfter` | `call` |
 | `ChronicleNameHistory` | `call` |
 | `ChroniclePeople` | `call` |
+| `ChronicleMyOffers` | `call` |
+| `ChronicleOwnerOffers` | `call` |
 | `ChroniclePins` | `call` |
 | `ChroniclePortraits` | `call` |
 | `ChronicleRegisterCheck` | `call` |

@@ -423,7 +423,7 @@ func TestReviewS4RegisterCheckFromArrival(t *testing.T) {
 	odd := c.hostile(t, func(n *linkTable) {
 		n.Custody = json.RawMessage(`{"mode":"ask","entries":[` +
 			`{"pid":"` + pid0 + `","base":"retired","kind":"closed"},` +
-			`{"pid":"` + pid1 + `","base":"open","offer":{"to":"x"}},` +
+			`{"pid":"` + pid1 + `","base":"open","offer":` + validOfferJSON(t, pid1) + `},` +
 			`{"pid":"` + fmt.Sprintf("%032x", 77) + `","base":"held"}]}`)
 	})
 	if !c.b.ingestLinkTable("g1", odd) || !c.o.ingestLinkTable("g1", odd) {
@@ -471,7 +471,8 @@ func TestReviewS4SizeReserveKeepsActsPossible(t *testing.T) {
 	owner := fixedID(t, 0x0a)
 	s := peopleBenchSetup(t, owner, 2500, map[int]string{2499: "Deleted User"})
 	v0 := s.guildLinkView("g1")
-	if n := len(v0.Pids); n >= 2500 || n < 2000 {
+	// The reserve holds 64 offers too (chronlink_offer.go).
+	if n := len(v0.Pids); n >= 2500 || n < 1500 {
 		t.Fatalf("%d ids: the reserve was not kept, or too much was", n)
 	}
 	// 11: the deleted account, last of all, got its id first.
@@ -597,7 +598,7 @@ func TestReviewS4RetiredAndOfferedAreClosedToTheOwner(t *testing.T) {
 	v := c.o.guildLinkView("g1")
 	pid1, pid2 := v.pid(1), v.pid(2)
 	raw := c.hostile(t, func(n *linkTable) {
-		n.Custody = json.RawMessage(`{"mode":"ask","entries":[{"pid":"` + pid1 + `","base":"retired","kind":"memorial"},{"pid":"` + pid2 + `","base":"open","offer":{"to":"x"}}]}`)
+		n.Custody = json.RawMessage(`{"mode":"ask","entries":[{"pid":"` + pid1 + `","base":"retired","kind":"memorial"},{"pid":"` + pid2 + `","base":"open","offer":` + validOfferJSON(t, pid2) + `}]}`)
 	})
 	if !c.o.ingestLinkTable("g1", raw) {
 		t.Fatal("not taken")

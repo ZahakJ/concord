@@ -33,6 +33,8 @@
       if (yes) {
         await api.chronicleOfferAccept(gid, offer.pid);
         kept = { ...offer, accepted: true };
+        flash(`You accepted ${offer.name}. Its messages become yours the next time ${owner} is online.`, "success");
+        onClose?.();
       } else await api.chronicleOfferDecline(gid, offer.pid);
       await refreshChronLinks(gid).catch(() => {});
       if (!yes) {
@@ -54,29 +56,29 @@
         <Avatar name={offer.name} image={offer.avatar || ""} size={56} />
         <div class="who-text">
           <span class="pname">{offer.name}</span>
-          <span class="meta">From the old guild's history</span>
+          <span class="meta">From the imported history</span>
         </div>
       </div>
       {#if offer.accepted}
         <p class="ask" data-testid="offer-accepted">
-          You accepted <strong>{offer.name}</strong>. It shows as yours once {owner}'s device has been online.
+          You accepted <strong>{offer.name}</strong>. Its messages become yours the next time {owner} is online.
         </p>
         <div class="actions">
           <button type="button" class="primary" onclick={() => onClose?.()}>Done</button>
         </div>
       {:else}
         <p class="ask">
-          <strong>{owner}</strong> is giving you <strong>{offer.name}</strong>. If you accept, what {offer.name} wrote shows under
+          <strong>{owner}</strong> is offering you <strong>{offer.name}</strong>. If you accept, what {offer.name} wrote shows under
           your name and picture, and the guild sees one line saying you wrote here as {offer.name}.
         </p>
         <p class="note">
           <span class="note-ic" aria-hidden="true"><Icon name="lock" size={15} /></span>
-          <span>The offer does not say it is for you; only your devices can open it. If you turn it down, only {owner} can read which name. It stays open until {offerEnds(offer, appLocale())}.</span>
+          <span>Only you and {owner} know this offer is for you. If you turn it down, nobody else learns which name it was. It stays open until {offerEnds(offer, appLocale())}.</span>
         </p>
         {#if err}<p class="err" role="alert">{err}</p>{/if}
         <div class="actions">
           <button type="button" class="ghost" disabled={!!sending} onclick={() => answer(false)} data-testid="offer-decline">
-            {sending === "decline" ? "Sending…" : "No thanks"}
+            {sending === "decline" ? "Sending…" : "Turn down"}
           </button>
           <button type="button" class="primary" disabled={!!sending} onclick={() => answer(true)} data-testid="offer-accept">
             {sending === "accept" ? "Signing…" : `Accept ${offer.name}`}

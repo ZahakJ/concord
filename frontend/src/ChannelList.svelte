@@ -1753,17 +1753,17 @@
       <div class="nudge-row" data-testid="offer-nudge">
         {#if offerHint.accepted}
           <Nudge icon="check" dismissLabel="OK" onDismiss={() => offerHintDone(offerHint)}>
-            <strong>You accepted {offerHint.name}.</strong> It shows as yours once {offerOwner}'s device has been online.
+            <strong>You accepted {offerHint.name}.</strong> Its messages become yours the next time {offerOwner} is online.
           </Nudge>
         {:else}
           <Nudge
             icon="link"
-            action="See"
+            action="Open"
             onAction={() => (S.modal = { kind: "chronOffer", guildId: activeGuild()?.id, pid: offerHint.pid, offer: offerHint })}
             dismissLabel="Later"
             onDismiss={() => offerHintDone(offerHint)}
           >
-            <strong>{offerOwner} is giving you a name.</strong> {offerHint.name}, from the old guild's history.
+            <strong>{offerOwner} is offering you {offerHint.name}</strong>, a name from the imported history.
           </Nudge>
         {/if}
       </div>

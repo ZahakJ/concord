@@ -464,9 +464,7 @@ func TestOfferDecline(t *testing.T) {
 	if _, other := v.Reg.offer(v.pid(1)); !other {
 		t.Fatal("Bob's offer went with Alice's decline")
 	}
-	if len(opsOf(c.o, opPersonaOffer)) != ops+1 {
-		t.Fatal("no persona_offer line for the offer taken out")
-	}
+	eventually(t, "the persona_offer line", func() bool { return len(opsOf(c.o, opPersonaOffer)) == ops+1 })
 	if c.o.offerEnds("g1")[pid2].How != offerEndDeclined {
 		t.Fatal("the owner's sheet does not know the offer was declined")
 	}
@@ -525,4 +523,12 @@ func TestOfferNotMadeByThisOwnerIsNotFolded(t *testing.T) {
 	if v := c.o.guildLinkView("g1"); v.Table.Seq != seq || len(v.Links) != 0 {
 		t.Fatal("the owner's device folded an offer his account did not make")
 	}
+}
+
+// validOfferJSON is a well-made offer on pid to a stranger, as raw JSON,
+// for tests that need an offer in force and do not open it.
+func validOfferJSON(t *testing.T, pid string) string {
+	t.Helper()
+	e, _ := offerEntry(t, "g1", pid, mustID(t), time.Now().Unix())
+	return string(e.Offer)
 }

@@ -28,9 +28,9 @@ export function ownerLine(ov, member, locale) {
     case "waiting":
       return `Waiting to offer it to ${who}: their devices have not reached yours yet. It goes out by itself when they do.`;
     case "declined":
-      return `The offer was turned down on ${dateOf(ov.since, locale)}. You can give it again.`;
+      return `${member || "They"} turned it down on ${dateOf(ov.since, locale)}. You can give it again.`;
     case "accepted":
-      return `Accepted on ${dateOf(ov.since, locale)}.`;
+      return `${member || "They"} accepted it on ${dateOf(ov.since, locale)}.`;
     case "moved":
       return "You moved this name off its earlier holder.";
     default:

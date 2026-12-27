@@ -70,7 +70,7 @@ test("an offer reaches only its addressee, is accepted into a link, and a declin
   await b.openChannel("general", "Benzene");
   const nudge = b.page.getByTestId("offer-nudge");
   await nudge.waitFor({ timeout: 30000 });
-  assert.ok(/Amina is giving you a name\./.test(await nudge.innerText()), "the one quiet line");
+  assert.ok(/Amina is offering you deuterium/.test(await nudge.innerText()), "the one quiet line");
   await shot(b, "member offer line dark desktop");
   const c = await chen.open({ viewport: "desktop" });
   await c.openChannel("general", "Benzene");
@@ -78,13 +78,16 @@ test("an offer reaches only its addressee, is accepted into a link, and a declin
   assert.equal(await c.page.getByTestId("offer-nudge").count(), 0, "Chen is shown nothing");
 
   step("Bashir accepts; the owner's device links it by itself");
-  await nudge.getByRole("button", { name: "See" }).click();
+  await nudge.getByRole("button", { name: "Open" }).click();
   const offer = b.page.getByTestId("offer-sheet");
   await offer.waitFor();
   await b.page.waitForTimeout(600); // the sheet's opening animation
   await shot(b, "member offer sheet dark desktop");
   await offer.getByTestId("offer-accept").click();
-  await b.page.getByTestId("offer-accepted").waitFor({ timeout: 30000 }).catch(() => {});
+  // The sheet closes with a word that it is accepted; with the owner online
+  // the link lands at once and the line goes.
+  await b.page.getByTestId("offer-sheet").waitFor({ state: "detached", timeout: 30000 });
+  await b.page.waitForTimeout(300);
   await shot(b, "member offer accepted dark desktop");
   for (const p of [amina, bashir, chen]) {
     await waitFor(async () => ((await p.rpc("ChronicleLinks", g.id)) || []).find((l) => l.name === "deuterium")?.member === bashir.fingerprint, { timeout: 90000, message: `${p.name} to draw deuterium as Bashir` });
@@ -96,12 +99,12 @@ test("an offer reaches only its addressee, is accepted into a link, and a declin
   await waitFor(async () => ((await chen.rpc("ChronicleMyOffers", g.id)) || []).length === 1, { timeout: 90000, message: "Chen to find her offer" });
   const cn = c.page.getByTestId("offer-nudge");
   await cn.waitFor({ timeout: 30000 });
-  await cn.getByRole("button", { name: "See" }).click();
+  await cn.getByRole("button", { name: "Open" }).click();
   await c.page.getByTestId("offer-decline").click();
   await waitFor(async () => (await amina.rpc("ChronicleOwnerOffers", g.id)).find((o) => o.author === ix("Malikovnikov's Rule"))?.state === "declined", { timeout: 90000, message: "Amina's device to take the decline" });
   await a.page.getByTestId("people-sheet").locator("button.back").click();
   await rowOf("Malikovnikov's Rule").click();
-  await waitFor(async () => /turned down/.test(await sheet.getByTestId("people-give-line").innerText().catch(() => "")), { timeout: 30000, message: "the sheet to say it was turned down" });
+  await waitFor(async () => /turned it down/.test(await sheet.getByTestId("people-give-line").innerText().catch(() => "")), { timeout: 30000, message: "the sheet to say it was turned down" });
   await shot(a, "owner declined sheet dark desktop");
   await waitFor(async () => !((await bashir.rpc("ChronicleClosedNames", g.id)) || []).includes(ix("Malikovnikov's Rule")), { timeout: 60000, message: "the name to open again for Bashir" });
   assert.equal(((await bashir.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Malikovnikov's Rule"), false, "no link on the declined name");

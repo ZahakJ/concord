@@ -151,7 +151,7 @@ export function sheet(r, locale, { ended = false } = {}) {
       acts: ["unlink"],
     };
   }
-  if (r.offered) return { parts: S("Offered. Nobody can ask for it meanwhile."), acts: [] };
+  if (r.offered) return { parts: S("Offered."), acts: [] };
   const asks = r.asks || [];
   if (asks.length === 1 && asks[0].mine) return { parts: S("You asked for this name."), acts: ["self"] };
   if (asks.length === 1) {

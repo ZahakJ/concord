@@ -20,7 +20,7 @@ const off = ownerLine({ state: "offered", since: day, expires: day + 90 * 86400 
 eq(off.startsWith("Offered to Malik on December 27."), true, "the owner is told to whom and since when");
 eq(off.includes("Nobody else can see whom it is for"), true, "and that it is blind");
 eq(ownerLine({ state: "waiting" }, "Malik", "en-US").includes("goes out by itself"), true, "a waiting offer says it goes out by itself");
-eq(ownerLine({ state: "declined", since: day }, "", "en-US").includes("turned down"), true, "a decline names nobody");
+eq(ownerLine({ state: "declined", since: day }, "Chen", "en-US").startsWith("Chen turned it down on December 27."), true, "the owner is told who turned it down");
 eq(ownerLine({ state: "offered", since: day, expires: day }, "", "en-US").includes("a member"), true, "an unknown addressee");
 
 eq(canGive({ member: "", hasId: true }, null), true, "an unlinked name can be given");

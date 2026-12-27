@@ -33,7 +33,7 @@
       close();
       // Waiting for their devices: the sheet's line says so, not a toast.
       return r?.state === "waiting" ? { quiet: true } : r;
-    }, `${row.name} is offered to ${m.name}`);
+    }, `Offered ${row.name} to ${m.name}`);
   const giveAbsent = () =>
     act(async () => {
       const l = await api.chronicleOfferInvite(gid, row.author);
@@ -55,7 +55,7 @@
     {#if !picking}
       <div class="acts">
         {#if ov && (ov.state === "offered" || ov.state === "waiting")}
-          <button type="button" class="text" disabled={busy} onclick={takeBack} data-testid="people-give-takeback">Take back</button>
+          <button type="button" class="text strong" disabled={busy} onclick={takeBack} data-testid="people-give-takeback">Take back</button>
         {/if}
         {#if canGive(row, ov)}
           <button type="button" class="text strong" disabled={busy} onclick={() => (picking = "give")} data-testid="people-give-open">Give to…</button>
@@ -95,9 +95,13 @@
           {#if !people.length}<li class="faint">Nobody in the guild by that name.</li>{/if}
         </ul>
         {#if picking === "give" && row.invitable}
-          <button type="button" class="absent" disabled={busy} onclick={giveAbsent} data-testid="people-give-absent">
-            <Icon name="link" size={14} />
-            <span><strong>Someone not here</strong> · a link you send them yourself. Nobody else can ask for {row.name} meanwhile, and it is theirs once they read you the four digits Concord shows them.</span>
+          <button type="button" class="who absent" disabled={busy} onclick={giveAbsent} data-testid="people-give-absent">
+            <span class="absent-ic" aria-hidden="true"><Icon name="link" size={14} /></span>
+            <span class="col"
+              ><span class="nm">Someone not here</span><span class="sub"
+                >You send them a link. It is theirs once they read you the four digits Concord shows them.</span
+              ></span
+            >
           </button>
         {/if}
       </div>
@@ -216,22 +220,31 @@
     white-space: nowrap;
   }
   .absent {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: baseline;
-    padding: var(--sp-2);
-    border-radius: var(--radius-sm, 6px);
-    border: 1px dashed color-mix(in srgb, var(--text) 18%, transparent);
-    background: none;
-    color: var(--text-muted);
-    font: inherit;
-    font-size: var(--fs-small);
-    text-align: left;
-    line-height: 1.5;
-    cursor: pointer;
+    align-items: flex-start;
+    border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+    border-radius: 0 0 var(--radius-sm, 6px) var(--radius-sm, 6px);
+    padding-top: var(--sp-2);
   }
-  .absent:hover {
-    border-color: var(--accent);
+  .absent-ic {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    color: var(--accent-hover);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .sub {
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    line-height: 1.4;
   }
   .faint {
     color: var(--text-faint);
