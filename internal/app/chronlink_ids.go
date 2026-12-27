@@ -469,6 +469,15 @@ func handLives(guildID string, key []byte, pid string, a chronicleAuthor, ev lin
 	if !ok || (len(ev.Accept2) != 0 && len(ev.Accept2) != 64) {
 		return false
 	}
+	// A piece that says it came from an offer carries the v2 consent that
+	// cites it, which is checked: the member signed the offer id, so nobody
+	// can say an offer was accepted that was not.
+	if ev.Offer != "" {
+		o, _ := hex.DecodeString(ev.Offer)
+		if len(ev.Accept2) != 64 || !identity.Verify(key, consentSigningBytes(guildID, pidBytes(pid), name, ph, id, key, ev.At, o), ev.Accept2) {
+			return false
+		}
+	}
 	return identity.Verify(key, claimSigningBytes(guildID, name, ph, id, key, ev.DiscordTyped, ev.At), ev.Accept)
 }
 
@@ -504,12 +513,24 @@ func consentLives(guildID string, key []byte, pid string, ev linkEvidence) bool 
 func (c linkClaim) v2OK() bool {
 	mp := markerPid(c.Discord)
 	if c.Pid == "" && len(c.Sig2) == 0 {
-		return mp == ""
+		return mp == "" && c.Offer == ""
 	}
 	if !pidRe.MatchString(c.Pid) || len(c.Sig2) != 64 || mp != c.Pid {
 		return false
 	}
-	return identity.Verify(c.Key, consentSigningBytes(c.Guild, pidBytes(c.Pid), c.Name, c.portraitBytes(), c.idBytes(), c.Key, c.At, nil), c.Sig2)
+	if c.Offer != "" && !hex32Re.MatchString(c.Offer) {
+		return false
+	}
+	return identity.Verify(c.Key, consentSigningBytes(c.Guild, pidBytes(c.Pid), c.Name, c.portraitBytes(), c.idBytes(), c.Key, c.At, c.offerBytes()), c.Sig2)
+}
+
+// offerBytes is the offer id the consent accepts, or nil.
+func (c linkClaim) offerBytes() []byte {
+	if c.Offer == "" {
+		return nil
+	}
+	b, _ := hex.DecodeString(c.Offer)
+	return b
 }
 
 // pid is the pid the view gives author, or "".

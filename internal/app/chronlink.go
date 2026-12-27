@@ -244,6 +244,9 @@ type linkClaim struct {
 	// before v2 reads neither and verifies Sig as it always did.
 	Pid  string `json:"pid,omitempty"`
 	Sig2 []byte `json:"sig2,omitempty"`
+	// Offer is the id of the blind offer this consent accepts (hex), under
+	// Sig2 (chronlink_offer.go). A build before offers carries it unread.
+	Offer string `json:"offer,omitempty"`
 }
 
 func (c linkClaim) idBytes() []byte { b, _ := hex.DecodeString(c.ID); return b }
@@ -383,6 +386,9 @@ type linkEvidence struct {
 	// Of is, on a re-consent the owner's device folded in, the claim id of
 	// the piece the owner confirmed, whose code a recorded post carries.
 	Of string `json:"of,omitempty"`
+	// Offer is, on a link the owner's device made from an accepted offer,
+	// the offer id the member's v2 consent cites (chronlink_offer.go).
+	Offer string `json:"offer,omitempty"`
 }
 
 type linkEntry struct {
@@ -588,6 +594,11 @@ func handShapeOK(ev linkEvidence, selfLink bool) bool {
 		return false
 	}
 	if ev.Of != "" && !hex32Re.MatchString(ev.Of) {
+		return false
+	}
+	// A link from an accepted offer rests on the owner's word that he
+	// offered it, as any word link does, with the member's consent to it.
+	if ev.Offer != "" && (!hex32Re.MatchString(ev.Offer) || ev.Basis != basisWord) {
 		return false
 	}
 	if ev.ConfirmedBy != "owner" || ev.Confirmed <= 0 || ev.At <= 0 {
@@ -1041,6 +1052,16 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	if s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() && s.bannedLinked(guildID) {
 		s.kickCustodyJob(guildID, "ban", s.custodyAfterBan)
 	}
+	// Offers (chronlink_offer_flow.go): the owner's device folds any
+	// accepted one it holds; a member sends its declines again while their
+	// offers stand.
+	if s.id != nil && len(s.guildLinkView(guildID).Reg.Offers) > 0 {
+		if s.effectiveOwner(guildID) == s.id.Fingerprint() {
+			s.kickCustodyJob(guildID, "offerfold", s.foldOffers)
+		} else {
+			s.kickCustodyJob(guildID, "offerresend", s.resendOfferDeclines)
+		}
+	}
 	return true
 }
 
@@ -1129,7 +1150,7 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	// whose older build stored it and waits (chronlink_custody.go).
 	{
 		v := s.guildLinkView(guildID)
-		if author, pid := claimPersona(v, c); s.custodyClosed(guildID, v, author, pid, fpr) {
+		if author, pid := claimPersona(v, c); s.custodyClosedClaim(guildID, v, author, pid, c) {
 			s.noteStray(guildID, c)
 			return errClaimHeld
 		}
@@ -1157,6 +1178,11 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 		return errClaimSpent
 	}
 	_ = s.store.NoteLinkKey(guildID, fpr)
+	// A consent that accepts an offer: the owner's device publishes the
+	// link by itself, for his decision was the offer (chronlink_offer.go).
+	if c.Offer != "" && s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() {
+		s.kickCustodyJob(guildID, "offerfold", s.foldOffers)
+	}
 	// A holder's re-consent: the owner's device folds it into the link by
 	// itself (chronlink_people.go).
 	if s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() {
@@ -1303,7 +1329,7 @@ func (s *Service) claimSets(guildID string) (pend, expired []pendingClaim) {
 		}
 		// Stored before the register closed its name: no longer a request
 		// anyone answers but the owner's device, which declines it.
-		if author, pid := claimPersona(v, c); s.custodyClosed(guildID, v, author, pid, r.KeyFpr) {
+		if author, pid := claimPersona(v, c); s.custodyClosedClaim(guildID, v, author, pid, c) {
 			if claimFresh(c.At, now) {
 				s.noteStray(guildID, c)
 			}
@@ -1463,6 +1489,9 @@ func (s *Service) applyLinkMeta(guildID string, m guildMeta) {
 		ok = len(m.LinkRecord) > 0 && s.ingestLinkLook(guildID, m.LinkRecord)
 	case "link_fork":
 		ok = len(m.LinkRecord) > 0 && s.ingestLinkFork(guildID, m.LinkRecord)
+	case "link_offer_decline":
+		// Checked and kept only by the owner's device; nothing to draw.
+		_ = len(m.LinkRecord) > 0 && s.ingestOfferDecline(guildID, m.LinkRecord)
 	}
 	if ok {
 		s.emitGuildUpdate()

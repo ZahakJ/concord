@@ -436,6 +436,39 @@ func (s *Service) custodyClosed(guildID string, v linkView, author int, pid, fpr
 	return true
 }
 
+// custodyClosedClaim is custodyClosed for a stored consent: one that cites
+// the offer in force on its persona, and whose key the offer's commitment
+// names, is let through on a name that is not retired (chronlink_offer.go).
+// Every other consent is checked as custodyClosed checks it.
+func (s *Service) custodyClosedClaim(guildID string, v linkView, author int, pid string, c linkClaim) bool {
+	fpr := identity.FingerprintOf(c.Key)
+	if !s.custodyClosed(guildID, v, author, pid, fpr) {
+		return false
+	}
+	return !v.offerAccepts(pid, c)
+}
+
+// offerAccepts: c accepts the offer in force on pid, in the held table and
+// in any fork's, on a name no register retires.
+func (v linkView) offerAccepts(pid string, c linkClaim) bool {
+	if !v.HasTable || pid == "" || c.Offer == "" || c.Pid != pid || v.StaleOwner {
+		return false
+	}
+	base, _, _, _ := v.Reg.state(pid)
+	if base == baseRetired {
+		return false
+	}
+	now := time.Now().Unix()
+	regs := append([]custodyReg{v.Reg}, v.Reg.Alt...)
+	for _, r := range regs {
+		off, ok := r.offer(pid)
+		if r.Bad || !ok || !off.inForce(now) || !offerSatisfied(v.Table.Guild, pid, c.offerBytes(), c.Key, off) {
+			return false
+		}
+	}
+	return true
+}
+
 // custodyRefusesInvite: the register forbids a personal invite for the
 // name: retired, or offered to someone. A held name keeps its invites, for
 // an invite is the owner handing the name out; holding one cancels those

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -195,5 +196,266 @@ func TestOfferTableSizeAt64(t *testing.T) {
 	}
 	if !c.b.guildLinkView("g1").Reg.Bad {
 		t.Fatal("65 offers did not put the register over its caps")
+	}
+}
+
+// ---- steps 2 and 3: the member's device, and the owner's fold ----
+
+// offerCast is the register cast with the owner having offered grace (1)
+// to Bob and linus (2) to Alice, in an edition every client holds, the
+// offer ids made as the owner's device makes them.
+type offerCast struct {
+	*linkCast
+	oAlice, oBob []byte
+}
+
+func newOfferCast(t *testing.T) *offerCast {
+	t.Helper()
+	c := custodyCast(t)
+	c.a.mbxKeys, c.b.mbxKeys, c.o.mbxKeys = mbxKeysOf(t, c.alice), mbxKeysOf(t, c.bob), mbxKeysOf(t, c.owner)
+	v := c.o.guildLinkView("g1")
+	at := time.Now().Unix()
+	k := c.o.personaKey("g1")
+	mk := func(author int, to *identity.Identity) (custodyEntry, []byte) {
+		pid := v.pid(author)
+		o := offerID(k, pid, to.PublicKey(), at)
+		seal, err := sealOffer(mbxKeysOf(t, to).Public(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		off := custodyOffer{To: offerTo("g1", pid, o, to.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
+		return custodyEntry{Pid: pid, Base: baseOpen, Offer: off.raw()}, o
+	}
+	eb, ob := mk(1, c.bob)
+	ea, oa := mk(2, c.alice)
+	raw := c.hostile(t, func(tb *linkTable) { setCustody(t, tb, eb, ea) })
+	for name, s := range map[string]*Service{"owner": c.o, "Alice": c.a, "Bob": c.b} {
+		if !s.ingestLinkTable("g1", raw) {
+			t.Fatalf("%s's client did not take the edition with offers", name)
+		}
+	}
+	return &offerCast{linkCast: c, oAlice: oa, oBob: ob}
+}
+
+func offerClaim(t *testing.T, c *linkCast, as *identity.Identity, author int, pid string, o []byte) ([]byte, linkClaim) {
+	t.Helper()
+	m, _, _ := c.o.linkChronicle("g1")
+	id := make([]byte, 16)
+	_, _ = rand.Read(id)
+	a := m.Authors[author]
+	ph := portraitHash(a.Avatar)
+	cl := linkClaim{V: linkVersion, Guild: "g1", ID: hex.EncodeToString(id), Key: as.PublicKey(), Name: a.Name,
+		Portrait: hex.EncodeToString(ph[:]), Chronicle: c.chronID(), Author: author, At: time.Now().Unix(),
+		Pid: pid, Discord: pidMarker(pid), Offer: hex.EncodeToString(o)}
+	cl.Sig2 = as.Sign(consentSigningBytes("g1", pidBytes(pid), cl.Name, ph, id, cl.Key, cl.At, o))
+	cl.Sig = as.Sign(cl.signingBytes())
+	raw, _ := json.Marshal(cl)
+	return raw, cl
+}
+
+// No key but the addressee's satisfies an offer: each member's device finds
+// only its own; another member cannot accept it, ask for the name, or
+// forge a consent that cites it.
+func TestOfferOnlyAddresseeSatisfies(t *testing.T) {
+	c := newOfferCast(t)
+	ma, _ := c.a.ChronicleMyOffers("g1")
+	mb, _ := c.b.ChronicleMyOffers("g1")
+	if len(ma) != 1 || ma[0].Author != 2 || ma[0].Name != "linus" || len(mb) != 1 || mb[0].Author != 1 {
+		t.Fatalf("offers found: Alice %+v, Bob %+v", ma, mb)
+	}
+	pid2 := c.o.guildLinkView("g1").pid(2)
+	if _, err := c.b.ChronicleOfferAccept("g1", pid2); !errors.Is(err, errNoOffer) {
+		t.Fatalf("Bob accepted Alice's offer: %v", err)
+	}
+	if _, err := c.b.ChronicleLinkClaim("g1", c.chronID(), 2, ""); !errors.Is(err, errClaimHeld) {
+		t.Fatalf("Bob asked for an offered name: %v", err)
+	}
+	// Even holding o, Bob's key does not open the commitment.
+	raw, _ := offerClaim(t, c.linkCast, c.bob, 2, pid2, c.oAlice)
+	if c.o.ingestLinkClaim("g1", raw) || c.a.ingestLinkClaim("g1", raw) {
+		t.Fatal("a consent citing another account's offer was stored")
+	}
+	// Nor does an offer id for another name.
+	raw, _ = offerClaim(t, c.linkCast, c.alice, 1, c.o.guildLinkView("g1").pid(1), c.oAlice)
+	if c.o.ingestLinkClaim("g1", raw) {
+		t.Fatal("a consent citing an offer of another name was stored")
+	}
+	// A consent whose offer id is stripped no longer verifies.
+	_, cl := offerClaim(t, c.linkCast, c.alice, 2, pid2, c.oAlice)
+	cl.Offer = ""
+	strip, _ := json.Marshal(cl)
+	if _, err := decodeLinkClaim(strip); err == nil {
+		t.Fatal("a consent with its offer id stripped still verifies")
+	}
+}
+
+// Before acceptance the table does not let anyone with the member list find
+// the addressee: the commitment matches no member for any offer id that can
+// be made from what is public, and no other account's keys open the seal.
+func TestOfferTableHidesAddressee(t *testing.T) {
+	c := newOfferCast(t)
+	v := c.b.guildLinkView("g1")
+	pid := v.pid(2)
+	off, _ := v.Reg.offer(pid)
+	guesses := [][]byte{make([]byte, 16), pidBytes(pid), []byte(off.To)[:16], offerID(c.b.personaKey("g1"), pid, c.alice.PublicKey(), off.At)}
+	for _, m := range []*identity.Identity{c.owner, c.alice, c.bob, c.mallory} {
+		for _, g := range guesses {
+			if offerTo("g1", pid, g, m.PublicKey()) == off.To {
+				t.Fatal("the commitment was matched from public data")
+			}
+		}
+	}
+	for _, s := range []*Service{c.o, c.b} {
+		if _, ok := openOffer(s.mbxKeys, "g1", pid, s.id.PublicKey(), off); ok {
+			t.Fatal("another account opened Alice's offer")
+		}
+	}
+	if _, err := c.b.mbxKeys.OpenV2(off.sealBytes()); err == nil {
+		t.Fatal("Bob's keys open Alice's seal")
+	}
+}
+
+// The link exists only once an edition carries it: Accept stores a consent
+// every client holds, and the owner's device then publishes the link by
+// itself, spending the offer in the same edition, with no role given.
+func TestOfferAcceptFoldsIntoNextEdition(t *testing.T) {
+	c := newOfferCast(t)
+	pid2 := c.o.guildLinkView("g1").pid(2)
+	roles := len(opsOf(c.o, "role_assign"))
+	seqBefore := c.o.guildLinkView("g1").Table.Seq
+	res, err := c.a.ChronicleOfferAccept("g1", pid2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := claimRaw(t, c.a, res.ClaimID)
+	if !c.b.ingestLinkClaim("g1", raw) {
+		t.Fatal("Bob's client did not store Alice's acceptance")
+	}
+	if _, linked := c.b.guildLinkView("g1").Links[2]; linked {
+		t.Fatal("a link was drawn from the acceptance alone")
+	}
+	if ma, _ := c.a.ChronicleMyOffers("g1"); len(ma) != 1 || !ma[0].Accepted {
+		t.Fatalf("Alice's sheet does not say she accepted: %+v", ma)
+	}
+	c.o.ingestLinkClaim("g1", raw)
+	eventually(t, "the owner's fold", func() bool { return c.o.guildLinkView("g1").Table.Seq > seqBefore })
+	v := c.o.guildLinkView("g1")
+	l, ok := v.Links[2]
+	if !ok || l.KeyFpr != c.alice.Fingerprint() || l.Evidence.Offer != hex.EncodeToString(c.oAlice) || l.Evidence.Basis != basisWord {
+		t.Fatalf("the fold made no link from the offer: %+v", l)
+	}
+	if _, still := v.Reg.offer(pid2); still {
+		t.Fatal("the offer was not spent in the edition that made the link")
+	}
+	if _, other := v.Reg.offer(v.pid(1)); !other {
+		t.Fatal("the fold took Bob's offer too")
+	}
+	c.spread(t)
+	if l, ok := c.b.guildLinkView("g1").Links[2]; !ok || l.KeyFpr != c.alice.Fingerprint() {
+		t.Fatal("Bob's client does not draw the link the edition carries")
+	}
+	if ma, _ := c.a.ChronicleMyOffers("g1"); len(ma) != 0 {
+		t.Fatalf("the offer still shows after the link: %+v", ma)
+	}
+	if n := len(opsOf(c.o, "role_assign")); n != roles {
+		t.Fatalf("a link from an offer gave %d roles", n-roles)
+	}
+	if adds := opsOf(c.o, "link_add"); len(adds) == 0 || adds[len(adds)-1].RoleID != pid2 {
+		t.Fatalf("no link_add line for the fold: %+v", adds)
+	}
+	// A piece that says it came from an offer the consent did not cite is
+	// dropped by every client.
+	forged := c.hostile(t, func(tb *linkTable) {
+		for i := range tb.Links {
+			if tb.Links[i].Author == 2 {
+				tb.Links[i].Evidence[0].Offer = hex.EncodeToString(make([]byte, 16))
+			}
+		}
+	})
+	c.b.ingestLinkTable("g1", forged)
+	if _, ok := c.b.guildLinkView("g1").Links[2]; ok {
+		t.Fatal("a link whose offer id the consent does not sign was drawn")
+	}
+}
+
+// A consent for another offer is not folded: an acceptance of an offer the
+// owner has since replaced makes nothing.
+func TestOfferConsentForAnotherOfferNotFolded(t *testing.T) {
+	c := newOfferCast(t)
+	pid2 := c.o.guildLinkView("g1").pid(2)
+	res, err := c.a.ChronicleOfferAccept("g1", pid2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := claimRaw(t, c.a, res.ClaimID)
+	at := time.Now().Unix() + 5
+	o2 := offerID(c.o.personaKey("g1"), pid2, c.alice.PublicKey(), at)
+	seal, _ := sealOffer(mbxKeysOf(t, c.alice).Public(), o2)
+	off := custodyOffer{To: offerTo("g1", pid2, o2, c.alice.PublicKey()), Seal: seal, At: at, Via: offerViaMember}
+	next := c.hostile(t, func(tb *linkTable) { setCustody(t, tb, custodyEntry{Pid: pid2, Base: baseOpen, Offer: off.raw()}) })
+	c.o.ingestLinkTable("g1", next)
+	seq := c.o.guildLinkView("g1").Table.Seq
+	if c.o.ingestLinkClaim("g1", raw) {
+		t.Fatal("the owner stored a consent for an offer no longer in force")
+	}
+	c.o.foldOffers("g1")
+	if v := c.o.guildLinkView("g1"); v.Table.Seq != seq || len(v.Links) != 0 {
+		t.Fatal("a consent for another offer was folded")
+	}
+}
+
+// No thanks: the owner's device takes the offer out; a decline is unreadable
+// to every other device and unforgeable without the offer id.
+func TestOfferDecline(t *testing.T) {
+	c := newOfferCast(t)
+	v0 := c.o.guildLinkView("g1")
+	pid2 := v0.pid(2)
+	off, _ := v0.Reg.offer(pid2)
+	offBob, _ := v0.Reg.offer(v0.pid(1))
+	ops := len(opsOf(c.o, opPersonaOffer))
+	forge := func(o []byte, to string) []byte {
+		raw, _ := json.Marshal(offerDecline{V: 1, Guild: "g1", To: to, MAC: hex.EncodeToString(offerDeclineMAC(o, "g1", to))})
+		return raw
+	}
+	for name, raw := range map[string][]byte{
+		"random id":       forge(make([]byte, 16), off.To),
+		"Bob's own id":    forge(c.oBob, off.To),
+		"to of no offer":  forge(c.oAlice, hex.EncodeToString(make([]byte, 32))),
+		"Alice's for Bob": forge(c.oAlice, offBob.To),
+	} {
+		if c.o.ingestOfferDecline("g1", raw) {
+			t.Fatalf("the owner took a forged decline (%s)", name)
+		}
+	}
+	if err := c.a.ChronicleOfferDecline("g1", pid2); err != nil {
+		t.Fatal(err)
+	}
+	if ma, _ := c.a.ChronicleMyOffers("g1"); len(ma) != 0 {
+		t.Fatal("the offer still shows on Alice's device after No thanks")
+	}
+	real := forge(c.oAlice, off.To)
+	if c.b.ingestOfferDecline("g1", real) {
+		t.Fatal("Bob's device took a decline it cannot check")
+	}
+	seq := c.o.guildLinkView("g1").Table.Seq
+	if !c.o.ingestOfferDecline("g1", real) {
+		t.Fatal("the owner's device refused Alice's decline")
+	}
+	eventually(t, "the offer taken out", func() bool { return c.o.guildLinkView("g1").Table.Seq > seq })
+	v := c.o.guildLinkView("g1")
+	if _, still := v.Reg.offer(pid2); still || heldOn(c.o, 2) {
+		t.Fatal("the declined offer is still in the register")
+	}
+	if _, other := v.Reg.offer(v.pid(1)); !other {
+		t.Fatal("Bob's offer went with Alice's decline")
+	}
+	if len(opsOf(c.o, opPersonaOffer)) != ops+1 {
+		t.Fatal("no persona_offer line for the offer taken out")
+	}
+	if c.o.offerEnds("g1")[pid2].How != offerEndDeclined {
+		t.Fatal("the owner's sheet does not know the offer was declined")
+	}
+	if bytes.Contains(real, []byte(c.alice.Fingerprint())) || bytes.Contains(real, c.alice.PublicKey()) {
+		t.Fatal("the decline names the member")
 	}
 }

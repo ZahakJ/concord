@@ -761,6 +761,9 @@ type Service struct {
 	// mbxPinMu guards it; writes go through the store's pin lock first.
 	mbxPinMu sync.RWMutex
 	mbxPins  map[string]*mbxseal.Advert
+	// offers is what this device keeps about blind offers
+	// (chronlink_offer_flow.go).
+	offers offerState
 	// mbxRequirePQ refuses classical envelopes from everyone (require_pq).
 	mbxRequirePQ atomic.Bool
 	// mbxNudged is when we last announced our profile to a group because a
