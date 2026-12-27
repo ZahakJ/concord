@@ -212,7 +212,7 @@
         <button type="button" class="text" onclick={() => (editing = true)} title="Point at the export folder, if this is not it">Locate again</button>
       </p>
       <p class="body">
-        The register doesn't use it yet: names have no ids to hold them back by, and bots aren't held back for everyone. Your first invite updates it, or
+        Your first invite also updates the guild's register: every name gets its id, and the bots are held back for everyone. Or
         <button type="button" class="text strong" disabled={adopting} onclick={adopt} data-testid="export-adopt">{adopting ? "Updating…" : "update the register now"}</button>
         <InfoDot label="What updating the register does" text="It publishes the next edition of the register to the guild, signed by you: every name gets its id, and each bot from the export is held back, with a line in the guild's log. Nothing is published until you press it or send your first invite." />
       </p>

@@ -352,7 +352,7 @@ func (s *Service) ChronicleExportAdopt(guildID string) error {
 	if err := s.requireOwner(guildID); err != nil {
 		return err
 	}
-	return s.adoptFoundMap(guildID)
+	return s.adoptFoundMap(guildID, true)
 }
 
 // adoptFoundMap makes a found map the owner's and publishes the edition it
@@ -360,7 +360,13 @@ func (s *Service) ChronicleExportAdopt(guildID string) error {
 // register, or the first personal invite he mints, whose redemption needs
 // the register to name the Discord server and the name. Nothing for a map
 // already his.
-func (s *Service) adoptFoundMap(guildID string) error {
+//
+// wait is false for an invite: the link is the owner's at once, and the
+// edition, which takes seconds on a large archive, follows in the
+// background. Should it fail, the map is his now, and the next People open
+// or invite publishes the ids (ensureLinkIDs) before any redemption could
+// need them.
+func (s *Service) adoptFoundMap(guildID string, wait bool) error {
 	s.linkPublishMu.Lock()
 	amap, err := s.loadAuthorMap(guildID)
 	if err != nil || amap == nil || !amap.Auto {
@@ -376,9 +382,20 @@ func (s *Service) adoptFoundMap(guildID string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.publishNextTable(guildID, func(*linkTable, chronicleManifest) error { return nil }); err != nil {
-		return fmt.Errorf("app: the register could not be updated: %w", err)
+	publish := func() error {
+		if err := s.publishNextTable(guildID, func(*linkTable, chronicleManifest) error { return nil }); err != nil {
+			return fmt.Errorf("app: the register could not be updated: %w", err)
+		}
+		s.ensureCustody(guildID)
+		return nil
 	}
-	s.ensureCustody(guildID)
-	return nil
+	if !wait {
+		go func() {
+			if err := publish(); err != nil {
+				log.Printf("chronicle %s: %v", guildID, err)
+			}
+		}()
+		return nil
+	}
+	return publish()
 }

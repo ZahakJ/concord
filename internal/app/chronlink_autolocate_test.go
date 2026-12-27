@@ -378,6 +378,7 @@ func TestAutoLocateFirstInviteAdopts(t *testing.T) {
 	if m, _ := s.loadAuthorMap("g1"); m == nil || m.Auto {
 		t.Fatal("the invite did not adopt the map")
 	}
+	eventually(t, "the register updated", func() bool { return len(s.guildLinkView("g1").Table.IDs) == 3 })
 	v := s.guildLinkView("g1")
 	if v.Table.DiscordServer != amap.DiscordServer || len(v.Table.IDs) != 3 {
 		t.Fatalf("after the invite the register names server %q and %d ids", v.Table.DiscordServer, len(v.Table.IDs))

@@ -665,7 +665,9 @@
         <button type="button" class="text" onclick={() => (showBots = !showBots)} data-testid="people-bots-toggle">{showBots ? "Hide them" : "Show them"}</button>
       </p>
     {/if}
-    {#if view.noIds}
+    {#if view.noIds && view.exportSearch === "found"}
+      <p class="faint" data-testid="people-ids-pending">Holding names back opens with your first invite, which gives every name its id.</p>
+    {:else if view.noIds}
       <p class="faint">{plural(view.noIds, "name")} {view.noIds === 1 ? "has" : "have"} no id yet, so {view.noIds === 1 ? "it" : "they"} cannot be held back or released.</p>
     {/if}
     <div class="cols" aria-hidden="true">
