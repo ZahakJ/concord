@@ -50,8 +50,16 @@ function card() {
   return { used, free, total, util };
 }
 function gameRunning() {
-  const r = spawnSync("pgrep", ["-f", "steam_app_[0-9]|SteamLaunch AppId"], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim().split("\n")[0] : "";
+  // Another program asking the same question (a pgrep with this pattern in
+  // its own command line) is not a game: it matched and stopped a pressure
+  // run on 2026-12-27.
+  const r = spawnSync("pgrep", ["-af", "steam_app_[0-9]|SteamLaunch AppId=[0-9]"], { encoding: "utf8" });
+  if (r.status !== 0) return "";
+  const hit = r.stdout
+    .trim()
+    .split("\n")
+    .find((l) => !/^\d+\s+(\S*\/)?(pgrep|pkill|grep)\s/.test(l));
+  return hit ? hit.split(/\s+/)[0] : "";
 }
 const head = () => {
   try {
