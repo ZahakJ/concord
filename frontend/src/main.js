@@ -11,6 +11,7 @@ import { configureTransport, reopenEvents, storedKey, storeKey } from "./lib/api
 import { appRendered, installResume } from "./lib/resume.js";
 import { themePacksReady } from "./lib/state.svelte.js";
 import { loadAnimatedEmoji } from "./lib/markdown.js";
+import { emojiFallback } from "./lib/anemoji.js";
 import { installInputMode } from "./lib/inputmode.js";
 import { tradeLaunchCode, showLaunchSpent } from "./lib/launch.js";
 
@@ -30,14 +31,15 @@ window.addEventListener(
   "error",
   (e) => {
     const t = e.target;
-    if (!(t instanceof HTMLImageElement) || !t.classList.contains("emoji")) return;
+    if (!(t instanceof HTMLImageElement)) return;
     // A missing animation goes back to the still that loaded (anemoji.js),
-    // not to the character.
-    if (t.dataset.playing === "1" && t.dataset.still) {
+    // not to the character. Reaction pills (remoji-img) too.
+    const how = emojiFallback(t);
+    if (how === "still") {
       delete t.dataset.anim;
       delete t.dataset.playing;
       t.setAttribute("src", t.dataset.still);
-    } else if (t.alt) t.replaceWith(t.alt);
+    } else if (how === "text") t.replaceWith(t.alt);
   },
   true,
 );

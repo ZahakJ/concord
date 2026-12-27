@@ -4,6 +4,7 @@
 // indistinguishable from "no pack installed". This pins them together.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { twemojiCode } from "./markdown.js";
+import { emojiFallback } from "./anemoji.js";
 
 const DIR = new URL("../../public/anemoji/", import.meta.url).pathname;
 let failures = 0;
@@ -13,6 +14,16 @@ const assert = (cond, msg) => {
     failures++;
   }
 };
+
+// The image-error fallback covers reaction pills as well as text emoji.
+{
+  const img = (cls, dataset = {}, alt = "\u{1F44D}") => ({ classList: { contains: (c) => cls.includes(c) }, dataset, alt });
+  assert(emojiFallback(img(["remoji-img"])) === "text", "a reaction pill whose image failed falls back to the character");
+  assert(emojiFallback(img(["emoji"])) === "text", "a text emoji falls back to the character");
+  assert(emojiFallback(img(["remoji-img"], { playing: "1", still: "/twemoji/1f44d.svg" })) === "still", "a failed reaction animation goes back to the still");
+  assert(emojiFallback(img(["cover"])) === "", "other images are left alone");
+  assert(emojiFallback(img(["emoji"], {}, "")) === "", "no alt, nothing to fall back to");
+}
 
 if (!existsSync(`${DIR}manifest.json`)) {
   // A build without the pack is a supported configuration: everything falls

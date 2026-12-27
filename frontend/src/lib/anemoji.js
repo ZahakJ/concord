@@ -99,3 +99,17 @@ export function animateOnHover(node) {
     },
   };
 }
+
+// The images the page-wide error handler (main.js) rescues: a Twemoji in
+// text ("emoji") and the still or animation on a reaction pill
+// ("remoji-img"). A reaction whose file failed showed a broken image.
+const FALLBACK_CLASSES = ["emoji", "remoji-img"];
+
+// emojiFallback says what to do with one that failed to load: "still" when
+// a missing animation can go back to the still that loaded, "text" when
+// the character itself replaces the image, "" when it is not ours.
+export function emojiFallback(img) {
+  if (!img || !FALLBACK_CLASSES.some((c) => img.classList?.contains(c))) return "";
+  if (img.dataset?.playing === "1" && img.dataset?.still) return "still";
+  return img.alt ? "text" : "";
+}
