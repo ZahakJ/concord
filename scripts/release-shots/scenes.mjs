@@ -1808,6 +1808,49 @@ export const SCENES = [
     },
   },
   {
+    version: "0.69.32",
+    name: "claim-invite",
+    async run(k) {
+      // Maya owns Night Owls, brought over with its old messages, and has
+      // linked herself to her own old name, Ada. Grace's card now offers her
+      // Invite, Grace's personal invite, and no second This is me.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const dir = path.join(k.world.dir, "night-owls-export");
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: ROOT, stdio: "ignore" });
+      for (const [file, look] of [["u1", "priya"], ["u2", "lina"]]) {
+        fs.writeFileSync(path.join(dir, "assets", "avatars", `${file}.png`), Buffer.from(avatarURI(look, 128).split(",")[1], "base64"));
+      }
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+      await k.waitFor(async () => {
+        const st = await maya.rpc("ChronicleImportStatus", job);
+        if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
+        return st && !st.running && st.finished;
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      await maya.rpc("ChronicleLocateExport", g.id, dir);
+      const chron = await maya.rpc("ChronicleInfo", g.id);
+      const ada = (await maya.rpc("ChronicleAuthors", g.id, "", 50)).find((a) => a.name === "Ada");
+      const r = await maya.rpc("ChronicleLinkClaim", g.id, chron.id, ada.index, "");
+      await maya.rpc("ChronicleLinkConfirm", g.id, maya.fingerprint, r.claimId, "self", "", "");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const sender = m.page.locator(".arc-sender", { hasText: "Grace" }).first();
+        await sender.waitFor({ timeout: 30000 });
+        await sender.click();
+        const card = m.page.locator(".arc-card", { has: m.page.locator(".pname", { hasText: "Grace" }) }).first();
+        await card.waitFor();
+        await card.getByTestId("arc-invite").waitFor();
+        // The card alone; the message above it is the fixture's test sticker.
+        await m.page.waitForTimeout(700);
+        const cb = await card.boundingBox();
+        await k.capture(m, "claim-invite", { x: cb.x - 20, y: cb.y, width: cb.width + 40, height: cb.height + 14 }, { settle: 300 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.27",
     name: "phone-large-file",
     async run(k) {
