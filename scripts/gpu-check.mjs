@@ -66,14 +66,31 @@ function record(result) {
   fs.writeFileSync(path.join(ROOT, ".dev", "gpu-check", "last.json"), JSON.stringify({ ...result, commit: head(), at: new Date().toISOString() }, null, 2));
 }
 
-function runSpec(dir, extraEnv = {}) {
+// Runs the spec; `watch` (optional) is asked every second and may return a
+// reason to stop (a game started, the card ran short), which kills the run.
+function runSpec(dir, extraEnv = {}, watch = null) {
   fs.mkdirSync(dir, { recursive: true });
-  const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/e2e/run.mjs"), path.join(ROOT, "scripts/e2e/specs/gpu-frames.spec.mjs")], {
-    cwd: ROOT,
-    stdio: "inherit",
-    env: { ...process.env, E2E_GPU: "1", GPU_FRAMES_OUT: dir, E2E_BASE_PORT: process.env.E2E_BASE_PORT || "47700", ...extraEnv },
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(ROOT, "scripts/e2e/run.mjs"), path.join(ROOT, "scripts/e2e/specs/gpu-frames.spec.mjs")], {
+      cwd: ROOT,
+      stdio: "inherit",
+      env: { ...process.env, E2E_GPU: "1", GPU_FRAMES_OUT: dir, E2E_BASE_PORT: process.env.E2E_BASE_PORT || "47700", ...extraEnv },
+    });
+    let stopped = "";
+    const t = watch
+      ? setInterval(() => {
+          const why = watch();
+          if (why && !stopped) {
+            stopped = why;
+            child.kill("SIGINT");
+          }
+        }, 1000)
+      : null;
+    child.on("exit", (code) => {
+      if (t) clearInterval(t);
+      resolve({ pass: code === 0 && !stopped, stopped });
+    });
   });
-  return r.status === 0;
 }
 
 // Holds video memory in a throwaway GPU Chromium until `leave` MiB are free:
@@ -85,6 +102,7 @@ async function holdMemory(leave) {
     args: ["--headless=new", "--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--no-sandbox", "--force-gpu-mem-available-mb=16000"],
     ignoreDefaultArgs: ["--headless"],
   });
+  try {
   const page = await b.newPage();
   await page.setContent("<canvas id=c width=64 height=64></canvas>");
   await page.evaluate(() => {
@@ -116,7 +134,19 @@ async function holdMemory(leave) {
     await new Promise((res) => setTimeout(res, 150));
   }
   return { held: held * 64, free: card().free, close: () => b.close() };
+  } catch (e) {
+    await b.close().catch(() => {});
+    throw e;
+  }
 }
+
+// A pass is for a commit: refuse a tree with changes, or a frontend/dist
+// older than the last commit (the app the check drives would not be HEAD's).
+const dirty = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: ROOT, encoding: "utf8" }).trim();
+const headTime = Number(execFileSync("git", ["log", "-1", "--format=%ct"], { cwd: ROOT, encoding: "utf8" }).trim()) * 1000;
+const distTime = fs.existsSync(path.join(ROOT, "frontend/dist/index.html")) ? fs.statSync(path.join(ROOT, "frontend/dist/index.html")).mtimeMs : 0;
+const unclean = dirty ? "uncommitted changes" : distTime < headTime ? "frontend/dist is older than HEAD: npm --prefix frontend run build" : "";
+record({ status: "running" });
 
 const g = gameRunning();
 if (g) {
@@ -134,9 +164,9 @@ try {
 }
 console.log(`gpu-check: card ${c0.used}/${c0.total} MiB used, ${c0.free} free, ${c0.util}% busy`);
 
-const summary = { status: "pass", runs: [] };
-const ok = runSpec(path.join(OUT, "plain"));
-summary.runs.push({ name: "plain", pass: ok });
+const summary = { status: "pass", pressure: "skipped", runs: [] };
+const plain = await runSpec(path.join(OUT, "plain"));
+summary.runs.push({ name: "plain", pass: plain.pass });
 
 if (PRESSURE) {
   const c1 = card();
@@ -148,16 +178,37 @@ if (PRESSURE) {
   } else {
     const h = await holdMemory(LEAVE);
     console.log(`gpu-check: holding ${h.held} MiB in a throwaway process; ${h.free} MiB left free`);
-    let pass = false;
     try {
-      pass = runSpec(path.join(OUT, "pressure"), { GPU_PRESSURE_MIB: String(h.held) });
+      if (h.free > LEAVE + 512) {
+        // The card would not give the memory up (a lost context, a driver
+        // that refused): no pressure, so no pressure pass either.
+        console.log(`gpu-check: pressure run SKIPPED: could only bring free memory to ${h.free} MiB`);
+        summary.runs.push({ name: "pressure", skipped: `free memory stayed at ${h.free} MiB` });
+      } else {
+        // Someone else needs the card while we hold it: let go at once.
+        const watch = () => {
+          const gg = gameRunning();
+          if (gg) return `a game started (${gg})`;
+          const f = card().free;
+          return f < 700 ? `free memory fell to ${f} MiB` : "";
+        };
+        const r = await runSpec(path.join(OUT, "pressure"), { GPU_PRESSURE_MIB: String(h.held) }, watch);
+        if (r.stopped) {
+          console.log(`gpu-check: pressure run STOPPED: ${r.stopped}`);
+          summary.runs.push({ name: "pressure", skipped: r.stopped });
+        } else {
+          summary.pressure = "ran";
+          summary.runs.push({ name: "pressure", pass: r.pass, heldMiB: h.held, freeMiB: h.free });
+        }
+      }
     } finally {
       await h.close();
     }
-    summary.runs.push({ name: "pressure", pass, heldMiB: h.held, freeMiB: h.free });
   }
 }
 if (summary.runs.some((r) => r.pass === false)) summary.status = "fail";
+else if (unclean) summary.status = "unclean";
+if (unclean) summary.why = unclean;
 record(summary);
-console.log(`gpu-check: ${summary.status.toUpperCase()} ${JSON.stringify(summary.runs)}`);
+console.log(`gpu-check: ${summary.status.toUpperCase()} (pressure ${summary.pressure}) ${JSON.stringify(summary.runs)}${unclean ? ` — not a release pass: ${unclean}` : ""}`);
 process.exit(summary.status === "pass" ? 0 : 1);

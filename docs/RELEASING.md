@@ -154,9 +154,11 @@ page and finding it. Then it runs again while a throwaway process holds video
 memory down to 1.5 GB free, the condition a full-width band shipped under on
 2026-12-26. `publish-release.sh` refuses a release whose HEAD has no pass
 (`.dev/gpu-check/last.json`), so run it after the last commit before the tag.
-It will not start while a game is running (exit 3, "skipped", which is not a
-pass) and skips only the pressure run, with a note in the record, when less
-than 4 GB is free or the card is busy. `node scripts/e2e/frames.test.mjs` tests
+It will not start while a game is running (exit 3, "skipped"), skips the
+pressure run when less than 4 GB is free or the card is busy, and lets go of
+the memory at once if a game starts or the card runs short while it holds it.
+None of those is a release pass: the publish script wants a pass with the
+pressure run done, on a clean tree whose `frontend/dist` is newer than HEAD. `node scripts/e2e/frames.test.mjs` tests
 the detector on synthetic frames without a GPU.
 
 **The built-in rendezvous.** Every binary and the APK are linked with the

@@ -24,41 +24,47 @@ export const noScrollAnchor = () => {
   return webkit || !anchors;
 };
 
+// Fingers on the screen, counted from the first moment this module loads, so
+// a finger that went down before a wait began still holds it.
+let fingers = 0;
+if (typeof document !== "undefined") {
+  const opt = { passive: true, capture: true };
+  document.addEventListener("touchstart", (e) => (fingers = e.touches.length), opt);
+  document.addEventListener("touchend", (e) => (fingers = e.touches.length), opt);
+  document.addEventListener("touchcancel", (e) => (fingers = e.touches.length), opt);
+}
+
 // Resolves once `el` has been still for `quiet` ms with no touch on it.
 // `signal` (an AbortSignal) gives up early and resolves too: the caller
 // re-checks whether the insert is still wanted.
 export function atRest(el, { quiet = 150, signal } = {}) {
   return new Promise((resolve) => {
     if (!el) return resolve();
-    let touching = false;
     let timer = 0;
     const done = () => {
       clearTimeout(timer);
+      clearInterval(poll);
       el.removeEventListener("scroll", restart);
-      el.removeEventListener("touchstart", down);
-      el.removeEventListener("touchend", up);
-      el.removeEventListener("touchcancel", up);
       el.removeEventListener("scrollend", restart);
+      document.removeEventListener("touchend", restart, true);
+      document.removeEventListener("touchcancel", restart, true);
       signal?.removeEventListener("abort", done);
       resolve();
     };
+    // Quiet for `quiet` ms with no finger down. A finger held still sends no
+    // events, so a slow poll notices when it lifts wherever it lifts.
     function restart() {
       clearTimeout(timer);
-      if (!touching) timer = setTimeout(done, quiet);
+      timer = 0;
+      if (fingers === 0) timer = setTimeout(() => (fingers === 0 ? done() : restart()), quiet);
     }
-    function down() {
-      touching = true;
-      clearTimeout(timer);
-    }
-    function up() {
-      touching = false;
-      restart();
-    }
+    const poll = setInterval(() => {
+      if (fingers === 0 && !timer) restart();
+    }, quiet);
     el.addEventListener("scroll", restart, { passive: true });
     el.addEventListener("scrollend", restart, { passive: true });
-    el.addEventListener("touchstart", down, { passive: true });
-    el.addEventListener("touchend", up, { passive: true });
-    el.addEventListener("touchcancel", up, { passive: true });
+    document.addEventListener("touchend", restart, true);
+    document.addEventListener("touchcancel", restart, true);
     signal?.addEventListener("abort", done);
     restart();
   });

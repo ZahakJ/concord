@@ -269,6 +269,19 @@ test(
   async ({ world, assert, step, log }) => {
     const { bashir, channels } = await seed(world);
     const report = { gpu: process.env.E2E_GPU === "1", viewport: VP, scenes: [] };
+    // Under E2E_GPU the page must really be on the card: a Vulkan start that
+    // failed falls back to a software renderer and would pass on nothing.
+    {
+      const probe = await bashir.open({ viewport: VP });
+      report.renderer = await probe.page.evaluate(() => {
+        const gl = document.createElement("canvas").getContext("webgl");
+        const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+        return gl ? String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "none";
+      });
+      await probe.close();
+      log(`  renderer: ${report.renderer}`);
+      if (report.gpu) assert.ok(!/swiftshader|llvmpipe|software|none/i.test(report.renderer), `E2E_GPU=1 but the page renders in software: ${report.renderer}`);
+    }
     if (OUT) fs.mkdirSync(OUT, { recursive: true });
     let synthetic = null;
     for (const scene of SCENES) {
@@ -346,6 +359,7 @@ test(
     if (OUT) fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 2));
     assert.ok(synthetic && synthetic.some((b) => Math.abs(b.y0 - 235) <= 3 && Math.abs(b.y1 - 465) <= 3), `the planted band was not found where it was: ${JSON.stringify(synthetic)}`);
     for (const s of report.scenes) {
+      if (process.env.GPU_LAYERS_ONLY !== "1") assert.ok(s.frames >= 20, `${s.name}: only ${s.frames} frames were checked`);
       assert.equal(s.findings.length, 0, `${s.name}: ${s.findings.length} findings, first ${JSON.stringify(s.findings.slice(0, 5))}`);
       assert.ok(s.layerViewports <= LAYER_BUDGET, `${s.name}: composited layers hold ${s.layerViewports} viewports, budget ${LAYER_BUDGET}`);
       assert.ok(s.biggestViewports <= LAYER_MAX, `${s.name}: one layer is ${s.biggestViewports} viewports, most ${LAYER_MAX}`);

@@ -2540,6 +2540,7 @@ export async function jumpToArchived(channelId, archiveId, nano) {
   const ch = S.activeChannelId;
   for (let i = 0; i < 100 && S.feedLoading && S.activeChannelId === ch; i++) await sleep(50);
   jumping = true;
+  cutRest?.();
   try {
     for (let p = 0; p < JUMP_MAX_PAGES && !S.feedReachedStart && !S.historyError; p++) {
       await loadOlder();
@@ -3354,6 +3355,7 @@ export async function jumpToMessage(channelId, id) {
   // is exactly what the feed's at-the-bottom trim would otherwise drop again
   // on the next scroll event, target and all.
   jumping = true;
+  cutRest?.();
   try {
     for (let p = 0; p < JUMP_MAX_PAGES && !have() && !S.feedReachedStart && !S.historyError; p++) {
       await loadOlder();
@@ -4718,7 +4720,25 @@ const OLDER_PAGE_TRIES = 5;
 // the moment the caller must read where the reader is (MessageList pageBack).
 // If it returns a promise, the rows wait for it, and onApply(true) is then
 // called once more, synchronously, right before they go in.
+// The page in flight, so a caller that arrives meanwhile (a jump to an old
+// message) waits for it rather than counting a page that came back empty.
+let olderInflight = null;
+// Cuts short a page waiting for the scroller to rest (a jump needs it now).
+let cutRest = null;
 export async function loadOlder(onApply) {
+  if (S.loadingOlder && olderInflight) {
+    await olderInflight;
+    return 0;
+  }
+  const run = loadOlderPage(onApply);
+  olderInflight = run;
+  try {
+    return await run;
+  } finally {
+    if (olderInflight === run) olderInflight = null;
+  }
+}
+async function loadOlderPage(onApply) {
   const id = S.activeChannelId;
   if (!id || S.loadingOlder || S.feedReachedStart || S.historyError) return 0;
   if (!feedOldest) return 0;
@@ -4752,7 +4772,11 @@ export async function loadOlder(onApply) {
       // feed can change while it waits: ask again what is still ours.
       const wait = onApply?.();
       if (wait && typeof wait.then === "function") {
-        await wait;
+        await new Promise((r) => {
+          cutRest = r;
+          wait.then(r);
+        });
+        cutRest = null;
         if (S.activeChannelId !== id || seq !== feedSeq) return prepended;
         have = new Set(S.messages.map((m) => m.id));
         fresh = older.filter((m) => !have.has(m.id));

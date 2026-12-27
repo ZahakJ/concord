@@ -605,7 +605,9 @@
   inset: 0;
   display: block;
 }
-.theme-bg.paused > span {
+/* Outweighs the pack rules (:root[data-theme-pack] .tb-*), whose animation
+   shorthand would otherwise set the play state back to running. */
+:root[data-anim-bg] .theme-bg.paused > span {
   animation-play-state: paused;
 }
 /* The mobile shell (MobileShell .mshell) goes fully TRANSPARENT under a live

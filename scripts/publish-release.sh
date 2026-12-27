@@ -79,8 +79,8 @@ fi
 if [[ -z "$DEV" ]]; then
   GPU_LAST=.dev/gpu-check/last.json
   [[ -f "$GPU_LAST" ]] || { echo "error: no GPU render check on record; run: node scripts/gpu-check.mjs" >&2; exit 1; }
-  GPU_STATUS=$(node -e 'const r=require("./"+process.argv[1]); console.log(r.status+" "+r.commit)' "$GPU_LAST")
-  [[ "$GPU_STATUS" == "pass $(git rev-parse HEAD)" ]] || { echo "error: the GPU render check has not passed on HEAD ($GPU_STATUS); run: node scripts/gpu-check.mjs" >&2; exit 1; }
+  GPU_STATUS=$(node -e 'const r=require("./"+process.argv[1]); console.log(r.status+" "+r.pressure+" "+r.commit)' "$GPU_LAST")
+  [[ "$GPU_STATUS" == "pass ran $(git rev-parse HEAD)" ]] || { echo "error: the GPU render check, with its pressure run, has not passed on HEAD ($GPU_STATUS); run: node scripts/gpu-check.mjs when the card is free" >&2; exit 1; }
   echo "==> GPU render check passed on $(git rev-parse --short HEAD)"
 fi
 
