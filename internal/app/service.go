@@ -76,6 +76,9 @@ type Service struct {
 	// custody is the owner's device's queue of requests on names closed to
 	// them, declined in its next edition (chronlink_custody.go).
 	custody custodyState
+	// autoLocate is the search for the export of an archive imported
+	// without an author map (chronlink_autolocate.go).
+	autoLocate autoLocateState
 	// nameGuard keeps each guild's folded history names and seat order
 	// (nameguard.go).
 	nameGuard nameGuardState
@@ -2164,6 +2167,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	go s.runRetentionLoop()
 	go s.runPinvRetryLoop()
 	go s.resumeCustody()
+	go s.resumeAutoLocate()
 	go s.runEphemeralLoop()
 	// The blob index backfill, then, once per device, every deleted body
 	// already at rest and its blobs (deletedbodies.go), which need the index.

@@ -60,7 +60,9 @@ func (s *Service) attachWithAuthorMap(guildID string, raw []byte, chunks map[str
 	defer s.linkPublishMu.Unlock()
 	if old, ok, _ := s.store.LinkAuthorMap(guildID); ok {
 		var m authorMap
-		if json.Unmarshal(old, &m) == nil {
+		// A map the core found and the owner never adopted is not kept
+		// for the carry: the carry signs.
+		if json.Unmarshal(old, &m) == nil && !m.Auto {
 			if _, cur, has := s.guildChronicle(guildID); has && m.Chronicle == cur {
 				_ = s.store.SetSetting(prevAuthorMapKey+guildID, string(old))
 			}
@@ -88,7 +90,7 @@ func (s *Service) prevAuthorMap(guildID, chronID string) *authorMap {
 		return nil
 	}
 	var m authorMap
-	if json.Unmarshal([]byte(v), &m) != nil || m.Chronicle != chronID {
+	if json.Unmarshal([]byte(v), &m) != nil || m.Chronicle != chronID || m.Auto {
 		return nil
 	}
 	return &m
@@ -122,7 +124,8 @@ func (s *Service) carryLinksNow(guildID string) (LinkCarry, error) {
 // only evidence bound to the pid verifies under a changed name.
 func (s *Service) carryEntries(guildID string, cur linkTable, prev, m chronicleManifest, next linkTable) ([]linkEntry, LinkCarry, error) {
 	var res LinkCarry
-	newMap, _ := s.loadAuthorMap(guildID)
+	// The carry signs, so it waits for a map the owner adopted.
+	newMap := s.signingAuthorMap(guildID)
 	if newMap == nil {
 		return nil, res, errCarryUndecided
 	}

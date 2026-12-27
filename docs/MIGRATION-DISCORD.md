@@ -683,6 +683,33 @@ archive was made from and stores nothing. The map is kept in the owner's
 sealed store, never in the manifest and never gossiped. It remembers the
 export directory so 2.9 can find original pictures.
 
+**The core looks first.** Since 0.69.12 the import wizard keeps the folders
+an export was picked from in the account's sealed page values
+(`concord.importRecent`); an import before then kept no path anywhere, and
+the import job itself was never stored. When the owner's device holds an
+archive with no map, the core reads each remembered folder the way Locate
+does, in the background (20 seconds after start, or at once when People or a
+card asks), one folder at a time, and keeps the map when the folder is the
+archive's export. A folder that was missing or held another export is
+recorded with its modification time and not read again until it changes, so
+a large export is parsed once, not on every start. While it reads, People
+and the card say so (`searching`) and offer no Locate; when nothing is
+remembered or the folder is gone, Locate stays, saying which folder was
+looked in (`ChronicleLocatedExport` `search`: `searching`, `gone`,
+`unknown`).
+
+A map found this way is marked `auto` and **serves the owner's device
+only**: People, the bot flags and which names can be invited use it at once.
+No edition takes anything from it — not the Discord server, the ids, the bot
+holds, nor a link entry's Discord account or picture, nor the carry to a new
+archive — until the owner adopts it, by **Update the register**
+(`ChronicleExportAdopt`) or by minting his first personal invite (an invite
+is redeemed into the register, which must name the server and the name).
+Adopting publishes the edition that gives the names their ids and holds the
+bots back, signed by him. An edition is signed as the owner and tells the whole guild
+which names are bots; it rests on his act, never on a folder read in the
+background. Locate by hand remains an act of his and is used at once.
+
 Without a map everything in this section still works; the owner loses the
 Discord id shown in the queue, the server-id check on the message link, and
 the full-size pictures.

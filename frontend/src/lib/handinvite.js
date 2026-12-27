@@ -85,6 +85,8 @@ export function whyNot(code, name) {
   switch (code) {
     case "noexport":
       return `Concord doesn't know which Discord account wrote as ${who} until you locate the export this history came from. Then invites open up.`;
+    case "searching":
+      return `Concord is reading the export this history was imported from, to learn which Discord account wrote as ${who}. Invites open when it's done.`;
     case "noserver":
       return "The located export doesn't say which Discord guild it came from, so no invite can be bound to it. Locate the export again.";
     case "mirror":
@@ -117,6 +119,8 @@ export function refusedCode(msg) {
 export function whyNobody(code) {
   if (code === "noexport")
     return "Nobody can be invited yet: Concord doesn't know which Discord account wrote as which name until you locate the export this history came from, at the foot of this page.";
+  if (code === "searching")
+    return "Nobody can be invited yet: Concord is reading the export this history was imported from, to learn which Discord account wrote as which name.";
   if (code === "noserver") return `Nobody can be invited yet. ${whyNot("noserver", "")}`;
   return code ? "Nobody can be invited yet." : "";
 }

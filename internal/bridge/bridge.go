@@ -3984,6 +3984,16 @@ func (b *Bridge) ChronicleLocateExport(guildID, dir string) (appsvc.LocateExport
 	return svc.ChronicleLocateExport(guildID, dir)
 }
 
+// ChronicleExportAdopt uses the export the core found by itself in the
+// register: the owner's "Update the register".
+func (b *Bridge) ChronicleExportAdopt(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleExportAdopt(guildID)
+}
+
 // ChronicleLocatedExport reports the export the owner located, if any.
 func (b *Bridge) ChronicleLocatedExport(guildID string) (appsvc.LocateExportResult, error) {
 	svc, err := b.service()
@@ -6336,6 +6346,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleLocateExport(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLocatedExport":
 		return b.ChronicleLocatedExport(argStr(args, 0))
+	case "ChronicleExportAdopt":
+		return nil, b.ChronicleExportAdopt(argStr(args, 0))
 	case "CanChooseFolder":
 		return b.CanChooseFolder(), nil
 	case "ChooseFolder":

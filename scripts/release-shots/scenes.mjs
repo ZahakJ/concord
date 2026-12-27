@@ -1863,6 +1863,39 @@ export const SCENES = [
     },
   },
   {
+    version: "0.69.35",
+    name: "export-found",
+    async run(k) {
+      // Maya's Benzene was imported by a build that kept no author map, so
+      // nobody could be invited. The core finds the export in the folder she
+      // imported from, by itself: invites open, and the register waits for
+      // her to update it.
+      const [maya] = await k.cast(["maya"]);
+      const g = await k.world.guild({ name: "Benzene", members: [maya] });
+      await peopleImport(k, maya, g);
+      const dir = path.join(k.world.dir, "people-export");
+      // What an import before 0.69.14 left behind: no author map, no table.
+      await maya.stop();
+      const db = findFile(maya.home, "concord.db");
+      execFileSync("sqlite3", [db, "DELETE FROM link_author_maps; DELETE FROM link_tables;"]);
+      await maya.start();
+      await maya.unlock();
+      await maya.rpc("WritePageValues", { "concord.importRecent": JSON.stringify([{ path: dir, file: false, at: Date.now() }]) }, []);
+      await k.waitFor(async () => (await maya.rpc("ChronicleLocatedExport", g.id))?.auto, { timeout: 120000, message: "the export found" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Benzene");
+        await openPeopleRail(m);
+        const found = m.page.getByTestId("export-found");
+        await found.waitFor({ timeout: 30000 });
+        const box = m.page.getByTestId("locate-export");
+        await box.scrollIntoViewIfNeeded();
+        await k.capture(m, "export-found", box, { pad: 16, settle: 400 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.33",
     name: "give-to",
     async run(k) {
@@ -2113,6 +2146,19 @@ async function peopleImport(k, owner, g) {
     if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
     return st && !st.running && st.finished;
   }, { timeout: 180000, message: "the import to finish", fatal: (e) => e.fatal });
+}
+
+// findFile is the first file named name under dir.
+function findFile(dir, name) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isFile() && e.name === name) return p;
+    if (e.isDirectory()) {
+      const f = findFile(p, name);
+      if (f) return f;
+    }
+  }
+  return "";
 }
 
 async function openPeopleRail(app) {

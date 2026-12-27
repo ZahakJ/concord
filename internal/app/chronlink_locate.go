@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,12 @@ type authorMap struct {
 	DiscordServer string           `json:"discordServer,omitempty"`
 	Dir           string           `json:"dir"`
 	Authors       []authorMapEntry `json:"authors"`
+	// Auto: the core found the export by itself, in the folder the owner
+	// imported from (chronlink_autolocate.go), and he has not yet said to
+	// use it in the register. Until he does, the map serves this device
+	// only: People, the bot flags and invites read it, and no edition the
+	// owner's device signs takes anything from it (signingAuthorMap).
+	Auto bool `json:"auto,omitempty"`
 }
 
 // authorMapEntry is one author as the export knew them.
@@ -84,6 +91,22 @@ func (s *Service) loadAuthorMap(guildID string) (*authorMap, error) {
 	return &m, nil
 }
 
+// signingAuthorMap is the map an edition the owner's device signs may take
+// facts from: the Discord server, the ids, the bot holds, a link entry's
+// Discord account and picture. nil while the map is one the core found by
+// itself and the owner has not adopted: what the guild is told rests on an
+// act of his, never on a folder read in the background.
+func (s *Service) signingAuthorMap(guildID string) *authorMap {
+	m, _ := s.loadAuthorMap(guildID)
+	if m == nil || m.Auto {
+		return nil
+	}
+	return m
+}
+
+// errLocateStopped ends a rebuild whose service is closing.
+var errLocateStopped = errors.New("app: stopped")
+
 // rebuildAuthorTable reads an export the way the import did, for the
 // channels and the time spans the archive holds, and returns the author
 // table it would have made, with each author's export facts.
@@ -94,10 +117,17 @@ func (s *Service) loadAuthorMap(guildID string) (*authorMap, error) {
 // outside a channel's span was left out by the date range; one inside it was
 // not. What the import dropped for having nothing in it (no text, no file)
 // minted no author, and is dropped here by the same test.
-func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronicleAuthor, []authorMapEntry, string, error) {
+//
+// stop, when not nil, is asked between messages; once it says true the
+// rebuild ends with errLocateStopped.
+func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func() bool) ([]chronicleAuthor, []authorMapEntry, string, error) {
+	stopped := func() bool { return stop != nil && stop() }
 	stats, err := s.ScanChatExport(dir)
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if stopped() {
+		return nil, nil, "", errLocateStopped
 	}
 	type span struct{ lo, hi int64 }
 	spans := map[string]span{}
@@ -137,6 +167,9 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronic
 				}
 				return nil
 			}, func(msg *chronimport.Message) error {
+				if stopped() {
+					return errLocateStopped
+				}
 				key := ch.ID + "\x00" + msg.ID
 				if read[key] {
 					return nil
@@ -169,6 +202,9 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronic
 				}
 				return nil
 			})
+			if errors.Is(err, errLocateStopped) || stopped() {
+				return nil, nil, "", errLocateStopped
+			}
 			if err != nil && len(acc.authors) == 0 {
 				continue
 			}
@@ -184,6 +220,14 @@ type LocateExportResult struct {
 	DiscordServer string `json:"discordServer,omitempty"`
 	// WithIDs is how many authors the export named by Discord id.
 	WithIDs int `json:"withIds"`
+	// Auto: found by the core itself, in the folder the import was made
+	// from, and not yet used in the register (ChronicleExportAdopt).
+	Auto bool `json:"auto,omitempty"`
+	// Search, when there is no map: where the core's own search stands
+	// (exportSearching, exportGone, exportUnknown), and Remembered the
+	// folder it looked in.
+	Search     string `json:"search,omitempty"`
+	Remembered string `json:"remembered,omitempty"`
 }
 
 // ChronicleLocateExport rebuilds the author map of the guild's current
@@ -199,35 +243,52 @@ func (s *Service) ChronicleLocateExport(guildID, dir string) (LocateExportResult
 		return LocateExportResult{}, fmt.Errorf("app: this guild has no archive")
 	}
 	dir = strings.TrimSpace(dir)
-	authors, entries, server, err := s.rebuildAuthorTable(dir, m)
+	amap, err := s.verifiedAuthorMap(dir, m, chronID, nil)
 	if err != nil {
 		return LocateExportResult{}, err
 	}
-	notIt := fmt.Errorf("app: that folder is not the export this archive was made from: its authors differ")
-	if len(authors) != len(m.Authors) || len(entries) != len(authors) {
-		return LocateExportResult{}, notIt
-	}
-	for i, a := range authors {
-		if a.Name != m.Authors[i].Name || portraitHash(a.Avatar) != portraitHash(m.Authors[i].Avatar) {
-			return LocateExportResult{}, notIt
-		}
-	}
-	amap := authorMap{Chronicle: chronID, DiscordServer: server, Dir: dir, Authors: entries}
 	raw, err := json.Marshal(amap)
 	if err != nil {
 		return LocateExportResult{}, err
 	}
-	if err := s.store.SaveLinkAuthorMap(guildID, raw); err != nil {
+	s.linkPublishMu.Lock()
+	err = s.store.SaveLinkAuthorMap(guildID, raw)
+	s.linkPublishMu.Unlock()
+	if err != nil {
 		return LocateExportResult{}, err
 	}
-	res := LocateExportResult{Dir: dir, Authors: len(entries), DiscordServer: server}
-	for _, e := range entries {
+	s.ensureLinkIDs(guildID)
+	return locateResult(amap), nil
+}
+
+// verifiedAuthorMap rebuilds the author table from dir and returns the map
+// when it is the archive's own table, name for name and portrait for
+// portrait; any other folder is refused.
+func (s *Service) verifiedAuthorMap(dir string, m chronicleManifest, chronID string, stop func() bool) (*authorMap, error) {
+	authors, entries, server, err := s.rebuildAuthorTable(dir, m, stop)
+	if err != nil {
+		return nil, err
+	}
+	notIt := fmt.Errorf("app: that folder is not the export this archive was made from: its authors differ")
+	if len(authors) != len(m.Authors) || len(entries) != len(authors) {
+		return nil, notIt
+	}
+	for i, a := range authors {
+		if a.Name != m.Authors[i].Name || portraitHash(a.Avatar) != portraitHash(m.Authors[i].Avatar) {
+			return nil, notIt
+		}
+	}
+	return &authorMap{Chronicle: chronID, DiscordServer: server, Dir: dir, Authors: entries}, nil
+}
+
+func locateResult(amap *authorMap) LocateExportResult {
+	res := LocateExportResult{Dir: amap.Dir, Authors: len(amap.Authors), DiscordServer: amap.DiscordServer, Auto: amap.Auto}
+	for _, e := range amap.Authors {
 		if e.discordID() != "" {
 			res.WithIDs++
 		}
 	}
-	s.ensureLinkIDs(guildID)
-	return res, nil
+	return res
 }
 
 // ChronicleLocatedExport reports the export the owner located for the
@@ -237,14 +298,13 @@ func (s *Service) ChronicleLocatedExport(guildID string) (LocateExportResult, er
 		return LocateExportResult{}, err
 	}
 	amap, err := s.loadAuthorMap(guildID)
-	if err != nil || amap == nil {
+	if err != nil {
 		return LocateExportResult{}, err
 	}
-	res := LocateExportResult{Dir: amap.Dir, Authors: len(amap.Authors), DiscordServer: amap.DiscordServer}
-	for _, e := range amap.Authors {
-		if e.discordID() != "" {
-			res.WithIDs++
-		}
+	if amap == nil {
+		s.kickAutoLocate(guildID)
+		search, dir := s.exportSearchState(guildID)
+		return LocateExportResult{Search: search, Remembered: dir}, nil
 	}
-	return res, nil
+	return locateResult(amap), nil
 }

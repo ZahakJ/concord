@@ -154,6 +154,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLinkRemove` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkSettle` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinks` | `call` |
+| `ChronicleExportAdopt` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `MirrorAuthors` | `call` |
 | `MirrorAuthorsApply` | `call` |
 | `MirrorRehome` | `call` |

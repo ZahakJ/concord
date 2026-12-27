@@ -1150,6 +1150,7 @@ export const api = {
   forgetPastPicture: (id) => call("ForgetPastPicture", id),
   chronicleLocateExport: (guildID, dir) => call("ChronicleLocateExport", guildID, dir),
   chronicleLocatedExport: (guildID) => call("ChronicleLocatedExport", guildID),
+  chronicleExportAdopt: (guildID) => call("ChronicleExportAdopt", guildID),
 };
 
 // Shared SSE connection for the browser transport. EventSource can't set

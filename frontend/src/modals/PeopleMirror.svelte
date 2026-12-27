@@ -33,15 +33,51 @@
   let locating = $state(false);
   let locateErr = $state("");
   let canBrowse = $state(false);
+  // With no map: the core's own search for the export, in the folder the
+  // import was made from ("searching", "gone", "unknown"), and that folder.
+  let search = $state("");
+  let remembered = $state("");
+  let adopting = $state(false);
 
+  function readLocated() {
+    return api.chronicleLocatedExport(S.activeGuildId).then((r) => {
+      located = r?.dir ? r : null;
+      search = located ? "" : r?.search || "";
+      remembered = r?.remembered || "";
+      if (located && !dir) dir = located.dir;
+      if (!located && !dir && remembered) dir = remembered;
+    }).catch(() => {});
+  }
   $effect(() => {
     if (part !== "export") return;
-    api.chronicleLocatedExport(S.activeGuildId).then((r) => {
-      located = r?.dir ? r : null;
-      if (located && !dir) dir = located.dir;
-    }).catch(() => {});
+    readLocated();
     api.canChooseFolder().then((v) => (canBrowse = !!v)).catch(() => (canBrowse = false));
   });
+  // While the core reads the export, ask again now and then: the answer
+  // opens invites without the owner doing anything.
+  $effect(() => {
+    if (part !== "export" || search !== "searching") return;
+    const t = setInterval(async () => {
+      await readLocated();
+      if (search !== "searching") onApplied?.();
+    }, 3000);
+    return () => clearInterval(t);
+  });
+  async function adopt() {
+    if (adopting) return;
+    adopting = true;
+    try {
+      await api.chronicleExportAdopt(S.activeGuildId);
+      await readLocated();
+      await refreshChronLinks().catch(() => {});
+      onApplied?.();
+      flash("The register now uses the export", "success");
+    } catch (e) {
+      flash(e);
+    } finally {
+      adopting = false;
+    }
+  }
   $effect(() => {
     if (part === "matches") loadMirrorAuthors();
   });
@@ -102,6 +138,7 @@
     locateErr = "";
     try {
       located = await api.chronicleLocateExport(S.activeGuildId, path);
+      search = "";
       editing = false;
       await refreshChronLinks();
       onApplied?.();
@@ -168,7 +205,23 @@
 {:else if part === "export"}
   <section data-testid="locate-export">
     <h4>The export</h4>
-    {#if located && !editing}
+    {#if located?.auto && !editing}
+      <p class="body" title={located.dir} data-testid="export-found">
+        Found by itself in <strong>{folder(located.dir)}</strong>, where you imported it from: {plural(located.authors, "author")}, {located.withIds} with
+        their Discord account. Invites are open. Kept on this device only.
+        <button type="button" class="text" onclick={() => (editing = true)} title="Point at the export folder, if this is not it">Locate again</button>
+      </p>
+      <p class="body">
+        The register doesn't use it yet: names have no ids to hold them back by, and bots aren't held back for everyone. Your first invite updates it, or
+        <button type="button" class="text strong" disabled={adopting} onclick={adopt} data-testid="export-adopt">{adopting ? "Updating…" : "update the register now"}</button>
+        <InfoDot label="What updating the register does" text="It publishes the next edition of the register to the guild, signed by you: every name gets its id, and each bot from the export is held back, with a line in the guild's log. Nothing is published until you press it or send your first invite." />
+      </p>
+    {:else if search === "searching" && !editing}
+      <p class="body" data-testid="export-searching" title={remembered}>
+        Reading the export in <strong>{folder(remembered)}</strong>, where you imported this history from. Invites open when it's done; there is nothing
+        to do.
+      </p>
+    {:else if located && !editing}
       <p class="body" title={located.dir}>
         Read from <strong>{folder(located.dir)}</strong>: {plural(located.authors, "author")}, {located.withIds} with their Discord account.
         Kept on this device only.
@@ -176,6 +229,11 @@
       </p>
       <p class="body faint-line">Locate again if the folder moved: requests then show the account the export recorded for each name.</p>
     {:else}
+      {#if search === "gone" && remembered}
+        <p class="body" data-testid="export-gone" title={remembered}>
+          You imported this history from <strong>{folder(remembered)}</strong>, and that folder is gone or no longer holds the same export.
+        </p>
+      {/if}
       <p class="body">
         Point at the export this archive was made from: requests then show the account it recorded for each name, and you can invite people.
         <InfoDot label="What reading the export does" text="Concord reads it again without importing anything and keeps, on this device only, which Discord account wrote as which author. A message link from another guild is then refused." />

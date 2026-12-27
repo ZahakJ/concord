@@ -945,7 +945,7 @@ func (s *Service) custodyDefaults(guildID string, next *linkTable, arch, m chron
 		return nil
 	}
 	pids := next.pidIndex(n)
-	amap, _ := s.loadAuthorMap(guildID)
+	amap := s.signingAuthorMap(guildID)
 	if amap != nil && amap.Chronicle != next.Chronicle {
 		amap = nil
 	}

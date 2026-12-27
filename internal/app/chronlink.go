@@ -2305,7 +2305,10 @@ func (s *Service) confirmClaim(guildID, member, claimID, basis, pastedText, mess
 	}
 	// The full-size picture, when the export is located and still holds it
 	// (2.9 source 1). Made only here, for the persona being linked.
-	picture := s.ownerLinkPicture(guildID, amap, c.Claim.Author)
+	// What the entry takes from the export comes from the map the owner
+	// adopted, never from one the core found and he has not (signingAuthorMap).
+	smap := s.signingAuthorMap(guildID)
+	picture := s.ownerLinkPicture(guildID, smap, c.Claim.Author)
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		if len(others) > 0 {
 			// The owner's act is never refused for a full list: the oldest
@@ -2337,8 +2340,8 @@ func (s *Service) confirmClaim(guildID, member, claimID, basis, pastedText, mess
 			}
 		}
 		e := linkEntry{Author: c.Claim.Author, Key: c.Claim.Key, Evidence: []linkEvidence{ev}, Picture: picture}
-		if amap != nil {
-			if ma, ok := amap.author(c.Claim.Author); ok && ma.discordID() != "" {
+		if smap != nil {
+			if ma, ok := smap.author(c.Claim.Author); ok && ma.discordID() != "" {
 				e.DiscordID = ma.discordID()
 				if d, err := cleanDiscordName(ma.Name); err == nil {
 					e.Discord = d
@@ -2455,7 +2458,7 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 	var reuse map[string]linkID
 	next := linkTable{V: linkVersion, Guild: guildID, Chronicle: chronID, Seq: 1,
 		Signer: s.id.Fingerprint(), SignerKey: s.id.PublicKey(), Links: []linkEntry{}}
-	if amap, _ := s.loadAuthorMap(guildID); amap != nil && amap.Chronicle == chronID {
+	if amap := s.signingAuthorMap(guildID); amap != nil && amap.Chronicle == chronID {
 		next.DiscordServer = amap.DiscordServer
 	}
 	// The next edition beats both the table held and every edition this

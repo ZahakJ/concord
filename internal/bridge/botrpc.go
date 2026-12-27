@@ -103,6 +103,7 @@ var humanOnly = map[string]string{
 	"ChronicleLinkPick":         whyCustody,
 	"ChronicleLinkCheckedBatch": whyCustody,
 	"ChronicleLinkSettle":       whyCustody,
+	"ChronicleExportAdopt":      whyCustody,
 	"ChronicleLinkDecline":      whyCustody,
 	"ChronicleLinkRemove":       whyCustody,
 	// Blind offers: giving a name, and the member's answer to one.

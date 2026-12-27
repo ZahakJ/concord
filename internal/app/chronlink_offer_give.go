@@ -422,6 +422,11 @@ func (s *Service) ChronicleOfferInvite(guildID string, author int) (InviteHandLi
 		return InviteHandLine{}, err
 	}
 	s.purgeInvites(guildID)
+	// Giving by invite is his act; it adopts a found map, so the name has
+	// its id to hold (chronlink_autolocate.go).
+	if err := s.adoptFoundMap(guildID); err != nil {
+		return InviteHandLine{}, err
+	}
 	s.ensureLinkIDs(guildID)
 	v := s.guildLinkView(guildID)
 	amap, _ := s.loadAuthorMap(guildID)

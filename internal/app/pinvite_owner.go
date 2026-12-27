@@ -134,6 +134,12 @@ func pinvLife(life time.Duration) (time.Duration, error) {
 }
 
 func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration, linkBase, supersedes string) (InviteOutboxLine, error) {
+	// An invite is redeemed into the register, which must name the Discord
+	// server and the name: minting is the owner's act that adopts a map the
+	// core found (chronlink_autolocate.go).
+	if err := s.adoptFoundMap(guildID); err != nil {
+		return InviteOutboxLine{}, err
+	}
 	life, err := pinvLife(life)
 	if err != nil {
 		return InviteOutboxLine{}, err

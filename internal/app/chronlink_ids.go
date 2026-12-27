@@ -263,7 +263,7 @@ func authorUser(e authorMapEntry, name string) string {
 // re-import keeps each account's pid and commitment. Nothing is made for an
 // author whose pid would collide with another's.
 func (s *Service) fillIDs(guildID string, next *linkTable, m chronicleManifest, reuse map[string]linkID) {
-	amap, _ := s.loadAuthorMap(guildID)
+	amap := s.signingAuthorMap(guildID)
 	if amap == nil || amap.Chronicle != next.Chronicle {
 		return
 	}
@@ -384,7 +384,7 @@ func (s *Service) ensureLinkIDs(guildID string) {
 		return
 	}
 	m, chronID, ok := s.guildChronicle(guildID)
-	amap, _ := s.loadAuthorMap(guildID)
+	amap := s.signingAuthorMap(guildID)
 	if !ok || amap == nil || amap.Chronicle != chronID {
 		return
 	}

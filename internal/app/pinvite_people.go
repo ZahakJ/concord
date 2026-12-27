@@ -88,6 +88,9 @@ const (
 	// it does not know which Discord account wrote as any name. Locate the
 	// export fixes it.
 	inviteWhyNoExport = "noexport"
+	// inviteWhySearching: no author map yet, and the core is reading the
+	// folder the import was made from to make one (chronlink_autolocate.go).
+	inviteWhySearching = "searching"
 	// inviteWhyNoServer: the map has no Discord server id to bind a link to.
 	inviteWhyNoServer = "noserver"
 	// inviteWhyMirror: the name is not in the export; it writes in the old
@@ -158,7 +161,14 @@ func (s *Service) InvitesWhyNot(guildID string, author int) (string, error) {
 		return "", err
 	}
 	amap, _ := s.loadAuthorMap(guildID)
-	return s.inviteWhyNot(s.guildLinkView(guildID), amap, author), nil
+	why := s.inviteWhyNot(s.guildLinkView(guildID), amap, author)
+	if why == inviteWhyNoExport {
+		s.kickAutoLocate(guildID)
+		if st, _ := s.exportSearchState(guildID); st == exportSearching {
+			why = inviteWhySearching
+		}
+	}
+	return why, nil
 }
 
 // personInvites is each author's newest invite, for People.

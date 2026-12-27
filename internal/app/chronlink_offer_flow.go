@@ -488,7 +488,8 @@ func (s *Service) foldOffers(guildID string) {
 	if len(folds) == 0 {
 		return
 	}
-	amap, _ := s.loadAuthorMap(guildID)
+	// Only an adopted map lends the entry its export facts (signingAuthorMap).
+	amap := s.signingAuthorMap(guildID)
 	var made []fold
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		made = made[:0]

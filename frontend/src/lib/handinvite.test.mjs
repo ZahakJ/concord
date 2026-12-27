@@ -42,7 +42,7 @@ eq(
 );
 
 // Every reason the core gives has its own plain sentence, naming the person.
-for (const code of ["noexport", "noserver", "mirror", "bot", "deleted", "noid", "linked", "retired", "offered"]) {
+for (const code of ["noexport", "searching", "noserver", "mirror", "bot", "deleted", "noid", "linked", "retired", "offered"]) {
   const w = whyNot(code, "Rami");
   eq(w.length > 20 && w !== whyNot("someday", "Rami"), true, `${code} has its own words`);
   eq(/Manage says why/.test(w), false, `${code} says the reason, not where to look`);
@@ -57,6 +57,7 @@ eq(refusedCode(null), "", "nothing");
 eq(whyNobody("noexport").includes("locate the export"), true, "the page says what to do");
 eq(whyNobody("noserver").includes("Locate the export again"), true, "and for a map with no guild id");
 eq(whyNobody(""), "", "nothing to say");
+eq(/locate/i.test(whyNot("searching", "Rami")) || /locate/i.test(whyNobody("searching")), false, "while the core reads the export, no Locate step is asked for");
 
 if (fails) {
   console.error(`${fails} failed`);

@@ -133,11 +133,23 @@
     const ix = authorIx;
     void S.chronLinks; // asked again when the links are read again (a Locate refreshes them)
     let live = true;
-    api
-      .invitesWhyNot(gid, ix)
-      .then((c) => live && (inviteWhyNot = c || ""))
-      .catch(() => {});
-    return () => (live = false);
+    let timer = 0;
+    // While the core reads the export by itself, ask again now and then:
+    // Invite opens when the read is done, with nothing to press.
+    const ask = () =>
+      api
+        .invitesWhyNot(gid, ix)
+        .then((c) => {
+          if (!live) return;
+          inviteWhyNot = c || "";
+          if (inviteWhyNot === "searching") timer = setTimeout(ask, 3000);
+        })
+        .catch(() => {});
+    ask();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   });
   let inviting = $state(false);
   async function invite() {

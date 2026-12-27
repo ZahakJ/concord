@@ -104,8 +104,15 @@ type PeopleView struct {
 	// device put it back.
 	Restored uint64 `json:"restored,omitempty"`
 	// InviteWhyNot: nobody can be invited, for a reason of the whole
-	// archive (inviteWhyNoExport, inviteWhyNoServer).
+	// archive (inviteWhyNoExport, inviteWhyNoServer, inviteWhySearching).
 	InviteWhyNot string `json:"inviteWhyNot,omitempty"`
+	// ExportSearch, with no author map: where the core's own search for the
+	// export stands (exportSearching, exportGone, exportUnknown), and
+	// ExportDir the folder it reads or looked in. "found" with a map the
+	// core found and the owner has not adopted (ChronicleExportAdopt):
+	// invites and bot flags use it, the register does not yet.
+	ExportSearch string `json:"exportSearch,omitempty"`
+	ExportDir    string `json:"exportDir,omitempty"`
 	// Bots is how many bot names People leaves out of Names; BotNames are
 	// they, for the owner who opens one on purpose (a webhook that was a
 	// person, a name the export flagged wrongly) to release or give it.
@@ -138,12 +145,20 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 	var stats map[int]*AuthorStat
 	switch {
 	case amap == nil:
+		s.kickAutoLocate(guildID)
+		out.ExportSearch, out.ExportDir = s.exportSearchState(guildID)
 		out.InviteWhyNot = inviteWhyNoExport
+		if out.ExportSearch == exportSearching {
+			out.InviteWhyNot = inviteWhySearching
+		}
 		if st, err := s.ChronicleAuthorStats(guildID); err == nil && st.Archive == chronID {
 			stats = st.Authors
 		}
 	case amap.DiscordServer == "":
 		out.InviteWhyNot = inviteWhyNoServer
+	}
+	if amap != nil && amap.Auto {
+		out.ExportSearch, out.ExportDir = exportFound, amap.Dir
 	}
 	self := s.id.Fingerprint()
 	names := map[string]string{}
@@ -254,6 +269,9 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		}
 		if i < n {
 			r.InviteWhyNot = s.inviteWhyNot(v, amap, i)
+			if r.InviteWhyNot == inviteWhyNoExport && out.InviteWhyNot == inviteWhySearching {
+				r.InviteWhyNot = inviteWhySearching
+			}
 		} else {
 			r.InviteWhyNot = inviteWhyMirror
 		}
@@ -407,6 +425,8 @@ func (s *Service) ChronicleLinkCheckedBatch(guildID string) (int, error) {
 	}
 	var list []made
 	now := time.Now().Unix()
+	// The entries' export facts come from an adopted map only.
+	smap := s.signingAuthorMap(guildID)
 	for _, p := range batch {
 		post, err := s.botEvidencePost(guildID, p.Claim)
 		if err != nil {
@@ -417,8 +437,8 @@ func (s *Service) ChronicleLinkCheckedBatch(guildID string) (int, error) {
 		if p.Claim.Pid != "" {
 			ev.Accept2, ev.Name, ev.Portrait = p.Claim.Sig2, p.Claim.Name, p.Claim.Portrait
 		}
-		mk := made{ev: ev, claim: p.Claim, pic: s.ownerLinkPicture(guildID, amap, p.Claim.Author), pid: v.pid(p.Claim.Author), member: identity.FingerprintOf(p.Claim.Key)}
-		if ma, ok := amap.author(p.Claim.Author); ok && ma.discordID() != "" {
+		mk := made{ev: ev, claim: p.Claim, pic: s.ownerLinkPicture(guildID, smap, p.Claim.Author), pid: v.pid(p.Claim.Author), member: identity.FingerprintOf(p.Claim.Key)}
+		if ma, ok := smap.author(p.Claim.Author); ok && ma.discordID() != "" {
 			mk.dID = ma.discordID()
 			if d, err := cleanDiscordName(ma.Name); err == nil {
 				mk.dName = d

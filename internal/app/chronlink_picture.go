@@ -129,9 +129,9 @@ func (s *Service) ChronicleLinkAttachPictures(guildID string) (int, error) {
 	if err := s.requireOwner(guildID); err != nil {
 		return 0, err
 	}
-	amap, _ := s.loadAuthorMap(guildID)
+	amap := s.signingAuthorMap(guildID)
 	if amap == nil || amap.Dir == "" {
-		return 0, fmt.Errorf("app: locate the export first (Migration, Locate the export)")
+		return 0, fmt.Errorf("app: locate the export first, or update the register from the one Concord found (People)")
 	}
 	errNone := errors.New("none")
 	n := 0
