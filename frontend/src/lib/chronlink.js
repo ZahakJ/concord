@@ -201,10 +201,20 @@ export function linkedFace(link, archive, live) {
 // owner made the export, so his own persona is one tap ("self": claim and
 // confirm on basis self together, 2.5). A member is normally linked by the
 // personal invite they joined with; asking by code is for one who joined
-// without one ("code"). Anyone else is offered nothing.
-export function claimOffer({ isOwner, canClaim }) {
+// without one ("code"). Anyone else is offered nothing. A self link rests on
+// the owner's word alone, so once he is linked to one old name he is offered
+// no other (ownerLinked); the core refuses it too.
+export function claimOffer({ isOwner, canClaim, ownerLinked = false }) {
   if (!canClaim) return "";
-  return isOwner ? "self" : "code";
+  if (isOwner) return ownerLinked ? "" : "self";
+  return "code";
+}
+
+// linkedElsewhere says whether the viewer is linked to an old name other
+// than this one.
+export function linkedElsewhere(links, authorIx, viewer) {
+  if (!viewer) return false;
+  return Object.values(links || {}).some((l) => l && l.member === viewer && l.author !== authorIx);
 }
 
 // nextLine is the one plain sentence under a claim that says what happens

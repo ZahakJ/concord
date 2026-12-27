@@ -17,6 +17,7 @@ import {
   liveNoticeShown,
   liveNoticeDismiss,
   claimOffer,
+  linkedElsewhere,
   nextLine,
   linkSelf,
   confirmedForMe,
@@ -183,6 +184,11 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   ok(claimOffer({ isOwner: true, canClaim: true }) === "self", "the owner: This is me");
   ok(claimOffer({ isOwner: false, canClaim: true }) === "code", "a member: the code flow");
   ok(claimOffer({ isOwner: true, canClaim: false }) === "" && claimOffer({ isOwner: false, canClaim: false }) === "", "no claim, no offer");
+  ok(claimOffer({ isOwner: true, canClaim: true, ownerLinked: true }) === "", "the owner already linked elsewhere: nothing offered");
+  const ls = linksByAuthor([{ author: 0, member: "OWN" }, { author: 3, member: "ALI" }]);
+  ok(linkedElsewhere(ls, 1, "OWN") === true, "linked to author 0, looking at 1: elsewhere");
+  ok(linkedElsewhere(ls, 0, "OWN") === false, "looking at his own linked name: not elsewhere");
+  ok(linkedElsewhere(ls, 1, "BOB") === false && linkedElsewhere(ls, 1, "") === false, "not linked: not elsewhere");
   const self = nextLine({ offer: "self", owner: "Avicenna", guild: "Benzene" });
   ok(/at once/.test(self) && !/code/.test(self), `the owner's next line: ${self}`);
   const code = nextLine({ offer: "code", owner: "Avicenna", guild: "Benzene", bridgeOn: false });

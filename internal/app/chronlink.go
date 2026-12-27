@@ -1659,6 +1659,13 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 	if l, ok := v.Links[author]; ok && l.KeyFpr == self {
 		return LinkClaimResult{}, fmt.Errorf("app: you are already linked to that author")
 	}
+	// The owner links himself with no evidence (2.5), so one old name is
+	// all he gets: a second would be anyone's he chose.
+	if s.IsGuildOwner(guildID, self) {
+		if err := ownerLinkedElsewhere(v, author, self); err != nil {
+			return LinkClaimResult{}, err
+		}
+	}
 	if v.HasTable && v.Table.Chronicle == curID && s.custodyClosed(guildID, v, author, v.pid(author), self) {
 		return LinkClaimResult{}, errClaimHeld
 	}
@@ -2190,6 +2197,9 @@ func (s *Service) confirmClaim(guildID, member, claimID, basis, pastedText, mess
 		if basis != basisSelf {
 			return fmt.Errorf("app: your own claim is confirmed as your own, with no post")
 		}
+		if err := ownerLinkedElsewhere(cv, c.Claim.Author, identity.FingerprintOf(c.Claim.Key)); err != nil {
+			return err
+		}
 	case basis == basisSelf:
 		return fmt.Errorf("app: only your own claim can be confirmed as yours")
 	case basis == basisWord:
@@ -2547,4 +2557,17 @@ func (s *Service) archiveLinks(guildID string, m chronicleManifest) map[int]*Chr
 		}
 	}
 	return out
+}
+
+// ownerLinkedElsewhere refuses the owner a self link while he is already
+// linked to another old name of the archive. A self link rests on nothing
+// but his word, so it is one name, the one he chose first; to move it he
+// unlinks that one.
+func ownerLinkedElsewhere(v linkView, author int, self string) error {
+	for a, l := range v.Links {
+		if a != author && l.KeyFpr == self {
+			return fmt.Errorf("app: you are already linked to another old name in this archive; unlink it first")
+		}
+	}
+	return nil
 }

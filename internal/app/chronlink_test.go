@@ -931,3 +931,24 @@ func FuzzExtractLinkCodes(f *testing.F) {
 		}
 	})
 }
+
+// The owner's self link rests on his word alone, so he gets one old name:
+// once linked, the core refuses him a claim on another, and a claim he made
+// on another before linking cannot be confirmed as his own.
+func TestChronLinkOwnerOneSelfLink(t *testing.T) {
+	c := newLinkCast(t)
+	early := c.claim(t, c.o, 1, "")
+	r := c.claim(t, c.o, 0, "")
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisSelf, "", ""); err != nil {
+		t.Fatalf("self confirm: %v", err)
+	}
+	if _, err := c.o.ChronicleLinkClaim("g1", c.chronID(), 1, ""); err == nil {
+		t.Fatal("the owner claimed a second old name after linking one")
+	}
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(early.ClaimID), early.ClaimID, basisSelf, "", ""); err == nil {
+		t.Fatal("the owner confirmed a second self link")
+	}
+	if linkedTo(c.o, 1) != "" {
+		t.Fatal("author 1 is linked")
+	}
+}
