@@ -67,10 +67,11 @@ test("an Instagram reel loads nothing from Meta until it is tapped, then plays i
   assert.deepEqual(bw.meta, [], "the reader's device asked Meta for nothing");
   assert.equal(await bBox.locator("iframe, img").count(), 0, "no frame and no picture before the tap");
   assert.ok(await bBox.getByText("Plays from Instagram · contacts Meta").isVisible(), "the placeholder says what a tap does");
-  const viewHref = await bBox.getByRole("link", { name: /View on Instagram/ }).getAttribute("href");
+  const viewHref = await bBox.getByRole("link", { name: "Open on Instagram" }).getAttribute("href");
   assert.equal(viewHref, `https://www.instagram.com/reel/${ID}/`, "our own link out, rebuilt from the id");
   const shape = await bBox.locator(".ig").evaluate((e) => e.getBoundingClientRect().height / e.getBoundingClientRect().width);
   assert.ok(shape > 1.7 && shape < 1.8, `the box is portrait, 9:16 (${shape.toFixed(2)})`);
+  assert.ok(!(await b.page.locator(".feed .msg").last().innerText()).includes("instagram.com/"), "the link's own line is not printed under the words");
 
   step("Bashir taps: the player loads from the rebuilt address and is shown once it speaks");
   await bBox.getByRole("button", { name: /^Play Instagram reel/ }).click();
@@ -81,8 +82,9 @@ test("an Instagram reel loads nothing from Meta until it is tapped, then plays i
   assert.equal(await frame.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-presentation");
   assert.equal(await frame.getAttribute("src"), EMBED);
 
-  step("Stop takes the player away and gives the placeholder back");
-  await bBox.getByRole("button", { name: "Stop" }).click();
+  step("Esc takes the player away and gives the placeholder back");
+  await bBox.getByRole("link", { name: "Open on Instagram" }).focus();
+  await b.page.keyboard.press("Escape");
   assert.equal(await bBox.locator("iframe").count(), 0, "the frame is gone");
   await bBox.getByRole("button", { name: /^Play Instagram reel/ }).waitFor({ state: "visible" });
 

@@ -2,7 +2,7 @@
 // link on instagram.com becomes a player, and the frame's address is rebuilt
 // from a checked id: nothing from the message reaches the iframe otherwise.
 import assert from "node:assert/strict";
-import { instagramPost, instagramID, igEmbed, igView } from "./embeds.js";
+import { instagramPost, instagramID, igEmbed, igView, igCrop, igMeasure, IG_HEADER } from "./embeds.js";
 import { cardLink, bodyLink, leadEmbed, placeLinkFirst } from "./linkcard.js";
 
 const ok = [
@@ -98,5 +98,26 @@ const above = placeLinkFirst(`the reel ${IG}`, IG);
 assert.equal(above, `${IG}\nthe reel`);
 assert.deepEqual(leadEmbed(above), { url: IG, rest: "the reel" });
 assert.equal(leadEmbed("https://www.instagram.com/someuser/\nwords"), null, "a profile link is not a player");
+
+// The crop, against heights measured on the live embed page.
+assert.equal(igMeasure(JSON.stringify({ type: "MEASURE", details: { height: 633 } })), 633);
+assert.equal(igMeasure(JSON.stringify({ type: "LOADING", details: {} })), 0);
+assert.equal(igMeasure({ type: "MEASURE", details: { height: 633 } }), 0, "only the page's JSON string");
+assert.equal(igMeasure("not json"), 0);
+// A reel at 340 and 280 wide: 54 + 425 + 154, 54 + 350 + 154.
+assert.deepEqual(igCrop("reel", 340, 633), { top: IG_HEADER, height: 425 });
+assert.deepEqual(igCrop("reel", 280, 558), { top: IG_HEADER, height: 350 });
+// A reel with no likes line: 54 + 425 + 130.
+assert.deepEqual(igCrop("reel", 340, 609), { top: IG_HEADER, height: 425 });
+// A square post with the likes line, and a landscape one (1.91:1).
+assert.deepEqual(igCrop("p", 340, 54 + 340 + 154), { top: IG_HEADER, height: 340 });
+assert.deepEqual(igCrop("p", 340, 54 + 178 + 154), { top: IG_HEADER, height: 178 });
+// Never taller than 4:5, and nothing of Instagram's chrome below.
+assert.ok(igCrop("p", 340, 54 + 425 + 130).height <= 425);
+// A height that fits no known layout, or none yet: the embed is shown whole.
+assert.equal(igCrop("reel", 340, 600), null, "the old stub's 600: too short for a 4:5 reel and its footer");
+assert.equal(igCrop("reel", 340, 0), null);
+assert.equal(igCrop("p", 340, 120), null);
+assert.equal(igCrop("reel", 0, 633), null);
 
 console.log(`instagram: ${ok.length + bad.length} links checked`);

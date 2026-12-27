@@ -169,3 +169,43 @@ test("reaction pill: a picture that fails falls back to the character", async ({
     await stitchPairs(dir, { page: m.page }).catch(() => stitchPairs(dir));
   }
 });
+
+// Real Instagram, reached from this machine: a reel (4:5 media, a 9:16
+// video letterboxed in it) and a square photo post, desktop and phone.
+// Skipped when Instagram cannot be reached.
+test("Instagram: only the media shows, cropped out of the embed page", async ({ world, assert, waitFor }) => {
+  const posts = [
+    ["reel", "https://www.instagram.com/reel/Cc6Rir3lIvB/"],
+    ["square", "https://www.instagram.com/p/C30DPiVOUPo/"],
+  ];
+  const [maya, tomas] = await world.peers(2, { names: ["Maya", "Tomas"] });
+  const g = await world.guild({ name: "Northwind", members: [maya, tomas], channels: ["mixing"] });
+  const ch = g.allChannels.find((c) => c.name === "mixing");
+  for (const [, link] of posts) await tomas.send(ch.id, link);
+  for (const viewport of [{ width: 1280, height: 1000 }, "phone"]) {
+    const phone = viewport === "phone";
+    const m = await maya.open({ viewport, scale: 2, quiet: [g.id] });
+    await m.openChannel("mixing", "Northwind");
+    for (const [name, link] of posts) {
+      const row = m.page.locator(".feed .msg", { has: m.page.locator(".igw") }).filter({ has: m.page.locator(`[data-link-href="${link}"]`) }).first();
+      await row.waitFor({ timeout: 20000 });
+      await row.evaluate((e) => e.scrollIntoView({ block: "center" }));
+      await row.getByRole("button", { name: /^Play Instagram/ }).click();
+      await waitFor(async () => (await row.locator("iframe.ready").count()) === 1, { timeout: 25000, message: `the ${name} player` });
+      await sleep(2500);
+      await row.evaluate((e) => e.scrollIntoView({ block: "center" }));
+      await sleep(400);
+      await m.page.mouse.move(2, 2);
+      await pairClip(m.page, {
+        dir, name: `instagram-${name}-${phone ? "phone" : "desktop"}`, tag, region: row, mark: row.locator(".igw"),
+        caption: `An Instagram ${name === "reel" ? "reel" : "square post"}${phone ? " on a phone" : ""}: only the media, no header, likes, comment box or link line.`,
+      });
+      if (tag === "after") {
+        assert.equal(await row.locator(".ig.cropped").count(), 1, `the ${name} is cropped`);
+        assert.ok(!(await row.innerText()).includes("instagram.com/"), "no raw link line");
+      }
+    }
+    await m.close();
+  }
+  if (tag === "after") await stitchPairs(dir).catch(() => {});
+});

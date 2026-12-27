@@ -76,3 +76,54 @@ export const igEmbed = (post) => `${igPath(post)}embed/`;
 export const igView = (post) => igPath(post);
 // The origin the player's messages come from.
 export const IG_ORIGIN = "https://www.instagram.com";
+
+// ---- Instagram's embed page, cropped to its media ----
+//
+// Measured on the live /embed/ page (December 2026) at 280 and 340 px wide:
+// a 54 px profile header, then the media box, the frame's width times the
+// media's aspect (4:5 for a reel, a 9:16 reel letterboxed inside it), then
+// "View more on Instagram", the actions, an optional likes line and the
+// comment box: 130 px, or 154 with the likes line.
+export const IG_HEADER = 54;
+const IG_FOOT_MIN = 130;
+const IG_FOOT_MAX = 154;
+// Instagram's media aspects run from 1.91:1 to 4:5 (height over width).
+const IG_ASPECT_MIN = 1 / 1.91;
+const IG_ASPECT_MAX = 1.25;
+
+// igMeasure reads the page height from the embed page's MEASURE message, or
+// 0. The message is a JSON string; anything else is ignored.
+export function igMeasure(data) {
+  if (typeof data !== "string" || data.length > 4096) return 0;
+  try {
+    const m = JSON.parse(data);
+    const h = m?.type === "MEASURE" ? Number(m.details?.height) : 0;
+    return Number.isFinite(h) && h > 0 && h < 20000 ? h : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// igCrop is the window onto the media: { top, height } in px, or null when
+// the page's height does not fit the layout above (Instagram changed it, or
+// it has not reported), and the embed is then shown whole. A reel's media is
+// 4:5; a post's is what the height leaves after the header and the longer
+// footer, so a post without a likes line loses at most 24 px of its foot
+// rather than showing Instagram's chrome.
+export function igCrop(kind, width, measured) {
+  if (!(width > 0) || !(measured > 0)) return null;
+  const min = IG_HEADER + width * IG_ASPECT_MIN + IG_FOOT_MIN;
+  if (measured < min) return null;
+  if (kind === "reel") {
+    const h = Math.round(width * IG_ASPECT_MAX);
+    const foot = measured - IG_HEADER - h;
+    return foot >= IG_FOOT_MIN - 2 && foot <= IG_FOOT_MAX + 40 ? { top: IG_HEADER, height: h } : null;
+  }
+  const h = measured - IG_HEADER - IG_FOOT_MAX;
+  if (h < width * IG_ASPECT_MIN - 2 || h > width * IG_ASPECT_MAX + IG_FOOT_MAX - IG_FOOT_MIN + 2) return null;
+  return { top: IG_HEADER, height: Math.round(Math.min(h, width * IG_ASPECT_MAX)) };
+}
+
+// How much wider than the box a reel's frame is drawn, so that the 9:16
+// video inside its 4:5 media box fills the box's width: 1 / (5/4 * 9/16).
+export const IG_REEL_WIDEN = 1 / (1.25 * (9 / 16));

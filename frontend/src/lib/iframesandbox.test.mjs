@@ -60,9 +60,9 @@ const ig = readFileSync(join(root, "InstagramEmbed.svelte"), "utf8");
   assert.match(frames[0], /sandbox="allow-scripts allow-same-origin allow-presentation"/, "InstagramEmbed: YouTube's sandbox, exactly");
   assert.ok(/\{#if [^}]*playing[^}]*\}[\s\S]*?<iframe/.test(ig), "InstagramEmbed: the frame exists only once played");
   assert.ok(!/<img\b/.test(ig), "InstagramEmbed: no picture from Meta before the tap");
-  assert.match(ig, /<a\b[^>]*href=\{igView\(post\)\}[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>\s*View on Instagram/,
-    "InstagramEmbed: View on Instagram is a link of ours");
-  assert.match(ig, /e\.origin === IG_ORIGIN && frame && e\.source === frame\.contentWindow/, "InstagramEmbed: only its own frame's messages count");
+  assert.match(ig, /<a\b[^>]*href=\{igView\(post\)\}[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*aria-label="Open on Instagram"/,
+    "InstagramEmbed: Open on Instagram is a link of ours");
+  assert.match(ig, /e\.origin !== IG_ORIGIN \|\| !frame \|\| e\.source !== frame\.contentWindow\) return/, "InstagramEmbed: only its own frame's messages count");
 }
 const msg = readFileSync(join(root, "Message.svelte"), "utf8");
 for (const m of msg.matchAll(/<YouTubeEmbed\b[^>]*>/g)) assert.match(m[0], /autoload=\{false\}/, "a message never loads Google's thumbnail by itself");

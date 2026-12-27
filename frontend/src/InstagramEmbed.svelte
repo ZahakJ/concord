@@ -10,12 +10,18 @@
   // YouTube's: it may not open windows or navigate the app, so leaving for
   // Instagram is the caption's link, ours.
   //
-  // The box is portrait, sized for a reel, and keeps one size from poster to
-  // player, so nothing in the feed moves when it starts.
+  // Only the media shows. The embed page draws a profile header, a "View
+  // more" line, likes and a comment box around it; the frame is cross-origin,
+  // so the box crops it instead: the frame is lifted by the header's height
+  // and the box ends where the media does. Instagram's media box is the
+  // frame's width times the media's aspect, 4:5 for a reel (a 9:16 reel is
+  // letterboxed inside it). A post's aspect is read from the height the
+  // embed page reports (MEASURE). When that height does not fit the known
+  // layout, the uncropped embed is shown whole, as before.
   //
   // `url` rides on the box as data-link-href so holding or right-clicking it
   // offers Open link / Copy link like any other link.
-  import { igEmbed, igView, IG_ORIGIN } from "./lib/embeds.js";
+  import { igEmbed, igView, IG_ORIGIN, igCrop, igMeasure, IG_REEL_WIDEN } from "./lib/embeds.js";
   import PlayGlyph from "./PlayGlyph.svelte";
 
   let { post, url = "" } = $props();
@@ -33,11 +39,23 @@
   const PLAYER_WAIT_MS = 10000;
   let loaded = $state(false);
   let reached = $state(false);
+  // The embed page's own height, from its MEASURE message, and the box's width.
+  let measured = $state(0);
+  let w = $state(0);
+  // A reel's media box is 4:5 with a 9:16 video letterboxed in it. The frame
+  // is made wider than the box from the start (the height it reports is for
+  // that width), so that the video alone fills the box's width at 9:16, and
+  // centred; a post's frame is the box's width.
+  const reel = $derived(post.kind === "reel");
+  const fw = $derived(reel ? Math.round(w * IG_REEL_WIDEN) : w);
+  const crop = $derived(igCrop(post.kind, fw, measured));
+  const shift = $derived(reel ? Math.round((fw - w) / 2) : 0);
   const ready = $derived(playing && loaded && reached && !stalled);
 
   function play() {
     playing = true;
     loaded = reached = false;
+    measured = 0;
     stalled = typeof navigator !== "undefined" && navigator.onLine === false;
   }
   function stop() {
@@ -49,7 +67,10 @@
   $effect(() => {
     if (!playing || stalled) return;
     const onMsg = (e) => {
-      if (e.origin === IG_ORIGIN && frame && e.source === frame.contentWindow) reached = true;
+      if (e.origin !== IG_ORIGIN || !frame || e.source !== frame.contentWindow) return;
+      reached = true;
+      const h = igMeasure(e.data);
+      if (h) measured = h;
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
@@ -75,7 +96,16 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <figure class="igw" aria-label={label} onkeydown={onKey}>
-  <div class="ig" data-link-href={url || null} bind:this={box}>
+  <div
+    class="ig"
+    class:cropped={ready && crop}
+    class:reel
+    class:whole={ready && !crop && measured > 0}
+    style:height={ready && crop ? `${crop.height}px` : ready && measured > 0 ? `${measured}px` : null}
+    data-link-href={url || null}
+    bind:this={box}
+    bind:clientWidth={w}
+  >
     {#if playing && !stalled}
       <iframe
         bind:this={frame}
@@ -85,6 +115,11 @@
         allowfullscreen
         sandbox="allow-scripts allow-same-origin allow-presentation"
         class:ready
+        scrolling="no"
+        style:top={ready && crop ? `-${crop.top}px` : null}
+        style:left={shift ? `-${shift}px` : null}
+        style:width={shift ? `${fw}px` : null}
+        style:height={ready && measured > 0 ? `${measured}px` : null}
         onload={() => (loaded = true)}
       ></iframe>
       {#if !ready}
@@ -102,17 +137,13 @@
         <span class="pnote">Plays from Instagram · contacts Meta</span>
       </button>
     {/if}
+    <!-- One small way out to Instagram, ours, on hover or focus; on a phone,
+           holding the box offers Open link. Esc stops the player. -->
+    <a class="open" href={igView(post)} target="_blank" rel="noopener noreferrer" aria-label="Open on Instagram" title="Open on Instagram"
+      >Instagram<svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5h6.5V10 M12.5 3.5 4 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg></a
+    >
   </div>
-  <figcaption class="cap">
-    <span class="src">
-      <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="none" stroke="currentColor" stroke-width="2" /><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2" /><circle cx="17.5" cy="6.5" r="1.3" fill="currentColor" /></svg>
-      <span>Instagram</span>
-    </span>
-    {#if playing}
-      <button type="button" class="stop" onclick={stop}>Stop</button>
-    {/if}
-    <a class="watch" href={igView(post)} target="_blank" rel="noopener noreferrer">View on Instagram<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5h6.5V10 M12.5 3.5 4 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg></a>
-  </figcaption>
+
 </figure>
 
 <style>
@@ -123,7 +154,7 @@
   .ig {
     position: relative;
     width: 100%;
-    aspect-ratio: 9 / 16;
+    aspect-ratio: 4 / 5;
     border-radius: var(--radius-md);
     overflow: hidden;
     /* Clips the player's own layers to the rounded corners in Chromium. */
@@ -143,6 +174,25 @@
   }
   iframe.ready {
     opacity: 1;
+  }
+  /* Cropped: the box is the media's height and the frame, as tall as the
+     whole embed page, is lifted by the header. Whole: the uncropped embed at
+     its own height, so it never scrolls inside the box. */
+  .ig.reel {
+    aspect-ratio: 9 / 16;
+  }
+  .ig.cropped,
+  .ig.whole {
+    aspect-ratio: auto;
+  }
+  /* Nothing of ours around the media once it shows: no edge, no ground. */
+  .ig.cropped {
+    border-color: transparent;
+    background: transparent;
+  }
+  .ig.cropped iframe,
+  .ig.whole iframe {
+    bottom: auto;
   }
   /* The poster contacts nobody: a dark field lit in Instagram's colours,
      the play mark, and one line saying what a tap does. */
@@ -258,43 +308,29 @@
     font-weight: 600;
     cursor: pointer;
   }
-  .cap {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 6px;
-    padding: 0 2px;
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-  }
-  .src {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-weight: 600;
-    color: var(--text);
-    margin-right: auto;
-  }
-  .watch,
-  .stop {
+  .open {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-2);
+    z-index: 2;
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    min-height: 28px;
-    padding: 0 2px;
-    font: inherit;
-    color: var(--text-muted);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.55);
+    backdrop-filter: blur(6px);
+    color: #fff;
+    font-size: var(--fs-small);
     text-decoration: none;
-    background: none;
-    border: 0;
-    cursor: pointer;
+    opacity: 0;
+    transition: opacity var(--dur-standard) ease;
   }
-  .watch:hover,
-  .stop:hover {
-    color: var(--text);
+  .ig:hover .open,
+  .open:focus-visible {
+    opacity: 1;
   }
-  .watch:focus-visible,
-  .stop:focus-visible,
+  .open:focus-visible,
   .again:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
