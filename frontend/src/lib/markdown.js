@@ -26,10 +26,13 @@ export const COLOR_NAMES = {
   gray: "#8a92a6",
 };
 
+// Control characters go as well (a tab and line ends stay): renderInline marks
+// what it has set aside with them, and a mark that arrives in the text would be
+// filled in as if it were its own, over and over.
 export function escapeHtml(s) {
   return s.replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+    /[&<>"'\x00-\x08\x0b\x0c\x0e-\x1f]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? "",
   );
 }
 
@@ -415,8 +418,12 @@ function dirLine(raw, html, opts) {
   return d ? `<span class="bidi-ln" dir="${d}">${html}</span>` : html;
 }
 
+// How many quotes to the end (>>>) may stand inside one another; what follows
+// is shown as typed. Each is a call of renderBlocks within the last.
+const MAX_QUOTES = 8;
+
 // Block rules (quotes, lists) over escaped text, line by line.
-function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
+function renderBlocks(s, mentionNames, customEmoji, refs, opts, quotes = 0) {
   const lines = s.split("\n");
   let out = "";
   // Open lists, outermost first: { kind: "ul"|"ol", indent }. A list item
@@ -430,11 +437,11 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     // Multi-line blockquote: >>> turns the rest of the message into one quote.
-    const bq3 = /^&gt;&gt;&gt;\s?([\s\S]*)$/.exec(line);
+    const bq3 = quotes < MAX_QUOTES && /^&gt;&gt;&gt;\s?([\s\S]*)$/.exec(line);
     if (bq3) {
       closeList();
       const rest = [bq3[1], ...lines.slice(i + 1)].join("\n");
-      out += `<blockquote>${renderBlocks(rest, mentionNames, customEmoji, refs, opts)}</blockquote>`;
+      out += `<blockquote>${renderBlocks(rest, mentionNames, customEmoji, refs, opts, quotes + 1)}</blockquote>`;
       return out;
     }
     // Headers # / ## / ### (mapped to h3–h5 so they stay chat-sized).

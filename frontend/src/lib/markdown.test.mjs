@@ -319,6 +319,31 @@ assert(out.includes(`<a href="${YTU}" class="link-short" dir="ltr" target="_blan
 assert(out.includes(">https://example.org</a>"), `other links stay whole: ${out}`);
 assert(renderMarkdown(`this one ${YTU} honestly`).includes(`>${YTU}</a>`), "without a card the URL is whole");
 
+// The marks renderInline sets aside its own work with are not taken from the
+// text: a few hundred of them grew one message to more than a browser holds.
+{
+  const code = "\x000\x00".repeat(40);
+  const link = "\x010\x01".repeat(40);
+  out = renderMarkdown(`\`${"&".repeat(140)}\` [${code}](https://a.example) ${link}`);
+  assert(out.length < 5000, `marks in the text are not filled in: ${out.length} characters`);
+}
+for (const n of [0, 1, 2, 3]) {
+  const mark = String.fromCharCode(n);
+  out = renderMarkdown(`a ${mark}0${mark} b`);
+  assert(out === "a 0 b", `a mark with nothing behind it: ${JSON.stringify(out)}`);
+}
+assert(renderMarkdown("a\tb").includes("a\tb"), "a tab stays");
+
+// Quotes within quotes stop somewhere, on one line or on many.
+for (const deep of [">>>".repeat(20000) + "a", ">>> a\n".repeat(20000)]) {
+  out = renderMarkdown(deep);
+  let open = 0;
+  let deepest = 0;
+  for (const t of out.match(/<\/?blockquote>/g)) deepest = Math.max(deepest, (open += t[1] === "/" ? -1 : 1));
+  assert(deepest <= 9, `quotes to the end nest a few deep at most: ${deepest}`);
+}
+assert(renderMarkdown(">>> a\n>>> b").match(/<blockquote>/g).length === 2, "a quote within a quote still shows");
+
 if (failures) {
   console.error(`${failures} failure(s)`);
   process.exit(1);
