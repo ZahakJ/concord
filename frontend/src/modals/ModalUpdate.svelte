@@ -16,7 +16,7 @@
   import { onMount, onDestroy } from "svelte";
   import { api } from "../lib/api.js";
   import { S, flash } from "../lib/state.svelte.js";
-  import { renderMarkdown } from "../lib/markdown.js";
+  import { sheetNotes, inlineRuns } from "../lib/releasenotes.js";
   import {
     progressWords,
     updateStage,
@@ -37,6 +37,9 @@
   const stage = $derived(updateStage(prog, install));
   const version = $derived(prog.version || info?.latest || "");
   const notes = $derived((info?.notes || "").trim());
+  // The notes as the What's new deck reads them: headlines and taglines,
+  // the markers read and never printed (releasenotes.js).
+  const sheet = $derived(notes ? sheetNotes(notes, version) : null);
 
   let timer;
   function poll() {
@@ -134,6 +137,8 @@
   const pct = $derived(stage === "downloading" ? Math.max(0, Math.min(100, prog.percent || 0)) : 100);
 </script>
 
+{#snippet runs(text)}{#each inlineRuns(text) as r, i (i)}{#if r.t === "strong"}<strong>{r.v}</strong>{:else if r.t === "em"}<em>{r.v}</em>{:else if r.t === "code"}<code>{r.v}</code>{:else}{r.v}{/if}{/each}{/snippet}
+
 <Modal title="Update Concord" {onClose}>
   <div class="upd" aria-live="polite">
     <div class="head">
@@ -151,7 +156,29 @@
     </div>
 
     {#if notes && (stage === "offer" || busy)}
-      <div class="notes md">{@html renderMarkdown(notes)}</div>
+      <div class="notes" data-testid="update-notes">
+        {#each sheet.lead as p, i (i)}<p class="lead">{@render runs(p)}</p>{/each}
+        {#if sheet.features.length}
+          <ul class="feats">
+            {#each sheet.features as f, i (i)}
+              <li>
+                <strong class="hl">{@render runs(f.headline)}</strong>
+                {#if f.tagline}<span class="tl">{@render runs(f.tagline)}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#each sheet.fine as s, i (i)}
+          <section class="fine">
+            <h4>{@render runs(s.title)}</h4>
+            {#if s.items.some((x) => x.kind === "li")}
+              <ul>{#each s.items as it, j (j)}<li>{@render runs(it.text)}</li>{/each}</ul>
+            {:else}
+              {#each s.items as it, j (j)}<p>{@render runs(it.text)}</p>{/each}
+            {/if}
+          </section>
+        {/each}
+      </div>
     {/if}
 
     {#if busy}
@@ -259,15 +286,72 @@
     color: var(--text-muted);
   }
   .notes {
-    max-height: 240px;
+    max-height: min(46vh, 420px);
     overflow: auto;
     padding: var(--sp-3) var(--sp-4);
     border: 1px solid var(--hairline);
     border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
-    font-size: var(--fs-compact);
+    font-size: var(--fs-ui);
     line-height: 1.5;
     color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .notes p,
+  .notes ul,
+  .notes h4 {
+    margin: 0;
+  }
+  .notes .lead {
+    color: var(--text);
+  }
+  .feats {
+    list-style: none;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .feats li {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-inline-start: var(--sp-3);
+    border-inline-start: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  .feats .hl {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .feats .tl {
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+  }
+  .fine h4 {
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+    margin-bottom: var(--sp-1);
+  }
+  .fine ul {
+    padding-inline-start: 1.1em;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .fine p {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  @media (max-width: 768px) {
+    .notes {
+      max-height: 56dvh;
+    }
   }
   .bar {
     position: relative;

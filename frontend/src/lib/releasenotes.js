@@ -252,3 +252,18 @@ export function plainText(text) {
     .map((r) => r.v)
     .join("");
 }
+
+// ---- the update sheet -----------------------------------------------------
+
+/** The notes as the update sheet shows them before the download: the lead,
+ *  each feature as its headline and tagline (the deck's words; the markers
+ *  are read, never shown), and the fine print word for word. The sheet's
+ *  view of the same markdown the What's new deck parses. */
+export function sheetNotes(md, version = "") {
+  const n = parseNotes(md, version);
+  return {
+    lead: n.lead,
+    features: n.features.map((f) => ({ headline: f.headline, tagline: f.tagline })),
+    fine: n.fine.map((f) => ({ title: f.title, items: f.items })),
+  };
+}

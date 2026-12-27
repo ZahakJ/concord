@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   parseNotes,
+  sheetNotes,
   chooseNotes,
   parseVersion,
   versionOfPath,
@@ -224,6 +225,23 @@ for (const f of files) {
       assert.ok(head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP", `${rel} is not a WebP file`);
     }
   }
+}
+
+// The update sheet never shows a marker: every published release's notes,
+// as the sheet reads them, carry no "<!--" anywhere (the 0.69.30 sheet
+// printed them raw).
+{
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "releases");
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".md"))) {
+    const md = fs.readFileSync(path.join(dir, f), "utf8");
+    const out = JSON.stringify(sheetNotes(md, versionOfPath(f)));
+    assert.ok(!out.includes("<!--") && !out.includes("-->"), `${f}: a marker reached the update sheet`);
+  }
+  const s = sheetNotes("Lead.\n\n## Pictures\n<!-- shot: picture-caption -->\n<!-- hero: attach -->\n<!-- headline: Say what a picture is -->\n<!-- tagline: A caption under every picture. -->\n- bullet\n\n## Also\n- small fix\n");
+  assert.deepEqual(s.lead, ["Lead."]);
+  assert.deepEqual(s.features, [{ headline: "Say what a picture is", tagline: "A caption under every picture." }]);
+  assert.equal(s.fine[0].title, "Also");
+  assert.equal(s.fine[0].items[0].text, "small fix");
 }
 
 console.log("releasenotes: ok");
