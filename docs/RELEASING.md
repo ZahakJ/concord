@@ -148,7 +148,7 @@ scrolls a text channel, a channel of pictures and a channel of link cards
 under the live Aurora pack, Aurora with snow, and an opaque pack, and
 screencasts every frame. It fails on a band (a strip of rows that differs from
 the reference while the rows around it match), on flicker in a region that
-does not move, and on composited layers over budget (6 viewports in all, 1.6
+does not move, and on composited layers over budget (16 viewports in all, 2.6
 for any one). It proves its own detector each run by planting a band in the
 page and finding it. Then it runs again while a throwaway process holds video
 memory down to 1.5 GB free, the condition a full-width band shipped under on

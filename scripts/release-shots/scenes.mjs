@@ -24,6 +24,49 @@ async function joinVoice(app, guild, channel) {
 }
 
 export const SCENES = [
+  {
+    version: "0.69.34",
+    name: "aurora-steady",
+    async run(k) {
+      // The Aurora pack, curtain mid-sweep, over a conversation with a
+      // picture in it: the backdrop that now holds a third of the video
+      // memory and looks the same.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas] });
+      const ch = g.allChannels[0].id;
+      await maya.sendRaw(ch, "Room tone is fixed on the second take. Bouncing the stems now.");
+      await tomas.sendRaw(ch, "Great. Can you send the cover art too? I want to check it against the dark theme.");
+      const png = fs.readFileSync(path.join(ROOT, "docs/media/social-preview.png")).toString("base64");
+      const m0 = await k.open(maya, { theme: "dark" });
+      const pic = await m0.page.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = 960;
+        c.height = 480;
+        c.getContext("2d").drawImage(img, 0, 0, 960, 480);
+        return c.toDataURL("image/jpeg", 0.85);
+      }, png);
+      await m0.close();
+      await maya.rpc("SendAttachment", ch, pic, 960, 480, "", false, "", "");
+      await maya.sendRaw(ch, "Here it is. The teal holds up.");
+      for (const theme of k.THEMES) {
+        const t = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 }, prefs: { themePack: "aurora", themeShine: true, themeFx: "" } });
+        await t.openChannel(g.allChannels[0].name, "Northwind");
+        await t.waitForMessage("The teal holds up.");
+        // The curtain where it crosses the conversation.
+        await t.page.evaluate(() => {
+          for (const a of document.getAnimations()) {
+            a.pause();
+            a.currentTime = a.animationName === "sheen-sweep" ? 5600 : a.animationName === "sheen-sweep-back" ? 9500 : 2500;
+          }
+        });
+        await k.capture(t, "aurora-steady", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 600 });
+        await t.close();
+      }
+    },
+  },
   // ---- 0.69.8 ---------------------------------------------------------------
   {
     version: "0.69.8",

@@ -44,13 +44,18 @@ import { areaDiff, decodePNG, findBands, rowDiff } from "../frames.mjs";
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
 const OUT = process.env.GPU_FRAMES_OUT || "";
 const VP = { width: 1536, height: 855 }; // the owner's window height, from his screenshot
-const LAYER_BUDGET = Number(process.env.GPU_LAYER_BUDGET || 6); // viewports of composited area, all layers
-const LAYER_MAX = Number(process.env.GPU_LAYER_MAX || 1.6); // viewports, any one layer
+const LAYER_BUDGET = Number(process.env.GPU_LAYER_BUDGET || 16); // viewports of composited area, all layers (measured 2026-12-27: Aurora 19.2 before the fix)
+const LAYER_MAX = Number(process.env.GPU_LAYER_MAX || 2.6); // viewports, any one layer (a snow sheet is 2.46; the old 220% backdrop sheets were 4.84)
 const SCENES = [
-  { name: "aurora", prefs: { themePack: "aurora", themeShine: true } },
-  { name: "aurora-snow", prefs: { themePack: "aurora", themeFx: "snow" } },
-  { name: "midnight", prefs: { themePack: "midnight" } },
+  { name: "aurora", prefs: { themePack: "aurora", themeShine: true, themeFx: "" } },
+  { name: "aurora-calm", prefs: { themePack: "aurora", themeShine: false, themeFx: "" } },
+  { name: "aurora-snow", prefs: { themePack: "aurora", themeShine: true, themeFx: "snow" } },
+  { name: "midnight", prefs: { themePack: "midnight", themeFx: "" } },
 ].filter((s) => !process.env.GPU_SCENES || process.env.GPU_SCENES.split(",").includes(s.name));
+// Levels of difference that count. Frames of a frozen scene are drawn the
+// same to the level, so any difference is real; a band brightened by a third
+// on a dark ground moves its pixels by 7 to 15 levels.
+const TOL = Number(process.env.GPU_TOL || 4);
 const PARA = "The second take is cleaner but the room tone drops out under the last line, so keep the first and patch the breath. ";
 
 // GPU memory nvidia-smi reports for headless Chromium GPU processes (MiB),
@@ -123,10 +128,22 @@ async function seed(world) {
 
 // Every composited layer that draws, with its size, its element and the
 // reasons it got a layer.
-async function layers(cdp) {
-  const got = new Promise((res) => cdp.once("LayerTree.layerTreeDidChange", (e) => res(e.layers || [])));
+async function layers(cdp, page) {
+  let latest = null;
+  const on = (e) => {
+    if (e.layers) latest = e.layers;
+  };
+  cdp.on("LayerTree.layerTreeDidChange", on);
   await cdp.send("LayerTree.enable");
-  const list = (await Promise.race([got, sleep(4000).then(() => null)])) || [];
+  // The tree is only sent when it changes: make a frame change it.
+  for (let i = 0; i < 20 && !latest; i++) {
+    await page.evaluate((i) => (document.documentElement.style.outlineColor = i % 2 ? "transparent" : "rgba(0,0,0,0)"), i);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await sleep(200);
+  }
+  await sleep(300);
+  cdp.off("LayerTree.layerTreeDidChange", on);
+  const list = latest || [];
   const out = [];
   for (const l of list) {
     if (!l.drawsContent) continue;
@@ -221,8 +238,8 @@ async function scrollCheck(app, cdp, channel, guild, { stops = 10 } = {}) {
     const a = decodePNG(await capture(cdp));
     await sleep(180);
     const b = decodePNG(await capture(cdp));
-    for (const band of findBands(rowDiff(b, a, feedRect))) findings.push({ kind: "band-at-rest", channel, stop: i, y0: band.y0 + feedRect.y, y1: band.y1 + feedRect.y });
-    const moved = areaDiff(b, a, feedRect);
+    for (const band of findBands(rowDiff(b, a, feedRect, TOL))) findings.push({ kind: "band-at-rest", channel, stop: i, y0: band.y0 + feedRect.y, y1: band.y1 + feedRect.y });
+    const moved = areaDiff(b, a, feedRect, TOL);
     if (moved > 0.01) findings.push({ kind: "feed-changed-at-rest", channel, stop: i, share: +moved.toFixed(4) });
   }
   await cdp.send("Page.stopScreencast");
@@ -238,9 +255,9 @@ async function scrollCheck(app, cdp, channel, guild, { stops = 10 } = {}) {
     if (img.w !== ref.w || img.h !== ref.h) continue;
     n++;
     for (const r of still) {
-      const share = areaDiff(img, ref, r);
+      const share = areaDiff(img, ref, r, TOL);
       if (share > 0.002) findings.push({ kind: "flicker", channel, frame: n, region: r.sel, share: +share.toFixed(4) });
-      for (const band of findBands(rowDiff(img, ref, r))) findings.push({ kind: "band", channel, frame: n, region: r.sel, y0: band.y0 + r.y, y1: band.y1 + r.y });
+      for (const band of findBands(rowDiff(img, ref, r, TOL))) findings.push({ kind: "band", channel, frame: n, region: r.sel, y0: band.y0 + r.y, y1: band.y1 + r.y });
     }
   }
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
@@ -262,7 +279,7 @@ test(
       const cdp = await app.ctx.newCDPSession(app.page);
       await cdp.send("DOM.enable");
       await cdp.send("DOM.getDocument", { depth: 0 });
-      const ls = await layers(cdp);
+      const ls = await layers(cdp, app.page);
       const vpArea = VP.width * VP.height;
       const total = ls.reduce((s, l) => s + l.w * l.h, 0);
       const mib = gpuProcessMiB();
@@ -278,6 +295,21 @@ test(
       log(`  ${scene.name}: ${rec.layers} layers, ${rec.layerViewports} viewports (${rec.layerMiB} MiB at 4 B/px), biggest ${rec.biggestViewports}; GPU process ${mib ?? "?"} MiB`);
       for (const t of rec.top) log(`    ${String(t.mib).padStart(6)} MiB ${t.w}x${t.h} ${t.name} [${t.reasons.join(", ")}]`);
       if (OUT) await app.page.screenshot({ path: path.join(OUT, `${scene.name}.png`) });
+      // GPU_LOOK_AT=ms[,ms]: every animation stopped at those instants and
+      // shot, so two builds can be compared picture for picture.
+      for (const t of (process.env.GPU_LOOK_AT || "").split(",").filter(Boolean)) {
+        await app.page.evaluate((t) => {
+          Document.prototype.hasFocus = () => false;
+          window.dispatchEvent(new Event("blur"));
+          document.activeElement?.blur?.();
+          for (const a of document.getAnimations()) {
+            a.pause();
+            a.currentTime = t;
+          }
+        }, Number(t));
+        await sleep(300);
+        if (OUT) await app.page.screenshot({ path: path.join(OUT, `${scene.name}-at-${t}.png`) });
+      }
       if (process.env.GPU_LAYERS_ONLY !== "1") {
         const results = [];
         for (const ch of channels) results.push(await scrollCheck(app, cdp, ch, "Northwind"));
@@ -301,7 +333,7 @@ test(
         const after = decodePNG(await capture(cdp));
         const still = await stillRects(app.page);
         const cols = still.find((r) => r.sel === "nav.cols") || still[0];
-        synthetic = findBands(rowDiff(after, before, cols)).map((b) => ({ y0: b.y0 + cols.y, y1: b.y1 + cols.y }));
+        synthetic = findBands(rowDiff(after, before, cols, TOL)).map((b) => ({ y0: b.y0 + cols.y, y1: b.y1 + cols.y }));
         log(`  planted band 235..465: detector found ${JSON.stringify(synthetic)}`);
         await app.page.evaluate(() => document.getElementById("__band")?.remove());
         await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });

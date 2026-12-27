@@ -11,7 +11,18 @@
 // event for `quiet` ms and no finger down (a held finger sends no scroll
 // events but is about to move).
 
-export const noScrollAnchor = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && !CSS.supports("overflow-anchor", "auto");
+//
+// WebKit counts even where it parses overflow-anchor (the 26.x test builds
+// report it): the shudder was seen there, on an iPhone, and a page that waits
+// for rest costs a reader nothing. Every iOS browser is WebKit, whatever its
+// name; desktop Chromium, Edge and Android say "Chrome" or "Android".
+export const noScrollAnchor = () => {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const webkit = /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg\/|Android/.test(ua);
+  const anchors = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("overflow-anchor", "auto");
+  return webkit || !anchors;
+};
 
 // Resolves once `el` has been still for `quiet` ms with no touch on it.
 // `signal` (an AbortSignal) gives up early and resolves too: the caller

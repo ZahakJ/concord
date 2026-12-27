@@ -39,6 +39,12 @@ try {
   assert.ok(Math.abs(bands[0].y0 - 117) <= 1 && Math.abs(bands[0].y1 - 233) <= 1, `band at ${bands[0].y0}..${bands[0].y1}`);
   assert.ok(areaDiff(band, ref, all) > 0.2);
 
+  // A faint band (a third brighter on a dark ground, about ten levels), at
+  // the tolerance the live check uses.
+  const faint = make("faint", "-region", `${W}x116+0+117`, "-evaluate", "add", "4%", "+region");
+  assert.equal(findBands(rowDiff(faint, ref, all, 4)).length, 1);
+  assert.deepEqual(findBands(rowDiff(make("same3"), ref, all, 4)), []);
+
   // A misregistered strip (the right picture drawn 9px out of place).
   const shifted = make("shift", "(", "+clone", "-crop", `${W}x60+0+150`, "+repage", ")", "-geometry", "+0+159", "-composite");
   assert.equal(findBands(rowDiff(shifted, ref, all)).length, 1);
