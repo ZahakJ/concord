@@ -28,7 +28,7 @@
   import { cardState, claimOffer, linkedElsewhere, linkSelf } from "./lib/chronlink.js";
   import { cardLines, privateLine } from "./lib/oldname.js";
   import { historyLine } from "./lib/people.js";
-  import { message as inviteMessage } from "./lib/handinvite.js";
+  import { message as inviteMessage, refusedCode, whyNot } from "./lib/handinvite.js";
 
   let {
     authorIx = -1,
@@ -121,6 +121,24 @@
   // one tap, ready to paste into a chat he knows is theirs. The same link
   // People mints; anything past the first link is managed there.
   const canInvite = $derived(isOwner && !bot && authorIx >= 0 && cs.state === "unclaimed" && !cs.closed);
+  // Why the core would refuse the invite, asked before it is offered, so the
+  // button is drawn off with the reason under it rather than failing.
+  let inviteWhyNot = $state("");
+  $effect(() => {
+    if (!canInvite) {
+      inviteWhyNot = "";
+      return;
+    }
+    const gid = S.activeGuildId;
+    const ix = authorIx;
+    void S.chronLinks; // asked again when the links are read again (a Locate refreshes them)
+    let live = true;
+    api
+      .invitesWhyNot(gid, ix)
+      .then((c) => live && (inviteWhyNot = c || ""))
+      .catch(() => {});
+    return () => (live = false);
+  });
   let inviting = $state(false);
   async function invite() {
     if (inviting) return;
@@ -141,7 +159,10 @@
       const msg = String(err?.message || err || "");
       const go = { label: "Manage", run: manage };
       if (/already has an invite/.test(msg)) flash(`${name} already has an invite out. Manage has New link.`, "info", go);
-      else if (/cannot be invited/.test(msg)) flash(`${name} can't get a personal invite yet. Manage says why.`, "info", go);
+      else if (/cannot be invited/.test(msg)) {
+        inviteWhyNot = refusedCode(msg) || "unknown";
+        flash(whyNot(inviteWhyNot, name), "info", go);
+      }
       else flash(err);
     } finally {
       inviting = false;
@@ -361,11 +382,22 @@
           <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf()} data-testid="arc-self">This is me</button>
         {/if}
         {#if canInvite}
-          <button type="button" class="plink" class:strong={offer !== "self"} disabled={inviting} onclick={invite} data-testid="arc-invite">
-            <Icon name="link" size={12} /> Invite
+          <button
+            type="button"
+            class="plink"
+            class:strong={offer !== "self" && !inviteWhyNot}
+            disabled={inviting || !!inviteWhyNot}
+            aria-describedby={inviteWhyNot ? `arc-invite-why-${authorIx}` : undefined}
+            onclick={invite}
+            data-testid="arc-invite"
+          >
+            <Icon name="link" size={12} /> {inviting ? "Making the link…" : "Invite"}
           </button>
         {/if}
       </div>
+      {#if canInvite && inviteWhyNot}
+        <p class="say" id="arc-invite-why-{authorIx}" data-testid="arc-invite-why">{whyNot(inviteWhyNot, name)}</p>
+      {/if}
     {:else if offer === "code"}
       <div class="acts">
         <button type="button" class="plink strong" onclick={claim} data-testid="arc-claim">This was me</button>

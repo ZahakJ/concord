@@ -76,3 +76,47 @@ export function triesLine(inv) {
 export function message(l, guild) {
   return `${l.name}, this is your personal invite to ${guild} on Concord. It works once, until ${l.expires}; don't pass it on. ${l.url}`;
 }
+
+// whyNot says, in words, why the core will not mint a name a personal link:
+// code is the core's reason (InvitesWhyNot, a People row's inviteWhyNot, or
+// the one in a refused mint). The rule is the core's; this only names it.
+export function whyNot(code, name) {
+  const who = name || "This name";
+  switch (code) {
+    case "noexport":
+      return `Concord doesn't know which Discord account wrote as ${who} until you locate the export this history came from. Then invites open up.`;
+    case "noserver":
+      return "The located export doesn't say which Discord guild it came from, so no invite can be bound to it. Locate the export again.";
+    case "mirror":
+      return `${who} isn't in the export; they only write in the old guild through the mirror, so there is no recorded account to send an invite to.`;
+    case "bot":
+      return `${who} is a bot. Bots don't get personal invites.`;
+    case "deleted":
+      return `${who} is the name Discord gives a deleted account. Nobody is left behind it to invite.`;
+    case "noid":
+      return `The export doesn't record ${who}'s Discord account, so an invite couldn't be checked against it.`;
+    case "linked":
+      return `${who} is already linked to a member.`;
+    case "retired":
+      return `${who} is retired in the register, so it can't be handed to anyone.`;
+    case "offered":
+      return `${who} is offered to a member. Take the offer back first to invite someone instead.`;
+  }
+  return code ? `${who} can't get a personal invite.` : "";
+}
+
+// refusedCode is the core's reason in a refused mint ("… cannot be invited
+// (noid)"), or "".
+export function refusedCode(msg) {
+  const m = /cannot be invited \(([a-z]+)\)/.exec(String(msg || ""));
+  return m ? m[1] : "";
+}
+
+// whyNobody is the People page's line when no name can be invited, for a
+// reason of the whole archive (the view's inviteWhyNot).
+export function whyNobody(code) {
+  if (code === "noexport")
+    return "Nobody can be invited yet: Concord doesn't know which Discord account wrote as which name until you locate the export this history came from, at the foot of this page.";
+  if (code === "noserver") return `Nobody can be invited yet. ${whyNot("noserver", "")}`;
+  return code ? "Nobody can be invited yet." : "";
+}

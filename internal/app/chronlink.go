@@ -1689,11 +1689,14 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 		return LinkClaimResult{}, errClaimNotSeated
 	}
 	v := s.guildLinkView(guildID)
-	if err := s.linkRefusal(guildID, v, author, self); err != nil {
-		return LinkClaimResult{}, err
-	}
 	if l, ok := v.Links[author]; ok && l.KeyFpr == self {
 		return LinkClaimResult{}, fmt.Errorf("app: you are already linked to that author")
+	}
+	if deletedHeld(v, m, author) {
+		return LinkClaimResult{}, errClaimDeleted
+	}
+	if err := s.linkRefusal(guildID, v, author, self); err != nil {
+		return LinkClaimResult{}, err
 	}
 	// The owner links himself with no evidence (2.5), so one old name is
 	// all he gets: a second would be anyone's he chose.

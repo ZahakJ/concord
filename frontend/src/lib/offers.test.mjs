@@ -25,6 +25,9 @@ eq(ownerLine({ state: "offered", since: day, expires: day }, "", "en-US").includ
 
 eq(canGive({ member: "", hasId: true }, null), true, "an unlinked name can be given");
 eq(canGive({ member: "", hasId: true, base: "retired" }, null), false, "not a retired one");
+eq(canGive({ member: "", hasId: true, base: "held", deleted: true }, null), false, "not Discord's deleted account");
+eq(canGive({ member: "", hasId: true, invite: { status: "minted" } }, null), false, "not while a personal link is out");
+eq(canGive({ member: "", hasId: true, invite: { status: "expired" } }, null), true, "an expired link is no bar");
 eq(canGive({ member: "" }, null), false, "not one with no id");
 eq(canGive({ member: "X" }, null), false, "a linked one is moved, not given");
 eq(canGive({ you: true }, null), false, "not the owner's own");

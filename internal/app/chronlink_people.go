@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -64,6 +65,9 @@ type PersonRow struct {
 	// Invite is its newest personal invite, when it has one.
 	Invitable bool          `json:"invitable,omitempty"`
 	Invite    *PersonInvite `json:"invite,omitempty"`
+	// InviteWhyNot is why the name cannot be invited, when it cannot: one
+	// of the inviteWhy codes (pinvite_people.go).
+	InviteWhyNot string `json:"inviteWhyNot,omitempty"`
 }
 
 // AskView is one request waiting on a name.
@@ -99,6 +103,14 @@ type PeopleView struct {
 	// build before the register) came without it at this seq, and this
 	// device put it back.
 	Restored uint64 `json:"restored,omitempty"`
+	// InviteWhyNot: nobody can be invited, for a reason of the whole
+	// archive (inviteWhyNoExport, inviteWhyNoServer).
+	InviteWhyNot string `json:"inviteWhyNot,omitempty"`
+	// Bots is how many bot names People leaves out of Names; BotNames are
+	// they, for the owner who opens one on purpose (a webhook that was a
+	// person, a name the export flagged wrongly) to release or give it.
+	Bots     int         `json:"bots,omitempty"`
+	BotNames []PersonRow `json:"botNames,omitempty"`
 }
 
 // ChroniclePeople is the owner's People page.
@@ -121,6 +133,18 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		out.Mode = v.Reg.Mode
 	}
 	amap, _ := s.loadAuthorMap(guildID)
+	// Without the map, the counts come from the archive's own pages, as the
+	// cards read them (walkthrough of 0.69.33: People's columns were empty).
+	var stats map[int]*AuthorStat
+	switch {
+	case amap == nil:
+		out.InviteWhyNot = inviteWhyNoExport
+		if st, err := s.ChronicleAuthorStats(guildID); err == nil && st.Archive == chronID {
+			stats = st.Authors
+		}
+	case amap.DiscordServer == "":
+		out.InviteWhyNot = inviteWhyNoServer
+	}
 	self := s.id.Fingerprint()
 	names := map[string]string{}
 	nameOf := func(fpr string) string {
@@ -198,11 +222,10 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		if !v.HasTable {
 			r.Base, r.Kind, r.Explicit, r.Offered = baseOpen, "", false, false
 		}
-		if pid == "" {
-			out.NoIDs++
-		}
 		if e, ok := amap.author(i); ok && i < n {
 			r.Messages, r.First, r.Bot = e.Messages, e.First, e.Bot
+		} else if st := stats[i]; st != nil && i < n {
+			r.Messages, r.First = int64(st.Messages), st.First/1e9
 		}
 		for _, p := range aliases[i] {
 			r.Messages += int64(mirrored[p])
@@ -222,10 +245,25 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 			r.Discord = s.matchedDiscordName(guildID, aliases[i])
 		}
 		r.Asks = asks[i]
-		if i < n && amap != nil && amap.DiscordServer != "" {
-			_, r.Invitable = s.handInvitable(v, amap, i)
+		// A bot is not a person: People lists it apart (BotNames), unless a
+		// member is linked to it or asks for it, which the owner still has to
+		// see among the names.
+		bot := (r.Bot || r.Kind == custodyKindBot) && r.Member == "" && len(r.Asks) == 0
+		if pid == "" && !bot {
+			out.NoIDs++
 		}
+		if i < n {
+			r.InviteWhyNot = s.inviteWhyNot(v, amap, i)
+		} else {
+			r.InviteWhyNot = inviteWhyMirror
+		}
+		r.Invitable = r.InviteWhyNot == ""
 		r.Invite = invites[i]
+		if bot {
+			out.Bots++
+			out.BotNames = append(out.BotNames, r)
+			continue
+		}
 		out.Names = append(out.Names, r)
 	}
 	out.Checked = len(s.checkedBatch(guildID, v, pend, amap))
@@ -261,6 +299,29 @@ func (s *Service) ChroniclePortraits(guildID string, authors []int) (map[int]str
 // ChronicleClosedNames is the names the register closes to the viewer's
 // request, by index: their cards have nothing to press.
 func (s *Service) ChronicleClosedNames(guildID string) ([]int, error) {
+	out, err := s.registerClosedNames(guildID)
+	if err != nil {
+		return out, err
+	}
+	// Discord's deleted account, held, is closed to everyone, the owner too.
+	if m, _, ok := s.linkChronicle(guildID); ok {
+		v := s.guildLinkView(guildID)
+		have := map[int]bool{}
+		for _, i := range out {
+			have[i] = true
+		}
+		for i := range m.Authors {
+			if !have[i] && deletedHeld(v, m, i) {
+				out = append(out, i)
+			}
+		}
+		slices.Sort(out)
+	}
+	return out, nil
+}
+
+// registerClosedNames is the names the register closes to this account.
+func (s *Service) registerClosedNames(guildID string) ([]int, error) {
 	out := []int{}
 	m, _, ok := s.linkChronicle(guildID)
 	if !ok {

@@ -2,7 +2,8 @@
 // guild with an imported history:
 //
 //  1. The owner's People page lists every name, says the mode as a
-//     sentence, and holds bots and deleted accounts by default.
+//     sentence, holds bots and deleted accounts by default, and leaves
+//     bots out of the list.
 //  2. The owner holds a name back on its sheet; a member's request for it is
 //     refused by the member's own client, and its card has nothing to press.
 //  3. Two members ask for one name; the owner links one on the sheet and the
@@ -47,13 +48,15 @@ test("the owner holds a name and links one of two askers; the register refuses w
   const authors = await amina.rpc("ChronicleAuthors", g.id, "", 50);
   const ix = (name) => authors.find((a) => a.name === name).index;
 
-  step("People lists every name; bots and deleted accounts are held");
+  step("People lists every person, no bots; deleted accounts are held");
   const a = await amina.open({ viewport: "desktop" });
   await a.openChannel("general", "Benzene");
   await openPeople(a);
   assert.equal((await a.page.getByTestId("people-mode").innerText()).trim(), "Members may ask for their old messages. Change", "the mode as a sentence, and the word that changes it");
   const rowOf = (name) => a.page.getByTestId("people-row").filter({ has: a.page.locator(".nm", { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
-  await waitFor(async () => (await rowOf("Binary").locator(".st").innerText()).trim() === "bot", { message: "Binary reads as a bot" });
+  // Bots are left out of People (0.69.33): Binary is not a row.
+  await rowOf("Deleted User").first().waitFor({ timeout: 30000 });
+  assert.equal(await rowOf("Binary").count(), 0, "a bot is not listed among people");
   assert.equal((await rowOf("Deleted User").first().locator(".st").innerText()).trim(), "", "a deleted account is not called held");
   assert.match(await rowOf("Deleted User").first().locator(".st").getAttribute("title"), /deleted account/, "it says why nobody can have it");
   await shot(a, "people dark desktop");

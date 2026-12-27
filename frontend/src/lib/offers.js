@@ -41,7 +41,9 @@ export function ownerLine(ov, member, locale) {
 // canGive: the name's sheet offers Give to… (no link, no offer out or
 // waiting, not closed for good, not the owner's own).
 export function canGive(row, ov) {
-  if (!row || row.member || row.you || row.base === "retired" || row.bot || !row.hasId) return false;
+  if (!row || row.member || row.you || row.base === "retired" || row.bot || row.deleted || !row.hasId) return false;
+  // A personal link out and unused comes first: cancel it on the sheet.
+  if (["minted", "sent"].includes(row.invite?.status)) return false;
   return !ov || ov.state === "declined" || ov.state === "accepted" || ov.state === "moved";
 }
 

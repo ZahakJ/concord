@@ -36,7 +36,7 @@ var (
 	errOfferNoID     = errors.New("app: that name has no id yet, so it cannot be given. Locate the export this archive was made from first")
 	errOfferSelf     = errors.New("app: you cannot give a name to yourself; This is me links your own")
 	errOfferNoMember = errors.New("app: that account is not in this guild")
-	errOfferOut      = errors.New("app: that name already has an offer or an invite out; take it back first")
+	errOfferOut      = errors.New("app: that name already has an offer or a personal link out; take back the offer, or cancel the link on its sheet, first")
 	errOfferNoAdvert = errors.New("app: that account's devices have not said yet how to seal to them; give it once their profile has reached this device")
 )
 
@@ -90,6 +90,9 @@ func (s *Service) ChronicleOfferGive(guildID string, author int, member string) 
 	pid := v.pid(author)
 	if author < 0 || author >= len(v.Authors) {
 		return OfferGiveResult{}, fmt.Errorf("app: no such name")
+	}
+	if m, _, ok := s.linkChronicle(guildID); ok && deletedHeld(v, m, author) {
+		return OfferGiveResult{}, errClaimDeleted
 	}
 	if pid == "" {
 		return OfferGiveResult{}, errOfferNoID
@@ -422,28 +425,50 @@ func (s *Service) ChronicleOfferInvite(guildID string, author int) (InviteHandLi
 	s.ensureLinkIDs(guildID)
 	v := s.guildLinkView(guildID)
 	amap, _ := s.loadAuthorMap(guildID)
-	id, ok := s.handInvitable(v, amap, author)
-	if !ok {
-		return InviteHandLine{}, errors.New("app: that name cannot be given by invite: it needs the export's account id, no link, and no offer out")
+	id, why := s.handInvitable(v, amap, author)
+	if why != "" {
+		return InviteHandLine{}, inviteRefused{why}
 	}
 	if s.liveInviteUsers(guildID)[id] {
-		return InviteHandLine{}, errors.New("app: that name already has an invite out; take it back first")
+		return InviteHandLine{}, errors.New("app: that name already has a personal link out; cancel the link on its sheet first")
 	}
 	if _, waiting := s.waitingGives(guildID)[v.pid(author)]; waiting {
 		return InviteHandLine{}, errOfferOut
+	}
+	// What would make the mint fail is checked before the hold, which
+	// declines the requests waiting on the name and cannot give them back.
+	if ic, err := s.pinvGuildInvite(guildID); err != nil {
+		return InviteHandLine{}, err
+	} else if ic.OwnerID != s.pinvHost().String() {
+		return InviteHandLine{}, errors.New("app: this device is not the one that would host the invite")
+	}
+	{
+		e, _ := amap.author(author)
+		if _, err := cleanDiscordName(e.Name); err != nil {
+			return InviteHandLine{}, err
+		}
 	}
 	// Held first, so nobody else can ask for it while the link is out.
 	pid := v.pid(author)
 	if pid == "" {
 		return InviteHandLine{}, errOfferNoID
 	}
+	held := false
 	if b, _, _, _ := v.stateOf(author, pid); b == baseOpen {
 		if err := s.ChronicleCustodyHold(guildID, []int{author}); err != nil {
 			return InviteHandLine{}, err
 		}
+		held = true
 	}
 	line, err := s.mintOne(guildID, InviteMintSpec{DiscordUser: id, Delivery: pinvDeliveryHand, NoRoles: true}, 0, "", "")
 	if err != nil {
+		// No link went out: the hold made for it is undone, so a failed
+		// Give does not leave the name closed to members.
+		if held {
+			if rerr := s.custodySetBase(guildID, []int{author}, baseOpen); rerr != nil {
+				log.Printf("give by invite: releasing %d after a failed mint: %v", author, rerr)
+			}
+		}
 		return InviteHandLine{}, err
 	}
 	return InviteHandLine{Author: author, Name: line.Display, IID: line.IID, URL: line.URL, Expires: line.Expires}, nil

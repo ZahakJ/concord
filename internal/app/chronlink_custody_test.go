@@ -391,7 +391,8 @@ func TestCustodyDefaultsHoldBotsAndDeletedAccounts(t *testing.T) {
 		t.Fatalf("a bot is %s/%s", b, k)
 	}
 	pv, err := c.o.ChroniclePeople("g1")
-	if err != nil || len(pv.Names) != 3 || !pv.Names[0].Bot || pv.Names[0].Base != baseHeld || !pv.Names[1].Twin {
+	// The bot is held, and People leaves it out (0.69.33).
+	if err != nil || len(pv.Names) != 2 || pv.Bots != 1 || pv.Names[0].Author != 1 || !pv.Names[0].Twin {
 		t.Fatalf("People: %+v %v", pv.Names, err)
 	}
 }

@@ -8,6 +8,7 @@
   import { S, appLocale, nameFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { ownerLine, canGive, canMove, pickable } from "../lib/offers.js";
+  import { whyNot } from "../lib/handinvite.js";
 
   let { gid, row, offers = [], busy = false, act, onMinted } = $props();
 
@@ -92,7 +93,7 @@
               </button>
             </li>
           {/each}
-          {#if !people.length}<li class="faint">Nobody in the guild by that name.</li>{/if}
+          {#if !people.length}<li class="faint">{q.trim() ? "Nobody in the guild by that name." : "Nobody else in the guild to choose."}</li>{/if}
         </ul>
         {#if picking === "give" && row.invitable}
           <button type="button" class="who absent" disabled={busy} onclick={giveAbsent} data-testid="people-give-absent">
@@ -103,6 +104,9 @@
               ></span
             >
           </button>
+        {:else if picking === "give" && row.inviteWhyNot && row.inviteWhyNot !== "linked"}
+          <!-- Why "Someone not here" is not offered, in the core's reason. -->
+          <p class="quiet-line" data-testid="people-give-absent-why">Not to someone outside the guild: {whyNot(row.inviteWhyNot, row.name)}</p>
         {/if}
       </div>
     {/if}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
@@ -80,21 +81,84 @@ type PersonInvite struct {
 	Waiting []InviteRoleView `json:"waiting,omitempty"`
 }
 
-// handInvitable is the author's Discord id when an invite could go to them
-// from People: an exported author with an id, not a bot, not retired or
-// offered by the register, with no link.
-func (s *Service) handInvitable(v linkView, amap *authorMap, author int) (string, bool) {
+// Why a name cannot be invited from People: a stable code the clients turn
+// into words (inviteWhyNot). Each is a fact the owner can see or act on.
+const (
+	// inviteWhyNoExport: this device has no author map for the archive, so
+	// it does not know which Discord account wrote as any name. Locate the
+	// export fixes it.
+	inviteWhyNoExport = "noexport"
+	// inviteWhyNoServer: the map has no Discord server id to bind a link to.
+	inviteWhyNoServer = "noserver"
+	// inviteWhyMirror: the name is not in the export; it writes in the old
+	// guild through the mirror only.
+	inviteWhyMirror = "mirror"
+	inviteWhyBot    = "bot"
+	// inviteWhyDeleted: Discord's name for an account its holder deleted;
+	// nobody is left behind it to send a link to.
+	inviteWhyDeleted = "deleted"
+	// inviteWhyNoID: the export recorded no Discord id for the name.
+	inviteWhyNoID   = "noid"
+	inviteWhyLinked = "linked"
+	// inviteWhyRetired, inviteWhyOffered: the register forbids it.
+	inviteWhyRetired = "retired"
+	inviteWhyOffered = "offered"
+)
+
+// inviteRefused is errPinvNotHanded with its reason, so a client can say
+// which one in its own words.
+type inviteRefused struct{ why string }
+
+func (e inviteRefused) Error() string   { return errPinvNotHanded.Error() + " (" + e.why + ")" }
+func (e inviteRefused) Is(t error) bool { return t == errPinvNotHanded }
+
+// inviteWhyNot is "" when an invite could go to the author from People, else
+// the reason it cannot: an exported author with a Discord id, in an export
+// that names its server, not a bot, not retired or offered by the register,
+// with no link.
+func (s *Service) inviteWhyNot(v linkView, amap *authorMap, author int) string {
+	if amap == nil {
+		return inviteWhyNoExport
+	}
+	if amap.DiscordServer == "" {
+		return inviteWhyNoServer
+	}
 	e, ok := amap.author(author)
-	if !ok || e.Bot || e.discordID() == "" {
-		return "", false
+	switch {
+	case !ok:
+		return inviteWhyMirror
+	case e.Bot:
+		return inviteWhyBot
+	case deletedUserRe.MatchString(strings.TrimSpace(e.Display)) || deletedUserRe.MatchString(strings.TrimSpace(e.Name)):
+		return inviteWhyDeleted
+	case e.discordID() == "":
+		return inviteWhyNoID
 	}
 	if _, linked := v.Links[author]; linked {
-		return "", false
+		return inviteWhyLinked
 	}
-	if s.custodyRefusesInvite(v, author) {
-		return "", false
+	return custodyInviteWhyNot(v, author)
+}
+
+// handInvitable is the author's Discord id when an invite could go to them
+// from People, or the reason it cannot.
+func (s *Service) handInvitable(v linkView, amap *authorMap, author int) (string, string) {
+	if why := s.inviteWhyNot(v, amap, author); why != "" {
+		return "", why
 	}
-	return e.discordID(), true
+	e, _ := amap.author(author)
+	return e.discordID(), ""
+}
+
+// InvitesWhyNot is "" when the owner can mint the author a personal link
+// now, else the reason he cannot (the codes above), for the card's Invite.
+// Owner only.
+func (s *Service) InvitesWhyNot(guildID string, author int) (string, error) {
+	if err := s.requireOwner(guildID); err != nil {
+		return "", err
+	}
+	amap, _ := s.loadAuthorMap(guildID)
+	return s.inviteWhyNot(s.guildLinkView(guildID), amap, author), nil
 }
 
 // personInvites is each author's newest invite, for People.
@@ -194,8 +258,8 @@ func (s *Service) InvitesMintAll(guildID string) (InviteHandBatch, error) {
 	v := s.guildLinkView(guildID)
 	have := s.liveInviteUsers(guildID)
 	for _, e := range amap.Authors {
-		id, ok := s.handInvitable(v, amap, e.Index)
-		if !ok {
+		id, why := s.handInvitable(v, amap, e.Index)
+		if why != "" {
 			continue
 		}
 		if have[id] {
@@ -227,9 +291,9 @@ func (s *Service) liveInviteUsers(guildID string) map[string]bool {
 
 func (s *Service) mintHand(guildID string, author int, v linkView) (InviteHandLine, error) {
 	amap, _ := s.loadAuthorMap(guildID)
-	id, ok := s.handInvitable(v, amap, author)
-	if !ok {
-		return InviteHandLine{}, errPinvNotHanded
+	id, why := s.handInvitable(v, amap, author)
+	if why != "" {
+		return InviteHandLine{}, inviteRefused{why}
 	}
 	cosmetic, _ := s.inviteRoles(guildID, author)
 	line, err := s.mintOne(guildID, InviteMintSpec{DiscordUser: id, Roles: s.displayRoles(guildID, cosmetic), Delivery: pinvDeliveryHand}, 0, "", "")
@@ -247,8 +311,14 @@ func (s *Service) InvitesNewLink(guildID string, author int, unlink bool) (Invit
 	}
 	amap, _ := s.loadAuthorMap(guildID)
 	e, ok := amap.author(author)
-	if !ok || e.discordID() == "" {
-		return InviteHandLine{}, errPinvNotHanded
+	if amap == nil {
+		return InviteHandLine{}, inviteRefused{inviteWhyNoExport}
+	}
+	if !ok {
+		return InviteHandLine{}, inviteRefused{inviteWhyMirror}
+	}
+	if e.discordID() == "" {
+		return InviteHandLine{}, inviteRefused{inviteWhyNoID}
 	}
 	line, err := s.reissue(guildID, e.discordID(), unlink, 0, "", pinvDeliveryHand)
 	if err != nil && line.IID == "" {

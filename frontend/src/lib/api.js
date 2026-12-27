@@ -1109,6 +1109,7 @@ export const api = {
   // Personal links the owner hands out himself (PERSONAL-INVITES 13).
   invitesMintFor: (guildID, author) => call("InvitesMintFor", guildID, [author]),
   invitesMintAll: (guildID) => call("InvitesMintAll", guildID),
+  invitesWhyNot: (guildID, author) => call("InvitesWhyNot", guildID, author),
   invitesNewLink: (guildID, author, unlink) => call("InvitesNewLink", guildID, author, !!unlink),
   invitesRevoke: (guildID, iid, remove) => call("InvitesRevoke", guildID, iid, !!remove),
   invitesConfirmCode: (guildID, iid, member, code) => call("InvitesConfirmCode", guildID, iid, member, code),

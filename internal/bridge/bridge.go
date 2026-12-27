@@ -3752,6 +3752,16 @@ func (b *Bridge) InvitesMintFor(guildID string, authors []int) ([]appsvc.InviteH
 	return svc.InvitesMintFor(guildID, authors)
 }
 
+// InvitesWhyNot is why the owner cannot mint the name a personal link now
+// ("" when he can), for the card's Invite. Owner only.
+func (b *Bridge) InvitesWhyNot(guildID string, author int) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	return svc.InvitesWhyNot(guildID, author)
+}
+
 // InvitesMintAll mints a personal link for every name that can have one and
 // has none. Owner only.
 func (b *Bridge) InvitesMintAll(guildID string) (appsvc.InviteHandBatch, error) {
@@ -6292,6 +6302,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.ChronicleOfferMove(argStr(args, 0), argInt(args, 1), argStr(args, 2))
 	case "ChronicleOfferRestore":
 		return nil, b.ChronicleOfferRestore(argStr(args, 0), argInt(args, 1))
+	case "InvitesWhyNot":
+		return b.InvitesWhyNot(argStr(args, 0), argInt(args, 1))
 	case "InvitesMintAll":
 		return b.InvitesMintAll(argStr(args, 0))
 	case "InvitesNewLink":

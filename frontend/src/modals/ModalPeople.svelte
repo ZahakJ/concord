@@ -80,8 +80,11 @@
     load();
   });
 
-  const names = $derived(view?.names || []);
-  const byAuthor = $derived(Object.fromEntries(names.map((r) => [r.author, r])));
+  // Bots are listed apart by the core; shown among the names only when the
+  // owner asks, and always reachable by their sheet (a bot card's Manage).
+  let showBots = $state(false);
+  const names = $derived(showBots ? [...(view?.names || []), ...(view?.botNames || [])] : view?.names || []);
+  const byAuthor = $derived(Object.fromEntries([...(view?.names || []), ...(view?.botNames || [])].map((r) => [r.author, r])));
   // Everyone, in the design's order: the owner's own first, then by how
   // much each name wrote, then by name.
   const ordered = $derived(
@@ -210,6 +213,9 @@
   $effect(() => () => quiet());
   function openName(a) {
     if (selecting) {
+      // Discord's deleted account stays held: it is not picked for a batch
+      // (the core refuses a release that names it).
+      if (byAuthor[a]?.deleted) return said(`${byAuthor[a].name} stays held: nobody is behind it.`);
       picked = { ...picked, [a]: !picked[a] };
       return;
     }
@@ -242,7 +248,10 @@
       if (done && !res?.quiet) said(done);
       if (open >= 0) history = (await api.chronicleNameHistory(gid, open).catch(() => history)) || [];
     } catch (e) {
-      actErr = e?.message || String(e);
+      const msg = e?.message || String(e);
+      // A refused invite carries the core's reason: said in words.
+      const why = H.refusedCode(msg);
+      actErr = why ? H.whyNot(why, row?.name || "") : humanError(msg);
     } finally {
       busy = false;
       unlinking = false;
@@ -300,6 +309,9 @@
     }, `${r.name}'s code matched`);
   const giveRole = (r, role) => act(() => api.assignRole(gid, r.invite.member, role.id, true), `${role.name} given`);
   const takeRole = (r, role) => act(() => api.assignRole(gid, r.invite.member, role.id, false), `${role.name} taken back`);
+  // A link out and unused can be cancelled outright (it then stops working),
+  // which is also what Give to… asks for when one is out.
+  const cancelLink = (r) => act(() => api.invitesRevoke(gid, r.invite.iid, false), `The link for ${r.name} is cancelled`);
   const unlinkInvite = (r) => act(() => api.invitesRevoke(gid, r.invite.iid, false), `${r.name} is unlinked`);
   async function inviteAll() {
     await act(async () => {
@@ -404,6 +416,7 @@
             {:else}
               <div class="acts">
                 <button type="button" class="text" disabled={busy} onclick={() => (renewing = true)} data-testid="people-invite-renew">New link</button>
+                <button type="button" class="text" disabled={busy} onclick={() => cancelLink(row)} data-testid="people-invite-cancel">Cancel the link</button>
               </div>
             {/if}
           {/if}
@@ -451,6 +464,13 @@
             </p>
           {/if}
         </section>
+      {:else if !row.member && row.inviteWhyNot}
+        <!-- Why Invite is not offered, in the core's reason (walkthrough of
+             0.69.32: a refused invite pointed here and found nothing). -->
+        <section class="pinv" data-testid="people-invite-why">
+          <p class="pinv-line">{H.whyNot(row.inviteWhyNot, row.name)}</p>
+          {#if row.inviteWhyNot === "noexport" || row.inviteWhyNot === "noserver"}<PeopleMirror part="export" onApplied={load} />{/if}
+        </section>
       {/if}
 
       <PeopleGive
@@ -481,7 +501,9 @@
         {#if a?.warnings?.length}<p class="faint">{a.warnings[0]}</p>{/if}
         <div class="acts">
           {#each sh.acts as k (k)}
-            {#if k === "hold"}
+            {#if (k === "hold" || k === "release") && !row.hasId}
+              <!-- No id yet: the register cannot name it (the note on the list says so). -->
+            {:else if k === "hold"}
               <button type="button" class="text strong" disabled={busy} onclick={() => hold(row)} data-testid="people-hold">Hold back</button>
             {:else if k === "release"}
               <button type="button" class="text strong" disabled={busy} onclick={() => release(row)} data-testid="people-release">Release</button>
@@ -498,7 +520,9 @@
             {/if}
           {/each}
         </div>
-        {#if sh.acts.includes("hold")}
+        {#if !row.hasId}
+          <!-- No Hold back or Release without an id: no caption for them. -->
+        {:else if sh.acts.includes("hold")}
           <p class="quiet-line">Hold back keeps this name out of reach: nobody can ask for it until you release it.</p>
         {:else if sh.acts.includes("release")}
           <p class="quiet-line">Release lets members ask for this name again.</p>
@@ -624,6 +648,8 @@
         {#if allList.failed?.length}<p class="err">{allList.failed.join("; ")}</p>{/if}
         <button type="button" class="text" onclick={() => (allList = null)}>Done</button>
       </div>
+    {:else if view.inviteWhyNot}
+      <p class="note" data-testid="people-invite-blocked">{H.whyNobody(view.inviteWhyNot)}</p>
     {:else if invitable}
       <p class="note">
         {plural(invitable, "name")} can be sent a personal link.
@@ -632,6 +658,12 @@
     {/if}
     {#if selecting}
       <p class="quiet-line">Pick names, then hold them back (nobody can ask for them) or release them together.</p>
+    {/if}
+    {#if view.bots}
+      <p class="faint" data-testid="people-bots">
+        {plural(view.bots, "bot")} from the history {view.bots === 1 ? "is" : "are"} left out: bots are not people to link or invite.
+        <button type="button" class="text" onclick={() => (showBots = !showBots)} data-testid="people-bots-toggle">{showBots ? "Hide them" : "Show them"}</button>
+      </p>
     {/if}
     {#if view.noIds}
       <p class="faint">{plural(view.noIds, "name")} {view.noIds === 1 ? "has" : "have"} no id yet, so {view.noIds === 1 ? "it" : "they"} cannot be held back or released.</p>
@@ -656,7 +688,7 @@
       {/each}
     </div>
     {#if !shown.length}<p class="faint">No name holds “{q}”.</p>{/if}
-    <PeopleMirror part="export" />
+    <PeopleMirror part="export" onApplied={load} />
     {#if selecting && nPicked}
       <div class="bar" data-testid="people-bar">
         <span>{plural(nPicked, "name")}</span>

@@ -43,8 +43,8 @@ func TestPinvHandMintFromPeople(t *testing.T) {
 	for _, r := range pv.Names {
 		inv[r.Author] = r.Invitable
 	}
-	if !inv[0] || !inv[1] || inv[2] {
-		t.Fatalf("invitable = %v; want ada and grace, not the bot linus", inv)
+	if _, listed := inv[2]; !inv[0] || !inv[1] || listed || pv.Bots != 1 {
+		t.Fatalf("invitable = %v; want ada and grace, and the bot linus left out", inv)
 	}
 	lines, err := c.o.InvitesMintFor("g1", []int{0})
 	if err != nil || len(lines) != 1 || !strings.Contains(lines[0].URL, "CP1") || lines[0].Name != "Ada" {

@@ -346,6 +346,34 @@ release, because every release is a new hash. The durable fix is code signing,
 deferred on cost. [WINDOWS.md](WINDOWS.md) has the user-facing bypass and the
 web-binary fallback.
 
+### Migration and mirroring: the real-data walkthrough
+
+A release that touches migration or mirroring (the importer, the archive,
+People, old-name cards, personal invites, the link table, the Discord mirror)
+is walked on a copy of the owner's real guild before it is published. Tests
+pass on fixtures that lack what real exports have: webhook bots posting under
+people's names, archives imported by older builds, names with no Discord id.
+0.69.32 shipped a card whose Invite failed for every name of the owner's
+guild and a People page listing bots twice; neither showed on a fixture.
+
+1. Make an isolated test home: its own `CONCORD_HOME`, `XDG_CONFIG_HOME`
+   and `XDG_RUNTIME_DIR`, its own private rendezvous, mDNS off, a loopback
+   port nobody else uses. Never the owner's profile, never his session's
+   window, and never his `keystore.json`, `mls/` or any credential file:
+   the store is sealed to his key, so it cannot be copied anyway.
+2. Rebuild the guild in it from its source: create a guild of the same name
+   and import the same export folder the owner imported (`ScanChatExport`,
+   `ImportChatExport`), so the archive's authors, bots and ids are his.
+3. Reproduce the owner's state where it differs, from what read-only calls
+   to his running core show (`ChroniclePeople`, `ChronicleLocatedExport`,
+   `ChronicleInfo`): for example an archive with no author map.
+4. Have one fresh reviewer, told only how to drive the test home headless,
+   walk People, every kind of old-name card, and Invite, Manage and the
+   claim on a sample of real names, looking for duplicates, bots, dead
+   buttons, empty sheets and toasts that point nowhere. Fix every finding
+   and have the same reviewer recheck those spots.
+5. Delete the test home when the walk is done.
+
 ### Rules that are easy to break once
 
 - **Never move a published tag.** Bump to a new `vX.Y.Z` instead. The desktop

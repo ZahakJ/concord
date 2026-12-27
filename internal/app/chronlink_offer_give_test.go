@@ -95,6 +95,11 @@ func TestOfferGiveWaitsForAdvertThenTakeBack(t *testing.T) {
 	if n := len(opsOf(c.o, opPersonaOffer)); n != 2 {
 		t.Fatalf("%d persona_offer lines after taking back", n)
 	}
+	// The register and the log agree after a take-back: People shows no
+	// note with nothing to do (walkthrough of 0.69.33).
+	if pv, _ := c.o.ChroniclePeople("g1"); len(pv.Disagree) != 0 {
+		t.Fatalf("People says the register and the log disagree: %+v", pv.Disagree)
+	}
 	// Refusals.
 	pinAdvert(t, c.o, c.bob)
 	if _, err := c.o.ChronicleOfferGive("g1", 2, c.owner.Fingerprint()); !errors.Is(err, errOfferSelf) {

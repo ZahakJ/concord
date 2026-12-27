@@ -85,6 +85,7 @@ var humanOnly = map[string]string{
 	"PersonalInviteAccept": whyConsent,
 	"InvitesMintFor":       whyCustody,
 	"InvitesMintAll":       whyCustody,
+	"InvitesWhyNot":        whyCustody,
 	"InvitesNewLink":       whyCustody,
 	"InvitesConfirmCode":   whyCustody,
 	"InvitesRevoke":        whyCustody,

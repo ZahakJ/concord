@@ -16,10 +16,12 @@
   import { S, flash, refreshChronLinks } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
+  import { humanError } from "../lib/errors.js";
   import { changeLine } from "../lib/people.js";
 
   // part: "matches" (the top of the page) or "export" (its foot).
-  // onApplied: the page reloads its names after an Apply.
+  // onApplied: the page reloads its names after an Apply, or after the
+  // export is located (it gives the names their accounts and invites).
   let { part = "matches", onApplied = null } = $props();
 
   // What the last Apply did, said where it was done (walkthrough 029)
@@ -102,9 +104,10 @@
       located = await api.chronicleLocateExport(S.activeGuildId, path);
       editing = false;
       await refreshChronLinks();
+      onApplied?.();
       flash(`Found the export: ${plural(located.authors, "author")}`, "success");
     } catch (e) {
-      locateErr = e?.message || String(e);
+      locateErr = humanError(e);
     } finally {
       locating = false;
     }
@@ -174,7 +177,7 @@
       <p class="body faint-line">Locate again if the folder moved: requests then show the account the export recorded for each name.</p>
     {:else}
       <p class="body">
-        Point at the export this archive was made from, and requests show the account it recorded for each name.
+        Point at the export this archive was made from: requests then show the account it recorded for each name, and you can invite people.
         <InfoDot label="What reading the export does" text="Concord reads it again without importing anything and keeps, on this device only, which Discord account wrote as which author. A message link from another guild is then refused." />
       </p>
       <div class="pathrow">

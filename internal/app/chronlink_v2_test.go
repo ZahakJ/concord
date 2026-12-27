@@ -111,7 +111,9 @@ func twinCastOf(t *testing.T, c *linkCast) *linkCast {
 	c.o.ensureLinkIDs("g1")
 	// Deleted accounts are held by default (the register); these twins are
 	// about consent, so the owner opens them.
-	if err := c.o.ChronicleCustodyRelease("g1", []int{1, 2}); err != nil {
+	// (by the register directly: since 0.69.33 Release leaves a deleted
+	// account held, as an owner on an older build could not be stopped).
+	if err := c.o.custodySetBase("g1", []int{1, 2}, baseOpen); err != nil {
 		t.Fatal(err)
 	}
 	c.spread(t)
@@ -574,8 +576,9 @@ func TestNoUnboundConsentOnATwin(t *testing.T) {
 		t.Fatal("refused")
 	}
 	// A deleted account with no pid is held on every client (slice 4
-	// review, 11); either refusal keeps the unbound consent from being made.
-	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimTwinNoID) && !errors.Is(err, errClaimHeld) {
+	// review, 11), and refused as deleted (0.69.33); any refusal keeps the
+	// unbound consent from being made.
+	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimTwinNoID) && !errors.Is(err, errClaimHeld) && !errors.Is(err, errClaimDeleted) {
 		t.Fatalf("a twin claimed without ids: %v", err)
 	}
 	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 0, ""); err != nil {
@@ -601,7 +604,7 @@ func TestNoUnboundConsentOnATwin(t *testing.T) {
 	}
 	// Sharing a pid leaves the twins none, so the deleted-account rule
 	// holds them as well (slice 4 review, 11); either refusal will do.
-	if _, err := d.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimSharedID) && !errors.Is(err, errClaimHeld) {
+	if _, err := d.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimSharedID) && !errors.Is(err, errClaimHeld) && !errors.Is(err, errClaimDeleted) {
 		t.Fatalf("an author with a shared pid claimed: %v", err)
 	}
 }

@@ -474,11 +474,23 @@ func (v linkView) offerAccepts(pid string, c linkClaim) bool {
 // an invite is the owner handing the name out; holding one cancels those
 // already out, and switching to handed does not (re-review N2).
 func (s *Service) custodyRefusesInvite(v linkView, author int) bool {
+	return custodyInviteWhyNot(v, author) != ""
+}
+
+// custodyInviteWhyNot is which of the two refuses it (inviteWhyRetired,
+// inviteWhyOffered), or "".
+func custodyInviteWhyNot(v linkView, author int) string {
 	if !v.HasTable {
-		return false
+		return ""
 	}
 	base, _, _, offer := v.stateOf(author, v.pid(author))
-	return base == baseRetired || offer
+	switch {
+	case base == baseRetired:
+		return inviteWhyRetired
+	case offer:
+		return inviteWhyOffered
+	}
+	return ""
 }
 
 // claimPersona is the current archive's author and pid a claim names, as far
@@ -739,9 +751,21 @@ func (s *Service) ChronicleCustodyHold(guildID string, authors []int) error {
 }
 
 // ChronicleCustodyRelease opens the named authors to requests again.
+// A deleted account stays held: the sheet offers no Release for it, and a
+// batch that picks one is refused whole, saying so, rather than releasing
+// the rest and leaving the owner to think it went too.
 func (s *Service) ChronicleCustodyRelease(guildID string, authors []int) error {
+	if m, _, ok := s.linkChronicle(guildID); ok {
+		for _, a := range authors {
+			if deletedName(m, a) {
+				return errReleaseDeleted
+			}
+		}
+	}
 	return s.custodySetBase(guildID, authors, baseOpen)
 }
+
+var errReleaseDeleted = errors.New("app: a deleted account stays held; leave Deleted User out of the release")
 
 func (s *Service) custodySetBase(guildID string, authors []int, base string) error {
 	if err := s.requireOwner(guildID); err != nil {
@@ -884,6 +908,31 @@ func (s *Service) logPersonaOp(guildID, typ, pid, name string) {
 
 // deletedUserRe is the name Discord gives an account its holder deleted.
 var deletedUserRe = regexp.MustCompile(`^Deleted User(?: #?[0-9a-fA-F]{4,8})?$`)
+
+// errClaimDeleted refuses a link to Discord's deleted account: whoever
+// claims it, nobody is behind it (walkthrough of 0.69.33).
+var errClaimDeleted = errors.New("app: a deleted account: nobody is behind it, so nobody can be linked to it")
+
+// deletedName: the archive's author is Discord's name for a deleted account.
+func deletedName(m chronicleManifest, author int) bool {
+	return author >= 0 && author < len(m.Authors) && deletedUserRe.MatchString(strings.TrimSpace(m.Authors[author].Name))
+}
+
+// deletedHeld: a deleted account as the register keeps it by default, held
+// (or with no pid to name it yet). Closed to the owner too: People says
+// nobody can be linked to it, and This is me must not say otherwise. One an
+// owner opened by hand on an older build keeps the rules of an open name.
+func deletedHeld(v linkView, m chronicleManifest, author int) bool {
+	if !deletedName(m, author) {
+		return false
+	}
+	pid := v.pid(author)
+	if pid == "" || !v.Reg.Has {
+		return true
+	}
+	b, _, _ := v.Reg.base(pid)
+	return b == baseHeld
+}
 
 // custodyDefaults gives the register, on the owner's device, to an edition
 // that has none, and holds every name the author map or the mirror marks as
@@ -1382,11 +1431,11 @@ func (s *Service) registerDisagreements(v linkView, m chronicleManifest, ops []g
 				out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: "offered", Log: lb})
 			}
 		case lb == "offered":
-			// The log reserved it; the register no longer offers it. A
-			// take-back writes a line of its own, so that line is the last.
-			if b != baseHeld || !explicit {
-				out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: b, Log: lb})
-			}
+			// An offer line is written when an offer is made and again when
+			// it ends (accepted, turned down, taken back: the same op), so a
+			// register with no offer after it agrees. Flagging it put a note
+			// with nothing to do on every answered offer (walkthrough of
+			// 0.69.33).
 		case (explicit && (!has || lb != b)) || (!explicit && has && lb != b):
 			out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: b, Log: lb})
 		}

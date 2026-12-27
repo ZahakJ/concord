@@ -1,5 +1,5 @@
 // Run with: node src/lib/handinvite.test.mjs
-import { word, line, fresh, out, triesLine, message } from "./handinvite.js";
+import { word, line, fresh, out, triesLine, message, whyNot, whyNobody, refusedCode } from "./handinvite.js";
 
 let fails = 0;
 function eq(got, want, what) {
@@ -40,6 +40,23 @@ eq(
   "Ada, this is your personal invite to Benzene on Concord. It works once, until 2027-01-19; don't pass it on. https://x/j#c=CP1abc",
   "a list line names the person",
 );
+
+// Every reason the core gives has its own plain sentence, naming the person.
+for (const code of ["noexport", "noserver", "mirror", "bot", "deleted", "noid", "linked", "retired", "offered"]) {
+  const w = whyNot(code, "Rami");
+  eq(w.length > 20 && w !== whyNot("someday", "Rami"), true, `${code} has its own words`);
+  eq(/Manage says why/.test(w), false, `${code} says the reason, not where to look`);
+}
+eq(/locate the export/i.test(whyNot("noexport", "Rami")), true, "no author map: says what to do");
+eq(whyNot("noid", "Rami").includes("Rami"), true, "names the person");
+eq(whyNot("", "Rami"), "", "no reason, no words");
+eq(whyNot("someday", "Rami"), "Rami can't get a personal invite.", "an unknown code still says something true");
+eq(refusedCode("app: this name cannot be invited (noexport)"), "noexport", "the reason in a refused mint");
+eq(refusedCode("app: this name cannot be invited"), "", "an old core gives none");
+eq(refusedCode(null), "", "nothing");
+eq(whyNobody("noexport").includes("locate the export"), true, "the page says what to do");
+eq(whyNobody("noserver").includes("Locate the export again"), true, "and for a map with no guild id");
+eq(whyNobody(""), "", "nothing to say");
 
 if (fails) {
   console.error(`${fails} failed`);
