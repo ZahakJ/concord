@@ -17,6 +17,7 @@
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
   import PeopleMirror from "./PeopleMirror.svelte";
+  import PeopleGive from "./PeopleGive.svelte";
   import { S, appLocale, dismissToast, flashSlot, refreshChronLinks, refreshChronicle, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { codeMatch, parseMessageLink } from "../lib/chronlink.js";
@@ -55,10 +56,12 @@
   // How long the page took from asking to the first rows drawn, for the
   // performance check (scripts/e2e: People with 4,096 names).
   let t0 = performance.now();
+  let offers = $state([]);
   async function load() {
     try {
-      const v = await api.chroniclePeople(gid);
+      const [v, o] = await Promise.all([api.chroniclePeople(gid), api.chronicleOwnerOffers(gid).catch(() => [])]);
       view = v;
+      offers = o || [];
       loadErr = "";
       await tick();
       requestAnimationFrame(() => {
@@ -449,6 +452,15 @@
           {/if}
         </section>
       {/if}
+
+      <PeopleGive
+        {gid}
+        {row}
+        {offers}
+        {busy}
+        {act}
+        onMinted={(l) => (minted = { author: row.author, url: l.url, name: l.name, expires: l.expires })}
+      />
 
       {#if row.asks?.length > 1}
         <ul class="asks">

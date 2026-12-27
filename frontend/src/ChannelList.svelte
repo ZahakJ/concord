@@ -107,6 +107,7 @@
   } from "./lib/state.svelte.js";
   import { confirmClaimOwnership } from "./lib/ownership.svelte.js";
   import { requestPermission } from "./lib/notify.js";
+  import { nudgeOffer } from "./lib/offers.js";
   import { plural } from "./lib/plural.js";
   import { tileColor } from "./lib/guildaccent.js";
   import { GSW, toggleGuildSwitcher } from "./lib/guildswitch.svelte.js";
@@ -383,6 +384,26 @@
     if ((S.chronMine || []).length || Object.values(S.chronLinks || {}).some((l) => l?.member === me)) return false;
     return acct.getItem(`claimHint:${gg.id}`) !== "1";
   });
+  // A name the owner is giving this account (blind offers): one quiet line
+  // until it is answered. Dismissing hides the line for that offer on this
+  // device; the offer itself waits, and the name's card still has it.
+  let offerGone = $state({});
+  const offerHint = $derived.by(() => {
+    const gg = activeGuild();
+    if (!gg || gg.kind === "dm" || gg.isOwner || !acct.ready) return null;
+    const gone = { ...offerGone };
+    for (const o of S.chronOffers || []) if (acct.getItem(`offerHint:${gg.id}:${o.pid}:${o.accepted ? 1 : 0}`) === "1") gone[o.pid] = true;
+    return nudgeOffer(S.chronOffers, gone);
+  });
+  function offerHintDone(o) {
+    const gg = activeGuild();
+    if (gg && o) acct.setItem(`offerHint:${gg.id}:${o.pid}:${o.accepted ? 1 : 0}`, "1");
+    if (o) offerGone = { ...offerGone, [o.pid]: true };
+  }
+  const offerOwner = $derived.by(() => {
+    const fpr = activeGuild()?.ownerFingerprint;
+    return fpr ? nameFor(fpr) || "The owner" : "The owner";
+  });
   function claimHintDone() {
     const gg = activeGuild();
     if (gg) acct.setItem(`claimHint:${gg.id}`, "1");
@@ -395,6 +416,8 @@
         ? "pinvAway"
         : pinvPending && !pinvAnswered[pinvPending.iid]
         ? "persona"
+        : offerHint
+        ? "offer"
         : setupWants
         ? "setup"
         : namedHeir
@@ -1725,6 +1748,24 @@
         >
           <strong>Are you {pinvPending.name}?</strong> Your invite was made for them.
         </Nudge>
+      </div>
+    {:else if nudgeNow === "offer"}
+      <div class="nudge-row" data-testid="offer-nudge">
+        {#if offerHint.accepted}
+          <Nudge icon="check" dismissLabel="OK" onDismiss={() => offerHintDone(offerHint)}>
+            <strong>You accepted {offerHint.name}.</strong> It shows as yours once {offerOwner}'s device has been online.
+          </Nudge>
+        {:else}
+          <Nudge
+            icon="link"
+            action="See"
+            onAction={() => (S.modal = { kind: "chronOffer", guildId: activeGuild()?.id, pid: offerHint.pid, offer: offerHint })}
+            dismissLabel="Later"
+            onDismiss={() => offerHintDone(offerHint)}
+          >
+            <strong>{offerOwner} is giving you a name.</strong> {offerHint.name}, from the old guild's history.
+          </Nudge>
+        {/if}
       </div>
     {:else if nudgeNow === "isheir"}
       <div class="nudge-row">

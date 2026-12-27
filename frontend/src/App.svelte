@@ -211,6 +211,7 @@
     people: () => import("./modals/ModalPeople.svelte"),
     chronLink: () => import("./modals/ModalChronLink.svelte"),
     personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
+    chronOffer: () => import("./modals/ModalChronOffer.svelte"),
     inviteUsed: () => import("./modals/ModalInviteUsed.svelte"),
     nameAsk: () => import("./modals/ModalNameAsk.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
@@ -3285,6 +3286,8 @@
     {:else if modalLoadedKind === "chronLink"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "personalInvite"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "chronOffer"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "inviteUsed"}
       <ModalView onClose={() => (S.modal = null)} />

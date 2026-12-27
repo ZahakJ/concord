@@ -1531,6 +1531,45 @@ recent slices (about 1.3).
 About 39 working hours in all: five working days for one builder, or two
 to three calendar days with builders working in turn.
 
+**As built, first version (27 December 2026).** Steps 1 to 4, 6 and 7.
+Step 5, roles at confirmation with the permission tick and take-back, is
+deferred to a follow-up. Until it lands, a link made through an offer or
+through a name given by invite grants no role and no permission by
+itself, confirmed or not, and the owner gives roles the ordinary way
+afterwards; a Move takes no role back. Decisions taken in the build:
+
+- The offer rides on the name's register entry (`custody.entries[].offer`,
+  `{to, seal, at, via}`) rather than in a list of its own, so a build that
+  knows the register and not offers reads it as closing the name to
+  everyone, which is the safe direction. A malformed offer voids its
+  entry, as any malformed entry does: the name reads as held.
+- The seal is the mailbox envelope, version 2, of the 16-byte offer id,
+  exactly 1,165 bytes; any other length or a version 1 envelope is
+  refused, and the member opens it with the version 2 path only. The
+  offer id is derived from the owner's persona key, the pid, the
+  addressee's key and the offer's time, so every device of the owner can
+  make it again to check a decline and to tell the owner whom an offer is
+  for, and the table never says.
+- The table's reserve beside the ids grows from 96 to 160 KiB, since 64
+  offers with their seals take about 106 KiB.
+- A link folded from an accepted offer is hand evidence, basis `word`,
+  read by every build, with the member's v2 signature over the offer id
+  beside it (`offer`); a build that knows offers checks that signature.
+- No thanks is gossiped as `link_offer_decline` and kept by nobody but the
+  owner's device, which checks the tag against the offer ids it can make
+  for the guild's members. The member's device sends it again with each
+  edition that still carries the offer.
+- **Give to… someone not here** holds the name and mints a personal
+  invite for it that confers no role (`noRoles` on the invite row, kept by
+  a re-issue), confirmed by the four digits as every hand invite is. The
+  design's `via: "invite"` offer is read (it closes the name and no
+  consent satisfies it) but not made. Names with no export id, such as a
+  mirror-only name, are given by inviting the person to the guild first
+  and then giving them the name.
+- A Move keeps the entry it took off on the owner's device, so Take back
+  then Restore puts the earlier link back as it was, with its holder's own
+  signatures for every client to check again.
+
 ## 3. Onboarding
 
 Benzene's final export and import are done, and no claim window was run

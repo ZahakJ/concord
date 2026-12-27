@@ -305,6 +305,8 @@ export const S = $state({
   // the owner) the pending claims to confirm: refreshChronLinks.
   chronLinks: {},
   chronMine: [],
+  // Names offered to this account (blind offers, MIGRATION-DISCORD 2.19).
+  chronOffers: [],
   chronQueue: [],
   // Names the register closes to this account's request (MIGRATION-DISCORD
   // 2.18), by author index: their cards have nothing to press.
@@ -2329,16 +2331,19 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
     S.chronQueue = [];
     S.chronExpired = [];
     S.chronClosed = {};
+    S.chronOffers = [];
     return;
   }
   const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
-  const [links, mine, queue, closed] = await Promise.all([
+  const [links, mine, queue, closed, offers] = await Promise.all([
     api.chronicleLinks(guildID).catch(() => null),
     api.chronicleLinkMine(guildID).catch(() => []),
     isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
     api.chronicleClosedNames(guildID).catch(() => []),
+    isOwner ? Promise.resolve([]) : api.chronicleMyOffers(guildID).catch(() => []),
   ]);
   if (S.activeGuildId !== guildID) return;
+  S.chronOffers = offers || [];
   S.chronClosed = Object.fromEntries((closed || []).map((a) => [a, true]));
   const byAuthor = {};
   for (const l of links || []) byAuthor[l.author] = l;
