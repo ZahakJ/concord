@@ -47,7 +47,9 @@ export function parseAnnounce(content = "") {
   try {
     const a = JSON.parse(b64urlDecode(m[1]));
     if (typeof a?.body !== "string") return null;
-    return { from: a.from || "", author: a.author || "", body: a.body, note: a.note || "" };
+    // Any member can write a token by hand: a part that is not text is none.
+    const text = (v) => (typeof v === "string" ? v : "");
+    return { from: text(a.from), author: text(a.author), body: a.body, note: text(a.note) };
   } catch {
     return null;
   }
