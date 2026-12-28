@@ -103,7 +103,7 @@ func (b *bot) view(g domain.Guild, c domain.Channel, m domain.Message) botMessag
 	why := b.svc.MentionReasons(m)
 	return botMessageEvent{
 		Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
-		MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
+		MessageID: m.ID, Sender: sender, SenderName: name, Content: domain.CleanBody(m.Content),
 		ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
 		Edited: m.Edited, Pinned: m.Pinned,
 		MentionsMe: len(why) > 0, MentionReasons: why,

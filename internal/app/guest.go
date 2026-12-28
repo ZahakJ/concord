@@ -437,7 +437,7 @@ func (s *Service) guestFrameFor(m domain.Message) guestFrame {
 	f := guestFrame{
 		Type:    "msg",
 		From:    s.senderLabel(m),
-		Content: m.Content,
+		Content: domain.CleanBody(m.Content),
 		Sent:    m.Sent.UTC().Format(time.RFC3339),
 	}
 	if m.Kind == "system" {

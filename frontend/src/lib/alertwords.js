@@ -118,7 +118,7 @@ export const hasAlertWord = (text, words) => matchedWord(text, words) !== "";
 // text of a tag that has already been written. `<mark>` is the same element
 // search results use, so the two highlights read as one idea.
 export function markInHtml(html, word) {
-  if (!html || !word) return html;
+  if (!html || !word || html.length > 400000) return html;
   const w = String(word).toLowerCase();
   let out = "";
   let i = 0;
@@ -153,9 +153,12 @@ function markSegment(seg, w) {
     const after = at + w.length < hay.length ? hay[at + w.length] : "";
     // Inside an HTML entity (`&amp;`, `&#1575;`) the letters spell a character,
     // not a word — an alert on "amp" must not cut one in half.
-    const amp = hay.lastIndexOf("&", at);
-    const inEntity =
-      amp >= 0 && /^&#?[a-z0-9]*$/.test(hay.slice(amp, at)) && hay.indexOf(";", amp) >= at;
+    // An entity is a few characters long: look no further for its ends (a scan
+    // back to the start, and on to the next ";", for every hit was the square
+    // of a long body).
+    const back = hay.slice(Math.max(0, at - 12), at);
+    const amp = back.lastIndexOf("&");
+    const inEntity = amp >= 0 && /^&#?[a-z0-9]*$/.test(back.slice(amp)) && /^[a-z0-9]*;/.test(hay.slice(at, at + 16));
     if (!isWordChar(before) && !isWordChar(after) && !inEntity) {
       out += seg.slice(cursor, at) + "<mark>" + seg.slice(at, at + w.length) + "</mark>";
       cursor = at + w.length;

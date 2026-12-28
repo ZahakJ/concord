@@ -97,8 +97,8 @@ export function animatedEmojiSrc(seq) {
 // A web address inside already-escaped text. It ends at whitespace or at an
 // escaped bracket or quote: `<https://x.org>` arrives as `&lt;https://x.org&gt;`
 // and used to link to "https://x.org&gt;", a page that does not exist.
-const URL_TAIL = "(?:(?!&lt;|&gt;|&quot;)[^\\s<\\x00-\\x03])*";
-const URL_SRC = `https?:\\/\\/(?:(?!&lt;|&gt;|&quot;)[^\\s<\\x00-\\x03])+`;
+const URL_TAIL = "(?:(?!&lt;|&gt;|&quot;)[^\\s<\\x00-\\x04])*";
+const URL_SRC = `https?:\\/\\/(?:(?!&lt;|&gt;|&quot;)[^\\s<\\x00-\\x04])+`;
 const URL_RE = new RegExp(URL_SRC, "g");
 
 // The sentence's own punctuation is not part of the address: "see
@@ -137,10 +137,11 @@ function unescapeHtml(s) {
 // plainOf: the words a reader sees in a fragment of renderInline's working
 // string — backslash-escaped literals restored, our own tags dropped (an emoji
 // image reads as its alt text), entities decoded.
-function plainOf(html, literals, codeSpans) {
+function plainOf(html, literals, codeSpans, pics) {
   return unescapeHtml(
     html
       .replace(/\x03(\d+)\x03/g, (_, i) => literals[+i] ?? "")
+      .replace(/\x04(\d+)\x04/g, (_, i) => pics[+i] ?? "")
       .replace(/\x00(\d+)\x00/g, (_, i) => codeSpans[+i] ?? "")
       .replace(/<img[^>]*\salt="([^"]*)"[^>]*>/g, "$1")
       .replace(/<[^>]*>/g, ""),
@@ -151,7 +152,7 @@ function plainOf(html, literals, codeSpans) {
 // file wrote, a tag or the mark of a code span or a held span, so an href
 // holds the text that was typed and only that. A backslash-escaped character
 // (\x03) may stand in it: [x](https://a.example/Foo_\(bar\)).
-const LINK_URL = /https?:\/\/[^\s)<\x00-\x02]+/y;
+const LINK_URL = /https?:\/\/[^\s)<\x00-\x02\x04]+/y;
 
 // maskedLinks: every [text](https://address) in a line, each replaced by
 // fn(text, address), in one pass. As a pattern this read on from every "["
@@ -228,6 +229,14 @@ function renderInline(s, tables, customEmoji, refs, opts) {
     return `\x03${literals.length - 1}\x03`;
   };
   s = s.replace(/¯\\_\(ツ\)_\/¯/g, keep);
+  // Every picture (an emoji, a custom emoji, an inline image) is held as soon
+  // as it is written, as \x04N\x04, so no later pass runs inside its tag: an
+  // emoji named a__b had an <u> written into its alt.
+  const pics = [];
+  const pic = (html) => {
+    pics.push(html);
+    return `\x04${pics.length - 1}\x04`;
+  };
   // Backslash escapes: \*not italic\*, \_\_init\_\_, \# not a header. The
   // character after the backslash is printed as itself and the backslash is
   // dropped. The input is already HTML-escaped, so `>` and `<` arrive as
@@ -253,7 +262,7 @@ function renderInline(s, tables, customEmoji, refs, opts) {
     // appear. This markup never changes.
     const anim = animatedEmojiSrc(m);
     const data = anim ? ` data-anim="${anim}"` : "";
-    return `<img class="emoji" draggable="false" src="/twemoji/${twemojiCode(m)}.svg" alt="${m}"${data} />`;
+    return pic(`<img class="emoji" draggable="false" src="/twemoji/${twemojiCode(m)}.svg" alt="${m}"${data} />`);
   });
 
   // Custom guild emoji: :name: -> <img>. The image is a backend-validated
@@ -278,14 +287,13 @@ function renderInline(s, tables, customEmoji, refs, opts) {
       budget.left -= img.length;
       spendScreenEmoji(img.length, now);
       if (!EMOJI_IMAGE_RE.test(img)) return whole;
-      return `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`;
+      return pic(`<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`);
     });
   }
 
   // Inline image attachments (strict data-URI whitelist, so no script URIs).
-  s = s.replace(
-    /!\[image\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)\)/g,
-    '<img class="attachment" loading="lazy" src="$1" alt="attachment" />',
+  s = s.replace(/!\[image\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)\)/g, (_, src) =>
+    pic(`<img class="attachment" loading="lazy" src="${src}" alt="attachment" />`),
   );
   // Spoilers ||text|| — revealed on click (handler in Message.svelte). Runs
   // before emphasis so **bold**/etc. inside a spoiler still render.
@@ -362,7 +370,7 @@ function renderInline(s, tables, customEmoji, refs, opts) {
   // are not allowed to be the link's face at all: they print as plain text and
   // the real address is the link.
   s = maskedLinks(s, (text, url) => {
-    const plain = plainOf(text, literals, codeSpans);
+    const plain = plainOf(text, literals, codeSpans, pics);
     const dest = unescapeHtml(url);
     const a = (face) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${face}</a>`;
     if (sameAsURL(plain, dest)) return stash(a(text));
@@ -454,6 +462,7 @@ function renderInline(s, tables, customEmoji, refs, opts) {
 
   // Restore the stashed spans (after every pass) and code spans.
   s = s.replace(/\x01(\d+)\x01/g, (_, i) => held[+i]);
+  s = s.replace(/\x04(\d+)\x04/g, (_, i) => pics[+i]);
   s = s.replace(/\x03(\d+)\x03/g, (_, i) => literals[+i]);
   return s.replace(/\x00(\d+)\x00/g, (_, i) => `<code>${codeSpans[+i]}</code>`);
 }

@@ -219,23 +219,29 @@ const LEAD_LIST = /^(?:[-*+]|\d{1,3}\.)\s+/;
 // shading, because a screen reader reads shading out glyph by glyph.
 export const SPOILER_MASK = "[spoiler]";
 
+// What stripMarkdown reads of its input, and how far one pattern looks ahead:
+// every pattern below ran to the end of the line from each of its openers,
+// and a line of a hundred thousand "[" took twenty seconds.
+const STRIP_READ = 20000;
+const RUN = 500;
 export function stripMarkdown(input) {
-  let s = input
+  let s = String(input ?? "")
+    .slice(0, STRIP_READ)
     .replace(/```+/g, " ")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ") // images: the alt text is not the post
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // links: keep the label, drop the URL
-    .replace(/\*\*\*(.+?)\*\*\*/g, "$1")
-    .replace(/\*\*(.+?)\*\*/g, "$1")
-    .replace(/\*(.+?)\*/g, "$1")
-    .replace(/___(.+?)___/g, "$1")
-    .replace(/__(.+?)__/g, "$1")
-    .replace(/(^|\W)_(.+?)_(\W|$)/g, "$1$2$3")
-    .replace(/~~(.+?)~~/g, "$1")
+    .replace(new RegExp(`\`([^\`]{0,${RUN}})\``, "g"), "$1")
+    .replace(new RegExp(`!\\[[^\\]\\n]{0,${RUN}}\\]\\([^)\\n]{0,2000}\\)`, "g"), " ") // images: the alt text is not the post
+    .replace(new RegExp(`\\[([^\\]\\n]{0,${RUN}})\\]\\([^)\\n]{0,2000}\\)`, "g"), "$1") // links: keep the label, drop the URL
+    .replace(new RegExp(`\\*\\*\\*(.{1,${RUN}}?)\\*\\*\\*`, "g"), "$1")
+    .replace(new RegExp(`\\*\\*(.{1,${RUN}}?)\\*\\*`, "g"), "$1")
+    .replace(new RegExp(`\\*(.{1,${RUN}}?)\\*`, "g"), "$1")
+    .replace(new RegExp(`___(.{1,${RUN}}?)___`, "g"), "$1")
+    .replace(new RegExp(`__(.{1,${RUN}}?)__`, "g"), "$1")
+    .replace(new RegExp(`(^|\\W)_(.{1,${RUN}}?)_(\\W|$)`, "g"), "$1$2$3")
+    .replace(new RegExp(`~~(.{1,${RUN}}?)~~`, "g"), "$1")
     // A spoiler stays covered in every preview: flattened to its words, it was
     // printed in clear in the inbox, search results and post cards — the one
     // place its author had asked it not to be.
-    .replace(/\|\|(.+?)\|\|/g, SPOILER_MASK)
+    .replace(new RegExp(`\\|\\|(.{1,${RUN}}?)\\|\\|`, "g"), SPOILER_MASK)
     .replace(/(\*\*|~~|\|\|)/g, "") // unpaired remnants of a truncated excerpt
     .replace(/^#{1,6}\s+/, "")
     .replace(/(^|\s)>\s?/g, "$1")

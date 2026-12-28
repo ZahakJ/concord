@@ -5,6 +5,9 @@
 // (3) only this file's own tags and attributes, with no control character and
 // no attribute a name or a colour could add. Seeded, so a failure repeats.
 import { renderMarkdown, resetScreenEmoji, MAX_MARKDOWN_CHARS, MAX_HTML_CHARS } from "./markdown.js";
+import { plainSnippet } from "./snippet.js";
+import { stripFallback } from "./largefile.js";
+import { markInHtml } from "./alertwords.js";
 import { HOSTILE, markBomb } from "../../../scripts/e2e/fixtures/hostile-markdown.mjs";
 
 let failures = 0;
@@ -23,7 +26,7 @@ const rnd = () => {
 const pick = (a) => a[Math.floor(rnd() * a.length)];
 
 const PIC = "data:image/png;base64,iVBORw0KGgo=";
-const EMOJI = { ab: PIC, color: PIC, xx: PIC };
+const EMOJI = { ab: PIC, color: PIC, xx: PIC, a__b: PIC, _ab_: PIC, ab_: PIC };
 const NAMES = ["Ann", "Ann Lee", "39", "abc", "color:#abc", "twemoji", "\x01", "a\x000\x00", 'q"x', "<b>"];
 const REFS = {
   roles: [{ name: "mods", color: "#e0555b" }, { name: "x", color: 'red" onclick="1' }, { name: "abc" }],
@@ -35,7 +38,7 @@ const ATOMS = [
   "`", "``", "```", "*", "**", "_", "__", "~~", "||", ">", ">>>", "# ", "- ", "1. ", "\\", "\\*",
   "[", "]", "(", ")", "](", "](https://a.example)", "https://b.example/", "www.c.example", "<https://d.example>",
   "concord://msg/abcd/efgh", "@", "@Ann", "@Ann Lee", "@mods", "@everyone", "#", "#general", "#abc", "#39",
-  "{#abc|", "{red|", "}", "{#abc|t}", ":ab:", ":color:", "😀", "#️⃣", "👍🏽", "‮", "&", "&amp;", "&#39;",
+  "{#abc|", "{red|", "}", "{#abc|t}", ":ab:", ":color:", ":a__b:", ":_ab_:", ":ab_:", "😀", "#️⃣", "👍🏽", "‮", "&", "&amp;", "&#39;",
   "'", '"', "<", ">", "<img src=x onerror=alert(1)>", "javascript:", "![image](" + PIC + ")", "¯\\_(ツ)_/¯", "x", " ", "word",
 ];
 const randomBody = (n) => Array.from({ length: n }, () => pick(ATOMS)).join("");
@@ -122,6 +125,42 @@ for (const v of [undefined, null, 0, 7, NaN, {}, [], ["**a**"], { toString: () =
   } catch (e) {
     fail(`${String(v)}: threw ${e}`);
   }
+}
+
+// 5. The one-line forms and the helpers that read a received body before or
+// beside the renderer (previews, notifications, quotes, alert words): each
+// read a body of a hundred thousand characters in seconds, some on arrival.
+const MB = 1 << 20;
+for (const [what, body] of [
+  ["brackets", "[".repeat(MB)],
+  ["image openers", "![".repeat(MB / 2)],
+  ["link openers", "[a](".repeat(MB / 4)],
+  ["underscores", " _a".repeat(MB / 3)],
+  ["stars", "**".repeat(MB / 2)],
+  ["spoilers", "||".repeat(MB / 2)],
+  ["file tokens", "[file](concord://file/v2/".repeat(MB / 25)],
+  ["random", randomBody(100000)],
+]) {
+  for (const [fn, f] of [
+    ["plainSnippet", (b) => plainSnippet(b, 120)],
+    ["stripFallback", stripFallback],
+    ["markInHtml", (b) => markInHtml(renderMarkdown(b), "bob")],
+  ]) {
+    const t0 = performance.now();
+    try {
+      f(body);
+    } catch (e) {
+      fail(`${fn} on ${what}: threw ${e}`);
+    }
+    const ms = performance.now() - t0;
+    if (ms > 1500) fail(`${fn} on ${what}: ${ms.toFixed(0)}ms`);
+  }
+}
+{
+  const t0 = performance.now();
+  markInHtml(renderMarkdown("bob ".repeat(MB / 4)), "bob");
+  const ms = performance.now() - t0;
+  if (ms > 1500) fail(`markInHtml on a long body of alert words: ${ms.toFixed(0)}ms`);
 }
 
 if (failures) {

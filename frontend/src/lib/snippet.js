@@ -35,7 +35,7 @@ import { linkDomain, sameAsURL } from "./regdomain.js";
 // carries the real registrable domain after them, as the feed does
 // (lib/markdown.js): a notification that reads "paypal.com" for a link to
 // evil.example is the disguise the feed refuses.
-const MASKED_HTTP_RE = /\[((?:\\.|[^\]\\\n])+)\]\((https?:\/\/[^\s)]+)\)/g;
+const MASKED_HTTP_RE = /\[((?:\\.|[^\]\\\n]){1,500})\]\((https?:\/\/[^\s)]{1,2000})\)/g;
 function maskedPlain(_, text, url) {
   const words = text.replace(/\\(.)/g, "$1");
   if (sameAsURL(words, url)) return url;
@@ -51,8 +51,8 @@ const FENCE_RE = /```[\s\S]*?(?:```|$)/g;
 // is about to fetch bytes and wrong for something that is about to print. A
 // token cut in half by an excerpt, or written by a build that added a field,
 // fails the strict parse and must still never reach a reader as a URI.
-const LOOSE_IMG_RE = /!\[image\]\(concord:\/\/attach\/v[12]\/[^)\s]*\)/g;
-const LOOSE_FILE_RE = /\[file\]\(concord:\/\/file\/v[12]\/[^)\s]*\)/g;
+const LOOSE_IMG_RE = /!\[image\]\(concord:\/\/attach\/v[12]\/[^)\s]{0,4096}\)/g;
+const LOOSE_FILE_RE = /\[file\]\(concord:\/\/file\/v[12]\/[^)\s]{0,4096}\)/g;
 
 // Decorations that ride in FRONT of ordinary words — a send effect, a
 // disappearing timer, a sealed timestamp. Written out here rather than
@@ -69,6 +69,8 @@ export const TOKEN_LABELS = {
   sound: "Sound",
   code: "code block",
 };
+
+const SNIPPET_READ = 4000;
 
 // plainSnippet: the readable one-line form of a message body.
 // `max` of 0 means "do not cut".
@@ -87,7 +89,7 @@ export function plainSnippet(content, max = 0) {
   if (poll) return cap(`Poll: ${poll.q || "Poll"}`, max);
   if (POLL_RE.test(c)) return "Poll";
   const ann = parseAnnounce(c);
-  if (ann) return cap(`Announcement: ${stripMarkdown(ann.body).replace(/\s+/g, " ").trim() || "Announcement"}`, max);
+  if (ann) return cap(`Announcement: ${stripMarkdown(ann.body.slice(0, SNIPPET_READ)).replace(/\s+/g, " ").trim() || "Announcement"}`, max);
   if (ANNOUNCE_RE.test(c)) return "Announcement";
   const evt = parseEventToken(c);
   if (evt) return cap(`Event: ${evt.title || "Event"}`, max);
@@ -110,6 +112,10 @@ export function plainSnippet(content, max = 0) {
   // Block content inside prose becomes a token too. A fenced block flattened
   // into one line is eleven lines of somebody's code with the newlines taken
   // out, which is not a preview of anything.
+  // A one-line form needs a few thousand characters at most, and the passes
+  // below read the body a pattern at a time: a body of a megabyte (the core
+  // takes one) cost minutes here, on arrival, before anybody opened it.
+  c = c.slice(0, SNIPPET_READ);
   c = c.replace(FENCE_RE, ` ${TOKEN_LABELS.code} `);
 
   // Attachments to a placeholder, then inline formatting to the words inside

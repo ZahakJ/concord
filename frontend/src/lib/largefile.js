@@ -45,12 +45,16 @@ export function limitsLine(limits, lead = "Any file") {
 // not know the token (they show it as text). Builds that do drop it.
 export const FALLBACK_LINE = "Large file. Update Concord to open it.";
 
-const V2_TOKEN = String.raw`\[file\]\(concord:\/\/file\/v2\/[^)\s]+\)`;
+const V2_TOKEN = String.raw`\[file\]\(concord:\/\/file\/v2\/[^)\s]{1,4096}\)`;
 const FALLBACK_RE = new RegExp(`(${V2_TOKEN})\\n${FALLBACK_LINE.replace(/\./g, "\\.")}(?=\\n|$)`, "g");
 
 // stripFallback removes the old-peer line where it follows a v2 token.
 export function stripFallback(text) {
-  return String(text || "").replace(FALLBACK_RE, "$1");
+  const s = String(text || "");
+  // A large-file message is a token and a line; a body this long is not one,
+  // and the pattern reads it once for every token in it.
+  if (s.length > 64000) return s;
+  return s.replace(FALLBACK_RE, "$1");
 }
 
 export function fmtSize(n) {
