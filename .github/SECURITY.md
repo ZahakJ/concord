@@ -104,6 +104,20 @@ X is something the design says it cannot see. In scope for the node:
   disrupting.
 - Scanner output with no demonstrated impact.
 
+## Fixed
+
+- **0.69.36: a stored message could freeze or blank a chat.** The message
+  renderer marked the spans it set aside with control characters, and a body
+  carrying those characters expanded about 2,000 characters into more than 100
+  million characters of HTML, or threw and blanked the channel. The message was
+  stored, so the chat broke again on every open, in a guild or a direct
+  message. Fixed: the core leaves control characters (all but tab and newline)
+  out of a body it sends and out of every body it shows, stored history
+  included; the renderer cannot be handed its own marks, bounds its time,
+  output, quote depth and custom emoji pictures, and shows a failing row as
+  plain text; one-line previews and notifications read a bounded part of the
+  body. Reported by Khwarizmi.
+
 ## Known limitations
 
 These are documented rather than fixed. We know about each one, and a report
