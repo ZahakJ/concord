@@ -220,6 +220,26 @@ func TestArchivedChatResurfaces(t *testing.T) {
 	if desk.chatMutedHere(chat, dm.ID) {
 		t.Fatal("a chat set to All reads as muted")
 	}
+	// The default for direct messages covers a chat with no level anywhere,
+	// a level on the chat or its guild beats it, and the default for guilds
+	// says nothing about a direct chat.
+	for _, c := range []struct {
+		levels string
+		muted  bool
+	}{
+		{`{"channels":{},"guilds":{},"defaults":{"dms":"none"}}`, true},
+		{`{"channels":{"` + chat + `":"all"},"guilds":{},"defaults":{"dms":"none"}}`, false},
+		{`{"channels":{},"guilds":{"` + dm.ID + `":"all"},"defaults":{"dms":"none"}}`, false},
+		{`{"channels":{},"guilds":{},"defaults":{"dms":"mentions"}}`, false},
+		{`{"channels":{},"guilds":{},"defaults":{"guilds":"none"}}`, false},
+	} {
+		if err := desk.WritePageValues(map[string]string{notifsPageKey: c.levels}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := desk.chatMutedHere(chat, dm.ID); got != c.muted {
+			t.Fatalf("chatMutedHere = %v with %s, want %v", got, c.levels, c.muted)
+		}
+	}
 
 	// Somebody blocked brings nothing back.
 	if err := desk.WritePageValues(map[string]string{

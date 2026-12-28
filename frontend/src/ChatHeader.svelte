@@ -589,14 +589,17 @@
             </button>
           {/if}
           {#each LEVELS as l (l.id)}
+            <!-- A DM has no "Use guild default" row, so with no level of its own
+                 the tick goes on the one it falls back to. -->
+            {@const ticked = (own(S.notifs.channels, ch.id) || (g.kind === "dm" && guildNotifLevel(g.id))) === l.id}
             <button
               class="menu-item"
-              class:active={own(S.notifs.channels, ch.id) === l.id}
-              onclick={() => setChannelNotifs(ch.id, g.kind === "dm" && l.id === "all" ? null : l.id)}
+              class:active={ticked}
+              onclick={() => setChannelNotifs(ch.id, g.kind === "dm" && l.id === guildNotifLevel(g.id) ? null : l.id)}
             >
               <Icon name={l.id === "none" ? "bellOff" : "bell"} size={14} />
               {l.label}
-              {#if own(S.notifs.channels, ch.id) === l.id || (g.kind === "dm" && l.id === "all" && !own(S.notifs.channels, ch.id))}<span class="tick"><Icon name="check" size={13} /></span>{/if}
+              {#if ticked}<span class="tick"><Icon name="check" size={13} /></span>{/if}
             </button>
           {/each}
           <div class="menu-sep"></div>

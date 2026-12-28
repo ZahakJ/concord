@@ -15,7 +15,7 @@ Settings in Concord are kept per device. Your theme, sounds and microphone on yo
 | Personal | **Account** | Who you are on this device, your safety net (**Backup & restore** and **Recovery phrase**), your passphrase, the installed version and updates, and **Sign out (lock this device)** |
 | Personal | **Your profile** | Name, picture, banner, availability, status, bio, birthday, profile colors and your fingerprint |
 | Personal | **Appearance** | Theme, accent color, corners, typeface, density, scale, links, name colors, clock, layout, motion and effects |
-| Alerts | **Notifications & sounds** | Do Not Disturb, sound volume and effects, call ringtone, alert words, system notifications, and on a phone **Stay connected** |
+| Alerts | **Notifications & sounds** | Do Not Disturb, the default levels for guilds and direct messages, sound volume and effects, call ringtone, alert words, system notifications, and on a phone **Stay connected** |
 | Alerts | **Voice & video** | Microphone, speaker and camera, voice activity or push-to-talk, noise reduction, noise gate, microphone boost, call volume and a record-and-play-back test |
 | Privacy | **Privacy & safety** | What leaves this device, typing indicators, read receipts, what notifications show, deleted messages, message requests and blocked users, app lock, and erasing the device |
 | Privacy | **Bookings** | Office hours and your public booking page |

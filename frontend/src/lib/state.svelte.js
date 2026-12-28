@@ -101,6 +101,8 @@ import {
   resolve as resolveNotif,
   setChannel as setChannelNotif,
   setGuild as setGuildNotif,
+  setDefault as setDefaultNotif,
+  defaultLevel,
   wantsAlert,
   chimeFor,
   chimeGate,
@@ -1339,8 +1341,12 @@ export function guildNotifLevel(guildId) {
 // An archived guild is silent by default: with no level chosen for it, it
 // resolves to "Nothing" (no alerts, no badge). A mention or a reply still
 // lands in the Inbox, which does not read the levels.
+// Any other follows the default chosen in Settings for its kind.
 function levelFallback(guildId) {
-  return isGuildArchived(S.chatPrefs, guildId) ? "none" : "all";
+  if (isGuildArchived(S.chatPrefs, guildId)) return "none";
+  // Without a chosen default there is nothing to look the guild up for.
+  if (!S.notifs.defaults) return "all";
+  return defaultLevel(S.notifs, S.guilds.find((g) => g.id === guildId)?.kind);
 }
 
 // isMuted keeps the old vocabulary for the places that only ever asked the
@@ -1390,12 +1396,20 @@ export function setGuildNotifs(guildId, level) {
   saveNotifs(setGuildNotif(S.notifs, guildId, level, ids, levelFallback(guildId)));
 }
 
+// which: "guilds" or "dms", the two defaults Settings offers.
+export function setNotifDefault(which, level) {
+  saveNotifs(setDefaultNotif(S.notifs, which, level));
+}
+
 // The one-click version, still on the bell icon in the channel list: silence,
 // or hand the channel back to whatever its guild says. It clears rather than
 // pinning "all", so unmuting a channel in a guild you'd set to @mentions-only
 // returns it to @mentions-only rather than quietly making it the loud one.
+// Where its guild is itself silent, clearing would leave it muted and the bell
+// would do nothing, so there "all" is pinned.
 export function toggleMute(channelId) {
-  setChannelNotifs(channelId, isMuted(channelId) ? null : "none");
+  const back = guildNotifLevel(guildIdOf(channelId)) === "none" ? "all" : null;
+  setChannelNotifs(channelId, isMuted(channelId) ? back : "none");
 }
 
 // clockOpts turns the clock pref into Intl options ({} = follow the locale).

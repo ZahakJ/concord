@@ -7,9 +7,11 @@
 //
 // Three levels, resolved down a chain:
 //
-//   channel setting  →  guild setting  →  "all"
+//   channel setting  →  guild setting  →  the default for its kind  →  "all"
 //
-// A channel set to null follows its guild; a guild set to nothing is "all".
+// A channel set to null follows its guild; a guild set to nothing follows the
+// default the person chose for guilds or for direct messages (defaultLevel),
+// and with none chosen that is "all".
 // The levels are deliberately few, because the honest questions are only three:
 //
 //   all       everything pings
@@ -36,6 +38,11 @@ export const levelLabel = (id) => LEVELS.find((l) => l.id === id)?.label || "";
 
 export const EMPTY = { channels: {}, guilds: {} };
 
+// The two places a default can be chosen for. The stored state has a
+// `defaults` key only once one is chosen, so an untouched device keeps the
+// shape, and the behaviour, it always had.
+const DEFAULT_KINDS = ["guilds", "dms"];
+
 // normalize accepts whatever localStorage held — including nothing, or a shape
 // from a build that predates this file — and returns something safe to read.
 export function normalize(raw) {
@@ -44,7 +51,10 @@ export function normalize(raw) {
     for (const [k, v] of Object.entries(obj || {})) if (isLevel(v)) out[k] = v;
     return out;
   };
-  return { channels: clean(raw?.channels), guilds: clean(raw?.guilds) };
+  const state = { channels: clean(raw?.channels), guilds: clean(raw?.guilds) };
+  const defaults = {};
+  for (const kind of DEFAULT_KINDS) if (isLevel(own(raw?.defaults, kind))) defaults[kind] = raw.defaults[kind];
+  return Object.keys(defaults).length ? { ...state, defaults } : state;
 }
 
 // migrateMutes folds the old `concord.mutes` map (channelId -> true) into the
@@ -59,9 +69,29 @@ export function migrateMutes(state, mutes) {
   return { ...state, channels };
 }
 
-// resolve answers "how loud is this channel", walking channel → guild → all.
-// `fallback` replaces "all" at the end of the chain: an archived guild's is
-// "none", so it is silent by default and a level chosen for it still holds.
+// defaultLevel is the level of a guild with none of its own. `kind` is the
+// guild's: "dm" for a DM or group DM. A guild this device does not know yet
+// has no kind, and is "all": the first message of a new DM can arrive before
+// the DM is listed, and a missed DM is worse than one extra sound.
+export function defaultLevel(state, kind) {
+  if (typeof kind !== "string") return "all";
+  return own(state?.defaults, kind === "dm" ? "dms" : "guilds") || "all";
+}
+
+// setDefault chooses the default for "guilds" or "dms". "all" is what no
+// choice means, so it is left unstored.
+export function setDefault(state, which, level) {
+  const { defaults: was, ...rest } = state;
+  const defaults = { ...was };
+  if (isLevel(level) && level !== "all") defaults[which] = level;
+  else delete defaults[which];
+  return Object.keys(defaults).length ? { ...rest, defaults } : rest;
+}
+
+// resolve answers "how loud is this channel", walking channel → guild →
+// `fallback`: the default for its kind (defaultLevel), or "none" for an
+// archived guild, so that one is silent by default and a level chosen for it
+// still holds.
 export function resolve(state, channelId, guildId, fallback = "all") {
   return own(state?.channels, channelId) || own(state?.guilds, guildId) || fallback;
 }
@@ -77,8 +107,9 @@ export function setChannel(state, channelId, level) {
 // setGuild sets a guild's default. Clearing a guild to "all" also drops any
 // channel overrides that merely repeat it, so the stored map doesn't
 // accumulate settings that say nothing.
-// `fallback` is what the guild resolves to with nothing stored ("all", or
-// "none" for an archived guild): that level is the one left unstored.
+// `fallback` is what the guild resolves to with nothing stored (the chosen
+// default, or "none" for an archived guild): that level is the one left
+// unstored, so "all" is stored whenever the default is something quieter.
 export function setGuild(state, guildId, level, channelIds = [], fallback = "all") {
   const guilds = { ...state.guilds };
   if (isLevel(level) && level !== fallback) guilds[guildId] = level;
@@ -86,7 +117,7 @@ export function setGuild(state, guildId, level, channelIds = [], fallback = "all
   const channels = { ...state.channels };
   const eff = isLevel(level) ? level : fallback;
   for (const id of channelIds) if (own(channels, id) === eff) delete channels[id];
-  return { channels, guilds };
+  return { ...state, channels, guilds };
 }
 
 // ---- what a level actually does ----
@@ -160,7 +191,8 @@ export function chimeFor({ alert, dm = false, mention = false, onScreen = false,
 // which only the page can recognise, so the native side leaves those to the
 // page as well. `dms` is [{ channelId, guildId }].
 export function nativePolicy({ notifs, dms = [], dnd = false }) {
-  const quiet = dms.filter(({ channelId, guildId }) => resolve(notifs, channelId, guildId) !== "all").map((d) => d.channelId);
+  const fallback = defaultLevel(notifs, "dm");
+  const quiet = dms.filter(({ channelId, guildId }) => resolve(notifs, channelId, guildId, fallback) !== "all").map((d) => d.channelId);
   return { dnd: !!dnd, quiet };
 }
 

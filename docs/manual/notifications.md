@@ -16,11 +16,12 @@ Every guild and every channel has one of three levels:
 | **Only @mentions** | Unread messages still show, but only mentions, alert words and direct messages ping. |
 | **Nothing** | Silent. The channel is greyed out and shows no badge, and it is left out of the guild's unread count. |
 
-A channel uses its own level if you set one, otherwise its guild's, otherwise **All messages**.
+A channel uses its own level if you set one, otherwise its guild's, otherwise the default you chose, which starts as **All messages**.
 
+- **Default for every guild, and for direct messages:** **Settings → Notifications & sounds → Default for guilds** and **Default for direct messages**. A guild you left on **All messages**, or set to it while that was the default, has no level of its own and follows a new default: pick **All messages** on it again to keep it loud. An archived guild stays silent unless you gave it a level.
 - **Guild:** right-click the guild in the guild shortcuts (or the guild column in the Rail layout) and pick a level under **Notifications**.
 - **Channel:** open the channel's menu and pick a level under **Notifications**, or **Use guild default** to go back to following the guild.
-- **Mute a channel quickly:** on the desktop, the bell on a channel row toggles **Mute channel** / **Unmute channel**. On a phone, a muted channel shows the bell, and tapping it unmutes. The quick switcher (`Ctrl+K`) also offers **Mute #channel** and **Unmute #channel**. Muting sets the channel to **Nothing**. Unmuting returns it to the guild default.
+- **Mute a channel quickly:** on the desktop, the bell on a channel row toggles **Mute channel** / **Unmute channel**. On a phone, a muted channel shows the bell, and tapping it unmutes. The quick switcher (`Ctrl+K`) also offers **Mute #channel** and **Unmute #channel**. Muting sets the channel to **Nothing**. Unmuting returns it to the guild default, or to **All messages** where that default is **Nothing**.
 
 Mutes last until you undo them; there is no timed mute. Levels are stored on this device only and are not synced to your other devices.
 

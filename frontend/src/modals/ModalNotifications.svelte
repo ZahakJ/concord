@@ -7,7 +7,8 @@
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
   import Select from "../Select.svelte";
-  import { S, setPref, flash, patchProfile, setAlertWords } from "../lib/state.svelte.js";
+  import { S, setPref, flash, patchProfile, setAlertWords, setNotifDefault } from "../lib/state.svelte.js";
+  import { LEVELS, defaultLevel } from "../lib/notifs.js";
   import { tooltip } from "../lib/tooltip.js";
   import { plural } from "../lib/plural.js";
   import { addWord, removeWord, rejectReason, MAX_WORDS, MAX_LEN } from "../lib/alertwords.js";
@@ -30,6 +31,8 @@
   } from "../lib/sounds.js";
 
   let { onClose } = $props();
+
+  const levelOptions = LEVELS.map((l) => ({ value: l.id, label: l.label }));
 
   // ---- one control for "how loud", including off -----------------------------
   //
@@ -213,6 +216,30 @@
       checked={dnd}
       onclick={toggleDnd}
     />
+    <SettingRow
+      icon="bell"
+      title="Default for guilds"
+      sub="For guilds without a level of their own. Guilds left on All messages follow this too: pick it on them again to keep them loud."
+    >
+      <Select
+        label="Default for guilds"
+        value={defaultLevel(S.notifs, "")}
+        onPick={(level) => setNotifDefault("guilds", level)}
+        options={levelOptions}
+      />
+    </SettingRow>
+    <SettingRow
+      icon="bubble"
+      title="Default for direct messages"
+      sub="For direct messages and group DMs without a level of their own."
+    >
+      <Select
+        label="Default for direct messages"
+        value={defaultLevel(S.notifs, "dm")}
+        onPick={(level) => setNotifDefault("dms", level)}
+        options={levelOptions}
+      />
+    </SettingRow>
   </SettingsSection>
 
   <SettingsSection label="Sound">

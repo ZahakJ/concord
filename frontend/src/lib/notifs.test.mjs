@@ -6,6 +6,8 @@ import {
   resolve,
   setChannel,
   setGuild,
+  setDefault,
+  defaultLevel,
   wantsAlert,
   showsBadge,
   isLevel,
@@ -182,6 +184,40 @@ eq(resolve({ channels: {}, guilds: { g: "mentions" } }, "c", "g", "none"), "ment
 eq(resolve({ channels: { c: "all" }, guilds: {} }, "c", "g", "none"), "all", "a chosen channel level holds when archived");
 eq(setGuild(EMPTY, "g", "all", [], "none").guilds, { g: "all" }, "'all' is stored for an archived guild");
 eq(setGuild({ channels: {}, guilds: { g: "all" } }, "g", "none", [], "none").guilds, {}, "'none' is an archived guild's default");
+
+// ---- the default for guilds and for direct messages ----
+{
+  const quiet = { channels: {}, guilds: {}, defaults: { guilds: "mentions" } };
+  eq(normalize(quiet), quiet, "normalize keeps a chosen default");
+  eq(normalize({ defaults: { guilds: "loud", dms: "none", x: "all" } }).defaults, { dms: "none" }, "normalize drops junk defaults");
+  for (const junk of [null, "mentions", 3, { guilds: "loud" }]) eq(normalize({ defaults: junk }), EMPTY, "no usable default stores no key");
+  eq(migrateMutes(quiet, { a: true }).defaults, quiet.defaults, "migrating mutes keeps the default");
+
+  for (const kind of ["", "dm", "meeting", undefined]) eq(defaultLevel(EMPTY, kind), "all", `defaultLevel is "all" with none chosen (kind ${kind})`);
+  eq(defaultLevel(quiet, ""), "mentions", "defaultLevel: a guild follows the guild default");
+  eq(defaultLevel(quiet, "dm"), "all", "defaultLevel: a DM does not follow the guild default");
+  eq(defaultLevel({ defaults: { dms: "none" } }, "dm"), "none", "defaultLevel: a DM follows its own");
+  eq(defaultLevel({ defaults: { guilds: "none", dms: "none" } }, undefined), "all", "defaultLevel: a place not listed yet still pings");
+
+  eq(setDefault(EMPTY, "guilds", "mentions"), quiet, "setDefault stores the choice");
+  eq(setDefault(quiet, "guilds", "all"), EMPTY, "setDefault back to 'all' stores nothing");
+  eq(setDefault(quiet, "dms", "none").defaults, { guilds: "mentions", dms: "none" }, "setDefault leaves the other one");
+  eq(quiet.defaults, { guilds: "mentions" }, "setDefault does not mutate its input");
+  eq(setChannel(quiet, "c", "none").defaults, quiet.defaults, "setChannel keeps the default");
+
+  const loud = setGuild(quiet, "g", "all", ["c"], defaultLevel(quiet, ""));
+  eq(loud, { channels: {}, guilds: { g: "all" }, defaults: quiet.defaults }, "setGuild stores 'all' under a quieter default, and keeps the default");
+  eq(resolve(loud, "c", "g", defaultLevel(loud, "")), "all", "a guild set to All stays loud");
+  eq(resolve(loud, "c", "g2", defaultLevel(loud, "")), "mentions", "a guild with no level follows the default");
+  eq(setGuild(loud, "g", "mentions", [], "mentions").guilds, {}, "the default's own level is the one left unstored");
+
+  const dms = [
+    { channelId: "d1", guildId: "g1" },
+    { channelId: "d2", guildId: "g2" },
+  ];
+  eq(nativePolicy({ notifs: { channels: { d2: "all" }, guilds: {}, defaults: { dms: "none" } }, dms }).quiet, ["d1"], "nativePolicy follows the DM default");
+  eq(nativePolicy({ notifs: quiet, dms }).quiet, [], "nativePolicy ignores the guild default");
+}
 
 if (failures) {
   console.error(`\n${failures} notifs test(s) failed`);

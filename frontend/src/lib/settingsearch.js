@@ -52,6 +52,8 @@ export const SETTINGS_INDEX = [
 
   // ---- Notifications & sounds ----
   { kind: "notifications", title: "Do Not Disturb", keys: "dnd quiet silence mute pings" },
+  { kind: "notifications", title: "Default for guilds", keys: "notification level all messages only mentions nothing mute" },
+  { kind: "notifications", title: "Default for direct messages", keys: "dm notification level all messages only mentions nothing mute" },
   { kind: "notifications", title: "Volume", keys: "sound loud quiet" },
   { kind: "notifications", title: "Sound effects", keys: "soundboard chips" },
   { kind: "notifications", title: "Blip on every message", keys: "sound arrive message" },

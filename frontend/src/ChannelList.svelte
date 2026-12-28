@@ -1399,7 +1399,7 @@
               label: l.label,
               icon: l.id === "none" ? "bellOff" : "bell",
               active: notifLevel(dm.channels[0].id, dm.id) === l.id,
-              onClick: () => setChannelNotifs(dm.channels[0].id, l.id === "all" ? null : l.id),
+              onClick: () => setChannelNotifs(dm.channels[0].id, l.id === guildNotifLevel(dm.id) ? null : l.id),
             })),
             { sep: true },
           ]

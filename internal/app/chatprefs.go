@@ -307,8 +307,8 @@ func (s *Service) freshInArchivedChat(channelID string, msgs []domain.Message) m
 }
 
 // notifsPageKey is the page value holding this device's notification levels
-// (frontend lib/notifs.js): {"channels": {id: level}, "guilds": {id: level}},
-// level one of "all", "mentions", "none". The older "concord.mutes" map
+// (frontend lib/notifs.js): {"channels": {id: level}, "guilds": {id: level},
+// "defaults": {"guilds": level, "dms": level}}, each part optional, level one of "all", "mentions", "none". The older "concord.mutes" map
 // (channel id -> true) means "none" for a channel the newer map leaves unset.
 const (
 	notifsPageKey = "concord.notifs"
@@ -323,6 +323,7 @@ func (s *Service) chatMutedHere(channelID, guildID string) bool {
 	var levels struct {
 		Channels map[string]string `json:"channels"`
 		Guilds   map[string]string `json:"guilds"`
+		Defaults map[string]string `json:"defaults"`
 	}
 	if v, ok, err := s.store.PageValue(notifsPageKey); err == nil && ok {
 		_ = json.Unmarshal([]byte(v), &levels)
@@ -337,7 +338,12 @@ func (s *Service) chatMutedHere(channelID, guildID string) bool {
 	if mutes[channelID] {
 		return true
 	}
-	return levels.Guilds[guildID] == "none"
+	if lv, ok := levels.Guilds[guildID]; ok && lv != "" {
+		return lv == "none"
+	}
+	// Only direct chats are archived one by one (resurfaceChat), so the default
+	// that applies is the one for direct messages.
+	return levels.Defaults["dms"] == "none"
 }
 
 // havePrefTarget reports whether a chat record's subject exists here: a
