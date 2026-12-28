@@ -2626,7 +2626,9 @@ func (b *Bridge) Messages(channelID string) ([]MessageView, error) {
 	if err != nil {
 		return nil, err
 	}
-	return visibleViews(svc, msgs), nil
+	views := visibleViews(svc, msgs)
+	e2eSlowFeed()
+	return views, nil
 }
 
 // MessagesBefore returns the page of messages older than the RFC3339 cursor

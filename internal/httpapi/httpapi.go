@@ -71,6 +71,9 @@ type Server struct {
 	// itself by ("" when it named none), so a call's signalling can go to the
 	// one page carrying the call.
 	clients map[chan sseEvent]string
+	// lossy marks the streams that had to drop an event since they last said
+	// so (send never blocks the core on a slow page). Guarded by mu.
+	lossy map[chan sseEvent]bool
 }
 
 // Option configures optional Server behavior.
@@ -99,7 +102,7 @@ func New(ctx context.Context, trusted bool, opts ...Option) *Server {
 }
 
 func NewWith(b *bridge.Bridge, trusted bool, opts ...Option) *Server {
-	s := &Server{b: b, trusted: trusted, clients: map[chan sseEvent]string{}, launch: newLaunchCodes(), revoked: make(chan struct{})}
+	s := &Server{b: b, trusted: trusted, clients: map[chan sseEvent]string{}, lossy: map[chan sseEvent]bool{}, launch: newLaunchCodes(), revoked: make(chan struct{})}
 	s.dispatch = b.Dispatch
 	for _, o := range opts {
 		o(s)
@@ -335,6 +338,12 @@ func (s *Server) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		case ev := <-ch:
 			payload, _ := json.Marshal(ev.data)
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, payload)
+			// Caught up with a stream that dropped events while it was full:
+			// the page is told, and reads again what it shows (a burst of
+			// history rows, a new member's catch-up, overflows the buffer).
+			if len(ch) == 0 && s.takeLossy(ch) {
+				fmt.Fprint(w, "event: events-lost\ndata: null\n\n")
+			}
 			flusher.Flush()
 		}
 	}
@@ -349,7 +358,20 @@ func (s *Server) addClient(ch chan sseEvent, id string) {
 func (s *Server) removeClient(ch chan sseEvent) {
 	s.mu.Lock()
 	delete(s.clients, ch)
+	delete(s.lossy, ch)
 	s.mu.Unlock()
+}
+
+// takeLossy reports whether the stream dropped an event since it was last
+// asked, and clears the mark.
+func (s *Server) takeLossy(ch chan sseEvent) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lossy[ch] {
+		return false
+	}
+	delete(s.lossy, ch)
+	return true
 }
 
 func (s *Server) broadcast(ev sseEvent) { s.send(ev, nil) }
@@ -372,6 +394,8 @@ func (s *Server) send(ev sseEvent, to []string) {
 		select {
 		case ch <- ev:
 		default: // drop for a slow client rather than block the Service
+			// ... and say so once it has caught up (HandleEvents).
+			s.lossy[ch] = true
 		}
 	}
 }

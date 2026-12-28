@@ -4134,7 +4134,11 @@ function carryDraft(channelId, text) {
 export async function refreshGuilds() {
   const before = S.guilds;
   const list = await api.guilds();
+  const wasPending = !!before.find((g) => g.id === S.activeGuildId)?.historyPending;
   S.guilds = list || [];
+  // The open guild's first catch-up just finished: read the open channel
+  // again, in case a row of it reached the store and not this page.
+  if (wasPending && Array.isArray(list) && !list.find((g) => g.id === S.activeGuildId)?.historyPending) catchUpChannel();
   if (Array.isArray(list)) {
     policySync.guildsLoaded();
     // A meeting the core closed at its expiry says so, rather than just
@@ -4632,6 +4636,17 @@ export async function selectChannel(id) {
     feedOldest = S.messages.length ? S.messages[0].sent : "";
     if (!paged) S.feedReachedStart = msgs.length < 200;
     return;
+  }
+  // Rows that reached this channel as events while the page was on its way
+  // are on screen already (the feed was cleared before the fetch, so nothing
+  // else is). The answer was read before some of them were stored, so it
+  // must not replace them: a new member's history landing during the fetch
+  // left the open channel blank, "Nothing has been said here yet", until a
+  // reload. An arrival is at least as new as the answer's copy of a row.
+  if (S.messages.length) {
+    const byId = new Map(msgs.map((m) => [m.id, m]));
+    for (const m of S.messages) byId.set(m.id, m);
+    msgs = [...byId.values()].sort(compareSent);
   }
   S.messages = msgs;
   // Which replies point at a hidden message (the reply line says so).
@@ -5269,6 +5284,13 @@ function initEvents() {
   // The desktop's scheme handler gave the core a concord://join link; the
   // event carries nothing, and the page takes the code once.
   on("join-link", () => import("./deeplink.js").then((m) => m.takeHeldJoin()));
+  // The core's stream had to drop events for this page (a burst it could not
+  // hold: a new member's history landing): read again what is on screen.
+  let lostTimer = 0;
+  on("events-lost", () => {
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(catchUpAfterGap, 250);
+  });
   // What was written between the unlock's read and the stream opening, or
   // while it was down, came with no announcement this page heard.
   const rereadValues = () => {
