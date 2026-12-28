@@ -5,7 +5,7 @@
   } from "./lib/emoji.js";
   import { emojiTable } from "./lib/emojifull.svelte.js";
   import { labelAddsToCode, sentenceCase } from "./lib/reactors.js";
-  import { S, activeGuild, keySurface } from "./lib/state.svelte.js";
+  import { S, activeGuild, keySurface, guildEmoji } from "./lib/state.svelte.js";
   import { focusOnMount } from "./lib/focus.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
 
@@ -61,7 +61,7 @@
     emojiTable(); // the read is the subscription, and the request
     return emojiCategories();
   });
-  const customList = $derived(activeGuild()?.emoji || []);
+  const customList = $derived(guildEmoji(activeGuild()));
   // Tabs: recent (if any) + the standard categories + guild (if any custom).
   const tabs = $derived([
     ...(recents.length ? [{ key: "recent", label: "Recently used", icon: "🕘" }] : []),

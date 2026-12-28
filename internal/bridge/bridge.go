@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -395,7 +396,7 @@ type CategoryView struct {
 
 type EmojiView struct {
 	Name  string `json:"name"`
-	Image string `json:"image"`
+	Image string `json:"image,omitempty"`
 }
 
 type GuildView struct {
@@ -501,6 +502,9 @@ type GuildView struct {
 	// from: zero means it waits for one to come online. NeedsUpdate names what
 	// this guild holds in a format newer than this build reads ("history",
 	// "archive"). All three in app/histsync.go.
+	// EmojiTag changes whenever the guild's custom emoji do; Emoji above
+	// carries names only, and GuildEmoji the pictures.
+	EmojiTag       string `json:"emojiTag,omitempty"`
 	HistoryPending bool   `json:"historyPending,omitempty"`
 	HistoryPeers   int    `json:"historyPeers,omitempty"`
 	NeedsUpdate    string `json:"needsUpdate,omitempty"`
@@ -4930,11 +4934,23 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 			cats = append(cats, CategoryView{ID: c.ID, Name: cleanName(c.Name), Position: c.Position})
 		}
 	}
+	// The guild's emoji by name, and a tag that changes when any of them does;
+	// the pictures come from GuildEmoji, fetched again only when the tag moves.
+	// Benzene's 353 emoji are 12 MB of data URIs, and they rode every Guilds
+	// answer: on a phone, every guild-updated during a new member's catch-up
+	// re-sent and re-parsed all of them.
 	emoji := []EmojiView{}
-	if ee, err := svc.CustomEmoji(g.ID); err == nil {
+	var emojiTag string
+	if ee, err := svc.CustomEmoji(g.ID); err == nil && len(ee) > 0 {
+		h := sha256.New()
 		for _, e := range ee {
-			emoji = append(emoji, EmojiView{Name: e.Name, Image: e.Image})
+			emoji = append(emoji, EmojiView{Name: e.Name})
+			h.Write([]byte(e.Name))
+			h.Write([]byte{0})
+			h.Write([]byte(e.Image))
+			h.Write([]byte{0})
 		}
+		emojiTag = hex.EncodeToString(h.Sum(nil)[:8])
 	}
 	name := cleanName(g.Name)
 	// A peer DM shows the OTHER member (name + avatar handled UI-side via the
@@ -5093,6 +5109,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		HistoryPending:  histPending,
 		HistoryPeers:    histPeers,
 		NeedsUpdate:     svc.NeedsUpdate(g.ID),
+		EmojiTag:        emojiTag,
 		CannotRepair:    svc.CannotRepairHere(g.ID),
 		OwnerUnverified: svc.OwnerUnverified(g.ID),
 		OwnerConflict:   svc.OwnerConflict(g.ID),
@@ -5100,6 +5117,24 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		LastActivity:    lastActivity,
 		MyMutedUntil:    svc.MutedUntil(g.ID, svc.Fingerprint()),
 	}
+}
+
+// GuildEmoji returns a guild's custom emoji with their pictures: what Guilds
+// leaves out (see EmojiTag).
+func (b *Bridge) GuildEmoji(guildID string) ([]EmojiView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	ee, err := svc.CustomEmoji(guildID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EmojiView, 0, len(ee))
+	for _, e := range ee {
+		out = append(out, EmojiView{Name: e.Name, Image: e.Image})
+	}
+	return out, nil
 }
 
 // AddCustomEmoji uploads a guild custom emoji (:name: → image).
@@ -6672,6 +6707,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.GuildInsights(argStr(args, 0))
 	case "GuildStats":
 		return b.GuildStats(argStr(args, 0))
+	case "GuildEmoji":
+		return b.GuildEmoji(argStr(args, 0))
 	case "PropsTally":
 		return b.PropsTally(argStr(args, 0))
 	case "NetworkStats":

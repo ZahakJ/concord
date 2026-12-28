@@ -2,7 +2,7 @@
   import RailShell from "./RailShell.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "../Icon.svelte";
-  import { S, activeGuild, refreshGuilds, flash } from "../lib/state.svelte.js";
+  import { S, activeGuild, refreshGuilds, flash, guildEmoji } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { isAnimated } from "../lib/animated.js";
   import { pickedPicture } from "../lib/pickimage.js";
@@ -145,7 +145,7 @@
   {/if}
 
   <div class="list">
-    {#each g?.emoji ?? [] as e (e.name)}
+    {#each guildEmoji(g) as e (e.name)}
       <div class="item" title=":{e.name}:">
         <img src={e.image} alt=":{e.name}:" />
         <span class="ename">:{e.name}:</span>

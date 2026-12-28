@@ -92,6 +92,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"GuildPostQuantum":            {{"guildID", "string"}},
 	"GuildRetention":              {{"guildID", "string"}},
 	"GuildStats":                  {{"guildID", "string"}},
+	"GuildEmoji":                  {{"guildID", "string"}},
 	"GuildStories":                {{"guildID", "string"}},
 	"HiddenMessages":              {{"channelID", "string"}},
 	"HideMessage":                 {{"channelID", "string"}, {"messageID", "string"}},

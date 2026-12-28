@@ -269,7 +269,7 @@ func init() {
 		"ForumBoard", "GameSearchEnabled", "GetBootstrap", "GetListenPort",
 		"GetMediaRelay", "GetPublicDHT", "GetUnlisted", "GuildPostQuantum", "GifSearchEnabled", "GifSearchMedia",
 		"GifSearchStatus", "GovernanceLog", "GuestLinkHistory", "GuildGifs",
-		"GuildInsights", "GuildRetention", "Guilds", "GuildStats", "GuildStories",
+		"GuildEmoji", "GuildInsights", "GuildRetention", "Guilds", "GuildStats", "GuildStories",
 		"HiddenMessages", "HideMessage", "Identity", "ImportMemes", "Inbox",
 		"InviteCode", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
 		"LargeFileLimit", "LargeFileLimits", "LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",

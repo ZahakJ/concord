@@ -443,6 +443,7 @@ export const api = {
   login: (passphrase) => call("Login", passphrase),
   identity: () => call("Identity"),
   guilds: () => call("Guilds"),
+  guildEmoji: (guildID) => call("GuildEmoji", guildID),
   createGuild: (name) => call("CreateGuild", name),
   notesDM: () => call("NotesDM"),
   startMeeting: () => call("StartMeeting"),

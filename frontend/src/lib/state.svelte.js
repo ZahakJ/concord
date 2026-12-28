@@ -878,8 +878,34 @@ export function nameFor(fpr, frozenName = "") {
 // call re-rendered the body of every message on screen each time.
 const stableEmoji = keepStable();
 const emojiTable = $derived.by(() => {
-  return stableEmoji(customEmojiTable(activeGuild()?.emoji));
+  return stableEmoji(customEmojiTable(guildEmoji(activeGuild())));
 });
+
+// A guild's custom emoji with their pictures. Guilds carries the names and a
+// tag (emojiTag) only: the pictures were 12 MB on one guild, sent and parsed
+// again on every guild-updated. They are fetched once per tag and kept here.
+const emojiCache = $state({}); // guildId -> { tag, list }
+const emojiAsked = {}; // guildId -> the tag a fetch is in flight for
+export function guildEmoji(g) {
+  if (!g?.id || !g.emojiTag) return [];
+  const have = emojiCache[g.id];
+  if (have?.tag === g.emojiTag) return have.list;
+  if (emojiAsked[g.id] !== g.emojiTag) {
+    const id = g.id;
+    const tag = g.emojiTag;
+    emojiAsked[id] = tag;
+    api
+      .guildEmoji(id)
+      .then((list) => {
+        emojiCache[id] = { tag, list: list || [] };
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (emojiAsked[id] === tag) delete emojiAsked[id];
+      });
+  }
+  return have?.list || [];
+}
 export function customEmojiMap() {
   return emojiTable;
 }
