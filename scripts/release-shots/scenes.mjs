@@ -1738,6 +1738,41 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.37 --------------------------------------------------------------
+  {
+    version: "0.69.37",
+    name: "history-loading",
+    async run(k) {
+      // A newcomer's first look at a guild whose history is still on its way:
+      // every channel in its category at once, and the channel saying it is
+      // loading rather than that nothing was ever said.
+      const [maya] = await k.cast(["maya"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya] });
+      const reading = await maya.rpc("CreateCategory", g.id, "Reading");
+      const week = await maya.rpc("CreateChannel", g.id, "this-week", "text", reading.id);
+      await maya.rpc("CreateChannel", g.id, "quotes", "text", reading.id);
+      const film = await maya.rpc("CreateCategory", g.id, "Film night");
+      await maya.rpc("CreateChannel", g.id, "media-of-the-day", "text", film.id);
+      await maya.send(week.id, "Chapter four for Thursday, the one with the wall.");
+      const [tomas] = await k.world.peers(1, { names: [CAST.tomas.name], start: false });
+      tomas.env = { CONCORD_E2E_HOLD_SYNC: "1" };
+      await tomas.start();
+      await tomas.unlock();
+      await tomas.rpc("SetProfile", CAST.tomas.name, "", "", "", avatarURI("tomas"), "", "", CAST.tomas.bio);
+      const code = await maya.rpc("InviteCode", g.id);
+      await k.waitFor(async () => {
+        await tomas.rpc("JoinViaInvite", code);
+        return true;
+      }, { timeout: 90000, interval: 2000 });
+      for (const theme of k.THEMES) {
+        const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await m.openChannel("this-week", "Night Owls");
+        await m.page.locator('[data-history-state="loading"]').waitFor();
+        await k.capture(m, "history-loading", { x: 0, y: 0, width: 1280, height: 800 }, { settle: 700 });
+        await m.close();
+      }
+    },
+  },
   // ---- 0.69.36 --------------------------------------------------------------
   {
     version: "0.69.36",
