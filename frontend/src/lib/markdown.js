@@ -273,8 +273,10 @@ function renderInline(s, tables, customEmoji, refs, opts) {
       // before the image is checked: one that fails the check was read whole
       // at every use and cost nothing, a second a message.
       const budget = tables.emoji;
-      if (typeof img !== "string" || img.length > budget.left) return whole;
+      const now = Date.now();
+      if (typeof img !== "string" || img.length > budget.left || img.length > screenEmojiLeft(now)) return whole;
       budget.left -= img.length;
+      spendScreenEmoji(img.length, now);
       if (!EMOJI_IMAGE_RE.test(img)) return whole;
       return `<img class="cemoji" src="${escapeHtml(img)}" alt=":${name}:" title=":${name}:" />`;
     });
@@ -392,6 +394,12 @@ function renderInline(s, tables, customEmoji, refs, opts) {
     return pre + stash(`<a href="https://${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + after;
   });
 
+  // Every tag written so far is held too, so the mention passes below see
+  // only text: a name matched inside an attribute (an emoji's alt, a colour's
+  // style) wrote a span there, and its quotes gave the tag attributes of the
+  // span's own. The text is escaped, so every "<" here is a tag of this file.
+  s = s.replace(/<[^>]*>/g, stash);
+
   // @everyone / @here: the synthetic broadcast mention — no member or role
   // backs it, so it can't come from the tables below. It wears the self style
   // for EVERY viewer because it addresses every viewer. Runs before the people
@@ -474,8 +482,30 @@ function byLongest(list) {
 // against. Five times the length the editor starts to warn at (postdraft.js
 // BODY_SOFT_MAX); an inline picture counts as PICTURE_COST, not as its length.
 export const MAX_MARKDOWN_CHARS = 20000;
-// What one message may write as custom emoji images, in characters of src.
-export const MAX_EMOJI_SRC_CHARS = 2 << 20;
+// What one message may write as custom emoji images, in characters of src: a
+// few of the largest pictures the core stores (256 KiB, internal/app/emoji.go),
+// or hundreds of the small ones the app makes (ModalEmoji: 64x64, a few KB).
+export const MAX_EMOJI_SRC_CHARS = 512 << 10;
+// What every message drawn in one burst may write between them: a channel
+// opening, or a scroll, draws its window of rows at once, so this bounds a
+// screen of rows that each spend their whole budget. Past it a :name: is shown
+// as typed until the burst has been over for SCREEN_EMOJI_MS.
+export const MAX_SCREEN_EMOJI_CHARS = 6 << 20;
+const SCREEN_EMOJI_MS = 3000;
+const screenEmoji = { spent: 0, at: 0 };
+function screenEmojiLeft(now) {
+  if (now - screenEmoji.at > SCREEN_EMOJI_MS) screenEmoji.spent = 0;
+  return MAX_SCREEN_EMOJI_CHARS - screenEmoji.spent;
+}
+function spendScreenEmoji(n, now) {
+  screenEmoji.spent += n;
+  screenEmoji.at = now;
+}
+// For tests: start a fresh burst.
+export function resetScreenEmoji() {
+  screenEmoji.spent = 0;
+  screenEmoji.at = 0;
+}
 // emojiBudget: what is left of that for one message. A message is drawn by
 // more than one call of renderMarkdown when it carries a card (EmbedView: a
 // title, a description and eight fields of two parts, eighteen calls), and a
@@ -498,12 +528,41 @@ export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs
   // A caller that read its text out of a token (an announcement's note) may
   // hold a number or an object: that threw here, inside the row's template.
   if (typeof text !== "string") text = text == null ? "" : String(text);
-  if (tooLong(text)) return escapeHtml(text);
+  if (tooLong(text)) return plainBody(text);
+  // Hard bounds, whatever the rules below turn out to do with some input no
+  // test thought of: a time budget checked line by line, and a ceiling on the
+  // HTML made. Past either, or on any throw, the body is shown as typed.
+  const emojiBefore = typeof opts?.emojiBudget?.left === "number" ? opts.emojiBudget.left : MAX_EMOJI_SRC_CHARS;
+  let out;
+  try {
+    out = renderBounded(text, mentionNames, customEmoji, refs, opts, performance.now() + MAX_RENDER_MS);
+  } catch {
+    return plainBody(text);
+  }
+  const emojiSpent = Math.max(0, emojiBefore - (typeof opts?.emojiBudget?.left === "number" ? opts.emojiBudget.left : emojiBefore));
+  if (out.length > MAX_HTML_CHARS + 2 * text.length + emojiSpent) return plainBody(text);
+  return out;
+}
+
+// What one body may take to draw, and the HTML it may make beyond twice its
+// own length and the custom emoji pictures it was allowed (a body at the length
+// limit, every character an emoji, makes about two million).
+const MAX_RENDER_MS = 250;
+export const MAX_HTML_CHARS = 4_000_000;
+class RenderBudget extends Error {}
+
+// plainBody: a body shown as typed, escaped and nothing more.
+function plainBody(text) {
+  return escapeHtml(text);
+}
+
+function renderBounded(text, mentionNames, customEmoji, refs, opts, deadline) {
   const tables = {
     people: mentionTable("@", mentionNames),
     roles: mentionTable("@", refs?.roles),
     channels: mentionTable("#", refs?.channels),
     emoji: typeof opts?.emojiBudget?.left === "number" ? opts.emojiBudget : emojiBudget(),
+    deadline,
   };
   const parts = text.split("```");
   let out = "";
@@ -561,6 +620,7 @@ function renderBlocks(s, tables, customEmoji, refs, opts, quotes = 0) {
   };
   const closeList = () => closeTo(0);
   for (let i = 0; i < lines.length; i++) {
+    if (performance.now() > tables.deadline) throw new RenderBudget();
     const line = lines[i];
     // Multi-line blockquote: >>> turns the rest of the message into one quote.
     const bq3 = quotes < MAX_QUOTES && /^&gt;&gt;&gt;\s?([\s\S]*)$/.exec(line);

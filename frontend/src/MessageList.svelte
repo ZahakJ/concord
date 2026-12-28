@@ -1846,6 +1846,14 @@
   </div>
 {/if}
 
+{#snippet plainRow(m)}
+  <!-- A row whose drawing failed: its words as plain text (cut short), so a
+       body built to break the renderer costs its one row and no more. -->
+  <div class="msg msg-plain-fallback" data-msg-id={m?.id || undefined} data-testid="msg-plain-fallback">
+    <div class="msg-plain-text">{String(m?.content ?? "").slice(0, 2000)}</div>
+  </div>
+{/snippet}
+
 {#snippet pinRows()}
   {#each pinned as m (m.id)}
     {@const mem = memberByFpr(m.sender)}
@@ -2118,7 +2126,10 @@
     {#if it.t === "arcday"}
       <div class="day-divider archived"><span>{fmtDay(it.day)}</span></div>
     {:else if it.t === "arc"}
-      <ArchiveMessage m={it.row.m} first={it.row.first} channelId={S.activeChannelId} />
+      <svelte:boundary>
+        <ArchiveMessage m={it.row.m} first={it.row.first} channelId={S.activeChannelId} />
+        {#snippet failed()}{@render plainRow(it.row.m)}{/snippet}
+      </svelte:boundary>
     {:else if it.t === "arcgap"}
       <div class="arc-gap">
         <button class="ghost" disabled={S.archiveLoading} onclick={() => loadArchiveNewer()} data-testid="archive-later">
@@ -2136,7 +2147,10 @@
     {:else if it.t === "day"}
       <div class="day-divider"><span>{fmtDay(it.day)}</span></div>
     {:else if it.t === "pending"}
-      <PendingMessage entry={it.entry} first={it.first} />
+      <svelte:boundary>
+        <PendingMessage entry={it.entry} first={it.first} />
+        {#snippet failed()}{@render plainRow({ id: "", content: it.entry?.body })}{/snippet}
+      </svelte:boundary>
     {:else if it.t === "new"}
       <div class="new-divider" class:cleared={newCleared}>
         <span>{newCleared ? "Read up to here" : "New"}</span>
@@ -2285,15 +2299,20 @@
         </span>
       </div>
     {:else}
-      <Message
-        m={it.row.m}
-        compact={it.row.compact}
-        emote={it.row.emote}
-        entering={it.row.m.id === animateId}
-        tabbable={it.k === tabbableKey}
-        replyRef={it.row.m.replyTo ? byId.get(it.row.m.replyTo) : null}
-        threads={threadsBySrc.get(it.row.m.id) || null}
-      />
+      <!-- One row that fails to draw (a body built to break the renderer)
+           is shown as its plain text, and the rest of the channel stays. -->
+      <svelte:boundary>
+        <Message
+          m={it.row.m}
+          compact={it.row.compact}
+          emote={it.row.emote}
+          entering={it.row.m.id === animateId}
+          tabbable={it.k === tabbableKey}
+          replyRef={it.row.m.replyTo ? byId.get(it.row.m.replyTo) : null}
+          threads={threadsBySrc.get(it.row.m.id) || null}
+        />
+        {#snippet failed()}{@render plainRow(it.row.m)}{/snippet}
+      </svelte:boundary>
     {/if}
   {/each}
   <div class="vs vs-bot" style:height="{botPad}px" aria-hidden="true"></div>
@@ -2357,6 +2376,16 @@
 </div>
 
 <style>
+  .msg-plain-fallback {
+    padding: 4px 16px 4px 72px;
+  }
+  .msg-plain-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-muted, inherit);
+    max-height: 12em;
+    overflow: hidden;
+  }
   /* Empty, it is nothing: no height, no line box, nothing between the feed and
      the composer. */
   /* A zero-height layer on the feed's bottom edge: the pill floats in the

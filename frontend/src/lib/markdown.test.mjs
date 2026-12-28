@@ -2,7 +2,7 @@
 // safety rests on one invariant — user input is HTML-escaped before any tags
 // are added — so this suite feeds it hostile input and asserts the output can
 // only contain our whitelisted tags with safe attributes.
-import { renderMarkdown, containsMention, emojiBudget, MAX_MARKDOWN_CHARS, MAX_EMOJI_SRC_CHARS } from "./markdown.js";
+import { renderMarkdown, containsMention, emojiBudget, resetScreenEmoji, escapeHtml, MAX_MARKDOWN_CHARS, MAX_EMOJI_SRC_CHARS, MAX_SCREEN_EMOJI_CHARS } from "./markdown.js";
 import { embedHtml, encodeEmbed, parseEmbed } from "./richembed.js";
 
 let failures = 0;
@@ -436,21 +436,23 @@ assert(out.includes('data-mention="Ann Lee">@Ann Lee</span>, <span class="mentio
 {
   const pic = (n) => "data:image/gif;base64," + "A".repeat(n - 22);
   const drawn = (html) => html.split('<img class="cemoji"').length - 1;
+  resetScreenEmoji();
   const big = { ab: pic(256 << 10) }; // the largest the core stores (internal/app/emoji.go maxEmojiBytes)
+  const FIT = MAX_EMOJI_SRC_CHARS / (256 << 10); // how many of those one message may draw
   // One call: the picture is drawn while the budget lasts and the name is shown as typed after.
   out = renderMarkdown(":ab:".repeat(5000), [], big);
-  assert(drawn(out) === 8 && out.endsWith(":ab:") && out.length < MAX_EMOJI_SRC_CHARS + MAX_MARKDOWN_CHARS + 1000, `a message of one large emoji: ${drawn(out)} drawn, ${out.length} characters`);
+  assert(drawn(out) === FIT && out.endsWith(":ab:") && out.length < MAX_EMOJI_SRC_CHARS + MAX_MARKDOWN_CHARS + 1000, `a message of one large emoji: ${drawn(out)} drawn, ${out.length} characters`);
   // The pictures the app makes itself (ModalEmoji: 64x64 png, a few KB) are far inside it.
   const small = { ab: pic(8000) };
   out = renderMarkdown(Array(27).fill(":ab:").join(" "), [], small);
   assert(drawn(out) === 27, `an emoji-only message of 27 small emoji is drawn whole: ${drawn(out)}`);
   // A smaller picture is still drawn after a larger one no longer fits.
-  out = renderMarkdown(":ab: ".repeat(7) + ":big: :sm:", [], { ab: pic(256 << 10), big: pic((256 << 10) + 1), sm: pic(1000) });
-  assert(drawn(out) === 8 && out.includes(":big:") && out.includes('alt=":sm:"'), "what does not fit is skipped, what fits after it is drawn");
+  out = renderMarkdown(":ab: ".repeat(FIT - 1) + ":big: :sm:", [], { ab: pic(256 << 10), big: pic((256 << 10) + 1), sm: pic(1000) });
+  assert(drawn(out) === FIT && out.includes(":big:") && out.includes('alt=":sm:"'), "what does not fit is skipped, what fits after it is drawn");
   // A budget handed in is shared by every call it is handed to, and a call given none has its own.
   const budget = emojiBudget();
-  out = renderMarkdown(":ab:".repeat(8), [], big, null, { emojiBudget: budget });
-  assert(drawn(out) === 8 && budget.left === 0, `eight of the largest use the budget up: ${budget.left} left`);
+  out = renderMarkdown(":ab:".repeat(FIT), [], big, null, { emojiBudget: budget });
+  assert(drawn(out) === FIT && budget.left === 0, `the largest use the budget up: ${budget.left} left`);
   out = renderMarkdown("hi :ab:", [], big, null, { emojiBudget: budget });
   assert(out === "hi :ab:", `a spent budget draws nothing more: ${out.slice(0, 80)}`);
   assert(drawn(renderMarkdown("hi :ab:", [], big)) === 1, "a call given no budget has a whole one");
@@ -470,11 +472,11 @@ assert(out.includes('data-mention="Ann Lee">@Ann Lee</span>, <span class="mentio
   assert(card && card.fields.length === 8, "the card parses");
   const total = (h) => h.title.length + h.desc.length + h.fields.reduce((n, f) => n + f.name.length + f.value.length, 0);
   let h = embedHtml(card, [], big);
-  assert(drawn(h.title) === 8 && drawn(h.desc) === 0 && total(h) < MAX_EMOJI_SRC_CHARS + 2000, `a card spends one budget, not one for each part: ${total(h)} characters`);
+  assert(drawn(h.title) === FIT && drawn(h.desc) === 0 && total(h) < MAX_EMOJI_SRC_CHARS + 2000, `a card spends one budget, not one for each part: ${total(h)} characters`);
   const row = emojiBudget();
   const body = renderMarkdown(e8, [], big, null, { emojiBudget: row });
   h = embedHtml(card, [], big, null, row.left);
-  assert(drawn(body) === 8 && total(h) < 2000 && h.fields[7].value === e8, `the card has what the body left: ${body.length + total(h)} characters for the row`);
+  assert(drawn(body) === FIT && total(h) < 2000 && h.fields[7].value === e8, `the card has what the body left: ${body.length + total(h)} characters for the row`);
   // Inside the budget a card reads as it always did: each part what renderMarkdown makes of it.
   const refs = { roles: [{ name: "mods", color: "#e0555b" }], channels: [{ id: "c1", name: "general" }] };
   const plain = { title: "**Release** :ab:", desc: "see #general, @mods and @Ann\n- one\n- two", fields: [{ name: "when", value: "*9pm* :ab:" }, { name: "", value: "x" }, { name: "only a name", value: "" }] };
@@ -496,6 +498,34 @@ assert(out.includes('data-mention="Ann Lee">@Ann Lee</span>, <span class="mentio
 // drawn as the string it makes, not thrown on.
 assert(renderMarkdown(5) === "5" && renderMarkdown(null) === "" && renderMarkdown(undefined) === "", "a number or nothing for a body");
 assert(renderMarkdown({ a: 1 }) === "[object Object]" && renderMarkdown(["**a**"]) === "<strong>a</strong>", "an object or a list for a body");
+
+// A screen of rows that each spend their whole emoji budget is bounded too:
+// what one burst of drawing may write as custom emoji images, all rows
+// together. Past it :name: is shown as typed.
+{
+  resetScreenEmoji();
+  const pic = "data:image/gif;base64," + "A".repeat((256 << 10) - 22);
+  let total = 0;
+  for (let row = 0; row < 40; row++) total += renderMarkdown(":ab: :ab: :ab:", [], { ab: pic }).length;
+  assert(total < MAX_SCREEN_EMOJI_CHARS + 40 * 200, `forty rows of the largest emoji: ${total} characters`);
+  resetScreenEmoji();
+  assert(renderMarkdown(":ab:", [], { ab: pic }).includes("<img"), "a fresh burst draws again");
+}
+
+// The hard bounds: whatever the rules make of a body, past the HTML ceiling or
+// the time budget, or on a throw, it is shown as typed and nothing is lost.
+{
+  const plain = "**a** <b> \x00 & done";
+  // A table whose names throw stands for any bug in a pass: the body is still shown.
+  const bad = [{ get name() { throw new Error("boom"); } }];
+  out = renderMarkdown(plain, bad);
+  assert(out === escapeHtml(plain), `a throw in a pass falls back to the plain body: ${out}`);
+}
+
+// A name matched inside one of this file's tags wrote a span into an
+// attribute: every tag is held before the mention passes.
+out = renderMarkdown("{#abc|hi} ||@color|| :ab:", ["color"], { ab: "data:image/png;base64,AAAA" }, { channels: [{ id: "c2", name: "abc" }], roles: [{ name: "ab" }] });
+assert(!/<[^>]*<span/.test(out) && out.includes('<span style="color:#abc">hi</span>'), `no span inside a tag: ${out}`);
 
 if (failures) {
   console.error(`${failures} failure(s)`);
