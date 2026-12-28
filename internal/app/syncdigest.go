@@ -723,6 +723,7 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 	//    is not sent at all, but it still counts as reached. A channel served to
 	//    the end of a page that did not fill is done: everything up to the head
 	//    read before the page has been offered.
+	out.RowsDone = true
 	for _, ch := range src.channels {
 		var through int64
 		cut := false
@@ -739,6 +740,9 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 			if ch.marked {
 				through = ch.seqs[i]
 			}
+		}
+		if cut || ch.full || (!ch.marked && len(ch.rows) >= syncMessagesPerChannel) {
+			out.RowsDone = false
 		}
 		if !ch.marked {
 			continue

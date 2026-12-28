@@ -517,6 +517,12 @@
     if (postParentOf(S.activeChannelId)) return { icon: "forum", title: "This is the start of the discussion", body: "" };
     if (isNotesLike(g)) return { icon: "edit", title: "This is the start of your notes", body: "" };
     if (g?.kind === "dm") return { icon: "smile", title: "This is the start of your conversation", body: "" };
+    // Where history begins is the start of the channel, loading or not: the
+    // loading line belongs to a channel with nothing in it yet.
+    if (emptyInfo.state) {
+      const c = activeChannel();
+      return { icon: "hash", title: `This is the start of #${c?.name || "this-channel"}`, body: c?.topic || "" };
+    }
     return { icon: emptyInfo.icon, title: emptyInfo.title, body: activeChannel()?.topic || "" };
   });
   // A channel you MADE never got the hero a fresh #general gets: CreateChannel

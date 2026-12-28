@@ -153,3 +153,30 @@ func TestJoinCategoriesBounded(t *testing.T) {
 		}
 	}
 }
+
+// A guild whose custom emoji overflow the payload still says its message rows
+// are all there: More then promises pictures, not history, and a new member's
+// channels must stop reading as loading (the walkthrough saw "Loading this
+// guild's history" for minutes on Benzene, whose emoji are 12 MB).
+func TestRowsDoneWhenOnlyPicturesRemain(t *testing.T) {
+	img := "data:image/png;base64," + strings.Repeat("A", 300<<10)
+	src := syncSource{
+		emoji:    []domain.CustomEmoji{{Name: "a", Image: img}, {Name: "b", Image: img}, {Name: "c", Image: img}},
+		channels: []syncChannelRows{{id: "c1", rows: []domain.Message{{ID: "m1", Content: "hi"}}}},
+	}
+	out, more := buildSyncPayload(src, nil)
+	if !more {
+		t.Fatal("setup: the emoji fit in one payload")
+	}
+	if !out.RowsDone {
+		t.Fatal("a payload holding every message row says rows remain")
+	}
+	var many []domain.Message
+	for i := 0; i < syncMessagesPerChannel; i++ {
+		many = append(many, domain.Message{ID: domain.NewID(), Content: "x"})
+	}
+	src.channels = []syncChannelRows{{id: "c1", rows: many}}
+	if out, _ = buildSyncPayload(src, nil); out.RowsDone {
+		t.Fatal("a full page of rows says the rows are done")
+	}
+}

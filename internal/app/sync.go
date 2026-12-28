@@ -235,6 +235,11 @@ type syncPayload struct {
 	// history (histsync.go), so its answer having run to the end says nothing
 	// about whether the requester now holds the guild's history.
 	HistPending bool `json:"hpend,omitempty"`
+	// RowsDone: every channel's message rows the requester lacked are in this
+	// answer; whatever More still promises is pictures, emoji and the like.
+	// A guild with megabytes of custom emoji answers More for minutes after
+	// its last message row has arrived, and its channels are not loading.
+	RowsDone bool `json:"rowsDone,omitempty"`
 }
 
 // syncThrough is one channel's position after a payload: every change up to Seq
@@ -402,6 +407,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	z := s.newSealServer(guild.ID, src.reqFpr)
 	if s.sealSyncPayload(guild.ID, &payload, z) {
 		truncated = true
+		payload.RowsDone = false // a gated channel's rows were left for later
 	}
 	if req.PanelsOK {
 		used, _ := json.Marshal(payload)
@@ -1119,13 +1125,14 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 		// complete: this answer is a readable payload from a member that holds
 		// the guild's history; newerIn: it carried something this build cannot
 		// read. Together they decide the history marks below (histsync.go).
-		complete, newerIn := false, false
+		complete, newerIn, rowsDone := false, false, false
 		if len(resp.Payload) > 0 {
 			var payload *syncPayload
 			var failed map[string]bool
 			payloadOK, payload, failed = s.applySyncPayloadFrom(guildID, guild.GroupID, resp.Payload, s.presence(p).Fingerprint)
 			if payload != nil {
 				complete = !payload.HistPending
+				rowsDone = payload.RowsDone
 				newerIn = payload.MinReader > syncReaderFormat
 				for _, raw := range payload.Chronicles {
 					if chronicleFromNewerBuild(raw, guildID, s.effectiveOwner(guildID)) {
@@ -1164,7 +1171,7 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			s.markCaughtUp(guildID)
 			// A catch-up that ran to the end: every channel still empty now is
 			// empty, not loading (histsync.go).
-			if complete && !resp.More && s.clearHistoryPending(guildID) {
+			if complete && (rowsDone || !resp.More) && s.clearHistoryPending(guildID) {
 				s.emitGuildUpdate()
 			}
 			if complete && !newerIn && s.trustedSyncSource(guildID, s.presence(p).Fingerprint) {
