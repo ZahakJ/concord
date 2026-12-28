@@ -8,6 +8,7 @@
 
 import { isNotesLike } from "./notes.js";
 import { own } from "./lookup.js";
+import { defaultLevel } from "./notifs.js";
 
 // Notes, its copies, and the placeholder the list shows before Notes exists.
 const notesish = (d) => !!d?.dmNotes || isNotesLike(d);
@@ -24,6 +25,20 @@ export const isArchived = (prefs, dm) => !!rec(prefs, dm)?.a;
 // chat's, it is the account's own and never leaves its devices.
 export const guildPrefKey = (guildId) => "guild:" + guildId;
 export const isGuildArchived = (prefs, guildId) => !!guildId && !!own(prefs, guildPrefKey(guildId))?.a;
+
+/**
+ * The notification level of a guild or DM with none chosen for it: "none" when
+ * archived, else the default for its kind (lib/notifs.js). The core leaves
+ * `kind` out of an ordinary guild, so a listed one without it is a guild; only
+ * one missing from the list has a kind nobody knows yet.
+ */
+export function unsetLevel(notifs, prefs, guilds, guildId) {
+  if (isGuildArchived(prefs, guildId)) return "none";
+  // Asked for every channel on every render: no search with no default chosen.
+  if (!notifs.defaults) return "all";
+  const g = guilds.find((x) => x.id === guildId);
+  return defaultLevel(notifs, g && (g.kind || ""));
+}
 
 /** Split guilds into { shown, archived }, each keeping the incoming order. */
 export function splitGuilds(guilds, prefs) {

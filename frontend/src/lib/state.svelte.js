@@ -74,7 +74,7 @@ import { formatClock } from "./clockfmt.js";
 import { localeFor, setEasternDigits } from "./numerals.js";
 import { watchReceipts } from "./receipts.svelte.js";
 import { isBlankText } from "./compose.js";
-import { arrange, canPin, movePin, chatIdOf, isArchived, isGuildArchived } from "./chatlist.js";
+import { arrange, canPin, movePin, chatIdOf, isArchived, isGuildArchived, unsetLevel } from "./chatlist.js";
 import { pinnedChannels, canPinChannel, movePinned } from "./channelpins.js";
 import { isReading, readThrough, attention, addressedToYou, mergeUnreadChunk } from "./readstate.js";
 import {
@@ -102,7 +102,6 @@ import {
   setChannel as setChannelNotif,
   setGuild as setGuildNotif,
   setDefault as setDefaultNotif,
-  defaultLevel,
   wantsAlert,
   chimeFor,
   chimeGate,
@@ -1343,10 +1342,7 @@ export function guildNotifLevel(guildId) {
 // lands in the Inbox, which does not read the levels.
 // Any other follows the default chosen in Settings for its kind.
 function levelFallback(guildId) {
-  if (isGuildArchived(S.chatPrefs, guildId)) return "none";
-  // Without a chosen default there is nothing to look the guild up for.
-  if (!S.notifs.defaults) return "all";
-  return defaultLevel(S.notifs, S.guilds.find((g) => g.id === guildId)?.kind);
+  return unsetLevel(S.notifs, S.chatPrefs, S.guilds, guildId);
 }
 
 // isMuted keeps the old vocabulary for the places that only ever asked the

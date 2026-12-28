@@ -1,6 +1,7 @@
 // chatlist.test.mjs — pinned and archived chat ordering.
 import assert from "node:assert/strict";
-import { arrange, canPin, movePin, archivedUnread, MAX_PINS, chatIdOf, guildPrefKey, isGuildArchived, splitGuilds } from "./chatlist.js";
+import { arrange, canPin, movePin, archivedUnread, MAX_PINS, chatIdOf, guildPrefKey, isGuildArchived, splitGuilds, unsetLevel } from "./chatlist.js";
+import { resolve, setGuild } from "./notifs.js";
 
 const dm = (id, extra = {}) => ({ id: "g" + id, channels: [{ id }], ...extra });
 const ids = (l) => l.map((d) => d.dmNotes ? "notes" : chatIdOf(d)).join(",");
@@ -69,4 +70,24 @@ assert.equal(guildPrefKey("G1"), "guild:G1");
   assert.deepEqual(s.shown.map((g) => g.id), ["G1", "G3"]);
   assert.deepEqual(s.archived.map((g) => g.id), ["G2"]);
   assert.equal(ids(arrange([dm("G2")], p).archived), "");
+}
+
+// unsetLevel, on the guild list as the core sends it: an ordinary guild has no
+// `kind` key at all (GuildView's omitempty).
+{
+  const gs = JSON.parse('[{"id":"G1"},{"id":"D1","kind":"dm"},{"id":"M1","kind":"meeting"},{"id":"G2"}]');
+  const prefs = { "guild:G2": { a: true } };
+  const notifs = { channels: {}, guilds: {}, defaults: { guilds: "mentions", dms: "none" } };
+  const unset = (id, n = notifs) => unsetLevel(n, prefs, gs, id);
+  assert.equal(unset("G1"), "mentions", "a guild without a kind follows the guild default");
+  assert.equal(unset("M1"), "mentions");
+  assert.equal(unset("D1"), "none", "a DM follows its own default");
+  assert.equal(unset("G2"), "none", "an archived guild stays silent");
+  assert.equal(unset("NEW"), "all", "one not listed yet still pings");
+  assert.equal(unset("G1", { channels: {}, guilds: {} }), "all", "no default chosen");
+  assert.equal(unset("G2", { channels: {}, guilds: {} }), "none");
+
+  const loud = setGuild(notifs, "G1", "all", [], unset("G1"));
+  assert.deepEqual(loud.guilds, { G1: "all" }, "All messages is stored under a quieter default");
+  assert.equal(resolve(loud, "c", "G1", unset("G1", loud)), "all");
 }

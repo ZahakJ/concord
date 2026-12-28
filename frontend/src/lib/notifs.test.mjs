@@ -211,6 +211,12 @@ eq(setGuild({ channels: {}, guilds: { g: "all" } }, "g", "none", [], "none").gui
   eq(resolve(loud, "c", "g2", defaultLevel(loud, "")), "mentions", "a guild with no level follows the default");
   eq(setGuild(loud, "g", "mentions", [], "mentions").guilds, {}, "the default's own level is the one left unstored");
 
+  // What the manual tells: a level that is the default is following it, so it
+  // moves when the default does.
+  const same = setGuild(quiet, "g", "mentions", [], defaultLevel(quiet, ""));
+  const moved = setDefault(same, "guilds", "all");
+  eq(resolve(moved, "c", "g", defaultLevel(moved, "")), "all", "a level equal to the default follows a new default");
+
   const dms = [
     { channelId: "d1", guildId: "g1" },
     { channelId: "d2", guildId: "g2" },
