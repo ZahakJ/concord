@@ -16,10 +16,11 @@
   import { stripEphemeral } from "./lib/ephemeral.svelte.js";
   import { stripTimestamp } from "./lib/timestamp.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { retry, discard, sendAsIs, sendRemovingText, sendWithout } from "./lib/outbox.svelte.js";
+  import { retry, discard, sendAsIs, sendRemovingText, sendWithout, progress } from "./lib/outbox.svelte.js";
   import { parseCard, restForDisplay, LINK_CARDS } from "./lib/linkcard.js";
   import { linkDomain } from "./lib/regdomain.js";
   import LinkPreview from "./LinkPreview.svelte";
+  import { partState, partPct, partLabel, sendingLine, failedLine } from "./lib/album.js";
   import { AS_IS_BUTTON, REMOVE_BUTTON } from "./lib/mediastrip.js";
 
   let { entry, first = false } = $props();
@@ -69,11 +70,51 @@
   // The feed draws an emoji-only message jumbo; so does this row, or the
   // emoji would jump in size the moment the message is stored.
   const jumbo = $derived(!!bodyText && emojiOnly(bodyText));
+  // Where each attachment has got to.
+  const going = $derived(progress[entry.id]);
   // An album's pictures and other files, each with its place in the album.
   const indexed = $derived(entry.kind === "album" ? (entry.atts || []).map((a, i) => ({ a, i })) : []);
   const pics = $derived(indexed.filter(({ a }) => a.isImage));
   const others = $derived(indexed.filter(({ a }) => !a.isImage));
 </script>
+
+<!-- One picture on its way: the picture itself, and over it how far it has
+     got. The ring fills as its bytes go; before the first is counted, and
+     while the core cleans and seals it, the ring turns. -->
+{#snippet pic(a, i)}
+  {@const st = partState(entry, i, going)}
+  {@const pct = partPct(entry, i, going)}
+  <span class="ptile {st}" class:held={st === "failed"} role="img" aria-label={partLabel(entry, i, going)}>
+    <img src={a.dataUrl || a.preview} alt="" class:blur={a.spoiler} />
+    {#if st === "waiting" || st === "sending"}
+      <span class="pover">
+        {#if st === "waiting"}
+          <Icon name="clock" size={18} />
+        {:else}
+          <svg class="pring" class:turn={pct <= 0 || pct >= 100} viewBox="0 0 36 36" style={`--p:${pct > 0 && pct < 100 ? pct : 25}`} aria-hidden="true">
+            <circle class="trk" cx="18" cy="18" r="16" />
+            <circle class="arc" cx="18" cy="18" r="16" pathLength="100" />
+          </svg>
+        {/if}
+      </span>
+    {:else}
+      <span class="pmark"><Icon name={st === "sent" ? "check" : "alert"} size={12} /></span>
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet file(a, i)}
+  {@const st = partState(entry, i, going)}
+  {@const pct = partPct(entry, i, going)}
+  <span class="pfile prow" class:held={st === "failed"}>
+    <Icon name="attach" size={14} />
+    <span class="pname">{a.name || "file"}</span>
+    <span class="pprog">
+      {#if st === "sending" && pct > 0 && pct < 100}{a.large ? "Preparing" : "Sending"} {pct}%
+      {:else}{{ waiting: "Waiting", sending: "Sending…", sent: "Sent", failed: "Not sent" }[st]}{/if}
+    </span>
+  </span>
+{/snippet}
 
 <div class="pmsg" class:compact={!first} class:failed role="article" aria-busy={!failed} style:--av="{avSize}px">
   {#if first}
@@ -97,7 +138,7 @@
       <div class="phdr">
         <strong>{myName}</strong>
         <span class="pstate">
-          {#if failed}Not sent{:else}<Icon name="clock" size={10} /> Sending…{/if}
+          {#if failed}Not sent{:else}<Icon name="clock" size={10} /> {sendingLine(entry, going)}{/if}
         </span>
       </div>
     {/if}
@@ -108,24 +149,20 @@
       {#if pics.length}
         <div class="pgrid" data-n={Math.min(pics.length, 5)}>
           {#each pics as { a, i } (i)}
-            <img src={a.dataUrl} alt="" class:held={failed && entry.failedPart === i} />
+            {@render pic(a, i)}
           {/each}
         </div>
       {/if}
       {#each others as { a, i } (i)}
-        <span class="pfile prow" class:held={failed && entry.failedPart === i}>
-          <Icon name="attach" size={14} />
-          <span class="pname">{a.name || "file"}</span>
-          {#if a.large && !failed && !entry.parts?.[i]}<span class="pprog">Preparing {Math.floor(a.ls?.pct || 0)}%</span>{/if}
-        </span>
+        {@render file(a, i)}
       {/each}
       {#if entry.caption}<div class="pbody">{previewText(entry.caption)}</div>{/if}
     {:else if entry.kind === "att"}
       <div class="patt">
         {#if entry.att?.isImage}
-          <img src={entry.att.dataUrl} alt="" />
-        {:else}
-          <span class="pfile"><Icon name="attach" size={14} /> {entry.att?.name || "file"}</span>
+          {@render pic(entry.att, 0)}
+        {:else if entry.att}
+          {@render file(entry.att, 0)}
         {/if}
       </div>
       {#if entry.caption}<div class="pbody">{previewText(entry.caption)}</div>{/if}
@@ -155,6 +192,7 @@
           {:else}
             <!-- A row under another has no header to say it, so the line does. -->
             {#if !first}<strong class="pnot">Not sent.</strong>{/if}
+            {failedLine(entry)}
             {entry.error || "Couldn't send"}
           {/if}
         </span>
@@ -168,14 +206,14 @@
             Retry
           </button>
         {/if}
-        {#if entry.kind === "album" && entry.failedPart >= 0 && entry.atts?.length > 1}
-          <!-- The rest of the album need not wait on one file. -->
-          <button type="button" class="pbtn" onclick={() => sendWithout(entry.id)}>Send without it</button>
+        {#if entry.kind === "album" && entry.failedParts?.length && entry.failedParts.length < entry.atts.length}
+          <!-- The rest of the album need not wait on the files that failed. -->
+          <button type="button" class="pbtn" onclick={() => sendWithout(entry.id)}>Send without {entry.failedParts.length > 1 ? "them" : "it"}</button>
         {/if}
         <button type="button" class="pbtn quiet" onclick={() => discard(entry.id)}>Discard</button>
       </div>
     {:else if !first}
-      <span class="psending" aria-hidden="true">Sending…</span>
+      <span class="psending" aria-hidden="true">{sendingLine(entry, going)}</span>
     {/if}
   </div>
 </div>
@@ -308,10 +346,85 @@
   .pbody.jumbo :global(img.cemoji) {
     height: 2.6em;
   }
-  .patt img {
+  /* One picture keeps its own shape. The least it may be holds its state and
+     its place while the picture itself is not drawn yet. */
+  .patt .ptile {
+    display: inline-block;
+    min-width: 96px;
+    min-height: 96px;
+    border-radius: var(--radius-sm);
+  }
+  .patt .ptile img {
     max-width: 220px;
     max-height: 160px;
-    border-radius: var(--radius-sm);
+  }
+  .ptile {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg-2);
+  }
+  .ptile img {
+    display: block;
+  }
+  .ptile img.blur {
+    filter: blur(10px);
+  }
+  /* Black and white on every theme, as on a photograph. */
+  .pover {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.45);
+    color: #fff;
+  }
+  .pring {
+    width: 34px;
+    height: 34px;
+    transform: rotate(-90deg);
+  }
+  .pring circle {
+    fill: none;
+    stroke-width: 3;
+  }
+  .pring .trk {
+    stroke: rgba(255, 255, 255, 0.3);
+  }
+  .pring .arc {
+    stroke: #fff;
+    stroke-linecap: round;
+    stroke-dasharray: calc(var(--p) * 1px) 100px;
+    transition: stroke-dasharray var(--dur-standard) linear;
+  }
+  .pring.turn {
+    animation: pring-turn 0.9s linear infinite;
+  }
+  @keyframes pring-turn {
+    from {
+      transform: rotate(-90deg);
+    }
+    to {
+      transform: rotate(270deg);
+    }
+  }
+  :global(:root[data-motion="reduced"]) .pring.turn {
+    animation-duration: 2.4s;
+  }
+  .pmark {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+  }
+  .ptile.failed .pmark {
+    background: var(--danger);
+    color: var(--danger-fg);
   }
   /* The feed's album grid (Message.svelte .att-grid), smaller: two
      columns, square tiles, one gap. */
@@ -327,17 +440,19 @@
     grid-template-columns: minmax(0, 1fr);
     max-width: 220px;
   }
-  .pgrid img {
-    width: 100%;
+  .pgrid .ptile {
     aspect-ratio: 4 / 3;
-    object-fit: cover;
-    display: block;
   }
-  .pgrid[data-n="3"] img:first-child {
+  .pgrid .ptile img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .pgrid[data-n="3"] .ptile:first-child {
     grid-column: span 2;
     aspect-ratio: 2 / 1;
   }
-  .pgrid img.held,
+  .ptile.held,
   .prow.held {
     outline: 2px solid var(--danger-soft);
     outline-offset: -2px;
@@ -390,6 +505,10 @@
     margin-top: var(--sp-1);
     color: var(--danger-text);
     font-size: var(--fs-small);
+  }
+  /* On a phone a long reason squeezed the sign beside it to a speck. */
+  .pfail > :global(svg) {
+    flex: none;
   }
   /* Text buttons in the sentence, the way an inline action reads. */
   .pbtn {

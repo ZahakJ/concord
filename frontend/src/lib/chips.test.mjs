@@ -31,6 +31,12 @@ eq(fmtDuration(400), "", "under half a second");
 eq(chipLabel({ isImage: true }, 1, 3), "Photo 2 of 3, attached. Double-tap for options.", "photo chip");
 eq(chipLabel({ isVideo: true }, 0, 1), "Video 1 of 1, attached. Double-tap for options.", "video chip");
 eq(chipLabel({ name: "a.pdf" }, 0, 2), "File 1 of 2, a.pdf, attached. Double-tap for options.", "file chip names the file");
+eq(chipLabel({ isImage: true, loading: true }, 0, 5), "Photo 1 of 5, being read.", "a photo still being read");
+eq(
+  chipLabel({ isImage: true, loading: true, loadErr: "gone" }, 2, 5),
+  "Photo 3 of 5, couldn't be read. Double-tap to try again.",
+  "one that could not be read says what a tap does",
+);
 eq(
   chipLabel({ isVideo: true, name: "trip.mp4", bytes: 3.2 * 1024 ** 3, ls: { deferred: "tok12345" } }, 0, 1),
   "trip.mp4, 3.2 GB: tap to attach",

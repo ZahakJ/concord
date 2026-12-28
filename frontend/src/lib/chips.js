@@ -5,6 +5,8 @@
 // panel or its full picker, a paste, a share, a GIF). No DOM here: the words
 // and the numbers, tested in chips.test.mjs.
 
+import { stageState } from "./stageload.js";
+
 // chipKind: "image", "video" or "file" for a staged item (Composer's
 // `pending` entry: { isImage, isVideo, name, ... }).
 export function chipKind(p) {
@@ -67,6 +69,9 @@ export function chipLabel(p, i, n) {
   if (p?.ls?.deferred) return deferredLine(p);
   const kind = chipKind(p);
   const name = kind === "file" && p?.name ? `, ${p.name}` : "";
+  const st = stageState(p);
+  if (st === "failed") return `${NOUN[kind]} ${i + 1} of ${n}${name}, couldn't be read. Double-tap to try again.`;
+  if (st === "loading") return `${NOUN[kind]} ${i + 1} of ${n}${name}, being read.`;
   return `${NOUN[kind]} ${i + 1} of ${n}${name}, attached. Double-tap for options.`;
 }
 

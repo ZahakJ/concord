@@ -13,6 +13,7 @@
   import { flip } from "svelte/animate";
   import Icon from "./Icon.svelte";
   import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel, deferredSize, nameParts } from "./lib/chips.js";
+  import { stageState } from "./lib/stageload.js";
   import { reducedMotion } from "./lib/motion.js";
 
   // items: Composer's `pending`. staging: picks still being read, each
@@ -58,7 +59,8 @@
     {#if count}<span class="count" aria-label="{items.length + staging.length} of {max} attached">{count}</span>{/if}
     {#each items as p, i (p.id)}
       {@const kind = chipKind(p)}
-      {@const thumb = kind === "image" ? p.dataUrl : thumbOf(p)}
+      {@const thumb = kind === "image" ? p.dataUrl || p.preview : thumbOf(p)}
+      {@const st = stageState(p)}
       <div class="chip-wrap" class:held={p.large && p.ls.deferred} role="listitem" in:chipIn out:chipOut animate:flip={{ duration: flipMs() }}>
         {#if p.large && p.ls.deferred}
           {@const np = nameParts(p.name)}
@@ -102,7 +104,12 @@
               </span>
             {/if}
             {#if p.spoiler}<span class="veil" aria-hidden="true"><Icon name="spoiler" size={18} /></span>{/if}
-            {#if p.large}
+            {#if st === "loading"}
+              <span class="shade" aria-hidden="true"></span>
+              <svg class="ring" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /></svg>
+            {:else if st === "failed"}
+              <span class="shade again" aria-hidden="true"><Icon name="alert" size={16} /> Retry</span>
+            {:else if p.large}
               <!-- A large file being prepared in the core: a ring filling to
                    its edge, then a tick when it can be sent. -->
               <span class="prep" class:ready={!!p.ls.stagedId} style={`--p:${Math.floor(p.ls.pct)}`} aria-hidden="true">
@@ -374,6 +381,17 @@
     position: absolute;
     inset: 0;
     background: rgba(0, 0, 0, 0.4);
+  }
+  .shade.again {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: var(--fs-micro);
+    font-weight: 700;
   }
   .ring {
     position: absolute;

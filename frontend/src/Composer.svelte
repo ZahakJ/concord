@@ -67,6 +67,7 @@
   import { midTrunc, fileLabel } from "./lib/attachments.js";
   import { isLargeFile, LARGE_MAX, limitsLine } from "./lib/largefile.js";
   import { stageLarge } from "./lib/transfers.svelte.js";
+  import { makeLoad, withLoaded, letGoItem, needsRestage, stageState } from "./lib/stageload.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { parseShare, skippedNote } from "./lib/sharein.js";
   import { CAPTURE, captureRefusal } from "./lib/capture.js";
@@ -145,10 +146,11 @@
   // disagree keep the per-line rule: a textarea has one direction.
   const autoDir = $derived(dirMode ? "" : draftDir(draft));
   const draftDirection = $derived(dirMode || autoDir);
-  let uploading = $state(0); // files being read into `pending` (brief)
+  let uploading = $state(0); // a voice clip on its way out (brief)
   // Staged attachments: pasting/dropping/picking a file adds a PREVIEW to the
   // composer, sent together with the text on submit.
-  // Each: { id, dataUrl, w, h, name, isImage }
+  // Each: { id, dataUrl, w, h, name, isImage }, and until it is read
+  // { loading, load, preview } (lib/stageload.js).
   // A tray parked by an earlier mount of the composer (the phone and desktop
   // shells each have one, and a forum board has none) comes back with it.
   let pending = $state(takeStaged(S.activeChannelId));
@@ -602,28 +604,16 @@
     }
   }
 
-  // Send was pressed while a picture was still loading into this
-  // conversation's tray: the message goes once the tray is ready (send).
+  // Send was pressed while a pick was still being copied out of the phone's
+  // photo picker: there is no file yet to put in a message, so it goes once
+  // there is (send). A file that is here but still being read does not hold a
+  // send back: the outbox waits for it, with the message already in the chat.
   // `sendQueued` is the conversation it was pressed in, or "". Typing again,
-  // an edit, a switch of conversation or a picture that failed to load lets
+  // an edit, a switch of conversation or a pick that came to nothing lets
   // it go: what was in the box when Send was pressed is not what is there
   // now, and nothing is sent the person did not just send.
   let sendQueued = $state("");
-  // Tray loads under way, by conversation (stageImage, attachFile). Not
-  // `uploading`, which also counts a voice clip going out and loads into a
-  // conversation left since.
-  let loadingInto = $state({});
-  function loadStart(ch) {
-    loadingInto = { ...loadingInto, [ch]: (loadingInto[ch] || 0) + 1 };
-  }
-  function loadEnd(ch) {
-    const n = (loadingInto[ch] || 1) - 1;
-    const next = { ...loadingInto };
-    if (n > 0) next[ch] = n;
-    else delete next[ch];
-    loadingInto = next;
-  }
-  const trayLoading = $derived((loadingInto[S.activeChannelId] || 0) > 0 || pickStaging.length > 0);
+  const trayLoading = $derived(pickStaging.length > 0);
   function dropQueuedSend() {
     sendQueued = "";
   }
@@ -652,6 +642,7 @@
       // it into whichever conversation came next cost.
       stashStaged(prevChannel, pending);
       pending = takeStaged(cur);
+      pending.forEach(followStaged);
       dockEv("reset");
       // The picker's session is this conversation's; the stashed chips keep
       // their copies but not their ticks.
@@ -666,6 +657,8 @@
   });
 
   $effect(() => () => untrack(() => stashStaged(prevChannel, pending)));
+  // A tray this composer took over at mount may still be reading its files.
+  pending.forEach(followStaged);
 
   // Size to a restored draft once the textarea mounts.
   $effect(() => {
@@ -1318,10 +1311,9 @@
       flash(`Tap ${waiting.name} to attach it first, or remove it`, "info");
       return;
     }
-    // A picture still loading into the tray (read, decoded and scaled; a
-    // phone's photo takes a moment) is part of this message. Sending now sent
-    // the words alone and left the picture behind in the tray, so the send
-    // waits for it and goes when the tray is ready (sendWhenLoaded).
+    // A pick the phone is still copying is part of this message, and has no
+    // file to send yet. Sending now sent the words alone and left the picture
+    // behind, so the send waits for it.
     if (trayLoading) {
       if (!sendQueued) flash("Sending once the picture has loaded", "info");
       sendQueued = S.activeChannelId;
@@ -1396,11 +1388,11 @@
     // caption under them (lib/outbox.svelte.js sendAlbum). It is held as one
     // pending row until every file is ready, large uploads included, and
     // lands whole.
+    // A single one, large or not, is a row of its own the same way.
     if (atts.length > 1) outSendAlbum(chId, atts, nextReply(), text ? body : "", dirMode, text);
     else if (atts.length === 1) {
       const a = atts[0];
-      if (a.large) sendLarge(chId, a, nextReply(), text ? body : "", dirMode);
-      else if (text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
+      if (text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
       else outSendAttachment(chId, a, nextReply());
     }
     if (text) {
@@ -1425,7 +1417,9 @@
     return new Promise((res, rej) => {
       const r = new FileReader();
       r.onload = () => res(r.result);
-      r.onerror = rej;
+      // The event says nothing a person can read; the reader's own error is
+      // about a file moved or deleted since it was picked.
+      r.onerror = () => rej(new Error("Couldn't read that file. It may have been moved or deleted."));
       r.readAsDataURL(blob);
     });
   }
@@ -1503,6 +1497,11 @@
   function toggleOriginal(id) {
     pending = pending.map((p) => (p.id === id ? { ...p, original: !p.original } : p));
   }
+  // What a card says while its file is being read, or when it could not be;
+  // "" once there is something better to say.
+  function stageLine(p) {
+    return { loading: "Reading…", failed: "Couldn't be read" }[stageState(p)] || "";
+  }
   // The size line under a staged picture: what goes out, not what was picked.
   function sizeLine(p) {
     const s = sentSize(p);
@@ -1511,22 +1510,9 @@
     return `${p.w}×${p.h} · ${fmtBytes(p.bytes)}${p.original && canSendOriginal(p) ? " · original" : ""}`;
   }
 
-  // A large file (lib/largefile.js): streamed to the core while it sits in
-  // the composer ("Preparing 34%"), and sent when it is ready. The message
-  // appears when the core has sent it; a refusal is said in a toast.
-  async function sendLarge(chId, a, replyTo, text, dir) {
-    try {
-      const st = await a.ls.done;
-      const mode = a.asIs ? "asis" : "clean";
-      await api.sendStagedFile(chId, st.id, mode, text, replyTo, dir);
-    } catch (err) {
-      if (!String(err?.message || err).includes("cancelled")) flash(err);
-    }
-  }
-
   function removePending(id) {
     haptic("light"); // destructive and undoable by nothing — confirm it by feel
-    pending.find((p) => p.id === id)?.ls?.abort();
+    letGoItem(pending.find((p) => p.id === id));
     // Removed from the chips: unticked in the picker too.
     const key = pickMeta[id]?.key;
     if (key) {
@@ -1548,74 +1534,105 @@
   }
   function stageInto(channelId, item) {
     if (trayFull(channelId)) {
-      item.ls?.abort?.();
+      letGoItem(item);
       return;
     }
-    if (channelId === prevChannel) pending = [...pending, item];
-    else addStaged(channelId, item);
+    if (channelId === prevChannel) {
+      pending = [...pending, item];
+      followStaged(item);
+    } else addStaged(channelId, item);
   }
   const uid = () =>
     (crypto?.randomUUID?.() ?? String(Date.now()) + Math.random());
 
-  // stageImage: read + normalize an image and hold it as a pending attachment.
-  // Answers false when the file calls itself an image and this renderer cannot
-  // decode one out of it — see attachFile, which then stages it as a plain file
-  // rather than dropping it.
-  async function stageImage(file) {
-    if (!file || !S.activeChannelId) return true;
-    const into = S.activeChannelId;
-    uploading++;
-    loadStart(into);
-    let failed = false;
-    try {
-      let dataUrl, w, h;
-      // The bytes decide, not the name (see pictureType): an AVIF saved as
-      // .jpg goes through the canvas, which the core does not refuse, and a
-      // JPEG typed image/jpg is read as image/jpeg.
-      const native = await nativePicture(file, SCALE_IN_MAX_BYTES);
-      if (native) {
-        dataUrl = await readAsDataURL(native);
-        ({ w, h } = await imageDims(dataUrl));
-        // A truncated or corrupt PNG loads as 0x0 here and used to be staged
-        // anyway: no dimensions on the chip, and a broken picture on everyone
-        // else's screen after the send. The bytes are still worth delivering,
-        // so it goes down the file path instead of being thrown away.
-        if (!w || !h) return false;
-      } else {
-        try {
-          ({ dataUrl, w, h } = await normalizeToJpeg(file));
-        } catch (err) {
-          // Named as one of the four and not decodable as anything: the
-          // file path, as for a corrupt picture above.
-          // Any other picture this renderer cannot draw (HEIC, AVIF, TIFF,
-          // camera raw…) goes the same way: the core removes the location
-          // and device details its index stores (internal/bmffmeta), or
-          // holds it and says it would go as it is (lib/mediastrip.js).
-          if (!String(err?.message || err).includes("too large")) return false;
-          throw err;
-        }
-      }
-      // Defaults come from stagedImage (lib/attachopts.js), which keeps `name`
-      // empty so an unedited image still goes out as the v1 token older peers
-      // can render. See that file for why prefilling it here is a trap.
-      stageInto(into, stagedImage({ id: uid(), dataUrl, w, h, fileName: displayFileName(file.name) }));
-    } catch (err) {
-      // Too large to go as a picture even after compression: it goes as a
-      // file instead (the large-file path past 25 MB), at its own size,
-      // rather than not at all.
-      if (String(err?.message || err).includes("too large")) return false;
-      failed = true;
-      flash("Couldn't read that image format", "error");
-    } finally {
-      uploading--;
-      loadEnd(into);
-      if (failed && sendQueued === into) dropQueuedSend();
+  // followStaged keeps a card in the tray up to date with its file: read, or
+  // failed. Nothing is taken off the tray for failing; the card says so and
+  // offers to try again. An item sent or removed meanwhile is not here to change.
+  const changeStaged = (id, change) => (pending = pending.map((p) => (p.id === id ? change(p) : p)));
+  function followStaged(item) {
+    const { id } = item;
+    if (item.loading) {
+      return item.load.get().then(
+        (got) => {
+          changeStaged(id, (p) => (p.loading ? withLoaded(p, got) : p));
+          const now = pending.find((p) => p.id === id);
+          if (now?.large) followStaged(now);
+        },
+        (err) => {
+          if (!pending.some((p) => p.id === id)) return;
+          changeStaged(id, (p) => ({ ...p, loadErr: humanError(err) }));
+          flash(err);
+        },
+      );
     }
-    return true;
+    if (item.large && !item.ls.deferred && !item.ls.err) {
+      item.ls.done.catch((err) => {
+        if (String(err?.message || err).includes("cancelled")) return;
+        if (pending.some((p) => p.id === id)) flash(err);
+      });
+    }
+  }
+  function retryStaged(id) {
+    const p = pending.find((x) => x.id === id);
+    if (!p) return;
+    const next = needsRestage(p) ? { ...p, ls: p.restage() } : { ...p, loadErr: "" };
+    changeStaged(id, () => next);
+    followStaged(next);
+  }
+
+  // readPicture: a picture ready to send, or null when the file calls itself
+  // one and this renderer cannot draw it, or cannot make it small enough:
+  // it goes as a plain file then, rather than not at all.
+  async function readPicture(file) {
+    // The bytes decide, not the name (see pictureType): an AVIF saved as
+    // .jpg goes through the canvas, which the core does not refuse, and a
+    // JPEG typed image/jpg is read as image/jpeg.
+    const native = await nativePicture(file, SCALE_IN_MAX_BYTES);
+    let pic;
+    if (native) {
+      const dataUrl = await readAsDataURL(native);
+      pic = { dataUrl, ...(await imageDims(dataUrl)) };
+      // A truncated or corrupt PNG loads as 0x0 here and used to be staged
+      // anyway: no dimensions on the chip, and a broken picture on everyone
+      // else's screen after the send. The bytes are still worth delivering,
+      // so it goes down the file path instead of being thrown away.
+      if (!pic.w || !pic.h) return null;
+    } else {
+      try {
+        pic = await normalizeToJpeg(file);
+      } catch {
+        // A picture this renderer cannot draw (HEIC, AVIF, TIFF, camera
+        // raw…), or one still too large after compression: the core removes
+        // the location and device details its index stores
+        // (internal/bmffmeta), or holds it and says it would go as it is
+        // (lib/mediastrip.js).
+        return null;
+      }
+    }
+    return { ...pic, bytes: dataUrlBytes(pic.dataUrl) };
+  }
+
+  // readStaged: what a picked file turns out to be once it is read, as the
+  // fields of its tray item.
+  async function readStaged(file) {
+    if (file.type.startsWith("image/")) {
+      const pic = await readPicture(file);
+      if (pic) return pic;
+    }
+    if (file.size > MAX_FILE_BYTES) return largeItem(file);
+    return { isImage: false, name: displayFileName(file.name) || "file", dataUrl: await readAsDataURL(file), bytes: file.size };
+  }
+  // Streamed to the core from here; nothing of it is read into the page.
+  function largeItem(file) {
+    const name = displayFileName(file.name) || "file";
+    const restage = () => stageLarge(file, name);
+    return { large: true, ls: restage(), restage, name, isImage: false, bytes: file.size };
   }
 
   // attachFile: the general entry point (paste / drop / file button). Images and
-  // other files alike are STAGED; nothing sends until submit.
+  // other files alike are STAGED; nothing sends until submit. The file is in
+  // the tray, in the order it was picked, before a byte of it is read, and
+  // the promise settles once it is read or has failed (it never rejects).
   export async function attachFile(file) {
     if (!file || !S.activeChannelId) return;
     // An empty file reads as a data URL with nothing in it, which the core
@@ -1626,59 +1643,52 @@
       flash(`${displayFileName(file.name) || "That file"} is empty — there's nothing in it to send`, "error");
       return;
     }
-    if (trayFull(S.activeChannelId)) return;
-    if (file.type.startsWith("image/")) {
-      if (await stageImage(file)) return;
-      // Fell through: it is named as an image and is not one this renderer can
-      // read. Carry on into the file branch.
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      if (!isLargeFile(file.size)) {
-        flash(`That file is over the ${LARGE_MAX / 1024 ** 3} GB a file can be`, "error");
-        return;
-      }
-      // Streamed to the core from here; nothing of it is read into the page.
-      const name = displayFileName(file.name) || "file";
-      const id = uid();
-      const ls = stageLarge(file, name);
-      ls.done.then(
-        () => {},
-        (err) => {
-          const msg = String(err?.message || err);
-          if (msg.includes("cancelled")) return;
-          flash(msg.replace(/^app:\s*/, ""), "error");
-          pending = pending.filter((p) => p.id !== id);
-        },
-      );
-      stageInto(S.activeChannelId, { id, large: true, ls, name, isImage: false, isVideo: file.type.startsWith("video/"), asIs: false, bytes: file.size });
+    if (file.size > MAX_FILE_BYTES && !isLargeFile(file.size)) {
+      flash(`That file is over the ${LARGE_MAX / 1024 ** 3} GB a file can be`, "error");
       return;
     }
     const into = S.activeChannelId;
-    uploading++;
-    loadStart(into);
+    if (trayFull(into)) return;
+    const id = uid();
+    const isImage = file.type.startsWith("image/");
+    const isVideo = file.type.startsWith("video/");
+    if (!isImage && file.size > MAX_FILE_BYTES) {
+      stageInto(into, { id, isVideo, asIs: false, ...largeItem(file) });
+      return;
+    }
+    const preview = isImage ? URL.createObjectURL(file) : "";
+    const load = makeLoad(
+      () => readStaged(file),
+      () => preview && URL.revokeObjectURL(preview),
+    );
+    // Defaults come from stagedImage (lib/attachopts.js), which keeps `name`
+    // empty so an unedited image still goes out as the v1 token older peers
+    // can render. See that file for why prefilling it here is a trap.
+    const item = isImage
+      ? stagedImage({ id, dataUrl: "", w: 0, h: 0, fileName: displayFileName(file.name) })
+      : { id, dataUrl: "", name: displayFileName(file.name) || "file", isImage: false, isVideo, asIs: false };
+    stageInto(into, { ...item, bytes: file.size, loading: true, load, preview });
+    let got;
     try {
-      const dataUrl = await readAsDataURL(file);
-      const isVideo = file.type.startsWith("video/");
-      const asIs = await sentAsIs(dataUrl, api.fileGoesAsIs);
-      const id = uid();
-      stageInto(into, { id, dataUrl, name: displayFileName(file.name) || "file", isImage: false, isVideo, asIs, bytes: file.size || dataUrlBytes(dataUrl) });
-      // A poster frame for the video (lib/poster.js), drawn while it sits in
-      // the tray. The send does not wait for it: one sent before it is ready
-      // goes without, and the reader's player shows the first frame instead.
-      // It needs a <video> element, which an engine without an audio sink
-      // must never be handed (lib/mediasupport.svelte.js).
-      if (isVideo)
-        mediaReady()
-          .then((ok) => (ok ? makePoster(file) : null))
-          .then((p) => {
-            if (p) pending = pending.map((x) => (x.id === id ? { ...x, poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs } : x));
-          });
-    } catch (err) {
-      if (sendQueued === into) dropQueuedSend();
-      flash(err);
-    } finally {
-      uploading--;
-      loadEnd(into);
+      got = await load.get();
+    } catch {
+      return; // said on its card, or on its row if it was sent already
+    }
+    // Neither of these holds up a send: one sent before the core has said
+    // whether the file goes as it is goes under the same rules, and a video
+    // without its poster shows the reader's player its first frame.
+    if (!got.isImage && got.dataUrl && !got.w) {
+      sentAsIs(got.dataUrl, api.fileGoesAsIs).then((asIs) => asIs && changeStaged(id, (p) => ({ ...p, asIs })));
+    }
+    // A poster frame for the video (lib/poster.js), drawn while it sits in
+    // the tray. It needs a <video> element, which an engine without an audio
+    // sink must never be handed (lib/mediasupport.svelte.js).
+    if (isVideo) {
+      mediaReady()
+        .then((ok) => (ok ? makePoster(file) : null))
+        .then((p) => {
+          if (p) changeStaged(id, (x) => ({ ...x, poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs }));
+        });
     }
   }
   // attachStaged holds a file the Android side already streamed into the
@@ -1752,7 +1762,7 @@
   }
 
   // Kept for callers that expect the old name; now stages too.
-  export const attachImage = stageImage;
+  export const attachImage = attachFile;
 
   // ---- voice messages ----
   // Record a clip and ship it through the same encrypted-file path as any
@@ -2434,7 +2444,7 @@
               if (m.key !== key) continue;
               delete pickMeta[id];
               // A large one is staged in the core: it goes there too.
-              pending.find((p) => p.id === id)?.ls?.abort?.();
+              letGoItem(pending.find((p) => p.id === id));
               pending = pending.filter((p) => p.id !== id);
               if (editingAtt === id) editingAtt = "";
             }
@@ -2447,22 +2457,31 @@
     const cancelled = () => !key || pickCancel.has(key);
     try {
       const before = new Set(pending.map((p) => p.id));
+      let got = false;
+      // What the pick put in the tray is known by its key from here on, and
+      // its own card takes over from the one with the ring.
+      const tag = () => {
+        for (const p of pending) {
+          if (before.has(p.id) || pickMeta[p.id]) continue;
+          pickMeta[p.id] = { key, thumb, durMs };
+          got = true;
+        }
+        if (got) pickStaging = pickStaging.filter((x) => x.key !== key);
+      };
       const r = await stageShare({
         res: { files, skipped },
         core: picker,
         cap: window.Capacitor,
         attach: async (f) => {
-          if (!cancelled()) await attachFile(f);
+          if (cancelled()) return;
+          const read = attachFile(f);
+          tag();
+          await read;
         },
         attachStaged: (e) => !cancelled() && attachStaged(e),
         discard: discardStaged,
       });
-      let got = false;
-      for (const p of pending) {
-        if (before.has(p.id) || pickMeta[p.id]) continue;
-        pickMeta[p.id] = { key, thumb, durMs };
-        got = true;
-      }
+      if (!got) tag();
       // Nothing staged from it (refused, unreadable, or unticked meanwhile):
       // the picker should not show it ticked either.
       if (!got && key && !pickCancel.has(key)) embed?.deselect(key);
@@ -2590,6 +2609,12 @@
 </script>
 
 <svelte:window onkeydown={typeToFocus} />
+
+{#snippet retryTool(p)}
+  {#if stageState(p) === "failed"}
+    <button type="button" class="att-tool asis" onclick={() => retryStaged(p.id)}>Retry</button>
+  {/if}
+{/snippet}
 
 <div class="typing-line muted">
   {#if uploading > 0}
@@ -2983,7 +3008,7 @@
           editing={editingAtt}
           thumbOf={(p) => pickMeta[p.id]?.thumb || ""}
           durOf={(p) => pickMeta[p.id]?.durMs || 0}
-          onOpen={(id) => (pending.find((x) => x.id === id)?.ls?.deferred ? tapDeferred(id) : (editingAtt = editingAtt === id ? "" : id))}
+          onOpen={(id) => (pending.find((x) => x.id === id)?.ls?.deferred ? tapDeferred(id) : stageState(pending.find((x) => x.id === id)) === "failed" ? retryStaged(id) : (editingAtt = editingAtt === id ? "" : id))}
           onRemove={removePending}
         />
       {:else}
@@ -2996,7 +3021,7 @@
                which opens on the staged picture and hands back a new data URL
                in place of p.dataUrl. -->
           <div class="att-wrap" class:img={p.isImage}>
-          <div class="att-chip" class:file={!p.isImage} class:spoilered={p.spoiler}>
+          <div class="att-chip" class:file={!p.isImage} class:spoilered={p.spoiler} class:loading={stageState(p) === "loading"} class:broken={stageState(p) === "failed"}>
             {#if p.large}
               <!-- A large file: the posted card's ring, filling while the core
                    seals it ("Preparing"). Sending waits for it to finish. -->
@@ -3009,12 +3034,15 @@
                   <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
                   {#if p.ls.deferred}
                     <button type="button" class="af-sub att-tool" disabled={p.ls.busy} onclick={() => tapDeferred(p.id)}>{p.ls.busy ? "Adding…" : deferredLine(p)}</button>
+                  {:else if p.ls.err}
+                    <span class="af-sub">Couldn't be added</span>
                   {:else}
                     <span class="af-sub">{p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}% · ${fmtBytes(p.bytes)}`}</span>
                   {/if}
                 </span>
               </span>
               <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                {@render retryTool(p)}
                 {#if p.ls.route === "held"}
                   <button type="button" class="att-tool asis" class:on={p.asIs} aria-pressed={!!p.asIs} onclick={() => setAtt(p.id, "asIs", !p.asIs)}>
                     Send as it is
@@ -3025,8 +3053,9 @@
                 </button>
               </span>
             {:else if p.isImage}
-              <span class="att-pic" class:fill={!p.spoiler} style:--pic={`url("${p.dataUrl}")`}>
-                <img src={p.dataUrl} alt="" class:blur={p.spoiler} />
+              <span class="att-pic" class:fill={!p.spoiler} style:--pic={`url("${p.dataUrl || p.preview}")`}>
+                <img src={p.dataUrl || p.preview} alt="" class:blur={p.spoiler} />
+                {#if stageState(p) === "loading"}<span class="att-shade"><span class="att-spin"></span></span>{/if}
                 {#if p.spoiler}<span class="att-tag"><Icon name="spoiler" size={12} /> Spoiler</span>{/if}
                 {#if mobile}
                   <!-- Touch gets ONE target — the picture itself — instead of
@@ -3050,10 +3079,11 @@
               <span class="att-foot">
                 <span class="att-meta" title={p.name || p.origName || ""}>
                   <span class="am-name">{p.name || p.origName || "image"}</span>
-                  <span class="am-num" data-testid="att-size">{sizeLine(p)}</span>
+                  <span class="am-num" data-testid="att-size">{stageLine(p) || sizeLine(p)}</span>
                 </span>
                 {#if !mobile}
                   <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                    {@render retryTool(p)}
                     <!-- Slot 1: the picture editor (crop, turn, size, mark up). -->
                     {#if editable(p.dataUrl)}
                       <button
@@ -3125,7 +3155,7 @@
                 {/if}
                 <span class="af-meta">
                   <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
-                  <span class="af-sub">{fileLabel(p.name, p.bytes)}</span>
+                  <span class="af-sub">{stageLine(p) || fileLabel(p.name, p.bytes)}</span>
                 </span>
               </span>
               {#if mobile}
@@ -3138,6 +3168,7 @@
                 ></button>
               {:else}
                 <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                  {@render retryTool(p)}
                   <button
                     type="button"
                     class="att-tool"
@@ -3163,7 +3194,7 @@
           </div>
           </div>
         {/each}
-        {#if uploading > 0}<div class="att-chip loading"><span class="att-spin"></span></div>{/if}
+        {#if uploading > 0}<div class="att-chip blank loading"><span class="att-spin"></span></div>{/if}
       </div>
       {/if}
       {#if pending.some((p) => p.asIs)}
@@ -4442,7 +4473,7 @@
     height: 104px;
     min-width: 104px;
   }
-  .composer.mobile .att-chip.loading {
+  .composer.mobile .att-chip.blank {
     width: 104px;
     height: 104px;
   }
@@ -4673,11 +4704,22 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
-  .att-chip.loading {
+  .att-chip.blank {
     width: 132px;
     height: 132px;
     display: grid;
     place-items: center;
+  }
+  /* Over a picture still being read. */
+  .att-shade {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .att-chip.broken {
+    border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
   }
   .att-spin {
     width: 20px;

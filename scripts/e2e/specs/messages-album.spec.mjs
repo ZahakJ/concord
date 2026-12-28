@@ -141,8 +141,8 @@ test("three files and a caption arrive as one message", async ({ world, assert, 
   step("one pending row while it was readied, and one message");
   assert.ok(pending <= 1, `${pending} pending rows for one album`);
   const m = await bashir.waitForMessage(general, isAlbum, { timeout: 5_000 });
-  // One line per file, in the tray's order (the photo is staged last, once
-  // it is decoded), the large file's old-peer line after it, the caption last.
+  // One line per file, in the order they were picked, the large file's
+  // old-peer line after it, the caption last.
   const lines = m.content.split("\n");
   const kinds = lines.filter((l) => l.includes("concord://")).map((l) => l.match(/concord:\/\/(attach|file\/v1|file\/v2)\//)?.[1]);
   assert.deepEqual([...kinds].sort(), ["attach", "file/v1", "file/v2"], `one line per file: ${m.content}`);

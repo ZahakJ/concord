@@ -65,7 +65,8 @@ import { CARD_WAIT_MS, cardLink, bodyLink, wantsThumb, withCard, sendingCards, c
 import { youtubeID, instagramID } from "./embeds.js";
 import { heldRow, fileSendOp } from "./mediastrip.js";
 import { acct, onAccountOpen } from "./pagestore.js";
-import { albumPart, withoutPart } from "./album.js";
+import { albumPart, withoutParts, attsOf } from "./album.js";
+import { withLoaded, letGoItem, needsRestage } from "./stageload.js";
 
 let seq = 0;
 
@@ -247,12 +248,60 @@ function add(entry) {
 
 function drop(id) {
   S.outbox = S.outbox.filter((e) => e.id !== id);
+  delete progress[id];
   persist();
 }
 
 function patch(id, fields) {
   S.outbox = S.outbox.map((e) => (e.id === id ? { ...e, ...fields } : e));
   persist();
+}
+
+// progress: which attachment of a row is on its way, and how much of it has
+// gone: {at, pct} by row id. Apart from S.outbox, because it changes many
+// times a second and a change there redraws the feed and writes the
+// rows down.
+export const progress = $state({});
+
+const rowOf = (id) => S.outbox.find((e) => e.id === id);
+
+// putAtt changes one attachment of a row, found by its own id: "Send without
+// it" may have moved it since. Not written down: attachments never are.
+function putAtt(id, attId, change) {
+  S.outbox = S.outbox.map((e) => {
+    if (e.id !== id) return e;
+    if (e.kind === "album") return { ...e, atts: e.atts.map((a) => (a.id === attId ? change(a) : a)) };
+    return e.att?.id === attId ? { ...e, att: change(e.att) } : e;
+  });
+}
+
+// followLoads: the pictures still being read when Send was pressed show
+// themselves as each is read, in whatever order that is. A read that failed is
+// said by the send, when its turn comes.
+function followLoads(entry) {
+  for (const a of attsOf(entry)) {
+    if (!a.loading) continue;
+    a.load.get().then(
+      (got) => putAtt(entry.id, a.id, (now) => (now.loading ? withLoaded(now, got) : now)),
+      () => {},
+    );
+  }
+}
+
+// readied: attachment i of a row, read, and with an upload to wait for if it
+// is a large file whose last one failed.
+async function readied(id, i) {
+  let a = attsOf(rowOf(id))[i];
+  if (a?.loading) {
+    const got = await a.load.get();
+    putAtt(id, a.id, (now) => (now.loading ? withLoaded(now, got) : now));
+    a = attsOf(rowOf(id)).find((x) => x.id === a.id) || withLoaded(a, got);
+  }
+  if (needsRestage(a, a?.lastErr)) {
+    a = { ...a, ls: a.restage(), lastErr: "" };
+    putAtt(id, a.id, () => a);
+  }
+  return a;
 }
 
 // sendText: the ordinary case. `body` is the FINAL string — slash commands,
@@ -347,6 +396,7 @@ export function sendAttachment(channelId, att, replyTo, text = "", dir = "", cap
     state: "sending",
     at: Date.now(),
   });
+  followLoads(entry);
   return run(entry);
 }
 
@@ -356,8 +406,9 @@ export function sendAttachment(channelId, att, replyTo, text = "", dir = "", cap
 // prepared by the core one by one (cleaned and sealed, not sent), the large
 // ones staged by their uploads, which may still be running when Enter is
 // pressed. Then the album is sent once, so it lands whole, the caption under
-// the files. A file the core holds back stops the row on that file, with the
-// same choices a single file's row offers.
+// the files. A file that fails, or that the core holds back, stops the message
+// but not the other files: they are readied all the same, and the row says
+// which did not go, with the choices a single file's row offers.
 export function sendAlbum(channelId, atts, replyTo, text = "", dir = "", caption = "") {
   gate.release(channelId);
   const entry = add({
@@ -369,6 +420,8 @@ export function sendAlbum(channelId, atts, replyTo, text = "", dir = "", caption
     // {prepared: id} or {staged: id, mode}. Kept across a Retry, so what was
     // already prepared is not prepared again.
     parts: [],
+    // Which of them did not go, by index.
+    failedParts: [],
     sendId: newSendId(),
     text,
     dir,
@@ -378,6 +431,7 @@ export function sendAlbum(channelId, atts, replyTo, text = "", dir = "", caption
     state: "sending",
     at: Date.now(),
   });
+  followLoads(entry);
   return run(entry);
 }
 
@@ -408,42 +462,102 @@ function fileMode(a) {
   return "clean";
 }
 
+// upload tells the row how much of attachment `at` has gone. Bytes moving are
+// an answer of sorts, so each step starts the row's deadline again: a slow line
+// is not a dead one.
+function upload(id, at, arm, mine) {
+  progress[id] = { at, pct: 0 };
+  return (part) => {
+    const pct = Math.floor(part * 100);
+    if (!mine() || progress[id]?.at !== at || progress[id].pct === pct) return;
+    progress[id].pct = pct;
+    arm(true);
+  };
+}
 
-async function deliverAlbum(entry, arm) {
+const STOOD_DOWN = "another attempt has this row";
+
+// deliverAlbum readies every file, then sends the message. mine() is false once
+// the row is another attempt's or gone (Retry, "Send without it" or Discard
+// after this one timed out): it stops there, and sends nothing.
+async function deliverAlbum(entry, arm, mine) {
+  const { id } = entry;
   const parts = [...(entry.parts || [])];
+  const failed = []; // [{ i, err }]
   for (let i = 0; i < entry.atts.length; i++) {
     if (parts[i]) continue;
-    const a = entry.atts[i];
+    if (!mine()) throw STOOD_DOWN;
+    let part;
     try {
+      arm(true);
+      const said = upload(id, i, arm, mine);
+      const a = await readied(id, i);
+      if (!mine()) throw STOOD_DOWN;
       if (a.large) {
         // Its upload runs at its own pace: no deadline while it does.
         arm(false);
         const st = await a.ls.done;
-        parts[i] = { staged: st.id, mode: fileMode(a) };
-      } else {
-        arm(true);
-        parts[i] = { prepared: await api.prepareAttachment(albumItem(a)) };
-      }
+        part = { staged: st.id, mode: fileMode(a) };
+      } else part = { prepared: await api.prepareAttachment(albumItem(a), said) };
     } catch (err) {
-      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { albumPart: i });
+      if (!mine()) throw STOOD_DOWN;
+      failed.push({ i, err });
+      patch(id, { failedParts: failed.map((f) => f.i) });
+      // Nobody is answering: the rest would only fail the same way.
+      if (unheard(err)) break;
+      continue;
     }
-    patch(entry.id, { parts: [...parts] });
+    if (!mine()) {
+      if (part.prepared) api.discardPreparedAttachment(part.prepared).catch(() => {});
+      throw STOOD_DOWN;
+    }
+    parts[i] = part;
+    patch(id, { parts: [...parts] });
+  }
+  delete progress[id];
+  if (failed.length) {
+    // The one the row can offer a choice about, if there is one.
+    const { i, err } = failed.find((f) => heldRow(f.err)) || failed[0];
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { albumPart: i });
   }
   arm(true);
   try {
     return await api.sendAlbum(entry.channelId, parts, entry.text || "", entry.replyTo, entry.dir || "", entry.sendId || "");
   } catch (err) {
+    if (!mine()) throw STOOD_DOWN;
     const i = albumPart(err);
     if (/no longer prepared/.test(String(err?.message ?? err))) {
       // The core let go of what it had prepared (it restarted, or six hours
       // passed): a Retry prepares the small files again.
-      patch(entry.id, { parts: parts.map((p) => (p?.staged ? p : null)) });
+      patch(id, { parts: parts.map((p) => (p?.staged ? p : null)) });
     } else if (i >= 0) {
       const next = [...parts];
       next[i] = null;
-      patch(entry.id, { parts: next });
+      patch(id, { parts: next, failedParts: [i] });
+      const at = entry.atts[i];
+      if (at?.large) putAtt(id, at.id, (now) => ({ ...now, lastErr: String(err?.message ?? err) }));
     }
     if (i >= 0 && err instanceof Error) err.albumPart = i;
+    throw err;
+  }
+}
+
+// deliverOne sends a row's single attachment, once it is read.
+async function deliverOne(entry, arm, mine) {
+  arm(true);
+  const said = upload(entry.id, 0, arm, mine);
+  const a = await readied(entry.id, 0);
+  if (!mine()) throw STOOD_DOWN;
+  if (!a.large) return deliver({ ...entry, att: a }, said);
+  // A large file: its upload runs at its own pace, then the core sends it.
+  arm(false);
+  const st = await a.ls.done;
+  if (!mine()) throw STOOD_DOWN;
+  arm(true);
+  try {
+    return await api.sendStagedFile(entry.channelId, st.id, fileMode(a), entry.text || "", entry.replyTo, entry.dir || "", entry.sendId || "");
+  } catch (err) {
+    putAtt(entry.id, a.id, (now) => ({ ...now, lastErr: String(err?.message ?? err) }));
     throw err;
   }
 }
@@ -455,7 +569,7 @@ async function deliverAlbum(entry, arm) {
 export const SEND_TIMEOUT_MS = { text: 30000, att: 120000, album: 120000 };
 const TIMED_OUT = "No answer from Concord's core yet — it may still go out. Retry, or discard it.";
 
-function deliver(entry) {
+function deliver(entry, said = null) {
   if (entry.kind === "att") {
     const a = entry.att;
     if (a.isImage)
@@ -471,11 +585,12 @@ function deliver(entry) {
         entry.text || "",
         entry.dir || "",
         entry.sendId || "",
+        said,
       );
     // A video with the poster the composer drew for it (lib/poster.js).
     if (a.isVideo && a.poster) {
       const mode = { sendFileAsIs: "asis", sendFileWithoutText: "droptext" }[fileSendOp(a)] || "clean";
-      return api.sendVideo(entry.channelId, a.dataUrl, a.name, entry.replyTo, entry.text || "", entry.dir || "", mode, a.poster, a.vw || 0, a.vh || 0, a.durMs || 0, entry.sendId || "");
+      return api.sendVideo(entry.channelId, a.dataUrl, a.name, entry.replyTo, entry.text || "", entry.dir || "", mode, a.poster, a.vw || 0, a.vh || 0, a.durMs || 0, entry.sendId || "", said);
     }
     // The person's choice on a held row (sendAsIs, sendRemovingText), if any.
     return api[fileSendOp(a)](
@@ -486,6 +601,7 @@ function deliver(entry) {
       entry.text || "",
       entry.dir || "",
       entry.sendId || "",
+      said,
     );
   }
   return api.sendMessage(entry.channelId, entry.body, entry.replyTo, entry.dir, entry.sendId || "");
@@ -494,17 +610,24 @@ function deliver(entry) {
 async function run(entry) {
   const attempt = `${entry.id}:${Date.now()}`;
   patch(entry.id, { attempt });
-  // The deadline. An album arms it for each step and not while a large file
-  // is still uploading; every other send arms it once, now.
+  // Attachments are readied again from here, so what failed before is not
+  // failed yet.
+  if (entry.kind === "album") patch(entry.id, { failedParts: [] });
+  const mine = () => rowOf(entry.id)?.attempt === attempt;
+  // The deadline. A send with attachments arms it for each step, again as their
+  // bytes move, and not while a large file is still uploading; a text arms it
+  // once, now. Once the attempt is over nothing arms it.
+  let over = false;
   let timer;
   let fail;
   const deadline = new Promise((_, reject) => (fail = reject));
   const arm = (on) => {
     clearTimeout(timer);
-    if (on) timer = setTimeout(() => fail(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
+    if (on && !over) timer = setTimeout(() => fail(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
   };
   let call;
-  if (entry.kind === "album") call = deliverAlbum(entry, arm);
+  if (entry.kind === "album") call = deliverAlbum(entry, arm, mine);
+  else if (entry.kind === "att") call = deliverOne(entry, arm, mine);
   else {
     arm(true);
     call = deliver(entry);
@@ -533,6 +656,8 @@ async function run(entry) {
       return true;
     }
     if (err === TIMED_OUT) {
+      const at = progress[entry.id]?.at;
+      if (entry.kind === "album" && at >= 0) patch(entry.id, { failedParts: [...new Set([...(rowOf(entry.id)?.failedParts || []), at])] });
       patch(entry.id, { state: "failed", error: TIMED_OUT, retryAt: 0, timedOut: true, handed: false });
       return false;
     }
@@ -551,11 +676,9 @@ async function run(entry) {
     const held = heldRow(err);
     if (held) {
       // In an album, the file it is about.
-      patch(entry.id, entry.kind === "album" ? { ...held, heldPart: err?.albumPart ?? -1, failedPart: err?.albumPart ?? -1 } : held);
+      patch(entry.id, entry.kind === "album" ? { ...held, heldPart: err?.albumPart ?? -1 } : held);
       return false;
     }
-    // An album remembers which file failed, for "Send without it".
-    if (entry.kind === "album") patch(entry.id, { failedPart: err?.albumPart ?? albumPart(err) });
     const wait = slowModeWait(err);
     // The guild's kind only picks a noun ("guild" or "conversation") for the
     // one refusal that names it: a copy that cannot be repaired from here.
@@ -575,7 +698,9 @@ async function run(entry) {
     });
     return false;
   } finally {
+    over = true;
     clearTimeout(timer);
+    delete progress[entry.id];
     unclaim(entry.sendId);
   }
 }
@@ -665,22 +790,20 @@ function chooseForPart(entry, flag, choice) {
   const atts = entry.atts.map((a, j) => (j === i ? { ...a, ...choice } : a));
   const parts = [...(entry.parts || [])];
   parts[i] = null;
-  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedPart: -1, atts, parts };
+  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedParts: [], atts, parts };
   patch(entry.id, fields);
   run({ ...entry, ...fields });
 }
 
-// sendWithout: the album goes without the file that failed or was held, the
-// rest as they are. The file left out is let go of in the core.
+// sendWithout: the album goes without the files that failed or were held, the
+// rest as they are. What the core holds of a file left out is let go of.
 export function sendWithout(id) {
-  const entry = S.outbox.find((e) => e.id === id);
+  const entry = rowOf(id);
   if (!entry || entry.kind !== "album" || entry.state !== "failed") return;
-  const r = withoutPart(entry.atts, entry.parts, entry.failedPart);
+  const r = withoutParts(entry.atts, entry.parts, entry.failedParts);
   if (!r) return;
-  const gone = (entry.parts || [])[entry.failedPart];
-  if (gone?.prepared) api.discardPreparedAttachment(gone.prepared).catch(() => {});
-  if (r.dropped.large) r.dropped.ls?.abort?.();
-  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedPart: -1, atts: r.atts, parts: r.parts };
+  r.dropped.forEach(letGoItem);
+  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedParts: [], atts: r.atts, parts: r.parts };
   patch(id, fields);
   run({ ...entry, ...fields });
 }
@@ -695,11 +818,9 @@ export function discard(id) {
     navigator.clipboard?.writeText(words);
     flash("Copied to the clipboard", "success");
   }
-  // An album lets go of what the core holds for it.
-  if (entry?.kind === "album") {
-    for (const p of entry.parts || []) if (p?.prepared) api.discardPreparedAttachment(p.prepared).catch(() => {});
-    for (const a of entry.atts || []) if (a.large) a.ls?.abort?.();
-  }
+  // Attachments let go of what the core holds for them.
+  for (const p of entry?.parts || []) if (p?.prepared) api.discardPreparedAttachment(p.prepared).catch(() => {});
+  attsOf(entry).forEach(letGoItem);
   drop(id);
 }
 

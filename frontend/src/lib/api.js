@@ -169,7 +169,13 @@ export function offlineError() {
   return err;
 }
 
-async function call(name, ...args) {
+const call = (name, ...args) => callUpload(null, name, ...args);
+
+// callUpload is call() that tells onUpload how much of the request has gone
+// out, 0 to 1. A picture is megabytes and the core may be on the far side of a
+// slow line, where a send with no progress looks the same as a stuck one. In
+// the desktop shell nothing is uploaded and onUpload is never told anything.
+async function callUpload(onUpload, name, ...args) {
   const b = wailsBindings();
   if (b && typeof b[name] === "function") {
     return b[name](...args);
@@ -182,6 +188,7 @@ async function call(name, ...args) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ method: name, args }),
+      onUpload,
     });
   } catch (e) {
     // The port has been shown not to hold the key: the stale-key screen is
@@ -722,15 +729,17 @@ export const api = {
   // text rides in the SAME message as the picture: a caption, and the
   // channel's disappearing timer (stampFor).
   // sendId, as for sendMessage, makes a retry the same message.
-  sendAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "") => {
+  // onUpload(0..1) hears how much of the file has reached the core; the sends
+  // below that carry a file take it too.
+  sendAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "", onUpload = null) => {
     sending(channelID);
-    return call("SendAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
+    return callUpload(onUpload, "SendAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
   },
   // "Send original": the same, without scaling the picture down. Its
   // metadata is removed all the same.
-  sendOriginalAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "") => {
+  sendOriginalAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "", onUpload = null) => {
     sending(channelID);
-    return call("SendOriginalAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
+    return callUpload(onUpload, "SendOriginalAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
   },
   // Re-point one of your own image messages at a freshly sealed picture, in
   // place. Also resolves to the new blob id. NOT sendAttachment + delete: that
@@ -739,28 +748,28 @@ export const api = {
     call("EditAttachment", channelID, messageID, dataURL, w, h),
   fetchAttachment: (channelID, blobID, keys, subtype) =>
     call("FetchAttachment", channelID, blobID, keys, subtype),
-  sendFile: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "") => {
+  sendFile: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", onUpload = null) => {
     sending(channelID);
-    return call("SendFile", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
+    return callUpload(onUpload, "SendFile", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
   // A video with its poster frame (lib/poster.js): mode is "clean", "asis" or
   // "droptext", the poster a JPEG data URL, w×h and durMs what the renderer
   // measured.
-  sendVideo: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", mode = "clean", poster = "", w = 0, h = 0, durMs = 0, sendId = "") => {
+  sendVideo: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", mode = "clean", poster = "", w = 0, h = 0, durMs = 0, sendId = "", onUpload = null) => {
     sending(channelID);
-    return call("SendVideo", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, mode, poster, w, h, durMs, sendId);
+    return callUpload(onUpload, "SendVideo", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, mode, poster, w, h, durMs, sendId);
   },
   // A video or HEIC photo the core could not clean, after the person chose to
   // send it as it is (lib/mediastrip.js).
-  sendFileAsIs: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "") => {
+  sendFileAsIs: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", onUpload = null) => {
     sending(channelID);
-    return call("SendFileAsIs", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
+    return callUpload(onUpload, "SendFileAsIs", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
   // A video whose subtitle and text tracks the person chose to have
   // removed ("Remove and send", lib/mediastrip.js).
-  sendFileWithoutText: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "") => {
+  sendFileWithoutText: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", onUpload = null) => {
     sending(channelID);
-    return call("SendFileWithoutText", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
+    return callUpload(onUpload, "SendFileWithoutText", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
   // A voice message the composer recorded. Ogg or WebM audio goes as it
   // is; anything else (MP4 from WebKit) is cleaned as SendFile cleans it.
@@ -792,7 +801,7 @@ export const api = {
   // sendFile would refuse it) and resolves to its id; sendAlbum then sends
   // the parts ({prepared: id} or {staged: id, mode}) in order with the text
   // under them, and resolves to the message's id.
-  prepareAttachment: (item) => call("PrepareAttachment", item),
+  prepareAttachment: (item, onUpload = null) => callUpload(onUpload, "PrepareAttachment", item),
   discardPreparedAttachment: (id) => call("DiscardPreparedAttachment", id),
   sendAlbum: (channelID, parts, text = "", replyTo = "", dir = "", sendId = "") => {
     sending(channelID);
@@ -1495,12 +1504,39 @@ const goodbyeMayGo = () => keyMayGo() || (keyHeld && !keyGone && performance.now
 // called as keyAuthNow(keyMayGo()) or, for the goodbye, goodbyeMayGo()).
 const keyAuthNow = (may) => (may && apiToken ? { Authorization: `Bearer ${apiToken}` } : {});
 
+// uploadFetch is fetch(url, req) for a body worth watching: fetch cannot say
+// how much of a request has gone out, XMLHttpRequest can. Only what call()
+// reads of a Response is answered. Like fetch, it rejects only when nothing
+// answered.
+function uploadFetch(url, { method, headers, body }, onUpload) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    for (const [k, v] of Object.entries(headers || {})) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) onUpload(e.loaded / e.total);
+    };
+    xhr.onload = () =>
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        json: async () => JSON.parse(xhr.responseText),
+      });
+    xhr.onerror = xhr.onabort = () => reject(new TypeError("Failed to fetch"));
+    xhr.send(body);
+  });
+}
+
 // keyFetch is fetch(apiBase + path) with the key. When the key may go, the
 // request starts in this same turn: a page going away (a keepalive goodbye
 // from pagehide) is gone before a later microtask would send it. While the
 // key is held it waits, except a keepalive request, which is refused.
-function keyFetch(path, init = {}) {
-  const send = (auth) => fetch(`${apiBase}${path}`, { ...init, headers: { ...init.headers, ...auth } });
+function keyFetch(path, { onUpload = null, ...init } = {}) {
+  const send = (auth) => {
+    const req = { ...init, headers: { ...init.headers, ...auth } };
+    if (onUpload && typeof XMLHttpRequest === "function") return uploadFetch(`${apiBase}${path}`, req, onUpload);
+    return fetch(`${apiBase}${path}`, req);
+  };
   if (keyMayGo()) return send(keyAuthNow(keyMayGo()));
   if (init.keepalive) return goodbyeMayGo() ? send(keyAuthNow(goodbyeMayGo())) : Promise.reject(keyRefusedError());
   return keyHeaders().then(send);
