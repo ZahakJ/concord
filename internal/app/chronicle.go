@@ -700,6 +700,12 @@ func (s *Service) buildChronicle(guildID, source, desc string, channels []chroni
 func (s *Service) ingestChronicle(guildID string, raw []byte) bool {
 	m, err := decodeChronicleManifest(raw)
 	if err != nil {
+		// Refused, as it must be: a build cannot verify fields it cannot read.
+		// But not silently, or the member sees empty channels where the
+		// archive should be and no reason why (histsync.go).
+		if chronicleFromNewerBuild(raw, guildID, s.effectiveOwner(guildID)) {
+			s.noteNewerFormat(guildID, "archive")
+		}
 		return false
 	}
 	// The guild binding is under the signature, so a mismatch is dropped rather

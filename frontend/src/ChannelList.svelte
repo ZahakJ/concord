@@ -732,9 +732,15 @@
   const groups = $derived.by(() => {
     if (!g) return [];
     const cats = [...(g.categories || [])].sort((a, b) => a.position - b.position);
+    // A channel filed under a category this device does not hold yet (a new
+    // member before the guild's categories reach it) is drawn uncategorized,
+    // never left out: hiding it showed a new member seven channels of
+    // forty-four.
+    const known = new Set(cats.map((c) => c.id));
+    const catOf = (c) => (c.category && known.has(c.category) ? c.category : "");
     const byCat = (id) =>
       g.channels
-        .filter((c) => !c.parent && (c.category || "") === id) // threads nest under their parent (forum board or text channel)
+        .filter((c) => !c.parent && catOf(c) === id) // threads nest under their parent (forum board or text channel)
         .sort((a, b) => a.position - b.position);
     const out = [{ id: "", name: "", channels: byCat("") }];
     for (const cat of cats) out.push({ id: cat.id, name: cat.name, channels: byCat(cat.id) });

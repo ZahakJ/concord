@@ -468,6 +468,29 @@
     }
     const c = activeChannel();
     const name = c?.name || "this-channel";
+    // An empty channel in a guild whose history this device cannot read, or
+    // has not received yet, says that instead of "nothing has been said"
+    // (app/histsync.go). A new member of a busy guild otherwise read every
+    // channel as empty while its history was on the way.
+    const voiceRoom = c?.type === "voice";
+    if (g?.needsUpdate && !voiceRoom)
+      return {
+        icon: "download",
+        title: "Update Concord to see this guild's history",
+        body: "This guild's history uses a newer format than this version of Concord can read.",
+        state: "update",
+        name,
+      };
+    if (g?.historyPending && !voiceRoom)
+      return g.historyPeers > 0
+        ? { icon: "clock", title: "Loading this guild's history", body: "Messages are arriving from other members' devices.", state: "loading", name }
+        : {
+            icon: "clock",
+            title: "Waiting for a member to come online",
+            body: "A guild's history comes from its members' devices. It arrives as soon as one of them is online.",
+            state: "waiting",
+            name,
+          };
     // The hash belongs to a TEXT channel — it is the sigil you type to link one.
     // A voice room is not addressed that way and is not named that way either
     // ("Voice Lounge", not "voice-lounge"), so "#Voice Lounge" read as a typo.
@@ -2015,7 +2038,7 @@
          under two thousand imported messages is simply false, and it is the
          channels an import has just created that are most likely to have no
          live history at all. -->
-    <div class="empty">
+    <div class="empty" data-history-state={emptyInfo.state || undefined}>
       <EmptyState icon={emptyInfo.icon} headline={emptyInfo.title} sub={emptyInfo.body} center={!!emptyInfo.voice}>
         {#snippet actions()}
           {#if canSetTopic}

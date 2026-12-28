@@ -52,6 +52,12 @@ type Service struct {
 	// (unlisted.go); made on first use.
 	unlistedOnce sync.Once
 	unlisted     *unlistedState
+	// hist: whether each guild's history has arrived yet (histsync.go).
+	histOnce sync.Once
+	hist     *histState
+	// testMinReader, when set, is the MinReader this node's sync answers
+	// claim: a test standing in for a newer build.
+	testMinReader atomic.Int32
 	// releaseProfile lets go of the shared profile lock (profilelock.go).
 	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).

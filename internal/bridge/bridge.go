@@ -495,6 +495,15 @@ type GuildView struct {
 	// sync banner stop claiming to be waiting for someone to come online when
 	// there is no longer anyone who could come.
 	Alone bool `json:"alone,omitempty"`
+	// HistoryPending: this device joined and no catch-up has run to the end
+	// yet, so an empty channel is loading rather than empty. HistoryPeers is
+	// how many members it is connected to, the devices that history comes
+	// from: zero means it waits for one to come online. NeedsUpdate names what
+	// this guild holds in a format newer than this build reads ("history",
+	// "archive"). All three in app/histsync.go.
+	HistoryPending bool   `json:"historyPending,omitempty"`
+	HistoryPeers   int    `json:"historyPeers,omitempty"`
+	NeedsUpdate    string `json:"needsUpdate,omitempty"`
 	// CannotRepair: this device fell behind members it can see, and it is the
 	// guild's only possible committer, so no re-add can ever reach it. The
 	// banner says so instead of offering "Continue from here", which ResolveSync
@@ -5049,6 +5058,10 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	}
 
 	door, doorOpen := svc.DoorSummary(g.ID)
+	histPending, histPeers := false, 0
+	if g.Kind == "" && svc.HistoryPending(g.ID) {
+		histPending, histPeers = true, svc.HistoryPeers(g.ID)
+	}
 	var meetingExpires int64
 	if g.Kind == "meeting" {
 		meetingExpires = svc.MeetingExpiry(g.ID)
@@ -5077,6 +5090,9 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		Evicted: svc.EvictedFrom(g.ID), EvictedReason: svc.EvictedReason(g.ID),
 		SeatFlags: svc.SeatFlags(g.ID), SeatNotices: svc.SeatNotices(g.ID),
 		Alone:           svc.AloneInGuild(g.ID),
+		HistoryPending:  histPending,
+		HistoryPeers:    histPeers,
+		NeedsUpdate:     svc.NeedsUpdate(g.ID),
 		CannotRepair:    svc.CannotRepairHere(g.ID),
 		OwnerUnverified: svc.OwnerUnverified(g.ID),
 		OwnerConflict:   svc.OwnerConflict(g.ID),

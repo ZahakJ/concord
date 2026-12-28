@@ -95,7 +95,13 @@ type inviteResponse struct {
 	Welcome  []byte             `json:"welcome"`
 	Guild    domain.Guild       `json:"guild"`
 	Profiles map[string]Profile `json:"profiles,omitempty"`
-	Error    string             `json:"error,omitempty"`
+	// Categories are the guild's sidebar categories. Without them a joiner's
+	// sidebar could draw only the uncategorized channels until its first
+	// catch-up landed, which on a big guild over a relay took minutes: a new
+	// member saw seven channels of forty-four. Taken on the committer's word,
+	// as the same records in a sync payload are. Older joiners ignore them.
+	Categories []domain.Category `json:"categories,omitempty"`
+	Error      string            `json:"error,omitempty"`
 	// Member answers a Probe whose sender's leaf is live: nothing was
 	// committed and there is no Welcome. Only ever sent in reply to a Probe,
 	// which older joiners never send.
@@ -1512,6 +1518,15 @@ func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *pers
 	for fpr, p := range resp.Profiles {
 		s.learnProfile(fpr, p)
 	}
+	for _, c := range resp.Categories {
+		if validEntityID(c.ID) {
+			c.GuildID = g.ID
+			_ = s.store.SaveCategory(c)
+		}
+	}
+	// Until a catch-up has run to the end, an empty channel is one whose
+	// history has not arrived, not one where nothing was said (histsync.go).
+	s.markHistoryPending(g.ID)
 	// Keep the owner connection alive so presence and gossipsub keep flowing.
 	s.host.Protect(owner.ID)
 	// We are members now, which is what makes these peers worth caching — the
@@ -1753,8 +1768,10 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		}
 		return json.Marshal(inviteResponse{Error: refusal})
 	}
+	cats, _ := s.store.Categories(req.GuildID)
 	return json.Marshal(inviteResponse{
 		Welcome: welcome, Guild: *g, Profiles: s.joinRoster(req.GuildID), Personal: block,
+		Categories: cats,
 	})
 }
 

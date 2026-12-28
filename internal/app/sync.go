@@ -226,6 +226,11 @@ type syncPayload struct {
 	// Grants the grants that open them (chanlane.go). Older builds ignore both.
 	Sealed map[string][]byte            `json:"sealed,omitempty"`
 	Grants map[string][]json.RawMessage `json:"grants,omitempty"`
+	// MinReader is the lowest syncReaderFormat that reads this payload in
+	// full (histsync.go). A reader below it says "update Concord" instead of
+	// showing what it could parse as if it were everything. Absent from older
+	// responders, which reads as 0: anything reads it.
+	MinReader int `json:"minReader,omitempty"`
 }
 
 // syncThrough is one channel's position after a payload: every change up to Seq
@@ -383,6 +388,10 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	}
 	payload, truncated := buildSyncPayload(src, req.Have)
 	payload.Space = space
+	payload.MinReader = syncReaderFormat
+	if v := s.testMinReader.Load(); v != 0 {
+		payload.MinReader = int(v)
+	}
 	z := s.newSealServer(guild.ID, src.reqFpr)
 	if s.sealSyncPayload(guild.ID, &payload, z) {
 		truncated = true
@@ -1101,6 +1110,9 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			var payload *syncPayload
 			var failed map[string]bool
 			payloadOK, payload, failed = s.applySyncPayloadFrom(guildID, guild.GroupID, resp.Payload, s.presence(p).Fingerprint)
+			if payload != nil && payload.MinReader > syncReaderFormat {
+				s.noteNewerFormat(guildID, "history")
+			}
 			if payload != nil {
 				s.advanceSyncCursor(p, cur, payload, failed)
 				s.applySyncedCells(guildID, p, payload.Cells, s.openPanelCells(guildID, payload, payload.servedBy), payload.PanelCut)
@@ -1127,6 +1139,11 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 				s.dropBehindClaim(guildID)
 			}
 			s.markCaughtUp(guildID)
+			// A catch-up that ran to the end: every channel still empty now is
+			// empty, not loading (histsync.go).
+			if len(resp.Payload) > 0 && !resp.More && s.clearHistoryPending(guildID) {
+				s.emitGuildUpdate()
+			}
 			// Nor does it lower the flag for an owner's device whose leaf was
 			// taken out (noteTakenOut): a member that has not applied that
 			// removal yet still answers readably, at the old epoch.
