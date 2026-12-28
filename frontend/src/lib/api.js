@@ -688,6 +688,7 @@ export const api = {
   toggleReaction: (channelID, messageID, emoji, sendId = actionId()) =>
     call("ToggleReaction", channelID, messageID, emoji, sendId),
   inviteCode: (guildID) => call("InviteCode", guildID),
+  inviteLink: (guildID) => call("InviteLink", guildID),
   joinViaInvite: (code) => call("JoinViaInvite", code),
   messages: (channelID) => call("Messages", channelID),
   messagesBefore: (channelID, beforeISO, limit) => call("MessagesBefore", channelID, beforeISO, limit),

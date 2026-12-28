@@ -25,6 +25,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/ZahakJ/concord/frontend"
@@ -147,6 +148,14 @@ func main() {
 		},
 		BackgroundColour: &options.RGBA{R: 30, G: 32, B: 36, A: 1},
 		Linux:            &linux.Options{Icon: appIcon},
+		// macOS hands an opened concord:// link to the running app rather
+		// than as an argument (the scheme is declared in wails.json, for a
+		// .app built on a Mac). The same hold as a second launch.
+		Mac: &mac.Options{OnUrlOpen: func(link string) {
+			if b.HoldJoinCode(link) {
+				fmt.Fprintln(os.Stderr, "concord: holding a join link the system opened")
+			}
+		}},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
 			b.SetContext(ctx)

@@ -33,6 +33,7 @@
   async function paste() {
     try {
       code = (await navigator.clipboard.readText()).trim();
+      whole = true;
     } catch {
       /* clipboard blocked — user can paste manually */
     }
@@ -62,6 +63,17 @@
   // Once a whole invitation is read, the field gives way to its summary:
   // the code is a wall of base64 nobody reads. "Change" brings it back.
   let editing = $state(false);
+  // Only a code that arrived whole folds away: one the link filled in, a
+  // paste, a drop. The preview reads only the code's first fields, so a code
+  // being typed by hand shows its guild long before it is finished, and the
+  // field used to vanish under the typist's fingers, cut off mid-code.
+  let whole = $state(!!initial.trim());
+  const fromLink = $derived(!!initial.trim() && clean === inviteCodeIn(initial));
+  function arrived(e) {
+    const t = e.inputType || "";
+    if (t === "insertFromPaste" || t === "insertFromDrop" || t === "insertReplacementText") whole = true;
+    else if (t.startsWith("insert") || t.startsWith("delete")) whole = false;
+  }
   const initials = $derived(
     (preview?.name || "")
       .trim()
@@ -113,9 +125,9 @@
     {/if}
   </div>
 
-  {#if ready && !editing && !failure}
+  {#if ready && whole && !editing && !failure}
     <p class="pasted" data-testid="join-pasted">
-      <Icon name="check" size={12} /> Invitation to <strong>{preview.name || "a guild"}</strong> pasted.
+      <Icon name="check" size={12} /> Invitation to <strong>{preview.name || "a guild"}</strong> {fromLink ? "from your link" : "pasted"}.
       <button type="button" class="link" onclick={() => (editing = true)}>Change</button>
     </p>
   {:else}
@@ -129,6 +141,7 @@
       aria-describedby={failure ? "join-error" : undefined}
       placeholder="Paste invite code here…"
       bind:value={code}
+      oninput={arrived}
       autofocus={!S.isMobile}
       onkeydown={(e) => e.key === "Enter" && !e.shiftKey && (e.preventDefault(), join())}
     ></textarea>

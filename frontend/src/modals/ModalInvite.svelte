@@ -64,14 +64,32 @@
   // already carry. The button is the one confirmation: it turns into
   // "Copied", and no toast says it again (App's onCopy flashes one).
   const message = $derived(shown ? inviteText(guild?.name, shown) : "");
+  // The same code as a link a person can tap in any chat (the core makes it:
+  // the project's invite page, the code in the fragment, which never reaches
+  // that host). Tapped, it opens Concord at Join with the code filled in, or
+  // says how to get Concord first. Fetched ahead so Copy link writes at once.
+  let link = $state("");
+  $effect(() => {
+    if (!shown || !gid) return;
+    let live = true;
+    api.inviteLink(gid).then(
+      (l) => {
+        if (live) link = l || "";
+      },
+      () => {},
+    );
+    return () => (live = false);
+  });
   let copied = $state("");
   let copyTimer = 0;
   async function copy(what) {
     if (!shown) return;
+    const text = what === "link" ? link : message;
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(message);
+      await navigator.clipboard.writeText(text);
     } catch {
-      onCopy(message); // the app's own path, with its toast, when this one is refused
+      onCopy(text); // the app's own path, with its toast, when this one is refused
       return;
     }
     haptic("light");
@@ -145,7 +163,7 @@
         <!-- No code on screen: three hundred characters cut off mid-way said
              nothing. The QR carries it, and Copy invite copies it whole. -->
         <p class="said" data-testid="invite-said" title={shown}>Join <strong>{guild?.name || "this guild"}</strong> on Concord</p>
-        <p class="terms">Copy invite puts the whole invitation, code included, on the clipboard.</p>
+        <p class="terms">Copy invite puts the whole invitation, code included, on the clipboard. Copy link gives a link that opens Concord with it.</p>
       {:else}
         <p class="said faint">Fetching this guild's code…</p>
       {/if}
@@ -154,6 +172,10 @@
         <button class="primary" class:ok={copied === "invite"} disabled={!shown} onclick={() => copy("invite")}>
           <Icon name={copied === "invite" ? "check" : "copy"} size={14} />
           {copied === "invite" ? "Copied" : "Copy invite"}
+        </button>
+        <button class="quiet" class:ok={copied === "link"} disabled={!link} onclick={() => copy("link")} data-testid="invite-copy-link">
+          <Icon name={copied === "link" ? "check" : "link"} size={14} />
+          {copied === "link" ? "Copied" : "Copy link"}
         </button>
         {#if canShare}
           <button class="quiet" disabled={!shown} onclick={share}>Share…</button>

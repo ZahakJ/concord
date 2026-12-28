@@ -110,3 +110,22 @@ export function personalCodeFromURL(url) {
   }
   return /^CP1[A-Za-z0-9_-]{8,2045}$/.test(c) ? c : "";
 }
+
+// joinCodeFromURL is the invite in a concord://join?c=… link: a personal
+// invite (CP1) or a guild invite (CI1), or "". It only ever fills in the Join
+// dialog; joining takes the person's own press. The core judges the code.
+export function joinCodeFromURL(url) {
+  const personal = personalCodeFromURL(url);
+  if (personal) return personal;
+  const u = String(url || "").trim();
+  if (!/^concord:(\/\/)?join\b/i.test(u)) return "";
+  const m = /(?:^|&)c=([^&#]+)/.exec(u.split("?")[1] || "");
+  if (!m) return "";
+  let c = "";
+  try {
+    c = decodeURIComponent(m[1]);
+  } catch {
+    return "";
+  }
+  return /^CI1[A-Za-z0-9_-]{20,4093}$/.test(c) ? c : "";
+}

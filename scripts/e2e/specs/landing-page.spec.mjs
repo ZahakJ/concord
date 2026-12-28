@@ -15,6 +15,8 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 // The same code internal/app/pinvite_landing_test.go checks this build mints.
 const CODE =
   "CP1AQEGah8AwP_uB0JlbnplbmUBJgAkCAESIMKXFPlO7M_w7BMi4Pmg-mdT1Hs1YPNPIqRlXAIMZvs3AQEIBH8AAAEGuiwBATEEfwAAAQa6LaUDJgAkCAESIMKXFPlO7M_w7BMi4Pmg-mdT1Hs1YPNPIqRlXAIMZvs3AAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fgMOl2gY";
+// A guild's own code, the one internal/bridge/joincode_test.go holds.
+const GUILD_CODE = "CI1ARAKGyw9Tl9gcYKTpLXG1-j5B0JlbnplbmUBJgAkCAESIC8_153b0J6rjhq4yaEYovzU469ZhBxIr9cA1lr1z8EsAAAA";
 const ANDROID_UA = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
@@ -100,6 +102,24 @@ test("the landing page shows the invite, hands it to the app, and sends nothing"
     assert.ok(await ip.locator("#ios").isVisible());
     assert.ok(!(await ip.locator("#get").isVisible()));
     await ictx.close();
+
+    step("a guild's own invite (CI1) opens the same way, and says anyone with it can join");
+    const gctx = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, userAgent: ANDROID_UA });
+    const gp = await gctx.newPage();
+    await gp.goto(`${base}/concord/j/#c=${GUILD_CODE}`);
+    assert.equal(await gp.locator("#guild").textContent(), "Benzene");
+    assert.equal(await gp.locator("#lead").textContent(), "You're invited to");
+    assert.equal(await gp.locator("#until").textContent(), "Anyone with this link can join.");
+    assert.equal(await gp.locator("#open").getAttribute("href"), `concord://join?c=${GUILD_CODE}`);
+    await gp.goto(`${base}/concord/j/#c=${GUILD_CODE.slice(0, 30)}`);
+    await gp.reload();
+    assert.ok(await gp.locator("#bad").isVisible(), "a cut guild code reads as a whole invite");
+    if (out) {
+      await gp.goto(`${base}/concord/j/#c=${GUILD_CODE}`);
+      await gp.reload();
+      await gp.screenshot({ path: path.join(out, "landing-guild-phone.png") });
+    }
+    await gctx.close();
 
     step("a link that lost its fragment says so");
     const bctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });

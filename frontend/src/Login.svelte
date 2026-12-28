@@ -23,6 +23,7 @@
   import { raiseGate } from "./lib/gateraise.js";
   import EraseConfirm from "./EraseConfirm.svelte";
   import Icon from "./Icon.svelte";
+  import Mark from "./Mark.svelte";
   import PassphraseField from "./PassphraseField.svelte";
   import QRScanner from "./QRScanner.svelte";
 
@@ -37,6 +38,10 @@
   // screen says so, and asks no name, since the persona brings one at the
   // consent (the member may change it after).
   const invitedTo = $derived(S.pendingJoinCode ? peekInvite(S.pendingJoinCode)?.name || "a guild" : "");
+  // A guild's own invite (CI1) brings no persona, so its first-run screen
+  // still asks the name; only a personal invite skips it.
+  const invitePersonal = $derived(!!S.pendingJoinCode && S.pendingJoinCode.startsWith("CP1"));
+  const askName = $derived(!invitePersonal);
   let scanned = $state(false); // a link code came from the QR scanner
   let error = $state("");
   // Which field the error is about ("pass", "confirm", "phrase", "code", or ""
@@ -829,7 +834,7 @@
         }
         // Made from an invite with no name asked: the persona brings one at
         // the consent; if it never comes, App asks for one (nameAfterInvite).
-        if (invitedTo && !nm) S.nameAfterInvite = true;
+        if (invitePersonal && !nm) S.nameAfterInvite = true;
         // Brand-new account: show the recovery phrase as an explicit save
         // step. If reveal fails for any reason, don't trap them at the door.
         try {
@@ -1082,26 +1087,9 @@
   </div>
 {/snippet}
 
-{#snippet mark(size, gid = "lg-ink")}
-  <!-- The Concord mark: the delta in the aurora's light on a dark tile, drawn
-       inline so the stage needs no image. -->
-  <svg class="mark" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
-    <defs>
-      <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" class="s1" />
-        <stop offset="0.55" class="s2" />
-        <stop offset="1" class="s3" />
-      </linearGradient>
-    </defs>
-    <rect class="tile" x="1" y="1" width="62" height="62" rx="17" />
-    <rect class="tile-edge" x="1.5" y="1.5" width="61" height="61" rx="16.5" stroke="url(#{gid})" />
-    <path
-      fill="url(#{gid})"
-      fill-rule="evenodd"
-      transform="translate(6.4 6.6) scale(0.8)"
-      d="M32 6C31.1 6 30.6 6.7 30.6 8.2L30.2 17C27.3 17.8 25.2 20.5 25.2 23.8L25.2 27.6L4.6 41.6C3.4 42.4 4.1 44.3 5.5 44L24 40.7C24.7 41.9 25.8 42.8 27.1 43.3L26.2 50.6C26.1 51.6 26.9 52.2 27.7 51.7L30.3 45.9L31 55.2C31 56 31.4 56.4 32 56.4C32.6 56.4 33 56 33 55.2L33.7 45.9L36.3 51.7C37.1 52.2 37.9 51.6 37.8 50.6L36.9 43.3C38.2 42.8 39.3 41.9 40 40.7L58.5 44C59.9 44.3 60.6 42.4 59.4 41.6L38.8 27.6L38.8 23.8C38.8 20.5 36.7 17.8 33.8 17L33.4 8.2C33.4 6.7 32.9 6 32 6ZM28.4 22.3L31 22.3L31 27.2L27.4 27.2L27.4 24.3C27.4 23.3 27.7 22.3 28.4 22.3ZM33 22.3L35.6 22.3C36.3 22.3 36.6 23.3 36.6 24.3L36.6 27.2L33 27.2Z"
-    />
-  </svg>
+{#snippet mark(size)}
+  <!-- The Concord mark, from its one source (Mark.svelte, lib/brandmark.js). -->
+  <Mark {size} />
 {/snippet}
 
 <!-- The lock and first-run screen. On a desktop, two halves: the form on the
@@ -1739,11 +1727,16 @@
         { label: "Re-link from another device", run: () => ((linking = true), (error = "")) },
       ], "Other options")}
     {:else}
-      {#if invitedTo}
+      {#if invitedTo && !askName}
         <p class="invited" data-testid="first-run-invite">You have a personal invite to <strong>{invitedTo}</strong>.</p>
         <p class="muted">Choose a passphrase that locks this device. Next comes your recovery phrase, then your invite.</p>
       {:else}
+      {#if invitedTo}
+        <p class="invited" data-testid="first-run-invite">You're invited to <strong>{invitedTo}</strong>.</p>
+        <p class="muted">A name people see, and a passphrase that locks this device. Next comes your recovery phrase, then your invite.</p>
+      {:else}
       <p class="muted">A name people see, and a passphrase that locks this device. Next comes your recovery phrase.</p>
+      {/if}
       <!-- Likewise: a brand-new user's very first frame should be the copy
            explaining what they're about to do, not a keyboard covering it. -->
       <span class="field-lbl" aria-hidden="true">Your name</span>
@@ -1766,7 +1759,7 @@
       <span class="field-lbl" aria-hidden="true">Confirm passphrase</span>
       <PassphraseField label="Confirm passphrase" placeholder="" autocomplete="new-password" bind:value={confirmPass} invalid={errField === "confirm"} />
       <div class="error slot" role="alert">{error}</div>
-      <button class="primary" type="submit" disabled={(!invitedTo && !hasVisible(displayName)) || !passphrase || !confirmPass || busy}>
+      <button class="primary" type="submit" disabled={(askName && !hasVisible(displayName)) || !passphrase || !confirmPass || busy}>
         {busy ? "Creating…" : "Create account"}
       </button>
       <!-- The two ways in for an account that already exists, linking first.
@@ -1795,7 +1788,7 @@
   <aside class="hero" aria-label="About Concord">
     <div class="aurora" aria-hidden="true"></div>
     <div class="hero-in">
-      <div class="hero-brand">{@render mark(56, "lg-ink-hero")}<span class="hero-word">Concord</span></div>
+      <div class="hero-brand">{@render mark(56)}<span class="hero-word">Concord</span></div>
       <p class="hero-line">Your people, your guilds.<br /><span class="ink">Nobody in between.</span></p>
       <ul class="hero-points">
         {@render heroPoint("M4.5 7V5a3.5 3.5 0 0 1 7 0v2 M3.5 7h9v6.5h-9z M8 9.5v1.5", "Sealed end to end", "Messages are locked on your device and open only on theirs.")}
@@ -2052,22 +2045,6 @@
     }
   }
 
-  .mark .tile {
-    fill: #0f1518;
-  }
-  .mark .tile-edge {
-    fill: none;
-    stroke-opacity: 0.55;
-  }
-  .mark .s1 {
-    stop-color: #3fe0cc;
-  }
-  .mark .s2 {
-    stop-color: #5aaef0;
-  }
-  .mark .s3 {
-    stop-color: #a58cff;
-  }
   /* The form is on the ground itself: no panel, no shadow, no edge light. */
   .card {
     position: relative;

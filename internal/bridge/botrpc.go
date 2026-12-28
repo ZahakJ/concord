@@ -271,7 +271,7 @@ func init() {
 		"GifSearchStatus", "GovernanceLog", "GuestLinkHistory", "GuildGifs",
 		"GuildEmoji", "GuildInsights", "GuildRetention", "Guilds", "GuildsLean", "GuildStats", "GuildStories",
 		"HiddenMessages", "HideMessage", "Identity", "ImportMemes", "Inbox",
-		"InviteCode", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
+		"InviteCode", "InviteLink", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
 		"LargeFileLimit", "LargeFileLimits", "LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
 		"MailboxRecords", "MailboxRequirePQ", "MarkBot", "BotAccess", "MarkInboxRead",
 		"MarkRead", "MarkReadLatest", "MarkStorySeen", "MediaCounts", "MediaPage",

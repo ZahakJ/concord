@@ -265,6 +265,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ImportPicker` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `Inbox` | `call` |
 | `InviteCode` | `invite` |
+| `InviteLink` | `invite` |
 | `InvitesConfirmCode` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `InvitesMintAll` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `InvitesMintFor` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |

@@ -175,11 +175,13 @@ func (b *Bridge) TakeLinkCode() string {
 	return c
 }
 
-// HoldJoinCode keeps the personal invite from a concord://join link the OS
-// opened (PERSONAL-INVITES 4.3), for the page to take once. Memory only, for
-// linkCodeTTL at most. Only what the landing page itself accepts is held,
-// CP1 and 40 to 2045 base64url characters; anything else is dropped. Reports
-// whether the code was kept.
+// HoldJoinCode keeps the invite from a concord://join link the OS opened
+// (PERSONAL-INVITES 4.3), for the page to take once: a personal invite, or a
+// guild invite (CI1). Memory only, for linkCodeTTL at most. Only what the
+// landing page itself accepts is held, CP1 and 40 to 2045 base64url
+// characters, or a CI1 code that decodes whole; anything else is dropped.
+// Reports whether the code was kept. The page only fills in the Join dialog
+// with it: joining takes the person's press.
 func (b *Bridge) HoldJoinCode(link string) bool {
 	// A contact link (docs/CONTACT-LINKS.md) has a slot of its own.
 	if t := strings.TrimSpace(link); len(t) > len(contactLinkPrefix) && strings.EqualFold(t[:len(contactLinkPrefix)], contactLinkPrefix) {
@@ -187,7 +189,11 @@ func (b *Bridge) HoldJoinCode(link string) bool {
 	}
 	code := appsvc.PersonalCodeIn(link)
 	if !wellFormedPersonalCode(code) {
-		return false
+		// A guild invite (CI1) rides the same link; only one that decodes
+		// whole is held.
+		if code = appsvc.GuildCodeIn(link); code == "" {
+			return false
+		}
 	}
 	b.mu.Lock()
 	b.heldJoinCode, b.heldJoinAt = code, time.Now()

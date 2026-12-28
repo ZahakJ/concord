@@ -14,7 +14,7 @@
 import { S, jumpToChannel, signOut } from "./state.svelte.js";
 import { api } from "./api.js";
 import { conversationFromURL, isConversationLink } from "./openlink.js";
-import { personalCodeFromURL } from "./invitetext.js";
+import { joinCodeFromURL } from "./invitetext.js";
 
 // linkCodeFrom extracts a link code from scanned/pasted text: a concord://link
 // URL or a raw CL1… code. Returns "" when it's neither.
@@ -76,10 +76,10 @@ function handleURL(url) {
     return;
   }
 
-  // A personal invite (PERSONAL-INVITES 4.3). Opening one does nothing a
-  // person did not choose: it fills in the Join dialog, and joining, then
-  // linking, each take their own press.
-  const join = personalCodeFromURL(u);
+  // An invite, personal (PERSONAL-INVITES 4.3) or a guild's. Opening one
+  // does nothing a person did not choose: it fills in the Join dialog, and
+  // joining (then, for a personal one, linking) each take their own press.
+  const join = joinCodeFromURL(u);
   if (join) {
     openJoinCode(join);
     return;
@@ -113,7 +113,7 @@ function handleURL(url) {
   S.pendingLinkCode = code;
 }
 
-// openJoinCode puts a personal invite in front of the person: the Join
+// openJoinCode puts an invite in front of the person: the Join
 // dialog once signed in, or the first-run screen's note before that. It
 // never replaces a dialog that is open (any web page can fire the scheme):
 // the invite waits behind it, and App opens it once nothing is open.
@@ -168,6 +168,17 @@ async function resumeStashedLink() {
 export async function initDeepLinks() {
   resumeStashedLink();
   takeHeldJoin();
+  // Before sign-in no event stream is listening for "join-link" (App wires
+  // that after login), so a link opened while the first-run or unlock screen
+  // is up is taken when the window comes forward, which the desktop shell
+  // does for every link it is handed.
+  if (typeof window !== "undefined") {
+    const takeIfOut = () => {
+      if (!S.ready && document.visibilityState !== "hidden") takeHeldJoin();
+    };
+    window.addEventListener("focus", takeIfOut);
+    document.addEventListener("visibilitychange", takeIfOut);
+  }
   const app = window.Capacitor?.Plugins?.App;
   if (!app) return;
   try {

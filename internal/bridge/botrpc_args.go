@@ -99,6 +99,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"ImportMemes":                 {{"files", "json"}},
 	"Inbox":                       {{"words", "[]string"}, {"beforeNano", "int64"}, {"limit", "int"}, {"unreadOnly", "bool"}},
 	"InviteCode":                  {{"guildID", "string"}},
+	"InviteLink":                  {{"guildID", "string"}},
 	"JoinEventRoom":               {{"guildID", "string"}, {"eventID", "string"}},
 	"JoinViaInvite":               {{"code", "string"}},
 	"LargeFileStatus":             {{"token", "string"}},

@@ -15,6 +15,7 @@ import (
 	"hash/fnv"
 	"io"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -230,6 +231,53 @@ func PersonalCodeIn(s string) string {
 	}
 	return ""
 }
+
+// GuildCodeIn finds a guild invite code (CI1) in a link that was opened:
+// concord://join?c=<code> or https://<host>/j#c=<code>, or the bare code.
+// Only a code that decodes whole, at most maxLinkedGuildCode characters long,
+// comes back; "" otherwise. Opening the link only fills in the Join dialog:
+// joining always takes the person's own press.
+func GuildCodeIn(s string) string {
+	s = strings.TrimSpace(s)
+	c := s
+	if !strings.HasPrefix(s, invitePrefix) {
+		u, err := url.Parse(s)
+		if err != nil {
+			return ""
+		}
+		var vals url.Values
+		switch {
+		case u.Scheme == "concord" && (u.Host == "join" || u.Opaque == "join" || strings.HasPrefix(u.Opaque, "join")):
+			vals = u.Query()
+		case u.Scheme == "https" && u.Fragment != "":
+			vals, _ = url.ParseQuery(u.Fragment)
+		default:
+			return ""
+		}
+		c = vals.Get("c")
+	}
+	if len(c) > maxLinkedGuildCode || !strings.HasPrefix(c, invitePrefix) || !guildCodeRe.MatchString(c) {
+		return ""
+	}
+	if _, err := decodeInviteCode(c); err != nil {
+		return ""
+	}
+	return c
+}
+
+// GuildInviteLink is the link form of a guild invite code: the project's
+// invite page with the code in the fragment, which no browser sends to the
+// page's host. The page reads it locally and offers to open Concord with it
+// (concord://join?c=…), or to copy it for the Join box.
+func GuildInviteLink(code string) string {
+	return personalLink(PersonalLinkBase, code)
+}
+
+// maxLinkedGuildCode bounds a guild code that arrives in a link. A real one
+// is a few hundred characters (eight addresses at most, compactcode.MaxAddrs).
+const maxLinkedGuildCode = 4096
+
+var guildCodeRe = regexp.MustCompile(`^CI1[A-Za-z0-9_-]+$`)
 
 // ---- the owner's registry ----
 

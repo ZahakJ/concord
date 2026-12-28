@@ -2474,6 +2474,17 @@ func (b *Bridge) InviteCode(guildID string) (string, error) {
 	return svc.ShareableInviteCode(guildID)
 }
 
+// InviteLink is the guild's invite code as a link a person can tap in any
+// chat: https://…/j#c=<code>. The page behind it opens Concord at Join with
+// the code filled in; joining still takes a press.
+func (b *Bridge) InviteLink(guildID string) (string, error) {
+	code, err := b.InviteCode(guildID)
+	if err != nil {
+		return "", err
+	}
+	return appsvc.GuildInviteLink(code), nil
+}
+
 func (b *Bridge) JoinViaInvite(code string) (GuildView, error) {
 	svc, err := b.service()
 	if err != nil {
@@ -6054,6 +6065,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.StartDMAfterLeave(argStr(args, 0))
 	case "InviteCode":
 		return b.InviteCode(argStr(args, 0))
+	case "InviteLink":
+		return b.InviteLink(argStr(args, 0))
 	case "JoinViaInvite":
 		return b.JoinViaInvite(argStr(args, 0))
 	case "Messages":

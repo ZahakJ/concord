@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-wC89SMrhqKck6WM9rrz8rNpgi3y5Xhn8r7v3Rl58UFI='; style-src 'sha256-E5bPxe76nKL0KUGrJLx4usZHYbn6iI1e5pXKWS2Du+g='; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0PwNI7qe1jBTRzQj8PHrPXQcZDtJmgz0S0Q0dtGTAPk='; style-src 'sha256-E5bPxe76nKL0KUGrJLx4usZHYbn6iI1e5pXKWS2Du+g='; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
-<title>A personal invite to Concord</title>
+<title>An invite to Concord</title>
 <style>
 :root{--bg:#f6f4ef;--card:#fffdf8;--text:#1c1f22;--muted:#5d6266;--line:#e4dfd4;--accent:#0f7a6c;--accent-text:#fff;--soft:#e9f2ef;--warn:#8a5a00;--warn-soft:#fbf1dc}
 @media (prefers-color-scheme:dark){:root{--bg:#141618;--card:#1c1f22;--text:#ecebe6;--muted:#a3a7a9;--line:#2c3033;--accent:#3cc0a8;--accent-text:#0c1513;--soft:#1d2a27;--warn:#f0c46a;--warn-soft:#2b2416}}
@@ -39,12 +39,12 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
 <body>
 <main>
   <div class="mark">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 16a5 5 0 0 1 10 0M8 16a8 8 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>
+    <svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="jm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fe0cc"/><stop offset="0.5" stop-color="#5aaef0"/><stop offset="1" stop-color="#a58cff"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="17" fill="#0f1518"/><rect x="1.5" y="1.5" width="61" height="61" rx="16.5" fill="none" stroke="url(#jm)" stroke-opacity="0.55"/><path fill="url(#jm)" fill-rule="evenodd" transform="translate(6.4 6.6) scale(0.8)" d="M32 6C31.1 6 30.6 6.7 30.6 8.2L30.2 17C27.3 17.8 25.2 20.5 25.2 23.8L25.2 27.6L4.6 41.6C3.4 42.4 4.1 44.3 5.5 44L24 40.7C24.7 41.9 25.8 42.8 27.1 43.3L26.2 50.6C26.1 51.6 26.9 52.2 27.7 51.7L30.3 45.9L31 55.2C31 56 31.4 56.4 32 56.4C32.6 56.4 33 56 33 55.2L33.7 45.9L36.3 51.7C37.1 52.2 37.9 51.6 37.8 50.6L36.9 43.3C38.2 42.8 39.3 41.9 40 40.7L58.5 44C59.9 44.3 60.6 42.4 59.4 41.6L38.8 27.6L38.8 23.8C38.8 20.5 36.7 17.8 33.8 17L33.4 8.2C33.4 6.7 32.9 6 32 6ZM28.4 22.3L31 22.3L31 27.2L27.4 27.2L27.4 24.3C27.4 23.3 27.7 22.3 28.4 22.3ZM33 22.3L35.6 22.3C36.3 22.3 36.6 23.3 36.6 24.3L36.6 27.2L33 27.2Z"/></svg>
     Concord
   </div>
 
   <section id="ok" hidden>
-    <h1>You have a personal invite to <span id="guild"></span></h1>
+    <h1><span id="lead">You have a personal invite to</span> <span id="guild"></span></h1>
     <p class="lede" id="until"></p>
 
     <div class="warn" id="ios" hidden>Concord is not on iPhone yet. Open this invite on a computer or an Android phone.<span id="ios-until"></span></div>
@@ -72,7 +72,7 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
       <button class="btn ghost" id="copy" type="button">Copy invite</button>
       <span class="note" id="copied" role="status"></span>
     </div>
-    <p class="note">Or paste the invite into Concord's join box. It works once, and only for you.</p>
+    <p class="note" id="paste-note">Or paste the invite into Concord's join box. It works once, and only for you.</p>
   </section>
 
   <section id="bad" hidden>
@@ -96,8 +96,12 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
     for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
+  // A CI1 code (a guild's own invite) is the same body without the version
+  // byte, the seed or the expiry: guild id, name, host, addresses, and an
+  // optional circuit mask.
   function decode(code) {
-    if (!/^CP1[A-Za-z0-9_-]{40,2045}$/.test(code)) return null;
+    var guild = /^CI1[A-Za-z0-9_-]{20,4093}$/.test(code);
+    if (!guild && !/^CP1[A-Za-z0-9_-]{40,2045}$/.test(code)) return null;
     var b = b64url(code.slice(3)), p = 0;
     function byte() { if (p >= b.length) throw 0; return b[p++]; }
     function uvarint() {
@@ -113,6 +117,15 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
     function bytes() { var n = uvarint(); if (p + n > b.length) throw 0; var s = b.subarray(p, p + n); p += n; return s; }
     function addrs() { var n = uvarint(); if (n > 64) throw 0; for (var i = 0; i < n; i++) { byte(); bytes(); } }
     try {
+      if (guild) {
+        byte(); bytes();                     // guild id
+        var gname = new TextDecoder("utf-8", { fatal: true }).decode(bytes());
+        byte(); bytes();                     // host peer id
+        addrs(); addrs();                    // host addresses, bootstrap
+        if (p < b.length) uvarint();         // circuit mask
+        if (p !== b.length) return null;
+        return { name: gname.slice(0, 100), expires: 0, guild: true };
+      }
       if (byte() !== 1) return null;
       byte(); bytes();                       // guild id
       var name = new TextDecoder("utf-8", { fatal: true }).decode(bytes());
@@ -135,6 +148,11 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
   if (!inv) { $("bad").hidden = false; return; }
   $("ok").hidden = false;
   $("guild").textContent = inv.name || "a guild";
+  if (inv.guild) {
+    document.title = "An invite to " + (inv.name || "a guild") + " on Concord";
+    $("lead").textContent = "You're invited to";
+    $("paste-note").textContent = "Or paste the invite into Concord's join box. Joining always asks you first.";
+  }
 
   var until = "";
   if (inv.expires > 0) {
@@ -143,7 +161,7 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
     $("until").textContent = "It stays valid until " + until + ".";
     if (inv.expires * 1000 < Date.now()) $("late").hidden = false;
   } else {
-    $("until").textContent = "It does not expire.";
+    $("until").textContent = inv.guild ? "Anyone with this link can join." : "It does not expire.";
   }
 
   var ua = navigator.userAgent || "";

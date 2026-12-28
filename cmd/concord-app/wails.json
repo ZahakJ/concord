@@ -15,6 +15,13 @@
     "productName": "Concord",
     "productVersion": "0.55.1",
     "copyright": "Copyright (C) 2026 Concord contributors. AGPL-3.0-or-later.",
-    "comments": "Secure peer-to-peer chat — https://github.com/ZahakJ/concord"
+    "comments": "Secure peer-to-peer chat — https://github.com/ZahakJ/concord",
+    "protocols": [
+      {
+        "scheme": "concord",
+        "description": "Concord invite and device links",
+        "role": "Viewer"
+      }
+    ]
   }
 }

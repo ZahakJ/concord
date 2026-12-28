@@ -35,3 +35,26 @@ func TestHoldJoinCode(t *testing.T) {
 		t.Fatalf("a stale code was handed over: %q", got)
 	}
 }
+
+// A guild invite link (CI1) is held like a personal one, and only whole.
+func TestHoldGuildJoinCode(t *testing.T) {
+	b := New(context.Background())
+	told := 0
+	b.OnJoinLink = func() { told++ }
+	// A real CI1 code: guild "Benzene", an owner peer id, no addresses.
+	code := "CI1ARAKGyw9Tl9gcYKTpLXG1-j5B0JlbnplbmUBJgAkCAESIC8_153b0J6rjhq4yaEYovzU469ZhBxIr9cA1lr1z8EsAAAA"
+	for _, link := range []string{"concord://join?c=" + code, "https://zahakj.github.io/concord/j#c=" + code} {
+		if !b.HoldJoinCode(link) {
+			t.Fatalf("not held: %s", link)
+		}
+		if got := b.TakeJoinCode(); got != code {
+			t.Fatalf("took %q", got)
+		}
+	}
+	if told != 2 {
+		t.Fatalf("the page was told %d times", told)
+	}
+	if b.HoldJoinCode("concord://join?c="+code[:30]) || b.TakeJoinCode() != "" {
+		t.Fatal("a cut guild code was held")
+	}
+}
