@@ -171,11 +171,12 @@ export function offlineError() {
 
 const call = (name, ...args) => callUpload(null, name, ...args);
 
-// callUpload is call() that tells onUpload how much of the request has gone
-// out, 0 to 1. A picture is megabytes and the core may be on the far side of a
-// slow line, where a send with no progress looks the same as a stuck one. In
-// the desktop shell nothing is uploaded and onUpload is never told anything.
-async function callUpload(onUpload, name, ...args) {
+// callUpload is call() that tells watch.onUpload how much of the request has
+// gone out, 0 to 1, and that watch.signal (an AbortSignal) ends. A picture is
+// megabytes and the core may be on the far side of a slow line, where a send
+// with no progress looks the same as a stuck one. In the desktop shell nothing
+// is uploaded: onUpload is never told anything, and there is nothing to end.
+async function callUpload(watch, name, ...args) {
   const b = wailsBindings();
   if (b && typeof b[name] === "function") {
     return b[name](...args);
@@ -188,9 +189,11 @@ async function callUpload(onUpload, name, ...args) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ method: name, args }),
-      onUpload,
+      ...watch,
     });
   } catch (e) {
+    // Ended from here, which says nothing about the core.
+    if (watch?.signal?.aborted) throw new Error("cancelled");
     // The port has been shown not to hold the key: the stale-key screen is
     // up, and this call has nothing to say to it.
     if (e?.keyRefused) return new Promise(() => {});
@@ -368,6 +371,8 @@ export const api = {
   // change (the "page-values" event) is left alone by this page.
   writePageValues: (set, del) => call("WritePageValues", set, del, clientID),
   writePageValuesNow: (set, del) => callBeforeUnload("WritePageValues", set, del, clientID),
+  // Whether the message an outbox row's id stands for has gone out.
+  sentOnce: (channelID, sendID) => call("SentOnce", channelID, sendID),
   // Who sends a waiting outbox row: claimed in the core, atomically across
   // the account's open pages (lib/outbox.svelte.js). Resolves to the table.
   claimSends: (claim = [], release = [], all = false) => call("ClaimSends", clientID, claim, release, all),
@@ -729,17 +734,17 @@ export const api = {
   // text rides in the SAME message as the picture: a caption, and the
   // channel's disappearing timer (stampFor).
   // sendId, as for sendMessage, makes a retry the same message.
-  // onUpload(0..1) hears how much of the file has reached the core; the sends
-  // below that carry a file take it too.
-  sendAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "", onUpload = null) => {
+  // watch.onUpload(0..1) hears how much of the file has reached the core, and
+  // watch.signal ends the upload; the sends below that carry a file take it too.
+  sendAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "", watch = null) => {
     sending(channelID);
-    return callUpload(onUpload, "SendAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
+    return callUpload(watch, "SendAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
   },
   // "Send original": the same, without scaling the picture down. Its
   // metadata is removed all the same.
-  sendOriginalAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "", onUpload = null) => {
+  sendOriginalAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "", watch = null) => {
     sending(channelID);
-    return callUpload(onUpload, "SendOriginalAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
+    return callUpload(watch, "SendOriginalAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
   },
   // Re-point one of your own image messages at a freshly sealed picture, in
   // place. Also resolves to the new blob id. NOT sendAttachment + delete: that
@@ -748,28 +753,28 @@ export const api = {
     call("EditAttachment", channelID, messageID, dataURL, w, h),
   fetchAttachment: (channelID, blobID, keys, subtype) =>
     call("FetchAttachment", channelID, blobID, keys, subtype),
-  sendFile: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", onUpload = null) => {
+  sendFile: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", watch = null) => {
     sending(channelID);
-    return callUpload(onUpload, "SendFile", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
+    return callUpload(watch, "SendFile", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
   // A video with its poster frame (lib/poster.js): mode is "clean", "asis" or
   // "droptext", the poster a JPEG data URL, w×h and durMs what the renderer
   // measured.
-  sendVideo: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", mode = "clean", poster = "", w = 0, h = 0, durMs = 0, sendId = "", onUpload = null) => {
+  sendVideo: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", mode = "clean", poster = "", w = 0, h = 0, durMs = 0, sendId = "", watch = null) => {
     sending(channelID);
-    return callUpload(onUpload, "SendVideo", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, mode, poster, w, h, durMs, sendId);
+    return callUpload(watch, "SendVideo", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, mode, poster, w, h, durMs, sendId);
   },
   // A video or HEIC photo the core could not clean, after the person chose to
   // send it as it is (lib/mediastrip.js).
-  sendFileAsIs: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", onUpload = null) => {
+  sendFileAsIs: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", watch = null) => {
     sending(channelID);
-    return callUpload(onUpload, "SendFileAsIs", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
+    return callUpload(watch, "SendFileAsIs", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
   // A video whose subtitle and text tracks the person chose to have
   // removed ("Remove and send", lib/mediastrip.js).
-  sendFileWithoutText: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", onUpload = null) => {
+  sendFileWithoutText: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "", watch = null) => {
     sending(channelID);
-    return callUpload(onUpload, "SendFileWithoutText", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
+    return callUpload(watch, "SendFileWithoutText", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
   // A voice message the composer recorded. Ogg or WebM audio goes as it
   // is; anything else (MP4 from WebKit) is cleaned as SendFile cleans it.
@@ -801,7 +806,7 @@ export const api = {
   // sendFile would refuse it) and resolves to its id; sendAlbum then sends
   // the parts ({prepared: id} or {staged: id, mode}) in order with the text
   // under them, and resolves to the message's id.
-  prepareAttachment: (item, onUpload = null) => callUpload(onUpload, "PrepareAttachment", item),
+  prepareAttachment: (item, watch = null) => callUpload(watch, "PrepareAttachment", item),
   discardPreparedAttachment: (id) => call("DiscardPreparedAttachment", id),
   sendAlbum: (channelID, parts, text = "", replyTo = "", dir = "", sendId = "") => {
     sending(channelID);
@@ -1508,8 +1513,9 @@ const keyAuthNow = (may) => (may && apiToken ? { Authorization: `Bearer ${apiTok
 // how much of a request has gone out, XMLHttpRequest can. Only what call()
 // reads of a Response is answered. Like fetch, it rejects only when nothing
 // answered.
-function uploadFetch(url, { method, headers, body }, onUpload) {
+function uploadFetch(url, { method, headers, body, signal }, onUpload) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new TypeError("Failed to fetch"));
     const xhr = new XMLHttpRequest();
     xhr.open(method, url);
     for (const [k, v] of Object.entries(headers || {})) xhr.setRequestHeader(k, v);
@@ -1523,6 +1529,11 @@ function uploadFetch(url, { method, headers, body }, onUpload) {
         json: async () => JSON.parse(xhr.responseText),
       });
     xhr.onerror = xhr.onabort = () => reject(new TypeError("Failed to fetch"));
+    // Ending it saves the rest of the upload. Once all of it has gone there is
+    // nothing to save, and the answer names what the core made of it.
+    let gone = false;
+    xhr.upload.onload = () => (gone = true);
+    signal?.addEventListener("abort", () => gone || xhr.abort(), { once: true });
     xhr.send(body);
   });
 }
@@ -1531,10 +1542,10 @@ function uploadFetch(url, { method, headers, body }, onUpload) {
 // request starts in this same turn: a page going away (a keepalive goodbye
 // from pagehide) is gone before a later microtask would send it. While the
 // key is held it waits, except a keepalive request, which is refused.
-function keyFetch(path, { onUpload = null, ...init } = {}) {
+function keyFetch(path, { onUpload = null, signal, ...init } = {}) {
   const send = (auth) => {
     const req = { ...init, headers: { ...init.headers, ...auth } };
-    if (onUpload && typeof XMLHttpRequest === "function") return uploadFetch(`${apiBase}${path}`, req, onUpload);
+    if (onUpload && typeof XMLHttpRequest === "function") return uploadFetch(`${apiBase}${path}`, { ...req, signal }, onUpload);
     return fetch(`${apiBase}${path}`, req);
   };
   if (keyMayGo()) return send(keyAuthNow(keyMayGo()));

@@ -241,7 +241,7 @@ func (s *Service) SendOriginalAttachment(channelID, dataURL string, w, h int, re
 }
 
 func (s *Service) sendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, original bool, sendID string) (domain.Message, error) {
-	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+	return s.sendFilesOnce(channelID, sendID, func(id string) (domain.Message, error) {
 		_, token, err := s.sealAttachment(dataURL, w, h, spoiler, name, desc, original)
 		if err != nil {
 			return domain.Message{}, err
@@ -387,7 +387,7 @@ func (s *Service) SendVideo(channelID, dataURL, filename, replyTo, text, dir, mo
 }
 
 func (s *Service) sendFileWith(channelID, dataURL, filename, replyTo, text, dir string, mode sendMode, poster *videoPoster, sendID string) (domain.Message, error) {
-	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+	return s.sendFilesOnce(channelID, sendID, func(id string) (domain.Message, error) {
 		token, err := s.sealFile(dataURL, filename, mode, poster)
 		if err != nil {
 			return domain.Message{}, err

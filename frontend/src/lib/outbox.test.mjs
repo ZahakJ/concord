@@ -13,11 +13,15 @@ import {
   unheard,
   toPersist,
   goneLine,
-  landedWithFiles,
   restorable,
-  toStore,
+  claimedElsewhere,
   lapseIn,
-  landedSince,
+  rowKey,
+  storedRows,
+  storeRows,
+  splitStored,
+  wordsAlone,
+  withoutWords,
   CLAIM_TTL_MS,
 } from "./outbox.js";
 
@@ -148,65 +152,86 @@ eq(alreadySaid([msg("ok", ME, { deleted: true })], ME, "ok"), 0, "…and not del
   eq([kept[0].sendId, kept[0].replyTo, kept[0].dir].join(), "s,r,rtl", "the same message, should it have arrived");
   eq(JSON.stringify(kept).includes("base64"), false, "no picture is written down");
   eq(toFlush(kept).length, 0, "never sent by themselves");
-  eq(restorable(kept, {}, "me").length, 3, "a page loading takes them on");
+  eq(kept.filter(restorable).length, 3, "a page loading takes them on");
   eq(JSON.stringify(toPersist(kept)), JSON.stringify(kept), "and writes them down again the same");
   eq(goneLine([pic]), "The picture with it is gone. Your words are still here.", "one");
   eq(goneLine([pic, {}]), "The 2 files with it are gone. Your words are still here.", "several");
 }
 
+// The core keeps one message per id, so files whose words went out alone need a
+// new one, and are a message without words from then on.
 {
-  const at = Date.parse("2026-12-27T10:00:00Z");
-  const tok = "![image](concord://attach/v1/ab/cd/png/4x3)";
-  const m = (content, sent = "2026-12-27T10:00:09Z", extra = {}) => ({ content, sender: ME, sent, ...extra });
-  eq(landedWithFiles([m(`${tok}\nmy words`)], ME, "my words", at), true, "it arrived whole");
-  eq(landedWithFiles([m("my words")], ME, "my words", at), false, "the same words alone are another message");
-  eq(landedWithFiles([m(`${tok}\nmy words`, "2026-12-27T09:00:00Z")], ME, "my words", at), false, "an older one");
-  eq(landedWithFiles([m(`${tok}\nmy words`, undefined, { sender: "x" }), m(`${tok}\nmy words`, undefined, { deleted: true })], ME, "my words", at), false, "somebody else's, or deleted");
-  eq(landedWithFiles(null, ME, "my words", at), false, "nothing there");
-  // A later picture message that only ends with the saved words is another one.
-  eq(landedWithFiles([m(`${tok}\nlook ok`)], ME, "ok", at), false, "words that end the same");
-  eq(landedWithFiles([m(`${tok}\nlook\nok`)], ME, "ok", at), false, "words whose last line is the same");
-  eq(landedWithFiles([m(`${tok}\n${tok}\nok`)], ME, "ok", at), true, "an album");
-  eq(landedWithFiles([m(`[file](concord://file/v2/ab/cd)\nLarge file. Update Concord to open it.\nok`)], ME, "ok", at), true, "a large file, with the line older builds show");
-  eq(landedWithFiles([m(`${tok}\n[t](concord://t/v1/9)ok`)], ME, "[t](concord://t/v1/9)ok", at), true, "words with a stamp in front");
+  eq(wordsAlone(new Error("app: this message went out without its files")), true, "the core's own words");
+  eq(wordsAlone(new Error("app: too large")) || wordsAlone(null), false, "nothing else");
+  const pic = { isImage: true };
+  const e = { kind: "att", att: pic, text: "[eph](concord://eph/v1/1766900000)look", caption: "look", sendId: "s1" };
+  const f = withoutWords(e, "s2");
+  eq([f.sendId, f.caption, f.text].join(), "s2,,[eph](concord://eph/v1/1766900000)", "the pictures keep the timer they were sent under");
+  eq(f.error.endsWith("Retry sends the picture."), true, "and the row says so");
+  eq(withoutWords({ kind: "album", atts: [pic, {}], text: "", caption: "" }, "s").error.endsWith("Retry sends the files."), true, "several");
 }
 
-// The check a restored `handed` row gets before it is sent again: did the
-// message reach the channel after all?
+// A second page of the account reads the same rows. One the first page
+// is still waiting on or sending is that page's.
 {
-  const at = Date.parse("2026-11-15T10:00:00Z");
-  const m = (content, sent, sender = ME, extra = {}) => ({ content, sender, sent, ...extra });
-  eq(landedSince([m("hi", "2026-11-15T10:00:01Z")], ME, "hi", at), true, "it arrived");
-  eq(landedSince([m("hi", "2026-11-15T09:50:00Z")], ME, "hi", at), false, "the same words ten minutes earlier are another message");
-  eq(landedSince([m("hi", "2026-11-15T10:00:01Z", "them")], ME, "hi", at), false, "someone else's");
-  eq(landedSince([m("hi", "2026-11-15T10:00:01Z", ME, { deleted: true })], ME, "hi", at), false, "deleted");
-  eq(landedSince([], ME, "hi", at), false, "nothing there");
+  const claims = { a: { tab: "other", at: 1, left: 30000 }, b: { tab: "other", at: 1e15, left: 5000 }, c: { tab: "me", at: 1, left: 9 } };
+  eq(claimedElsewhere(claims, "a", "me") && claimedElsewhere(claims, "b", "me"), true, "whatever this device's clock says of when");
+  eq(claimedElsewhere(claims, "c", "me") || claimedElsewhere(claims, "d", "me") || claimedElsewhere(claims, "", "me"), false, "its own, and nobody's");
+  eq(lapseIn([{ sendId: "a" }, { sendId: "b" }], claims), 6000, "looked at again just after the first claim lapses");
+  eq(lapseIn([{ sendId: "x" }], claims), CLAIM_TTL_MS + 1000, "or after as long as one lasts");
+  eq(lapseIn([{ sendId: "x" }], { x: { tab: "o", left: 180000 } }), CLAIM_TTL_MS + 1000, "its page may have died a moment ago");
 }
 
-// LC2-05: a second tab of the same browser reads the same storage. A row the
-// first tab is still waiting on or sending is that tab's: the second neither
-// takes it on nor erases it when it writes its own rows down.
+// How the rows are written down: each on its own.
 {
-  const now = 100000;
-  const row = (id, sendId) => ({ id, kind: "text", channelId: "ch", body: `b ${id}`, state: "failed", sendId });
-  const stored = [row("a", "s-a"), row("b", "s-b"), row("c", "s-c"), row("d", "")];
-  const claims = {
-    "s-a": { tab: "other", at: now - 1000 }, // being sent by an open tab
-    "s-b": { tab: "other", at: now - CLAIM_TTL_MS - 1 }, // a tab that died long ago
-    "s-c": { tab: "me", at: now - 1000 }, // this very page (cannot happen after a load, harmless)
+  const store = () => {
+    const m = new Map();
+    const writes = [];
+    return {
+      writes,
+      keys: () => [...m.keys()],
+      getItem: (k) => m.get(k) ?? null,
+      setItem: (k, v) => (writes.push(k), m.set(k, v)),
+      removeItem: (k) => m.delete(k),
+    };
   };
-  eq(restorable(stored, claims, "me", now).map((e) => e.id).join(","), "b,c,d", "another open tab's row is left to it");
-  eq(restorable(stored, {}, "me", now).length, 4, "with no claims every row comes back");
-  const taken = new Set(["s-m", "s-b", "s-c"]);
-  eq(
-    toStore([row("mine", "s-m")], stored, taken).map((e) => e.id).join(","),
-    "mine,a",
-    "writing down this tab's rows keeps the one it never had, claimed or not",
-  );
-  eq(toStore([], null, taken).length, 0, "nothing written down yet");
-  eq(lapseIn([stored[0]], claims, now), CLAIM_TTL_MS, "looked at again just after its claim lapses");
-  eq(lapseIn([stored[0], stored[2]], { ...claims, "s-c": { tab: "x", at: now - 40000 } }, now), 6000, "the first of them");
-  eq(lapseIn([stored[0]], { "s-a": { tab: "other", at: now + 1e9 } }, now), CLAIM_TTL_MS + 1000, "never later than a claim lasts, whatever the clocks say");
+  const row = (sendId, at = 1) => ({ kind: "text", channelId: "ch", body: `b ${sendId}`, state: "failed", sendId, at });
+  const ids = (s) => storedRows(s).map((e) => e.sendId).join();
+
+  const s = store();
+  s.setItem(rowKey("theirs"), JSON.stringify(row("theirs", 5)));
+  const kept = new Map();
+  storeRows(s, [row("a", 9), row("b", 2)], kept);
+  eq(ids(s), "b,theirs,a", "oldest first, another page's among them");
+  storeRows(s, [row("a", 9)], kept);
+  eq(ids(s), "theirs,a", "one that is gone goes; another page's stays");
+  s.writes.length = 0;
+  storeRows(s, [row("a", 9)], kept);
+  eq(s.writes.length, 0, "nothing changed, nothing written");
+  s.removeItem(rowKey("a"));
+  storeRows(s, [row("a", 9)], kept);
+  eq(ids(s), "theirs", "one another page has settled is not brought back");
+  storeRows(s, [{ ...row("a", 9), error: "again" }], kept);
+  eq(ids(s), "theirs,a", "until something new happens to it here");
+
+  s.setItem("concord.outbox.claims", "{}");
+  s.setItem(rowKey("bad"), "{");
+  s.setItem(rowKey("x"), JSON.stringify(row("y")));
+  s.setItem("concord.outboxes", JSON.stringify(row("z")));
+  eq(ids(s), "theirs,a", "only what is a row, under its own name");
+
+  const old = store();
+  splitStored(old);
+  eq(old.writes.length, 0, "nothing of an older build's");
+  old.setItem(rowKey("n"), JSON.stringify({ ...row("n", 3), body: "newer" }));
+  old.setItem("concord.outbox", JSON.stringify([row("m", 1), row("n", 2), { ...row("", 7), id: "o4" }, null, { sendId: "junk" }]));
+  splitStored(old);
+  eq(ids(old), "m,n,old-7-o4", "each becomes a value of its own, with an id if it had none");
+  eq(storedRows(old)[1].body, "newer", "one already there wins");
+  eq(old.getItem("concord.outbox"), null, "and the old value goes");
+  old.setItem("concord.outbox", "not json");
+  splitStored(old);
+  eq(old.getItem("concord.outbox"), null, "a broken one too");
 }
 
 if (failures) {

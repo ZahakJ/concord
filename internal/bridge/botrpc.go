@@ -145,6 +145,7 @@ var humanOnly = map[string]string{
 	"PageValues":                whyPage,
 	"WritePageValues":           whyPage,
 	"ClaimSends":                whyPage,
+	"SentOnce":                  whyPage,
 	"PageKey":                   whyPage,
 	"SetForeground":             whyPage,
 	"SetClientVisible":          whyPage,

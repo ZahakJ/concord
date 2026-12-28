@@ -2068,6 +2068,48 @@ func (s *Service) sendOnceAs(channelID, sendID string, send func(msgID string) (
 	return send(id)
 }
 
+// WordsAloneMarker is in the error of a send with files whose send id already
+// went out as words without them. The page matches it (lib/outbox.js
+// wordsAlone) and sends the files under a new id.
+const WordsAloneMarker = "went out without its files"
+
+var errWordsAlone = errors.New("app: this message " + WordsAloneMarker)
+
+// sendFilesOnce is sendOnceAs for a send that carries files. An id answers for
+// one message, whatever a later attempt carries, so the words of a picture
+// message sent alone under its id would answer for the pictures too: the page
+// holding them would take them for sent, and they never went.
+func (s *Service) sendFilesOnce(channelID, sendID string, send func(msgID string) (domain.Message, error)) (domain.Message, error) {
+	m, err := s.sendOnceAs(channelID, sendID, send)
+	// A message deleted since has no body left to tell by: it went out.
+	if err == nil && !m.Deleted && m.Content != "" && !carriesFile(m.Content) {
+		return domain.Message{}, errWordsAlone
+	}
+	return m, err
+}
+
+// carriesFile reports whether a message body holds a picture or file token.
+func carriesFile(content string) bool {
+	return snImageRe.MatchString(content) || snFileRe.MatchString(content)
+}
+
+// SentOnce reports whether the message sendID stands for in channelID has gone
+// out from here. A page asks it about a message whose send it lost sight of,
+// by reloading say: exact, whatever the message says and however far up the
+// channel it is by now. It does not wait for a send still under way, which is
+// not sent yet.
+func (s *Service) SentOnce(channelID, sendID string) (bool, error) {
+	id, err := s.OnceMessageID(channelID, sendID)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := s.unsavedMessage(id); ok {
+		return true, nil
+	}
+	m, ok, err := s.store.MessageByID(id)
+	return ok && bytes.Equal(m.Sender, s.PublicKey()) && m.ChannelID == channelID, err
+}
+
 // sendOnceKeySetting stores the install's send-once secret.
 const sendOnceKeySetting = "sendonce.key"
 

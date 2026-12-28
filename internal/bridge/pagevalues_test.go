@@ -3,6 +3,8 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -105,14 +107,26 @@ func TestClaimSendsOneTabAtATime(t *testing.T) {
 		t.Fatalf("lapsed claim kept: %v", c)
 	}
 	// Unless its page is still attached: hidden, it cannot renew in time.
+	if l := c["s2"].Left; l <= 0 || l > sendClaimTTL.Milliseconds() {
+		t.Fatalf("a fresh claim has %d ms left", l)
+	}
 	old := SendClaim{Tab: "tab-c", At: time.Now().Add(-sendClaimTTL - time.Second).UnixMilli()}
 	b.AttachClient("tab-c")
 	b.mu.Lock()
 	b.sendClaims["s4"] = old
 	b.mu.Unlock()
 	c, _ = b.ClaimSends("tab-a", []string{"s4"}, nil, false)
-	if c["s4"].Tab != "tab-c" || c["s4"].At <= old.At {
+	if c["s4"].Tab != "tab-c" || c["s4"].Left <= 0 {
 		t.Fatalf("an attached page lost its claim: %v", c)
+	}
+	// Not for good: a stream can look up long after its page died, and a page
+	// that failed to let a claim go never renews it.
+	b.mu.Lock()
+	b.sendClaims["s5"] = SendClaim{Tab: "tab-c", At: time.Now().Add(-sendClaimAttachedTTL - time.Second).UnixMilli()}
+	b.mu.Unlock()
+	c, _ = b.ClaimSends("tab-a", []string{"s5"}, nil, false)
+	if c["s5"].Tab != "tab-a" {
+		t.Fatalf("an attached page kept a claim it never renewed: %v", c)
 	}
 	// Gone, it lapses like any other.
 	b.DropClient("tab-c")
@@ -129,6 +143,63 @@ func TestClaimSendsOneTabAtATime(t *testing.T) {
 	if _, err := b.ClaimSends("tab-a", []string{"s3"}, nil, false); err == nil {
 		t.Fatal("claimed while locked")
 	}
+}
+
+// The claims are the session's: the next one starts with none.
+func TestClaimSendsEndWithTheSession(t *testing.T) {
+	b := slotBridge(t)
+	b.AttachClient("tab-a")
+	if c, err := b.ClaimSends("tab-a", []string{"s1"}, nil, false); err != nil || len(c) != 1 {
+		t.Fatalf("%v %v", c, err)
+	}
+	if err := b.Logout(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Login("ada-pass-1"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := b.ClaimSends("tab-b", nil, nil, false); err != nil || len(c) != 0 {
+		t.Fatalf("claims outlived the session: %v %v", c, err)
+	}
+}
+
+// Many pages asking at once, coming and going: a message is never two pages'.
+func TestClaimSendsConcurrent(t *testing.T) {
+	b := slotBridge(t)
+	var mu sync.Mutex
+	holder := map[string]string{}
+	var wg sync.WaitGroup
+	for p := range 8 {
+		wg.Go(func() {
+			tab := fmt.Sprintf("tab-%d", p)
+			for i := range 200 {
+				id := fmt.Sprintf("s%d", i%5)
+				b.AttachClient(tab)
+				c, err := b.ClaimSends(tab, []string{id}, nil, false)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if c[id].Tab == tab {
+					mu.Lock()
+					if h := holder[id]; h != "" {
+						t.Errorf("%s is %s's and %s's", id, h, tab)
+					}
+					holder[id] = tab
+					mu.Unlock()
+
+					mu.Lock()
+					delete(holder, id)
+					mu.Unlock()
+					if _, err := b.ClaimSends(tab, nil, []string{id}, i%2 == 0); err != nil {
+						t.Error(err)
+					}
+				}
+				b.DropClient(tab)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // A held link code is forgotten after linkCodeTTL.

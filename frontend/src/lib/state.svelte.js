@@ -5288,6 +5288,13 @@ export async function saveEdit(m, text, dir = "") {
 
 // ---- event wiring (once, after login) ----
 
+// onOwnMessage runs fn(message) for each message of the person's own the core
+// announces, from this page or anywhere else.
+const ownMessageHooks = new Set();
+export function onOwnMessage(fn) {
+  ownMessageHooks.add(fn);
+}
+
 let eventsWired = false;
 function initEvents() {
   if (eventsWired) return;
@@ -5331,6 +5338,7 @@ function initEvents() {
   on("message", (m) => {
     // Deleted or expired: its words leave the notification shade as well.
     if (m.deleted) retract(m);
+    if (m.sender === S.identity.fingerprint) for (const fn of ownMessageHooks) fn(m);
     // Is this the FIRST time we've seen this message id? The backend re-emits the
     // whole message on every edit/reaction/pin and on sync backfill, all reusing
     // the original id + `sent`. Deduping by id is what keeps those from inflating

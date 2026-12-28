@@ -16,7 +16,7 @@
   import { stripEphemeral } from "./lib/ephemeral.svelte.js";
   import { stripTimestamp } from "./lib/timestamp.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { retry, discard, sendAsIs, sendRemovingText, sendWithout, progress } from "./lib/outbox.svelte.js";
+  import { retry, discard, cancel, canCancel, sendAsIs, sendRemovingText, sendWithout, progress } from "./lib/outbox.svelte.js";
   import { parseCard, restForDisplay, LINK_CARDS } from "./lib/linkcard.js";
   import { linkDomain } from "./lib/regdomain.js";
   import LinkPreview from "./LinkPreview.svelte";
@@ -214,6 +214,9 @@
       </div>
     {:else if !first}
       <span class="psending" aria-hidden="true">{sendingLine(entry, going)}</span>
+    {/if}
+    {#if canCancel(entry)}
+      <button type="button" class="pbtn quiet" onclick={() => cancel(entry.id)}>Cancel</button>
     {/if}
   </div>
 </div>

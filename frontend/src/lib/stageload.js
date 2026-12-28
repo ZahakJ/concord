@@ -168,6 +168,10 @@ export function needsRestage(item, lastError = "") {
   return !!item.ls?.err || NOT_STAGED.test(String(lastError || ""));
 }
 
+// stillUploading: a large file on its way to the core, which cannot send it
+// before it has all of it.
+export const stillUploading = (item) => !!item?.large && !!item.ls && !item.ls.err && !item.ls.stagedId;
+
 // stageState: "loading", "failed" or "ready", for the tray's card and chip.
 export function stageState(item) {
   if (item?.loadErr || (item?.large && item.ls?.err)) return "failed";

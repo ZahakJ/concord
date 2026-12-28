@@ -293,6 +293,7 @@ func (b *Bridge) sessionEnded() {
 		b.dhost.stopAll()
 	}
 	b.clearVoiceSeats()
+	b.sendClaims = nil
 	if b.OnSessionEnd != nil {
 		b.OnSessionEnd()
 	}
@@ -2747,6 +2748,16 @@ func (b *Bridge) SendMessageOnce(channelID, content, replyTo, dir, sendID string
 	}
 	_, err = svc.SendMessageOnce(channelID, content, replyTo, dir, sendID)
 	return err
+}
+
+// SentOnce reports whether the message a send id stands for has gone out
+// (app.SentOnce).
+func (b *Bridge) SentOnce(channelID, sendID string) (bool, error) {
+	svc, err := b.service()
+	if err != nil {
+		return false, err
+	}
+	return svc.SentOnce(channelID, sendID)
 }
 
 // SendCallNotice posts a call event line (e.g. "call-missed") into a channel.
@@ -5846,6 +5857,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.PageValues()
 	case "WritePageValues":
 		return nil, b.WritePageValues(argStrMap(args, 0), argStrs(args, 1), argStr(args, 2))
+	case "SentOnce":
+		return b.SentOnce(argStr(args, 0), argStr(args, 1))
 	case "ClaimSends":
 		return b.ClaimSends(argStr(args, 0), argStrs(args, 1), argStrs(args, 2), argBool(args, 3))
 	case "PageKey":

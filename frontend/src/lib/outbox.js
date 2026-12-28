@@ -5,7 +5,6 @@
 // Split out of outbox.svelte.js the way the importer is split from the job that
 // runs it: this half has no state, no network and no runes, so it can be tested
 // in plain node — and both of the rules in it were bugs before they were rules.
-import { splitBody } from "./editbody.js";
 
 // unsettled: of `entries`, the ones the feed should still draw given the
 // messages the channel already holds.
@@ -90,13 +89,13 @@ export function unheard(err) {
 // when the core has answered (link-cards-2 review LC2-03).
 //
 // Keeping it that long means a reload can find a row whose send did reach the
-// core. So a row restored as `handed` is checked against the channel before it
-// is sent again (landedSince), and a row another open tab of this browser is
-// still sending is left to that tab (`sendId`, claimed while it waits and
-// sends: LC2-05).
+// core. So the core is asked about a restored row by its `sendId` (settleSent
+// in outbox.svelte.js), and a row another open tab of this browser is still
+// sending is left to that tab (claimed while it waits and sends).
 
 // How long a claim holds without its tab: a card's wait plus a text send's
-// deadline, and some slack. A tab that closes drops its claims at once.
+// deadline, and some slack. A tab that closes drops its claims at once. The
+// core counts it (bridge ClaimSends); this is how often a page must renew.
 export const CLAIM_TTL_MS = 45000;
 
 // toPersist: the outbox rows to write down, in the form they come back in.
@@ -172,57 +171,109 @@ export function goneLine(files) {
   return `The ${files.length} ${pictures ? "pictures" : "files"} with it are gone. Your words are still here.`;
 }
 
-// landedWithFiles: did the message these words belonged to reach the channel
-// after all, files and all? It is then its files' tokens and, on the next line,
-// exactly these words (withText in internal/app/attach.go). A caption that only
-// ends with them is another message.
-export function landedWithFiles(messages, me, body, since) {
-  const from = (since || 0) - 5000;
-  const end = `\n${body}`;
-  return (messages || []).some((m) => {
-    if (m.sender !== me || m.deleted || !(Date.parse(m.sent) >= from) || !m.content?.endsWith(end)) return false;
-    const before = m.content.slice(0, -end.length);
-    return /concord:\/\/(attach|file)\//.test(before) && !splitBody(before).text;
-  });
+// ---- the words of a message going out without its files ----
+
+// wordsAlone: did the core refuse these files because their message already
+// went out as words only? Another page sent them so, believing the files gone
+// (WordsAloneMarker in internal/app/guild.go).
+export const wordsAlone = (err) => /went out without its files/.test(String(err?.message ?? err ?? ""));
+
+// withoutWords: what changes on a row whose words went out alone. The files
+// are a message of their own now, so they need an id of their own. What stood
+// in front of the words (a disappearing timer, a sealed time) was set on the
+// files as well, and stays.
+export function withoutWords(e, sendId) {
+  const files = e.kind === "album" ? e.atts : [e.att];
+  const noun = files.every((a) => a?.isImage) ? "picture" : "file";
+  return {
+    sendId,
+    caption: "",
+    text: e.caption && e.text?.endsWith(e.caption) ? e.text.slice(0, -e.caption.length) : "",
+    error: `Your words went out on their own from another page. Retry sends the ${noun}${files.length > 1 ? "s" : ""}.`,
+  };
 }
 
-// claimedElsewhere: is this row being sent by another open tab right now?
-export function claimedElsewhere(claims, sendId, tab, now = Date.now()) {
+// ---- which page a row is with ----
+
+// claimedElsewhere: is this row being sent by another open tab right now? The
+// core gives out only claims that still hold, so one that is there does: this
+// device's clock has no say in it.
+export function claimedElsewhere(claims, sendId, tab) {
   const c = sendId && claims ? claims[sendId] : null;
-  return !!c && c.tab !== tab && now - (c.at || 0) < CLAIM_TTL_MS;
+  return !!c && c.tab !== tab;
 }
 
-// restorable: of the rows written down, the ones a page loading now takes on.
-export function restorable(rows, claims, tab, now = Date.now()) {
-  if (!Array.isArray(rows)) return [];
-  return rows.filter(
-    (e) => e && e.kind === "text" && e.channelId && e.body && !claimedElsewhere(claims, e.sendId, tab, now),
-  );
-}
+// restorable: a row written down that a page can take on.
+export const restorable = (e) => !!e && e.kind === "text" && !!e.channelId && !!e.body && !!e.sendId;
 
 // lapseIn: how long until the first of these rows, all claimed by other pages,
-// may be nobody's. A little over, so the core has let the claim go by then, and
-// never longer than a claim lasts, should this device's clock differ from the
-// core's.
-export function lapseIn(rows, claims, now = Date.now()) {
-  const first = Math.min(...rows.map((e) => claims[e.sendId].at + CLAIM_TTL_MS - now));
+// may be nobody's. A little over, so the core has let the claim go by then. A
+// page whose stream is up may hold it for longer than CLAIM_TTL_MS, but if it
+// has just died the core may not know yet.
+export function lapseIn(rows, claims) {
+  const first = Math.min(...rows.map((e) => claims[e.sendId]?.left ?? CLAIM_TTL_MS));
   return Math.min(CLAIM_TTL_MS, Math.max(0, first)) + 1000;
 }
 
-// toStore: what this tab writes down. Its own rows, plus every row already
-// written down that it never had (`taken`: the sendIds it did). Whether that
-// row's page is still sending it makes no difference: if the page died, what
-// is written down is the only copy of the words.
-export function toStore(mine, stored, taken) {
-  const theirs = (Array.isArray(stored) ? stored : []).filter((e) => e?.sendId && !taken.has(e.sendId));
-  return [...mine, ...theirs];
+// ---- how the rows are written down ----
+
+// Each row is a value of its own. In one value for all of them, two pages
+// writing in the same moment undid each other: a row that was sent came back,
+// or a new one was not there after a crash.
+const ROW_KEY = "concord.outbox.";
+export const rowKey = (sendId) => ROW_KEY + sendId;
+
+// storedRows: the rows written down, by whichever page, oldest first. store is
+// the account's values (pagestore.js acct).
+export function storedRows(store) {
+  const rows = [];
+  for (const k of store.keys()) {
+    if (!k.startsWith(ROW_KEY)) continue;
+    let e;
+    try {
+      e = JSON.parse(store.getItem(k));
+    } catch {
+      continue;
+    }
+    if (restorable(e) && rowKey(e.sendId) === k) rows.push(e);
+  }
+  return rows.sort((a, b) => (a.at || 0) - (b.at || 0));
 }
 
-// landedSince: did the channel get this exact message from us at or after
-// `since` (epoch ms)? A small allowance covers the core stamping its own time.
-export function landedSince(messages, me, body, since) {
-  const from = (since || 0) - 5000;
-  return (messages || []).some(
-    (m) => m.sender === me && !m.deleted && m.content === body && Date.parse(m.sent) >= from,
-  );
+// storeRows writes down what changed of this page's rows. kept is what it last
+// wrote of each row it has had, by sendId, "" for one no longer written down.
+// Only changes are written: a row another page has settled since must not come
+// back because this page still shows it. Another page's row is never touched.
+export function storeRows(store, mine, kept) {
+  const now = new Map(mine.filter((e) => e.sendId).map((e) => [e.sendId, JSON.stringify(e)]));
+  for (const [id, row] of now) {
+    if (kept.get(id) === row) continue;
+    store.setItem(rowKey(id), row);
+    kept.set(id, row);
+  }
+  for (const [id, row] of kept) {
+    if (!row || now.has(id)) continue;
+    store.removeItem(rowKey(id));
+    kept.set(id, "");
+  }
+}
+
+// splitStored: an older build kept every row in one value, some without a
+// sendId. They get one made from the row, so that two pages splitting the same
+// value agree on it.
+export function splitStored(store) {
+  const old = store.getItem("concord.outbox");
+  if (old === null) return;
+  let rows;
+  try {
+    rows = JSON.parse(old);
+  } catch {
+    rows = [];
+  }
+  for (const e of Array.isArray(rows) ? rows : []) {
+    if (!e) continue;
+    const row = { ...e, sendId: e.sendId || `old-${e.at || 0}-${e.id || ""}` };
+    if (restorable(row) && store.getItem(rowKey(row.sendId)) === null) store.setItem(rowKey(row.sendId), JSON.stringify(row));
+  }
+  store.removeItem("concord.outbox");
 }

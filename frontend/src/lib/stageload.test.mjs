@@ -2,7 +2,7 @@
 // it (stageload.js): the tray and the outbox both wait on the same read.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeLoad, withLoaded, followLoad, inTurns, lostLine, letGoItem, needsRestage, stageState } from "./stageload.js";
+import { makeLoad, withLoaded, followLoad, inTurns, lostLine, letGoItem, needsRestage, stillUploading, stageState } from "./stageload.js";
 import { stagedImage } from "./attachopts.js";
 
 const now = (fn) => fn();
@@ -67,6 +67,11 @@ test("letGoItem stops a large file's upload and a read, and takes anything else"
   letGoItem({ dataUrl: "data:x" });
   letGoItem(undefined);
   assert.deepEqual(did, ["abort", "drop"]);
+});
+
+test("stillUploading: a large file the core does not have all of yet", () => {
+  assert.equal(stillUploading({ large: true, ls: { err: "", stagedId: "" } }), true);
+  for (const it of [undefined, {}, { ls: {} }, { large: true }, { large: true, ls: { err: "x" } }, { large: true, ls: { stagedId: "st1" } }]) assert.equal(stillUploading(it), false);
 });
 
 test("needsRestage: only a large file whose upload is lost, with the file at hand", () => {

@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,5 +293,113 @@ func TestUnsavedEndsWhenTheRowIsHeldByAnotherPath(t *testing.T) {
 	}
 	if _, ok := alice.unsavedMessage(first.ID); ok {
 		t.Fatal("the message is still marked unsaved with its row held")
+	}
+}
+
+// An id answers for one message, whatever a later attempt carries. The words
+// of a picture message sent alone under its id must therefore not answer for
+// the pictures: sendFilesOnce says they went alone, for every send with files,
+// and sends nothing.
+func TestSendFilesOnceIsNotAnsweredByTheWordsAlone(t *testing.T) {
+	smallLargeFiles(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	pic := pngURL(t, 8, 6)
+
+	words, err := s.SendMessageOnce(ch, "look", "", "", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What sendOnceAs answers, which is why the check is there.
+	if m, err := s.sendOnceAs(ch, "one", func(string) (domain.Message, error) {
+		t.Fatal("sent again")
+		return domain.Message{}, nil
+	}); err != nil || m.ID != words.ID {
+		t.Fatalf("a repeat of an id is its first message: %v %v", m, err)
+	}
+	part := AlbumPart{Prepared: prepare(t, s, AttachmentItem{Kind: "image", DataURL: pic, W: 8, H: 6})}
+	big := stageLarge(t, s, randomBytes(3, 300_000), "application/octet-stream", "big.bin")
+	n := countMessages(t, s, ch)
+	for name, send := range map[string]func(id string) (domain.Message, error){
+		"SendAttachment": func(id string) (domain.Message, error) {
+			return s.SendAttachment(ch, pic, 8, 6, "", false, "", "", "look", "", id)
+		},
+		"SendFile": func(id string) (domain.Message, error) {
+			return s.SendFile(ch, pdfURL(1, 100), "a.pdf", "", "look", "", id)
+		},
+		"SendStagedFile": func(id string) (domain.Message, error) {
+			return s.SendStagedFile(ch, big, "clean", "look", "", "", id)
+		},
+		"SendAlbum": func(id string) (domain.Message, error) {
+			return s.SendAlbum(ch, []AlbumPart{part}, "look", "", "", id)
+		},
+	} {
+		if _, err := send("one"); err == nil || !strings.Contains(err.Error(), WordsAloneMarker) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := countMessages(t, s, ch); got != n {
+			t.Fatalf("%s: %d messages, want %d", name, got, n)
+		}
+		// Under an id of its own it goes, and a repeat of that is the same one.
+		m, err := send("own-" + name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if again, err := send("own-" + name); err != nil || again.ID != m.ID {
+			t.Fatalf("%s again: %v %v", name, again.ID, err)
+		}
+		n++
+		// Deleted since, it still went out.
+		if err := s.DeleteMessage(ch, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := send("own-" + name); err != nil {
+			t.Fatalf("%s after a delete: %v", name, err)
+		}
+		n = countMessages(t, s, ch)
+	}
+
+	js, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "lib", "outbox.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), WordsAloneMarker) {
+		t.Fatalf("frontend lib/outbox.js does not know %q", WordsAloneMarker)
+	}
+}
+
+// SentOnce answers for the id, not for what the message says, and only once it
+// went out.
+func TestSentOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	is := func(sid string, want bool) {
+		t.Helper()
+		if got, err := s.SentOnce(ch, sid); err != nil || got != want {
+			t.Fatalf("SentOnce(%s) = %v %v, want %v", sid, got, err, want)
+		}
+	}
+	is("a", false)
+	if _, err := s.SendMessageOnce(ch, "same words", "", "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	is("a", true)
+	is("b", false)
+	// Past what a page is given of a channel at once.
+	for i := range 210 {
+		if _, err := s.SendMessage(ch, fmt.Sprint(i), "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is("a", true)
+	if got, err := s.SentOnce("elsewhere", "a"); err != nil || got {
+		t.Fatalf("in another channel: %v %v", got, err)
+	}
+	if _, err := s.SentOnce(ch, ""); err == nil {
+		t.Fatal("no id is no question")
 	}
 }

@@ -1007,7 +1007,7 @@ func (s *Service) SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, 
 	if err := s.noFiles(); err != nil {
 		return domain.Message{}, err
 	}
-	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+	return s.sendFilesOnce(channelID, sendID, func(id string) (domain.Message, error) {
 		s.files.mu.Lock()
 		st := s.files.staged[stagedID]
 		s.files.mu.Unlock()

@@ -67,16 +67,25 @@ func (b *Bridge) WritePageValues(set map[string]string, del []string, origin str
 	return nil
 }
 
-// SendClaim: the page sending a waiting message, and since when (Unix ms).
+// SendClaim: the page sending a waiting message, when it last said so (Unix
+// ms), and how long that holds from now (ms). Pages go by Left: their clocks
+// need not agree with this one.
 type SendClaim struct {
-	Tab string `json:"tab"`
-	At  int64  `json:"at"`
+	Tab  string `json:"tab"`
+	At   int64  `json:"at"`
+	Left int64  `json:"left"`
 }
 
 // Bounds on the send claims: a claim lapses after sendClaimTTL (the page
-// renews it while it sends), and the table and one call are capped.
+// renews it while it sends), and the table and one call are capped. A page
+// whose event stream is up gets sendClaimAttachedTTL: a browser holds a hidden
+// page's timers back to one a minute, too slow to renew in the shorter time.
+// It is a bound all the same. A stream over a line that went dead can look up
+// for many minutes, and a page may have failed to let a claim go.
 const (
-	sendClaimTTL       = 45 * time.Second
+	sendClaimTTL         = 45 * time.Second
+	sendClaimAttachedTTL = 3 * time.Minute
+
 	maxSendClaims      = 4096
 	maxSendClaimID     = 128
 	maxSendClaimsBatch = 256
@@ -86,9 +95,8 @@ const (
 // message waiting in an outbox they share (lib/outbox.svelte.js). Under one
 // lock it releases the ids in release that tab holds (all it holds, with
 // all), claims the ids in claim that no other tab holds, and returns the
-// whole table: a page reads its grants there. A claim older than
-// sendClaimTTL is nobody's, unless its page is still attached: a browser holds
-// a hidden page's timers back to one a minute, too slow for it to renew.
+// whole table: a page reads its grants there. A claim that lapsed is nobody's
+// and is never returned.
 func (b *Bridge) ClaimSends(tab string, claim, release []string, all bool) (map[string]SendClaim, error) {
 	if _, err := b.service(); err != nil {
 		return nil, err
@@ -102,11 +110,15 @@ func (b *Bridge) ClaimSends(tab string, claim, release []string, all bool) (map[
 	if b.sendClaims == nil {
 		b.sendClaims = map[string]SendClaim{}
 	}
-	for id, c := range b.sendClaims {
+	left := func(c SendClaim) time.Duration {
+		ttl := sendClaimTTL
 		if b.clientStreams[c.Tab] > 0 {
-			c.At = now.UnixMilli()
-			b.sendClaims[id] = c
-		} else if now.Sub(time.UnixMilli(c.At)) >= sendClaimTTL {
+			ttl = sendClaimAttachedTTL
+		}
+		return ttl - now.Sub(time.UnixMilli(c.At))
+	}
+	for id, c := range b.sendClaims {
+		if left(c) <= 0 {
 			delete(b.sendClaims, id)
 		}
 	}
@@ -135,6 +147,7 @@ func (b *Bridge) ClaimSends(tab string, claim, release []string, all bool) (map[
 	}
 	out := make(map[string]SendClaim, len(b.sendClaims))
 	for id, c := range b.sendClaims {
+		c.Left = left(c).Milliseconds()
 		out[id] = c
 	}
 	return out, nil

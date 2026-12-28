@@ -309,7 +309,9 @@ test("the page crashes with a picture on its way: the words come back once its c
   await a.composer().fill("Do not lose this");
   await a.composer().press("Enter");
   await a.page.locator(".pmsg").waitFor();
-  await a.page.evaluate(() => window.__concordPageStore?.flush?.());
+  // Less than the 300 ms the page's store gathers changes for: the row is
+  // written as it is made, since a crash runs nothing on the way out.
+  await a.page.waitForTimeout(150);
   const crashed = a.page.waitForEvent("crash");
   a.page.goto("chrome://crash").catch(() => {});
   await crashed;
@@ -333,6 +335,76 @@ test("the page crashes with a picture on its way: the words come back once its c
   await waitFor(async () => (await a.page.locator(".pmsg:not(.failed)").count()) === 0);
   assert.equal(await row.count(), 1, "still there");
   assert.equal((await alice.messages(general)).filter((m) => m.content.includes("Do not lose")).length, 0, "nothing went by itself");
+});
+
+// The core has the picture message from a page that never heard the answer. It
+// lands either before the next page looks, or under that page's eyes.
+for (const when of ["before the next page opens", "while the next page is open"]) {
+  test(`a picture message lands ${when}, its own page gone: one message, and no row saying it did not go`, async ({ world, assert, step, waitFor }) => {
+    const { alice, a, general } = await setup(world);
+    let held = null;
+    await a.page.route("**/rpc", (route) => {
+      const req = route.request();
+      if (!held && (req.postData() || "").includes('"SendAttachment"')) held = { body: req.postData(), type: req.headers()["content-type"] || "application/json" };
+      else return route.continue();
+    });
+    const land = async () => {
+      const r = await fetch(`${alice.url}/rpc`, { method: "POST", headers: { Authorization: `Bearer ${alice.token}`, "Content-Type": held.type }, body: held.body });
+      const j = await r.json();
+      assert.ok(!j.error, j.error);
+    };
+    await a.attach(...photos(world.dir, 1));
+    await a.composer().fill("Went after all");
+    await a.composer().press("Enter");
+    await waitFor(() => held, { message: "the send to leave the page" });
+    a.page.on("dialog", (d) => d.accept());
+
+    step("the page goes, and the message lands");
+    const row = a.page.locator(".pmsg");
+    if (when.startsWith("before")) {
+      await a.page.goto("about:blank");
+      await land();
+    }
+    await a.reload();
+    await a.openChannel("general", "Photos");
+    if (when.startsWith("while")) {
+      await a.page.locator(".pmsg.failed").waitFor();
+      await land();
+    }
+    await a.page.locator(".msg, [data-mid]").filter({ hasText: "Went after all" }).first().waitFor();
+    await waitFor(async () => (await row.count()) === 0, { message: "no row left waiting" });
+    await a.page.waitForTimeout(1500);
+    assert.equal(await row.count(), 0, "and none comes back");
+    const got = (await alice.messages(general)).filter((m) => m.content.includes("Went after all"));
+    assert.equal(got.length, 1);
+    assert.deepEqual(widths(got[0]), [600], "with its picture");
+  });
+}
+
+// A large file has no deadline while it uploads, so ending it is the person's.
+test("Cancel on a large file still uploading: it is not sent, and nothing after it is held up", async ({ world, assert, step, waitFor, shot }) => {
+  const { alice, a, general } = await setup(world);
+  const big = path.join(world.dir, "holiday.zip");
+  fs.writeFileSync(big, Buffer.alloc(30 * 1024 * 1024, 7));
+  await slowLine(a, 100);
+  await a.attach(big);
+  await a.composer().fill("Changed my mind");
+  await a.composer().press("Enter");
+  const row = a.page.locator(".pmsg");
+  const cancel = row.getByRole("button", { name: "Cancel" });
+  await cancel.waitFor();
+  await a.page.waitForTimeout(500);
+  await shot(a, "a large file on its way, with Cancel");
+  await cancel.click();
+  await waitFor(async () => (await row.count()) === 0, { message: "the row to go" });
+
+  step("the next message");
+  await a.composer().fill("This one instead");
+  await a.composer().press("Enter");
+  await alice.waitForMessage(general, "This one instead", { timeout: 15_000 });
+  await a.page.waitForTimeout(3000);
+  assert.equal((await alice.messages(general)).filter((m) => m.content.includes("Changed my mind")).length, 0);
+  assert.equal(await row.count(), 0);
 });
 
 // The first page renews nothing here, as one long hidden cannot in time.

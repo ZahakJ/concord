@@ -206,7 +206,7 @@ func (s *Service) SendAlbum(channelID string, parts []AlbumPart, text, replyTo, 
 	if len(parts) > maxAlbumParts {
 		return domain.Message{}, fmt.Errorf("app: an album holds at most %d attachments", maxAlbumParts)
 	}
-	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+	return s.sendFilesOnce(channelID, sendID, func(id string) (domain.Message, error) {
 		partErr := func(i int, err error) error {
 			return fmt.Errorf("%w %s%d)", err, AlbumPartMarker, i+1)
 		}

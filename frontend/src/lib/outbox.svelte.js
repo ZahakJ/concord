@@ -40,8 +40,8 @@
 // as something to retry is how you send the same message twice. A row that
 // waited for its link card is the exception: the core has never seen it while
 // it waits (`held`), and once the wait ends it stays written down until its
-// send has finished (`handed`), checked against the channel before it is sent
-// again (outbox.js, "rows that must outlive the page").
+// send has finished (`handed`), and the core is asked about it before it is
+// sent again (outbox.js, "rows that must outlive the page").
 //
 // LINK CARDS. A message with a link waits up to CARD_WAIT_MS for the card this
 // device fetches for it, and goes out the moment the card comes. The wait is
@@ -49,29 +49,30 @@
 // app going to the background, end it, and the message goes out first,
 // without its card.
 import { sendsOriginal } from "./attachopts.js";
-import { S, flash, scrollSoon, humanError, slowModeWait } from "./state.svelte.js";
-import { api, onTransportHealth, onBeforeSend, clientID } from "./api.js";
+import { S, flash, scrollSoon, humanError, slowModeWait, onOwnMessage } from "./state.svelte.js";
+import { api, onTransportHealth, onStreamFirstOpen, onStreamReopen, onBeforeSend, clientID } from "./api.js";
 import {
   unsettled,
   alreadySaid,
   toFlush,
   unheard,
   toPersist,
-  restorable,
   claimedElsewhere,
   lapseIn,
-  toStore,
-  landedSince,
-  landedWithFiles,
+  storedRows,
+  storeRows,
+  splitStored,
+  wordsAlone,
+  withoutWords,
   CLAIM_TTL_MS,
 } from "./outbox.js";
 import { makeCardGate } from "./cardgate.js";
 import { CARD_WAIT_MS, cardLink, bodyLink, wantsThumb, withCard, sendingCards, cardChoice, placeLinkFirst } from "./linkcard.js";
 import { youtubeID, instagramID } from "./embeds.js";
 import { heldRow, fileSendOp } from "./mediastrip.js";
-import { acct, onAccountOpen } from "./pagestore.js";
+import { acct, onAccountOpen, flushAccountStore } from "./pagestore.js";
 import { albumPart, withoutParts, attsOf } from "./album.js";
-import { withLoaded, letGoItem, needsRestage, lostLine } from "./stageload.js";
+import { withLoaded, letGoItem, needsRestage, lostLine, stillUploading } from "./stageload.js";
 
 let seq = 0;
 
@@ -92,9 +93,13 @@ if (typeof document !== "undefined") {
     gate.releaseAll();
     dropClaims();
   });
+  // Back from the browser's own cache, rows and all: they are this page's
+  // again, before another one offers them.
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) keepClaims();
+  });
 }
 
-const STORE_KEY = "concord.outbox";
 const CLAIMS_KEY = "concord.outbox.claims"; // where older builds kept them
 
 // Claims: which open page is sending which waiting row, so a second page of
@@ -116,13 +121,13 @@ function claim(...sendIds) {
     .catch(() => {});
 }
 // claimNow: a row another page may also be about to send. True only if the
-// core gave it to this page.
+// core gave it to this page; null if nobody answered.
 async function claimNow(sendId) {
   if (!sendId) return true;
   try {
     adoptClaims(await api.claimSends([sendId]));
   } catch {
-    return false;
+    return null;
   }
   return claims[sendId]?.tab === clientID;
 }
@@ -164,37 +169,16 @@ export function newSendId() {
   return "s" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-function readStored() {
-  try {
-    const rows = JSON.parse(acct.getItem(STORE_KEY) || "[]");
-    return Array.isArray(rows) ? rows : [];
-  } catch {
-    return [];
-  }
-}
-
-// taken: the sendId of every row this page has had. Any other row written down
-// is another page's, and stays written down (toStore).
-const taken = new Set();
+// kept: every row this page has had, by sendId, and what it last wrote of it
+// (outbox.js storeRows).
+const kept = new Map();
 
 function persist() {
   try {
-    const keep = toStore(toPersist(S.outbox), readStored(), taken);
-    if (keep.length) acct.setItem(STORE_KEY, JSON.stringify(keep));
-    else acct.removeItem(STORE_KEY);
+    storeRows(acct, toPersist(S.outbox), kept);
   } catch {
     /* private mode / quota: the row is still on screen, it just won't survive */
   }
-}
-
-// rehydrate runs when the account's values and the core's send claims have
-// arrived — so a reload that followed a failed send shows the row and its
-// Retry rather than a feed with a hole where the message was.
-function rehydrate() {
-  const rows = readStored();
-  if (!rows.length) return;
-  S.outbox = [];
-  takeOn(rows);
 }
 
 // takeOn adds the rows no other open page is sending to this page's, and looks
@@ -202,38 +186,47 @@ function rehydrate() {
 // claims back, and its rows are then this page's to show.
 let look = null;
 function takeOn(rows) {
-  const theirs = rows.filter((e) => claimedElsewhere(claims, e?.sendId, clientID));
-  for (const e of rows) if (e?.sendId && !theirs.includes(e)) taken.add(e.sendId);
-  // A fresh id each: two pages number their rows alike, and retry or discard
-  // must find the right one. In front, as they were written before this page's.
-  const mine = restorable(rows, claims, clientID).map((e) => ({ ...e, id: `o${++seq}` }));
+  const theirs = [];
+  const mine = [];
+  for (const e of rows) {
+    if (claimedElsewhere(claims, e.sendId, clientID)) theirs.push(e);
+    // A fresh id each: two pages number their rows alike, and retry or discard
+    // must find the right one.
+    else mine.push({ ...e, id: `o${++seq}` });
+  }
+  for (const e of toPersist(mine)) kept.set(e.sendId, JSON.stringify(e));
+  // In front, as they were written before this page's.
   if (mine.length) S.outbox = [...mine, ...S.outbox];
   clearTimeout(look);
   if (theirs.length) look = setTimeout(lookAgain, lapseIn(theirs, claims));
 }
+// How soon a core that did not answer is asked again.
+const AGAIN_MS = 5000;
+// The claims first: a row another open page is sending stays that page's. With
+// no core to say whose a row is, none is taken on.
 async function lookAgain() {
+  const rows = () => storedRows(acct).filter((e) => !kept.has(e.sendId));
   try {
     adoptClaims(await api.claimSends());
   } catch {
-    // No core to say whose they are.
-    look = setTimeout(lookAgain, CLAIM_TTL_MS / 3);
+    clearTimeout(look);
+    if (rows().length) look = setTimeout(lookAgain, AGAIN_MS);
     return;
   }
-  takeOn(readStored().filter((e) => e?.sendId && !taken.has(e.sendId)));
+  takeOn(rows());
+  // The unlock's own flush may have come and gone before there were rows.
   if (S.ready) flushOutbox();
+  else settleSent();
 }
-// The claims first: a row another open page is sending stays that page's.
+// The account's values have arrived: a reload that followed a failed send
+// shows the row and its Retry rather than a feed with a hole where the message
+// was.
 onAccountOpen(() => {
   acct.removeItem(CLAIMS_KEY);
-  api
-    .claimSends()
-    .then(adoptClaims)
-    .catch(() => {})
-    .finally(() => {
-      rehydrate();
-      // The unlock's own flush may have come and gone before there were rows.
-      if (S.ready) flushOutbox();
-    });
+  splitStored(acct);
+  S.outbox = [];
+  kept.clear();
+  lookAgain();
 });
 
 // The unload guard. Not "are there failed rows" but "is anything unsettled":
@@ -284,13 +277,14 @@ export function entriesFor(channelId) {
 
 function add(entry) {
   S.outbox = [...S.outbox, entry];
-  taken.add(entry.sendId);
+  kept.set(entry.sendId, "");
   scrollSoon();
   return entry;
 }
 
 function drop(id) {
   const gone = rowOf(id);
+  stop(id);
   S.outbox = S.outbox.filter((e) => e.id !== id);
   delete progress[id];
   persist();
@@ -514,16 +508,28 @@ function fileMode(a) {
   return "clean";
 }
 
+// uploads: what ends the upload of a row's latest attempt. An attempt that
+// timed out goes on, as it may still arrive, until another takes its place or
+// the row goes: the same megabytes twice would only slow a slow line further.
+const uploads = new Map();
+function stop(id) {
+  uploads.get(id)?.abort();
+  uploads.delete(id);
+}
+
 // upload tells the row how much of attachment `at` has gone. Bytes moving are
 // an answer of sorts, so each step starts the row's deadline again: a slow line
 // is not a dead one.
 function upload(id, at, arm, mine) {
   progress[id] = { at, pct: 0 };
-  return (part) => {
-    const pct = Math.floor(part * 100);
-    if (!mine() || progress[id]?.at !== at || progress[id].pct === pct) return;
-    progress[id].pct = pct;
-    arm(true);
+  return {
+    signal: uploads.get(id)?.signal,
+    onUpload(part) {
+      const pct = Math.floor(part * 100);
+      if (!mine() || progress[id]?.at !== at || progress[id].pct === pct) return;
+      progress[id].pct = pct;
+      arm(true);
+    },
   };
 }
 
@@ -689,9 +695,16 @@ async function run(entry) {
     clearTimeout(timer);
     if (on && !over) timer = setTimeout(() => fail(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
   };
+  stop(entry.id);
+  uploads.set(entry.id, new AbortController());
   // Its words are written down while it goes: another page of this account
-  // must not take them for a message that was lost.
-  if (wordsKept(entry)) keepClaims();
+  // must not take them for a message that was lost. And written down now, not
+  // with the next batch: the page may be killed at any moment, and this is the
+  // only copy.
+  if (wordsKept(entry)) {
+    keepClaims();
+    flushAccountStore().catch(() => {});
+  }
   let call;
   if (entry.kind === "album") call = deliverAlbum(entry, arm, mine);
   else if (entry.kind === "att") call = deliverOne(entry, arm, mine);
@@ -701,14 +714,17 @@ async function run(entry) {
   }
   // An answer that comes after the row gave up still counts: the message did
   // go out, so the row goes and the real one takes its place. A Retry pressed
-  // in between does not send it twice: a text row's sendId is the same on
-  // every attempt, and the core keeps one message per id.
+  // in between does not send it twice: a row's sendId is the same on every
+  // attempt, and the core keeps one message per id. A refusal that comes late
+  // counts as well: the row then says what is wrong, not that it may still go.
+  const late = () => mine() && rowOf(entry.id).timedOut;
   call.then(
-    () => {
-      const now = S.outbox.find((e) => e.id === entry.id);
-      if (now?.attempt === attempt && now.timedOut) drop(entry.id);
+    () => late() && drop(entry.id),
+    (err) => {
+      if (!late()) return;
+      delete progress[entry.id];
+      notSent(entry, err);
     },
-    () => {},
   );
   try {
     await Promise.race([call, deadline]);
@@ -728,41 +744,8 @@ async function run(entry) {
       patch(entry.id, { state: "failed", error: TIMED_OUT, retryAt: 0, timedOut: true, handed: false });
       return false;
     }
-    // The row stays where it is and says so. It is NOT re-thrown: the caller
-    // used to be the only thing that knew a send had failed, which is why the
-    // recovery was "your draft is back, work out what happened".
-    // humanError, the same pass the toasts get: a row that says "rpc
-    // SendMessage: HTTP 500" is telling the reader about our transport, not
-    // about their message.
-    // A slow-mode refusal is a WAIT, not a failure, and the core told us how
-    // long. Keeping the moment rather than the number is what lets the row tick
-    // instead of freezing at "wait 28s" for the next half minute.
-    // A file the core held back is waiting, not failed: the row says why
-    // (it would go as it is, location and all; or it has text tracks) and
-    // offers the choices. Nothing has left the device.
-    const held = heldRow(err);
-    if (held) {
-      // In an album, the file it is about.
-      patch(entry.id, entry.kind === "album" ? { ...held, heldPart: err?.albumPart ?? -1 } : held);
-      return false;
-    }
-    const wait = slowModeWait(err);
-    // The guild's kind only picks a noun ("guild" or "conversation") for the
-    // one refusal that names it: a copy that cannot be repaired from here.
-    const kind = S.guilds.find((g) => g.channels?.some((c) => c.id === entry.channelId))?.kind;
-    patch(entry.id, {
-      state: "failed",
-      error: humanError(err, kind) || "Couldn't send",
-      retryAt: wait ? Date.now() + wait * 1000 : 0,
-      // The core never heard it — see toFlush.
-      offline: unheard(err),
-      timedOut: false,
-      // A request that died on the way (the page going away cuts it off) may
-      // still have reached the core: a row that was being sent after its
-      // card's wait keeps being checked against the channel before it goes
-      // again.
-      handed: unheard(err) && !!S.outbox.find((e) => e.id === entry.id)?.handed,
-    });
+    // Cancelled: there is no row left to say anything on.
+    if (mine()) notSent(entry, err);
     return false;
   } finally {
     over = true;
@@ -774,6 +757,52 @@ async function run(entry) {
   }
 }
 
+// notSent: the attempt at this row is over and the message did not go.
+function notSent(entry, err) {
+  // Another page sent the words by themselves. These files never went, and
+  // under the same id they never would.
+  if (wordsAlone(err)) {
+    const { sendId } = entry;
+    patch(entry.id, { ...withoutWords(entry, newSendId()), state: "failed", retryAt: 0, offline: false, timedOut: false });
+    unclaim(sendId);
+    return;
+  }
+  // The row stays where it is and says so. It is NOT re-thrown: the caller
+  // used to be the only thing that knew a send had failed, which is why the
+  // recovery was "your draft is back, work out what happened".
+  // humanError, the same pass the toasts get: a row that says "rpc
+  // SendMessage: HTTP 500" is telling the reader about our transport, not
+  // about their message.
+  // A slow-mode refusal is a WAIT, not a failure, and the core told us how
+  // long. Keeping the moment rather than the number is what lets the row tick
+  // instead of freezing at "wait 28s" for the next half minute.
+  // A file the core held back is waiting, not failed: the row says why
+  // (it would go as it is, location and all; or it has text tracks) and
+  // offers the choices. Nothing has left the device.
+  const held = heldRow(err);
+  if (held) {
+    // In an album, the file it is about.
+    patch(entry.id, { ...held, ...(entry.kind === "album" ? { heldPart: err?.albumPart ?? -1 } : {}) });
+    return;
+  }
+  const wait = slowModeWait(err);
+  // The guild's kind only picks a noun ("guild" or "conversation") for the
+  // one refusal that names it: a copy that cannot be repaired from here.
+  const kind = S.guilds.find((g) => g.channels?.some((c) => c.id === entry.channelId))?.kind;
+  patch(entry.id, {
+    state: "failed",
+    error: humanError(err, kind) || "Couldn't send",
+    retryAt: wait ? Date.now() + wait * 1000 : 0,
+    // The core never heard it — see toFlush.
+    offline: unheard(err),
+    timedOut: false,
+    // A request that died on the way (the page going away cuts it off) may
+    // still have reached the core: a row that was being sent after its
+    // card's wait stays written down while it is sent again.
+    handed: unheard(err) && !!S.outbox.find((e) => e.id === entry.id)?.handed,
+  });
+}
+
 // landed: has this text row's message arrived in the channel? The same count
 // the feed uses to retire a row (outbox.js unsettled): more copies of its body
 // from us than when it was queued.
@@ -783,20 +812,30 @@ function landed(id) {
   return alreadySaid(S.messages, S.identity.fingerprint, e.match) > (e.seen || 0);
 }
 
-// settleGone: words kept of a message whose page went away while it was being
-// sent. If the message got through all the same, there is nothing to say.
-async function settleGone() {
-  for (const e of S.outbox.filter((x) => x.filesGone)) {
-    let msgs;
+// settleSent: a row that says "Not sent" over a message that did go out is
+// wrong, so the core is asked, by the id its message has. The page that was
+// sending it may be gone and the send have ended after it, or another page may
+// have sent it. Asked when the rows come back, when the connection does, and
+// whenever a message of the person's own arrives in the channel, which is when
+// a late one shows.
+async function settleSent(channelId = "") {
+  const rows = S.outbox.filter((e) => e.kind === "text" && e.state === "failed" && e.sendId && (!channelId || e.channelId === channelId));
+  for (const e of rows) {
+    let out;
     try {
-      msgs = await api.messages(e.channelId);
-    } catch {
-      return;
+      out = await api.sentOnce(e.channelId, e.sendId);
+    } catch (err) {
+      if (unheard(err)) return;
+      continue;
     }
     // Sent or discarded by the person while we asked: theirs.
-    if (rowOf(e.id)?.filesGone && landedWithFiles(msgs, S.identity.fingerprint, e.body, e.at)) drop(e.id);
+    if (out && rowOf(e.id)?.state === "failed") drop(e.id);
   }
 }
+onOwnMessage((m) => settleSent(m.channelId));
+// What arrived while no event stream was up was announced to nobody.
+onStreamFirstOpen(() => settleSent());
+onStreamReopen(() => settleSent());
 
 // flushOutbox sends again, in the order they were written, every row that failed
 // only because the core was gone. Called when the transport comes back and when
@@ -809,27 +848,14 @@ export async function flushOutbox() {
   if (flushing) return;
   flushing = true;
   try {
-    await settleGone();
+    await settleSent();
     for (const e of toFlush(S.outbox)) {
-      if (!S.outbox.some((x) => x.id === e.id && x.state === "failed")) continue;
-      // Its send had started when the last page went: it may have arrived.
-      if (e.handed) {
-        let msgs;
-        try {
-          msgs = (await api.messages(e.channelId)) || [];
-        } catch {
-          break;
-        }
-        if (landedSince(msgs, S.identity.fingerprint, e.body, e.at)) {
-          drop(e.id);
-          continue;
-        }
-        // A Retry pressed while we asked has taken the row: it is that
-        // attempt's now, and this one stands down.
-        if (!S.outbox.some((x) => x.id === e.id && x.state === "failed")) continue;
-      }
+      if (rowOf(e.id)?.state !== "failed") continue;
       // Another open page may be flushing the same row: the core decides.
       if (!(await claimNow(e.sendId))) continue;
+      // A Retry pressed while we asked has taken the row: it is that
+      // attempt's now, and this one stands down.
+      if (rowOf(e.id)?.state !== "failed") continue;
       patch(e.id, { state: "sending", error: "" });
       if (!(await run({ ...e, state: "sending" }))) break;
     }
@@ -839,12 +865,31 @@ export async function flushOutbox() {
 }
 
 export function retry(id) {
-  const entry = S.outbox.find((e) => e.id === id);
+  const entry = rowOf(id);
   if (!entry || entry.state !== "failed") return;
+  if (entry.filesGone) return void sendWords(entry);
   const fields = { state: "sending", error: "", timedOut: false };
-  // The words of a message whose files are gone, sent alone because the person
-  // chose to: from here on a text like any other.
-  if (entry.filesGone) Object.assign(fields, { filesGone: 0, seen: alreadySaid(S.messages, S.identity.fingerprint, entry.body) });
+  patch(id, fields);
+  run({ ...entry, ...fields });
+}
+
+// sendWords: the words of a message whose files are gone, sent alone because
+// the person chose to: from here on a text like any other. Not while another
+// page holds the message: that page has the files, and the row is its own.
+async function sendWords({ id, sendId }) {
+  const got = await claimNow(sendId);
+  const entry = rowOf(id);
+  if (!entry) return got ? unclaim(sendId) : undefined;
+  if (entry.state !== "failed" || !entry.filesGone) return;
+  if (got === null) return flash("Concord isn't responding. Your words are still here.");
+  if (!got) {
+    S.outbox = S.outbox.filter((e) => e.id !== id);
+    kept.delete(sendId);
+    clearTimeout(look);
+    look = setTimeout(lookAgain, lapseIn([entry], claims));
+    return flash("Another open page still has this message with its files. Send it from there.", "info");
+  }
+  const fields = { state: "sending", error: "", timedOut: false, filesGone: 0, seen: alreadySaid(S.messages, S.identity.fingerprint, entry.body) };
   patch(id, fields);
   run({ ...entry, ...fields });
 }
@@ -896,6 +941,14 @@ export function sendWithout(id) {
   const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedParts: [], atts: r.atts, parts: r.parts };
   patch(id, fields);
   run({ ...entry, ...fields });
+}
+
+// canCancel: a row on its way whose large file is still uploading. That takes
+// as long as it takes, with no deadline, so the person can end it.
+export const canCancel = (entry) => entry.state === "sending" && attsOf(entry).some(stillUploading);
+export function cancel(id) {
+  const entry = rowOf(id);
+  if (entry && canCancel(entry)) discard(id);
 }
 
 // discard: give up on a failed send. The body goes back to the clipboard rather
