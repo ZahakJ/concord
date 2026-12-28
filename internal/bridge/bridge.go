@@ -502,9 +502,8 @@ type GuildView struct {
 	// from: zero means it waits for one to come online. NeedsUpdate names what
 	// this guild holds in a format newer than this build reads ("history",
 	// "archive"). All three in app/histsync.go.
-	// EmojiTag changes whenever the guild's custom emoji do. In a lean
-	// Guilds (its optional first argument) Emoji carries names only, and
-	// GuildEmoji the pictures.
+	// EmojiTag changes whenever the guild's custom emoji do. In GuildsLean
+	// Emoji carries names only, and GuildEmoji the pictures.
 	EmojiTag       string `json:"emojiTag,omitempty"`
 	HistoryPending bool   `json:"historyPending,omitempty"`
 	HistoryPeers   int    `json:"historyPeers,omitempty"`
@@ -2439,8 +2438,8 @@ func (b *Bridge) Guilds() ([]GuildView, error) {
 }
 
 // guildsView is Guilds; lean leaves the custom emoji pictures out (see
-// viewContext.leanEmoji). The app's client passes lean; a bot or a client
-// that passes nothing still gets every picture, as the stable API promised.
+// viewContext.leanEmoji). The app's client calls GuildsLean; Guilds still
+// carries every picture, as the stable API promised.
 func (b *Bridge) guildsView(lean bool) ([]GuildView, error) {
 	svc, err := b.service()
 	if err != nil {
@@ -5971,7 +5970,9 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "Identity":
 		return b.Identity()
 	case "Guilds":
-		return b.guildsView(argBool(args, 0))
+		return b.Guilds()
+	case "GuildsLean":
+		return b.guildsView(true)
 	case "MarkRead":
 		v, err := b.MarkRead(argStr(args, 0), argInt64(args, 1))
 		if b.Gated() {

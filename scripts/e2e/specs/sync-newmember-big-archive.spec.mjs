@@ -60,12 +60,13 @@ test("a new member of a big imported guild sees every channel and recent text pr
       return true;
     }, { timeout: 90000, interval: 2000, message: `${name} to join` });
     report(`${name}: join returned at ${at()}s`);
-    let seenAll = null, seenCats = null, seenLive = null, seenArchive = null;
+    let seenAll = null, seenCats = null, seenLive = null, seenArchive = null, seenSettled = null;
     const archiveChans = ((await owner.rpc("ChronicleInfo", g.id))?.channels || []).filter((c) => (c.type || "text") === "text").slice(0, 8);
     const deadline = Date.now() + 300000;
-    while (Date.now() < deadline && !(seenAll && seenCats && seenLive && seenArchive)) {
+    while (Date.now() < deadline && !(seenAll && seenCats && seenLive && seenArchive && (bin || seenSettled))) {
       const v = (await m.guilds().catch(() => [])).find((x) => x.id === g.id);
       if (v) {
+        if (!bin && !seenSettled && !v.historyPending) seenSettled = at();
         const top = v.channels.filter((c) => !c.parent).length;
         const cats = (v.categories || []).length;
         if (!seenAll && top >= ownerTop.length) seenAll = at();
@@ -86,12 +87,13 @@ test("a new member of a big imported guild sees every channel and recent text pr
       }
       await sleep(1000);
     }
-    report(`${name}: all channels ${seenAll ?? "never"}s, categories ${seenCats ?? "never"}s, live text ${seenLive ?? "never"}s, archive text in ${archiveChans.length} channels ${seenArchive ?? "never"}s`);
-    if (!bin) results.push({ seenAll, seenCats, seenLive, seenArchive });
+    report(`${name}: all channels ${seenAll ?? "never"}s, categories ${seenCats ?? "never"}s, live text ${seenLive ?? "never"}s, archive text in ${archiveChans.length} channels ${seenArchive ?? "never"}s${bin ? "" : `, loading line gone ${seenSettled ?? "never"}s`}`);
+    if (!bin) results.push({ seenAll, seenCats, seenLive, seenArchive, seenSettled });
   }
   for (const r of results) {
     assert.ok(r.seenAll && r.seenCats, "the fresh member sees every channel and category");
     assert.ok(r.seenLive && Number(r.seenLive) < 30, `recent live text within 30s (${r.seenLive})`);
     assert.ok(r.seenArchive && Number(r.seenArchive) < 60, `recent archive text within 60s (${r.seenArchive})`);
+    assert.ok(r.seenSettled && Number(r.seenSettled) < 60, `the loading line gone within 60s (${r.seenSettled})`);
   }
 }, { timeout: 4 * 3600000 });

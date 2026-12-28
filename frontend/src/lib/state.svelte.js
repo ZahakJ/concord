@@ -887,7 +887,9 @@ const emojiTable = $derived.by(() => {
 const emojiCache = $state({}); // guildId -> { tag, list }
 const emojiAsked = {}; // guildId -> the tag a fetch is in flight for
 export function guildEmoji(g) {
-  if (!g?.id || !g.emojiTag) return [];
+  // An older core sends the pictures inline and no tag.
+  if (!g?.emojiTag) return g?.emoji?.length && g.emoji[0]?.image !== undefined ? g.emoji : [];
+  if (!g.id) return [];
   const have = emojiCache[g.id];
   if (have?.tag === g.emojiTag) return have.list;
   if (emojiAsked[g.id] !== g.emojiTag) {

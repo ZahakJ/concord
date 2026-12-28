@@ -442,8 +442,13 @@ export const api = {
     call("RestoreOverExisting", phrase, passphrase, confirm, typed),
   login: (passphrase) => call("Login", passphrase),
   identity: () => call("Identity"),
-  // true: lean, without the custom emoji pictures (guildEmoji brings them).
-  guilds: () => call("Guilds", true),
+  // Lean: without the custom emoji pictures (guildEmoji brings them). A core
+  // from before 0.69.37 knows only Guilds, which carries them inline.
+  guilds: () =>
+    call("GuildsLean").catch((e) => {
+      if (/unknown method/i.test(String(e?.message || e))) return call("Guilds");
+      throw e;
+    }),
   guildEmoji: (guildID) => call("GuildEmoji", guildID),
   createGuild: (name) => call("CreateGuild", name),
   notesDM: () => call("NotesDM"),

@@ -251,6 +251,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `GuildInsights` | `call` |
 | `GuildRetention` | `call` |
 | `Guilds` | `list` |
+| `GuildsLean` | `list` |
 | `GuildStats` | `call` |
 | `GuildStories` | `call` |
 | `HasIdentity` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
