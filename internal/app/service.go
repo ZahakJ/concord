@@ -2422,6 +2422,11 @@ func (s *Service) OnPeerDisconnected(fn func(PeerPresence)) {
 
 // emitPeerUp announces a peer's presence exactly once per connection.
 func (s *Service) emitPeerUp(pp PeerPresence) {
+	// A guild still waiting for its history says whether anyone is online to
+	// send it (histsync.go); a member arriving changes that.
+	if s.anyHistoryPending() {
+		defer s.emitGuildUpdate()
+	}
 	id, err := peer.Decode(pp.PeerID)
 	if err != nil {
 		return
@@ -2450,6 +2455,9 @@ func (s *Service) emitPeerUp(pp PeerPresence) {
 // interface kept it green until some unrelated refresh happened to re-ask,
 // which could be minutes. A down for a stranger stays silent.
 func (s *Service) emitPeerDown(p peer.ID, pp PeerPresence) {
+	if s.anyHistoryPending() {
+		defer s.emitGuildUpdate()
+	}
 	s.mu.Lock()
 	shown := s.presenceShown[p]
 	delete(s.presenceShown, p)

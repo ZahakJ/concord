@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // A new member holds the guild's categories the moment the join returns, with
@@ -129,4 +132,24 @@ func TestNewerSyncFormatIsNamed(t *testing.T) {
 		_ = b.syncGuildFromPeer(g.ID, a.host.PeerID())
 		return b.NeedsUpdate(g.ID) == "history"
 	}, "a payload needing a newer reader was not named")
+}
+
+// An invite answer carries at most maxJoinCategories categories, none with a
+// name past maxCategoryNameRunes: a pile planted by one member must not push
+// the answer past its frame after the Welcome is minted.
+func TestJoinCategoriesBounded(t *testing.T) {
+	var cats []domain.Category
+	for i := 0; i < maxJoinCategories+50; i++ {
+		cats = append(cats, domain.Category{ID: domain.NewID(), Name: "c"})
+	}
+	cats = append([]domain.Category{{ID: domain.NewID(), Name: strings.Repeat("x", maxCategoryNameRunes+1)}}, cats...)
+	got := joinCategories(cats)
+	if len(got) != maxJoinCategories {
+		t.Fatalf("carried %d categories, want %d", len(got), maxJoinCategories)
+	}
+	for _, c := range got {
+		if len(c.Name) > maxCategoryNameRunes {
+			t.Fatal("an overlong name was carried")
+		}
+	}
 }

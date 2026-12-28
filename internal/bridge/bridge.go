@@ -502,8 +502,9 @@ type GuildView struct {
 	// from: zero means it waits for one to come online. NeedsUpdate names what
 	// this guild holds in a format newer than this build reads ("history",
 	// "archive"). All three in app/histsync.go.
-	// EmojiTag changes whenever the guild's custom emoji do; Emoji above
-	// carries names only, and GuildEmoji the pictures.
+	// EmojiTag changes whenever the guild's custom emoji do. In a lean
+	// Guilds (its optional first argument) Emoji carries names only, and
+	// GuildEmoji the pictures.
 	EmojiTag       string `json:"emojiTag,omitempty"`
 	HistoryPending bool   `json:"historyPending,omitempty"`
 	HistoryPeers   int    `json:"historyPeers,omitempty"`
@@ -2434,12 +2435,20 @@ func (b *Bridge) SavedMessageIDs() ([]string, error) {
 
 // SetDisplayName updates this peer's display name.
 func (b *Bridge) Guilds() ([]GuildView, error) {
+	return b.guildsView(false)
+}
+
+// guildsView is Guilds; lean leaves the custom emoji pictures out (see
+// viewContext.leanEmoji). The app's client passes lean; a bot or a client
+// that passes nothing still gets every picture, as the stable API promised.
+func (b *Bridge) guildsView(lean bool) ([]GuildView, error) {
 	svc, err := b.service()
 	if err != nil {
 		return nil, err
 	}
 	guilds := svc.Guilds()
 	vc := newViewContext(svc, guilds)
+	vc.leanEmoji = lean
 	out := make([]GuildView, 0, len(guilds))
 	for _, g := range guilds {
 		out = append(out, vc.guildView(g))
@@ -4865,6 +4874,10 @@ type viewContext struct {
 	svc      *appsvc.Service
 	activity map[string]int64 // channel ID -> newest sent/updated, UnixNano
 	online   map[string]bool  // account fingerprints of connected peers; nil until a DM asks
+	// leanEmoji leaves the emoji pictures out of each view (names and
+	// EmojiTag stay): what the app's own client asks for, GuildEmoji
+	// bringing the pictures once per tag.
+	leanEmoji bool
 }
 
 func newViewContext(svc *appsvc.Service, guilds []domain.Guild) *viewContext {
@@ -4935,7 +4948,8 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		}
 	}
 	// The guild's emoji by name, and a tag that changes when any of them does;
-	// the pictures come from GuildEmoji, fetched again only when the tag moves.
+	// a lean view leaves the pictures to GuildEmoji, fetched again only when
+	// the tag moves.
 	// Benzene's 353 emoji are 12 MB of data URIs, and they rode every Guilds
 	// answer: on a phone, every guild-updated during a new member's catch-up
 	// re-sent and re-parsed all of them.
@@ -4944,7 +4958,11 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	if ee, err := svc.CustomEmoji(g.ID); err == nil && len(ee) > 0 {
 		h := sha256.New()
 		for _, e := range ee {
-			emoji = append(emoji, EmojiView{Name: e.Name})
+			ev := EmojiView{Name: e.Name}
+			if !vc.leanEmoji {
+				ev.Image = e.Image
+			}
+			emoji = append(emoji, ev)
 			h.Write([]byte(e.Name))
 			h.Write([]byte{0})
 			h.Write([]byte(e.Image))
@@ -5953,7 +5971,7 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "Identity":
 		return b.Identity()
 	case "Guilds":
-		return b.Guilds()
+		return b.guildsView(argBool(args, 0))
 	case "MarkRead":
 		v, err := b.MarkRead(argStr(args, 0), argInt64(args, 1))
 		if b.Gated() {

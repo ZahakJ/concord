@@ -3,6 +3,9 @@ package app
 import (
 	"encoding/json"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // Whether a guild's history has reached this device yet.
@@ -40,8 +43,8 @@ func (s *Service) histState() *histState {
 func (s *Service) markHistoryPending(guildID string) {
 	st := s.histState()
 	st.mu.Lock()
+	defer st.mu.Unlock()
 	st.loaded[guildID], st.pending[guildID] = true, true
-	st.mu.Unlock()
 	_ = s.store.SetSetting(histPendingKey+guildID, "1")
 }
 
@@ -53,10 +56,38 @@ func (s *Service) clearHistoryPending(guildID string) bool {
 	}
 	st := s.histState()
 	st.mu.Lock()
-	st.loaded[guildID], st.pending[guildID] = true, false
-	st.mu.Unlock()
+	defer st.mu.Unlock()
+	if !st.pending[guildID] {
+		return false
+	}
+	st.pending[guildID] = false
 	_ = s.store.DeleteSetting(histPendingKey + guildID)
 	return true
+}
+
+// forgetHistoryState drops everything held about a guild this device left.
+func (s *Service) forgetHistoryState(guildID string) {
+	st := s.histState()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.loaded, guildID)
+	delete(st.pending, guildID)
+	delete(st.newer, guildID)
+	_ = s.store.DeleteSetting(histPendingKey + guildID)
+}
+
+// anyHistoryPending: some guild here still waits for its history, so a member
+// coming online or going away changes what its empty channels should say.
+func (s *Service) anyHistoryPending() bool {
+	st := s.histState()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, p := range st.pending {
+		if p {
+			return true
+		}
+	}
+	return false
 }
 
 // HistoryPending reports whether this device joined guildID and is still
@@ -103,6 +134,21 @@ func (s *Service) noteNewerFormat(guildID, what string) {
 	}
 }
 
+// clearNewerFormat withdraws the notice: a trusted member's full, readable
+// answer said nothing this build cannot read. A member's word alone (a sync
+// answer claiming a newer reader, a manifest it relayed) raises the notice;
+// the owner's or a sync host's lowers it, so one member cannot pin it up.
+func (s *Service) clearNewerFormat(guildID string) {
+	st := s.histState()
+	st.mu.Lock()
+	was := st.newer[guildID]
+	delete(st.newer, guildID)
+	st.mu.Unlock()
+	if was != "" {
+		s.emitGuildUpdate()
+	}
+}
+
 // NeedsUpdate is what this guild holds in a format newer than this build
 // reads ("history", "archive"), or "" when nothing is.
 func (s *Service) NeedsUpdate(guildID string) string {
@@ -125,4 +171,38 @@ func chronicleFromNewerBuild(raw []byte, guildID, signer string) bool {
 	}
 	return json.Unmarshal(raw, &head) == nil && head.Version > chronicleVersion &&
 		head.GuildID == guildID && signer != "" && head.Signer == signer
+}
+
+// ---- categories that travel with a join ----
+
+// maxJoinCategories and maxCategoryNameRunes bound the categories an invite
+// answer carries and the ones a joiner or a catch-up stores. Discord allows 50
+// categories of 100 characters; these leave room and still keep a junk pile
+// planted by one member from pushing an invite answer past its frame.
+const (
+	maxJoinCategories    = 200
+	maxCategoryNameRunes = 100
+	// joinAnswerBudget: the invite stream's frame is 1 MiB (net/invite.go);
+	// an answer past this leaves its categories out rather than fail.
+	joinAnswerBudget = 1<<20 - 64<<10
+)
+
+// acceptableCategory: a category record from another member worth storing.
+func acceptableCategory(c domain.Category) bool {
+	return validEntityID(c.ID) && c.Name != "" && utf8.RuneCountInString(c.Name) <= maxCategoryNameRunes
+}
+
+// joinCategories is what an invite answer carries: the acceptable ones, at
+// most maxJoinCategories.
+func joinCategories(cats []domain.Category) []domain.Category {
+	out := make([]domain.Category, 0, min(len(cats), maxJoinCategories))
+	for _, c := range cats {
+		if len(out) == maxJoinCategories {
+			break
+		}
+		if acceptableCategory(c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }

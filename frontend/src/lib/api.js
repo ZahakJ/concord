@@ -442,7 +442,8 @@ export const api = {
     call("RestoreOverExisting", phrase, passphrase, confirm, typed),
   login: (passphrase) => call("Login", passphrase),
   identity: () => call("Identity"),
-  guilds: () => call("Guilds"),
+  // true: lean, without the custom emoji pictures (guildEmoji brings them).
+  guilds: () => call("Guilds", true),
   guildEmoji: (guildID) => call("GuildEmoji", guildID),
   createGuild: (name) => call("CreateGuild", name),
   notesDM: () => call("NotesDM"),

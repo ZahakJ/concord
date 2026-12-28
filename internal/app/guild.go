@@ -857,6 +857,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 	_ = s.store.DeleteGuild(guildID)
+	s.forgetHistoryState(guildID)
 	s.bridgePolicies.drop(guildID)
 	s.reapOrphanFiles()
 	// The arrival floor goes with the history it was floored under. It is
@@ -1508,6 +1509,13 @@ func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *pers
 	if err := s.store.SaveGuild(resp.Guild); err != nil {
 		return domain.Guild{}, err
 	}
+	// Until a catch-up has run to the end, an empty channel is one whose
+	// history has not arrived, not one where nothing was said (histsync.go).
+	// Set before the guild is tracked, so no catch-up can finish ahead of it;
+	// not for a device that already held the guild and its history.
+	if held == nil {
+		s.markHistoryPending(resp.Guild.ID)
+	}
 	g := resp.Guild
 	s.trackGuild(&g)
 	// The record just saved was checked against its group; the audit settles
@@ -1518,15 +1526,15 @@ func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *pers
 	for fpr, p := range resp.Profiles {
 		s.learnProfile(fpr, p)
 	}
-	for _, c := range resp.Categories {
-		if validEntityID(c.ID) {
+	for i, c := range resp.Categories {
+		if i == maxJoinCategories {
+			break
+		}
+		if acceptableCategory(c) {
 			c.GuildID = g.ID
 			_ = s.store.SaveCategory(c)
 		}
 	}
-	// Until a catch-up has run to the end, an empty channel is one whose
-	// history has not arrived, not one where nothing was said (histsync.go).
-	s.markHistoryPending(g.ID)
 	// Keep the owner connection alive so presence and gossipsub keep flowing.
 	s.host.Protect(owner.ID)
 	// We are members now, which is what makes these peers worth caching — the
@@ -1769,10 +1777,19 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		return json.Marshal(inviteResponse{Error: refusal})
 	}
 	cats, _ := s.store.Categories(req.GuildID)
-	return json.Marshal(inviteResponse{
+	resp := inviteResponse{
 		Welcome: welcome, Guild: *g, Profiles: s.joinRoster(req.GuildID), Personal: block,
-		Categories: cats,
-	})
+		Categories: joinCategories(cats),
+	}
+	out, err := json.Marshal(resp)
+	// The Welcome is already minted: an answer too big for the frame would
+	// seat the joiner and never tell it. The categories are the part that can
+	// go; its first catch-up brings them.
+	if err == nil && len(out) > joinAnswerBudget && len(resp.Categories) > 0 {
+		resp.Categories = nil
+		return json.Marshal(resp)
+	}
+	return out, err
 }
 
 // bindKeyPackageCredential makes the credential in a join request's key package

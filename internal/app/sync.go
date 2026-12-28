@@ -231,6 +231,10 @@ type syncPayload struct {
 	// showing what it could parse as if it were everything. Absent from older
 	// responders, which reads as 0: anything reads it.
 	MinReader int `json:"minReader,omitempty"`
+	// HistPending: the responder is itself still waiting for this guild's
+	// history (histsync.go), so its answer having run to the end says nothing
+	// about whether the requester now holds the guild's history.
+	HistPending bool `json:"hpend,omitempty"`
 }
 
 // syncThrough is one channel's position after a payload: every change up to Seq
@@ -389,6 +393,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	payload, truncated := buildSyncPayload(src, req.Have)
 	payload.Space = space
 	payload.MinReader = syncReaderFormat
+	payload.HistPending = s.HistoryPending(guild.ID)
 	if v := s.testMinReader.Load(); v != 0 {
 		payload.MinReader = int(v)
 	} else if v := e2eMinReader(); v != 0 {
@@ -1111,10 +1116,23 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			continue
 		}
 		payloadOK := true
+		// complete: this answer is a readable payload from a member that holds
+		// the guild's history; newerIn: it carried something this build cannot
+		// read. Together they decide the history marks below (histsync.go).
+		complete, newerIn := false, false
 		if len(resp.Payload) > 0 {
 			var payload *syncPayload
 			var failed map[string]bool
 			payloadOK, payload, failed = s.applySyncPayloadFrom(guildID, guild.GroupID, resp.Payload, s.presence(p).Fingerprint)
+			if payload != nil {
+				complete = !payload.HistPending
+				newerIn = payload.MinReader > syncReaderFormat
+				for _, raw := range payload.Chronicles {
+					if chronicleFromNewerBuild(raw, guildID, s.effectiveOwner(guildID)) {
+						newerIn = true
+					}
+				}
+			}
 			if payload != nil && payload.MinReader > syncReaderFormat {
 				s.noteNewerFormat(guildID, "history")
 			}
@@ -1146,8 +1164,11 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			s.markCaughtUp(guildID)
 			// A catch-up that ran to the end: every channel still empty now is
 			// empty, not loading (histsync.go).
-			if len(resp.Payload) > 0 && !resp.More && s.clearHistoryPending(guildID) {
+			if complete && !resp.More && s.clearHistoryPending(guildID) {
 				s.emitGuildUpdate()
+			}
+			if complete && !newerIn && s.trustedSyncSource(guildID, s.presence(p).Fingerprint) {
+				s.clearNewerFormat(guildID)
 			}
 			// Nor does it lower the flag for an owner's device whose leaf was
 			// taken out (noteTakenOut): a member that has not applied that
@@ -1335,7 +1356,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		s.learnProfile(fpr, p)
 	}
 	for _, c := range payload.Categories {
-		if validEntityID(c.ID) {
+		if acceptableCategory(c) {
 			c.GuildID = guildID
 			_ = s.store.SaveCategory(c)
 		}
