@@ -402,6 +402,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SendTyping` | `typing` |
 | `SendVideo` | `call` |
 | `SendVoiceClip` | `call` |
+| `SentOnce` | human only: the app page's own storage and keys |
 | `Session` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `SessionState` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `SetAppLock` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |

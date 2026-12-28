@@ -372,7 +372,7 @@ export const api = {
   writePageValues: (set, del) => call("WritePageValues", set, del, clientID),
   writePageValuesNow: (set, del) => callBeforeUnload("WritePageValues", set, del, clientID),
   // Whether the message an outbox row's id stands for has gone out.
-  sentOnce: (channelID, sendID) => call("SentOnce", channelID, sendID),
+  sentOnce: (channelID, sendID, withFiles = false) => call("SentOnce", channelID, sendID, withFiles),
   // Who sends a waiting outbox row: claimed in the core, atomically across
   // the account's open pages (lib/outbox.svelte.js). Resolves to the table.
   claimSends: (claim = [], release = [], all = false) => call("ClaimSends", clientID, claim, release, all),

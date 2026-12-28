@@ -381,6 +381,48 @@ for (const when of ["before the next page opens", "while the next page is open"]
   });
 }
 
+// The page stays; only the answer is lost.
+test("a picture message whose answer is lost: one message, and no row saying it did not go", async ({ world, assert, waitFor }) => {
+  const { alice, a, general } = await setup(world);
+  let cut = 0;
+  await a.page.route("**/rpc", async (route) => {
+    if (cut || !(route.request().postData() || "").includes('"SendAttachment"')) return route.continue();
+    cut++;
+    await route.fetch();
+    await route.abort("connectionreset");
+  });
+  await a.attach(...photos(world.dir, 1));
+  await a.composer().fill("Got there");
+  await a.composer().press("Enter");
+  await waitFor(() => cut, { message: "the send to leave the page" });
+  await alice.waitForMessage(general, (m) => m.content.includes("Got there"), { timeout: 30_000 });
+  const row = a.page.locator(".pmsg");
+  await waitFor(async () => (await row.count()) === 0, { message: "the row to go", timeout: 30_000 });
+  await a.page.waitForTimeout(1500);
+  assert.equal(await row.count(), 0, "and none comes back");
+  const got = (await alice.messages(general)).filter((m) => m.content.includes("Got there"));
+  assert.equal(got.length, 1);
+  assert.deepEqual(widths(got[0]), [600], "with its picture");
+});
+
+test("a picture message discarded in one page is not shown by another that opens at once", async ({ world, assert, waitFor }) => {
+  const { alice, a } = await setup(world);
+  await a.page.route("**/rpc", (route) => ((route.request().postData() || "").includes('"SendAttachment"') ? route.fulfill({ json: { error: "the picture didn't arrive whole" } }) : route.continue()));
+  await a.attach(...photos(world.dir, 1));
+  await a.composer().fill("Better not");
+  await a.composer().press("Enter");
+  const row = a.page.locator(".pmsg.failed");
+  await row.waitFor();
+  const b = await alice.open();
+  await b.openChannel("general", "Photos");
+  await row.getByRole("button", { name: "Discard" }).click();
+  await waitFor(async () => (await a.page.locator(".pmsg").count()) === 0);
+  await b.reload();
+  await b.openChannel("general", "Photos");
+  await b.page.waitForTimeout(1500);
+  assert.equal(await b.page.locator(".pmsg").count(), 0);
+});
+
 // A large file has no deadline while it uploads, so ending it is the person's.
 test("Cancel on a large file still uploading: it is not sent, and nothing after it is held up", async ({ world, assert, step, waitFor, shot }) => {
   const { alice, a, general } = await setup(world);

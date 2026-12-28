@@ -64,7 +64,7 @@ const core = {
     for (const id of claim) claims[id] ??= { tab, at: Date.now() };
     return Object.fromEntries(Object.entries(claims).map(([id, c]) => [id, { ...c, left: 45000 }]));
   },
-  SentOnce: (_ch, id) => out.has(id),
+  SentOnce: (_ch, id, withFiles) => out.has(id) && (!withFiles || out.get(id).files > 0),
   SendMessage: (_ch, text, _r, _d, id) => send(id, 0, text),
   SendAttachment: (...a) => send(a[10], 1, a[8]),
   PrepareAttachment: () => "p1",
@@ -81,6 +81,13 @@ globalThis.fetch = async (_url, { body }) => {
   return { ok: true, status: 200, json: async () => r };
 };
 globalThis.setInterval = () => 1; // no page renews its claims by itself here
+// A page waiting for another's claim to lapse must not keep this file running.
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => {
+  const t = later(fn, ms, ...args);
+  if (ms > 5000) t.unref();
+  return t;
+};
 
 // ---- a page ----
 let loading = null;
@@ -199,3 +206,63 @@ for (const many of [false, true]) {
     close();
   });
 }
+
+test("unclaimWritten: a discarded message is not shown by a page that opens at once", async () => {
+  // How long the core takes to write is the gap the second page falls into.
+  const write = core.WritePageValues;
+  for (const kind of ["a picture", "a text"]) {
+    fresh();
+    const a = await open();
+    refuse = () => "no";
+    if (kind === "a picture") await a.box.sendAttachment("ch", pic, "", "secret", "", "secret");
+    else await a.box.sendText("ch", "secret");
+    await a.store.flushAccountStore();
+    await wait(10);
+    assert.deepEqual([written(), Object.keys(claims).length], [["secret"], kind === "a text" ? 0 : 1]);
+    let took;
+    core.WritePageValues = async (...x) => {
+      await new Promise((r) => (took = r));
+      return write(...x);
+    };
+    try {
+      a.box.discard(a.S.outbox[0].id);
+      await wait(10);
+      assert.ok(took, `${kind}: the core is told at once, not with the next batch`);
+      if (kind === "a picture") {
+        assert.equal(Object.keys(claims).length, 1, "claimed until the row is gone from the core");
+        const b = await open();
+        assert.deepEqual(b.rows(), [], "still the first page's, so not shown");
+        took();
+        await until(() => !Object.keys(claims).length, "the claim to go");
+      } else took();
+      await until(() => !written().length, "the row to go from the core");
+      const c = await open();
+      assert.deepEqual(c.rows(), [], kind);
+    } finally {
+      core.WritePageValues = write;
+      close();
+    }
+  }
+});
+
+test("unclaimWritten: a core that does not take the discard keeps the claim", async () => {
+  fresh();
+  const a = await open();
+  refuse = () => "no";
+  await a.box.sendAttachment("ch", pic, "", "secret", "", "secret");
+  await a.store.flushAccountStore();
+  const write = core.WritePageValues;
+  core.WritePageValues = () => {
+    throw new Error("disk full");
+  };
+  try {
+    a.box.discard(a.S.outbox[0].id);
+    await wait(20);
+    assert.equal(Object.keys(claims).length, 1);
+    const b = await open();
+    assert.deepEqual(b.rows(), []);
+  } finally {
+    core.WritePageValues = write;
+    close();
+  }
+});

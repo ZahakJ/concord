@@ -140,6 +140,16 @@ function unclaim(sendId) {
     .then(adoptClaims)
     .catch(() => {});
 }
+// unclaimWritten lets a claim go once the core has what this page last wrote:
+// a page that opens in between would find the row still written down, with
+// nobody's claim on it, and show it. If the core could not be told, the claim
+// runs out by itself.
+function unclaimWritten(sendId) {
+  flushAccountStore().then(
+    () => unclaim(sendId),
+    () => {},
+  );
+}
 function dropClaims() {
   claims = {};
   api.claimSendsNow([], true).catch(() => {});
@@ -287,8 +297,11 @@ function drop(id) {
   stop(id);
   S.outbox = S.outbox.filter((e) => e.id !== id);
   delete progress[id];
+  const written = !!kept.get(gone?.sendId);
   persist();
-  if (wordsKept(gone)) unclaim(gone.sendId);
+  if (wordsKept(gone)) unclaimWritten(gone.sendId);
+  // No claim to hold on to, so the core is told at once instead.
+  else if (written) flushAccountStore().catch(() => {});
 }
 
 function patch(id, fields) {
@@ -742,6 +755,9 @@ async function run(entry) {
       const at = progress[entry.id]?.at;
       if (entry.kind === "album" && at >= 0) patch(entry.id, { failedParts: [...new Set([...(rowOf(entry.id)?.failedParts || []), at])] });
       patch(entry.id, { state: "failed", error: TIMED_OUT, retryAt: 0, timedOut: true, handed: false });
+      // It may have arrived while the row still said "Sending…", when nobody
+      // asks.
+      settleSent(entry.channelId);
       return false;
     }
     // Cancelled: there is no row left to say anything on.
@@ -764,7 +780,7 @@ function notSent(entry, err) {
   if (wordsAlone(err)) {
     const { sendId } = entry;
     patch(entry.id, { ...withoutWords(entry, newSendId()), state: "failed", retryAt: 0, offline: false, timedOut: false });
-    unclaim(sendId);
+    unclaimWritten(sendId);
     return;
   }
   // The row stays where it is and says so. It is NOT re-thrown: the caller
@@ -814,22 +830,59 @@ function landed(id) {
 
 // settleSent: a row that says "Not sent" over a message that did go out is
 // wrong, so the core is asked, by the id its message has. The page that was
-// sending it may be gone and the send have ended after it, or another page may
-// have sent it. Asked when the rows come back, when the connection does, and
-// whenever a message of the person's own arrives in the channel, which is when
-// a late one shows.
-async function settleSent(channelId = "") {
-  const rows = S.outbox.filter((e) => e.kind === "text" && e.state === "failed" && e.sendId && (!channelId || e.channelId === channelId));
-  for (const e of rows) {
+// sending it may be gone and the send have ended after it, another page may
+// have sent it, or the answer may have been lost on the way. Asked when the
+// rows come back, when the connection does, when a send gets no answer in
+// time, and whenever a message of the person's own arrives in the channel,
+// which is when a late one shows.
+//
+// One pass at a time, and one more for everything asked for meanwhile: a sync
+// brings the person's own messages by the hundred. Resolves when a pass that
+// began after the call is over.
+const toSettle = new Set(); // channel ids, "" for every channel
+let settling = Promise.resolve();
+let nextPass = null;
+function settleSent(channelId = "") {
+  toSettle.add(channelId);
+  if (nextPass) return nextPass;
+  nextPass = settling.then(() => {
+    nextPass = null;
+    const channels = new Set(toSettle);
+    toSettle.clear();
+    return settlePass(channels).catch((err) => console.error("outbox: settle", err));
+  });
+  settling = nextPass;
+  return nextPass;
+}
+// How long the core has to answer for one row. Every later pass waits for this
+// one, so a call that is never answered must not hold it open.
+const SETTLE_ASK_MS = 10000;
+function inTime(ask) {
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => no(Object.assign(new Error("no answer"), { offline: true })), SETTLE_ASK_MS);
+  });
+  return Promise.race([ask, late]).finally(() => clearTimeout(timer));
+}
+async function settlePass(channels) {
+  const rows = S.outbox.filter((e) => e.state === "failed" && e.sendId && (channels.has("") || channels.has(e.channelId)));
+  for (const { id, sendId } of rows) {
+    // Sent or discarded by the person, before we asked or while we did: theirs.
+    const still = () => {
+      const e = rowOf(id);
+      return e?.state === "failed" && e.sendId === sendId ? e : null;
+    };
+    const e = still();
+    if (!e) continue;
     let out;
     try {
-      out = await api.sentOnce(e.channelId, e.sendId);
+      // A row that has files is settled only by a message that has them too.
+      out = await inTime(api.sentOnce(e.channelId, sendId, e.kind !== "text"));
     } catch (err) {
       if (unheard(err)) return;
       continue;
     }
-    // Sent or discarded by the person while we asked: theirs.
-    if (out && rowOf(e.id)?.state === "failed") drop(e.id);
+    if (out && still()) drop(id);
   }
 }
 onOwnMessage((m) => settleSent(m.channelId));

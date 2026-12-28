@@ -33,6 +33,7 @@ let calls = [];
 let claims = []; // [tab, claimed, released, all]
 let table = {}; // who holds what, as bridge ClaimSends keeps it
 let sentIds = new Set(); // the send ids whose message went out
+let aloneIds = new Set(); // those of them that went out as words only
 let gone = false; // no core to answer for the claims
 function claimSends([tab, claim = [], release = [], all = false]) {
   const now = Date.now();
@@ -49,7 +50,7 @@ const rpc = async (body) => {
     return { result: claimSends(args) };
   }
   calls.push({ method, args });
-  if (method === "SentOnce") return { result: sentIds.has(args[1]) };
+  if (method === "SentOnce") return { result: sentIds.has(args[1]) && !(args[2] && aloneIds.has(args[1])) };
   try {
     return { result: (await answer(method, args)) ?? null };
   } catch (e) {
@@ -124,6 +125,7 @@ const reset = () => {
   table = {};
   gone = false;
   sentIds = new Set();
+  aloneIds = new Set();
   aborts = 0;
   globalThis.__store.clear();
   globalThis.__flushed.length = globalThis.__toasts.length = 0;
@@ -450,6 +452,80 @@ test("settleSent: a core that is away changes nothing, and one row it cannot ans
     globalThis.__own({ channelId: "ch" });
     await until(() => S.outbox.length === 1, "the other row to go");
     assert.equal(row().sendId, "s1");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+for (const n of [1, 2]) {
+  test(`settleSent: ${n === 1 ? "a picture" : "an album"} that landed though its answer was lost takes its row with it, and words alone do not`, async () => {
+    reset();
+    const ok = answer;
+    answer = (m, args) => {
+      if (/^Send(Attachment|Album)$/.test(m)) throw Object.assign(new Error("cut off"), { offline: true });
+      return ok(m, args);
+    };
+    // One attachment goes by XMLHttpRequest, whose failure is a lost answer too.
+    if (n === 1) await box.sendAttachment("ch", pic("a"), "", "w", "", "w");
+    else await box.sendAlbum("ch", ["a", "b"].map(pic), "", "w", "", "w");
+    const { sendId } = row();
+    assert.equal(row().state, "failed");
+    sentIds.add(sendId);
+    aloneIds.add(sendId);
+    globalThis.__own({ channelId: "ch" });
+    await until(() => sent("SentOnce").length, "the core to be asked");
+    await wait(10);
+    assert.deepEqual([S.outbox.length, sent("SentOnce")[0].args], [1, ["ch", sendId, true]], "only its words went: the pictures stay");
+    aloneIds.clear();
+    globalThis.__own({ channelId: "ch" });
+    await until(() => !S.outbox.length, "the row to go");
+    assert.equal(stored().length, 0);
+  });
+}
+
+test("settleSent: a picture that landed while its row said it was sending does not end up as not sent", async () => {
+  const was = box.SEND_TIMEOUT_MS.att;
+  box.SEND_TIMEOUT_MS.att = 30;
+  try {
+    reset();
+    answer = () => new Promise(() => {}); // the answer never comes
+    const done = box.sendAttachment("ch", pic("a"), "", "w", "", "w");
+    sentIds.add(row().sendId);
+    globalThis.__own({ channelId: "ch" });
+    await wait(5);
+    assert.deepEqual([row().state, sent("SentOnce").length], ["sending", 0]);
+    await done;
+    await until(() => !S.outbox.length, "the row to go");
+  } finally {
+    box.SEND_TIMEOUT_MS.att = was;
+  }
+});
+
+test("settleSent, settlePass: many messages arriving at once ask about each row once, and once more for what came meanwhile", async () => {
+  reset();
+  S.outbox = [1, 2, 3, 4, 5].map((n) => ({ id: `o8${n}`, kind: "text", channelId: n < 5 ? "ch" : "other", body: "w", state: "failed", sendId: `s${n}` }));
+  const real = globalThis.fetch;
+  const held = [];
+  globalThis.fetch = async (u, o) => {
+    if (/SentOnce/.test(o.body)) await new Promise((r) => held.push(r));
+    return real(u, o);
+  };
+  try {
+    for (let i = 0; i < 100; i++) globalThis.__own({ channelId: "ch" });
+    await until(() => held.length === 1, "the first question");
+    // More arrive while the core is being asked, one of them elsewhere.
+    for (let i = 0; i < 100; i++) globalThis.__own({ channelId: i ? "ch" : "other" });
+    for (let i = 0; i < 9; i++) {
+      await until(() => held.length > i, `question ${i + 1}`);
+      if (i === 4) sentIds.add("s5");
+      held[i]();
+    }
+    await until(() => S.outbox.length === 4, "the row in the other channel to go");
+    await wait(20);
+    assert.deepEqual(
+      sent("SentOnce").map((c) => c.args[1]),
+      ["s1", "s2", "s3", "s4", "s1", "s2", "s3", "s4", "s5"],
+    );
   } finally {
     globalThis.fetch = real;
   }
@@ -795,3 +871,22 @@ for (const how of ["sent", "discarded"]) {
     }
   });
 }
+
+onClock("inTime: a question the core never answers does not hold up the next ones", async () => {
+  S.outbox = [{ id: "o81", kind: "text", channelId: "ch", body: "w", state: "failed", sendId: "s1" }];
+  sentIds.add("s1");
+  const real = globalThis.fetch;
+  let lost = 0;
+  globalThis.fetch = (u, o) => (/SentOnce/.test(o.body) && !lost++ ? new Promise(() => {}) : real(u, o));
+  try {
+    globalThis.__own({ channelId: "ch" });
+    await pass();
+    globalThis.__own({ channelId: "ch" });
+    await pass(9000);
+    assert.deepEqual([lost, S.outbox.length], [1, 1]);
+    await pass(1000);
+    assert.equal(S.outbox.length, 0);
+  } finally {
+    globalThis.fetch = real;
+  }
+});

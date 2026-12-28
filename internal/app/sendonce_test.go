@@ -377,11 +377,15 @@ func TestSentOnce(t *testing.T) {
 	defer cancel()
 	s := startServiceDir(t, ctx, t.TempDir())
 	ch := ownChannel(t, s)
+	asked := func(sid string, withFiles, want bool) {
+		t.Helper()
+		if got, err := s.SentOnce(ch, sid, withFiles); err != nil || got != want {
+			t.Fatalf("SentOnce(%s, %v) = %v %v, want %v", sid, withFiles, got, err, want)
+		}
+	}
 	is := func(sid string, want bool) {
 		t.Helper()
-		if got, err := s.SentOnce(ch, sid); err != nil || got != want {
-			t.Fatalf("SentOnce(%s) = %v %v, want %v", sid, got, err, want)
-		}
+		asked(sid, false, want)
 	}
 	is("a", false)
 	if _, err := s.SendMessageOnce(ch, "same words", "", "", "a"); err != nil {
@@ -396,10 +400,46 @@ func TestSentOnce(t *testing.T) {
 		}
 	}
 	is("a", true)
-	if got, err := s.SentOnce("elsewhere", "a"); err != nil || got {
+	if got, err := s.SentOnce("elsewhere", "a", false); err != nil || got {
 		t.Fatalf("in another channel: %v %v", got, err)
 	}
-	if _, err := s.SentOnce(ch, ""); err == nil {
+	if _, err := s.SentOnce(ch, "", false); err == nil {
 		t.Fatal("no id is no question")
+	}
+
+	// Words alone do not answer for the files they were written with. A
+	// message with files answers both ways, and still does once deleted.
+	asked("a", true, false)
+	asked("pic", true, false)
+	pic, err := s.SendAttachment(ch, pngURL(t, 8, 6), 8, 6, "", false, "", "", "look", "", "pic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked("pic", true, true)
+	is("pic", true)
+	if err := s.DeleteMessage(ch, pic.ID); err != nil {
+		t.Fatal(err)
+	}
+	asked("pic", true, true)
+}
+
+// wordsOnly tells the words of a message sent alone from one that has files,
+// whichever way they were sent, and from one with nothing left to tell by.
+func TestWordsOnly(t *testing.T) {
+	for body, want := range map[string]bool{
+		"look":                                    true,
+		"see concord://attach/v1/abc":             true,
+		"![image](concord://attach/v1/abc)":       false,
+		"![image](concord://attach/v2/abc)\nlook": false,
+		"[file](concord://file/v1/abc)":           false,
+		"[file](concord://file/v2/abc)\nlook":     false,
+		"":                                        false,
+	} {
+		if got := wordsOnly(domain.Message{Content: body}); got != want {
+			t.Errorf("wordsOnly(%q) = %v, want %v", body, got, want)
+		}
+	}
+	if wordsOnly(domain.Message{Content: "look", Deleted: true}) {
+		t.Error("a deleted message is not known to be words only")
 	}
 }
