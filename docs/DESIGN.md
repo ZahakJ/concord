@@ -6,6 +6,11 @@ database, and no server that stores your messages. Every guild ("server") is a
 cryptographic group, every message is end-to-end encrypted, and the one piece of
 infrastructure it can use is untrusted by construction.
 
+A page (`docs/SOCIAL.md`, off unless switched on) is the exception a person opts
+into: its sealed posts may be held by a store node that a member runs and the
+page's owner chose, for at most 35 days after the owner's device last touched
+them. The rendezvous holds none of it.
+
 This document is the design paper. It explains what peer-to-peer means for each
 job a server normally does, defines every term the first time it appears, and
 describes each mechanism precisely enough that you could argue with it. It is
@@ -2593,7 +2598,7 @@ Security claims are meaningless without a stated adversary.
 |---|---|
 | Network eavesdropper (Wi-Fi, ISP) | Every hop is Noise- or DTLS-encrypted; payloads are independently MLS- or SRTP-encrypted. They see ciphertext twice over. An off-grid link has no Noise layer; what it exposes is listed below. |
 | A malicious or compromised rendezvous / relay | Never a group member, never an endpoint of the peers' own session. Its worst behaviour toward members is refusal (§6.7); browser guests are the exception below. |
-| "Hack the server" | There is no central store to breach, subpoena, or leak. |
+| "Hack the server" | There is no central store. A member's store node holds sealed pages for the people it admitted; section 6.4 of [SOCIAL.md](SOCIAL.md) lists what its disk yields, which is nothing readable without a reader's device. |
 | Message forgery or tampering | Every message is MLS-authenticated under the group key and signed by the sender's leaf. |
 | Forgery by a member relaying your history | Messages carry their author's own Ed25519 signature over the message and the channel it belongs to, checked against the key the message names — no roster, so it holds years later against an author who has left. A member serving catch-up is a courier, not a witness, and a signature that fails is refused on every lane (§11.2). Unsigned history predating the field is shown as unverified rather than attributed. |
 | A member without manage-guild injecting an emoji or GIF pack | Pack records carry the adding admin's signature, bound to the guild; catch-up refuses one whose signature does not verify or whose author does not hold manage-guild in *your* governance state (§12). |
