@@ -21,16 +21,18 @@ func TestHoldJoinCode(t *testing.T) {
 	if got := b.TakeJoinCode(); got != code {
 		t.Fatalf("took %q", got)
 	}
-	if got := b.TakeJoinCode(); got != "" {
-		t.Fatalf("taken twice: %q", got)
+	// Before sign-in it stays held: a page reloaded mid-setup takes it again.
+	if got := b.TakeJoinCode(); got != code {
+		t.Fatalf("a code taken before sign-in was forgotten: %q", got)
 	}
+	b.heldJoinCode = ""
 	b.HoldJoinCode("concord://channel?id=abc")
 	b.HoldJoinCode("https://example.com/#c=CI1notpersonal")
 	if got := b.TakeJoinCode(); got != "" || told != 1 {
 		t.Fatalf("held %q from a link that is no personal invite (told %d)", got, told)
 	}
 	b.HoldJoinCode(code)
-	b.heldJoinAt = time.Now().Add(-2 * linkCodeTTL)
+	b.heldJoinAt = time.Now().Add(-2 * joinCodeTTL)
 	if got := b.TakeJoinCode(); got != "" {
 		t.Fatalf("a stale code was handed over: %q", got)
 	}
@@ -50,6 +52,7 @@ func TestHoldGuildJoinCode(t *testing.T) {
 		if got := b.TakeJoinCode(); got != code {
 			t.Fatalf("took %q", got)
 		}
+		b.heldJoinCode = "" // what a take after sign-in does
 	}
 	if told != 2 {
 		t.Fatalf("the page was told %d times", told)

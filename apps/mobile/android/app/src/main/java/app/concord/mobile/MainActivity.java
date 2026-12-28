@@ -630,7 +630,8 @@ public class MainActivity extends BridgeActivity {
     // again once the next layouts have settled: the keyboard's height on the
     // page must never be one a missed event left behind.
     private void reassertInsets() {
-        imeGate.end();
+        // A slide that is running gets to finish: its own end says it.
+        if (!imeGate.sliding(System.nanoTime() / 1_000_000L)) imeGate.end();
         forcePushInsets();
         WebView wv = getBridge() != null ? getBridge().getWebView() : null;
         if (wv != null) {

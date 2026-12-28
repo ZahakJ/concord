@@ -4966,7 +4966,9 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	// re-sent and re-parsed all of them.
 	emoji := []EmojiView{}
 	var emojiTag string
-	if ee, err := svc.CustomEmoji(g.ID); err == nil && len(ee) > 0 {
+	// The tag is hashed once per change of the emoji, not per answer (the
+	// store keeps it): 12 MB of pictures were read through on every call.
+	if ee, tag, err := svc.CustomEmojiWithTag(g.ID); err == nil && len(ee) > 0 {
 		for _, e := range ee {
 			ev := EmojiView{Name: e.Name}
 			if !vc.leanEmoji {
@@ -4974,9 +4976,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 			}
 			emoji = append(emoji, ev)
 		}
-		// Hashed once per change of the emoji, not per answer (the store
-		// keeps it): 12 MB of pictures were read through on every call.
-		emojiTag, _ = svc.CustomEmojiTag(g.ID)
+		emojiTag = tag
 	}
 	name := cleanName(g.Name)
 	// A peer DM shows the OTHER member (name + avatar handled UI-side via the

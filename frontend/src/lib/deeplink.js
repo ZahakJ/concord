@@ -119,6 +119,8 @@ function handleURL(url) {
 // the invite waits behind it, and App opens it once nothing is open.
 export function openJoinCode(code) {
   if (!code) return;
+  // The same invite already waiting, or already open: once is enough.
+  if (S.pendingJoinCode === code || (S.modal?.kind === "join" && S.modal.code === code)) return;
   if (S.ready && !S.modal) S.modal = { kind: "join", code };
   else S.pendingJoinCode = code;
 }

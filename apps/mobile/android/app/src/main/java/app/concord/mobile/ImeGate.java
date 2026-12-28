@@ -27,7 +27,7 @@ final class ImeGate {
      * otherwise hold the gate shut for good, and every keyboard after it would
      * publish the height from before: 0, the composer under the keyboard.
      */
-    static final long MAX_SLIDE_MS = 700;
+    static final long MAX_SLIDE_MS = 1500;
 
     private boolean animating;
     private int target = -1; // px; -1 until the end state is known
@@ -57,6 +57,11 @@ final class ImeGate {
 
     boolean animating() {
         return animating;
+    }
+
+    /** A slide is running and young enough to still be believed. */
+    boolean sliding(long now) {
+        return animating && now - preparedAt <= MAX_SLIDE_MS;
     }
 
     /**

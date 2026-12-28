@@ -3771,6 +3771,10 @@ export async function onLogin() {
   backfillGameCovers(); // in the background; on with entries still uncovered
   S.ready = true;
   initEvents();
+  // An invite the OS handed the core before sign-in stays held there until
+  // an account is open (a page reloaded mid-setup still finds it); this take
+  // is the one that forgets it, and opens Join if nothing else has.
+  import("./deeplink.js").then((m) => m.takeHeldJoin());
   // Adopt reads that happened in other sessions/devices BEFORE counting, so
   // badges cleared elsewhere stay cleared here.
   await syncReadState();
@@ -4642,10 +4646,15 @@ export async function selectChannel(id) {
   // else is). The answer was read before some of them were stored, so it
   // must not replace them: a new member's history landing during the fetch
   // left the open channel blank, "Nothing has been said here yet", until a
-  // reload. An arrival is at least as new as the answer's copy of a row.
+  // reload. The answer's copy wins for a row both hold (an edit or delete
+  // whose event was dropped is in it); an arrival older than a full page's
+  // first row stays out, or the paging cursor would skip what lies between.
+  const page = msgs;
   if (S.messages.length) {
-    const byId = new Map(msgs.map((m) => [m.id, m]));
-    for (const m of S.messages) byId.set(m.id, m);
+    const full = page.length >= 200;
+    const byId = new Map();
+    for (const m of S.messages) if (!full || compareSent(m, page[0]) >= 0) byId.set(m.id, m);
+    for (const m of page) byId.set(m.id, m);
     msgs = [...byId.values()].sort(compareSent);
   }
   S.messages = msgs;
@@ -4659,7 +4668,7 @@ export async function selectChannel(id) {
   feedOldest = msgs.length ? msgs[0].sent : "";
   S.feedLoading = false;
   // A short first page means there's nothing older to page back to.
-  S.feedReachedStart = msgs.length < 200;
+  S.feedReachedStart = page.length < 200;
   landFeed(id);
 }
 
@@ -5286,10 +5295,17 @@ function initEvents() {
   on("join-link", () => import("./deeplink.js").then((m) => m.takeHeldJoin()));
   // The core's stream had to drop events for this page (a burst it could not
   // hold: a new member's history landing): read again what is on screen.
+  // Once per burst, and at most every two seconds while one lasts.
   let lostTimer = 0;
+  let lostAt = 0;
   on("events-lost", () => {
-    clearTimeout(lostTimer);
-    lostTimer = setTimeout(catchUpAfterGap, 250);
+    if (lostTimer) return;
+    const wait = Math.max(250, 2000 - (Date.now() - lostAt));
+    lostTimer = setTimeout(() => {
+      lostTimer = 0;
+      lostAt = Date.now();
+      catchUpAfterGap();
+    }, wait);
   });
   // What was written between the unlock's read and the stream opening, or
   // while it was down, came with no announcement this page heard.

@@ -1738,6 +1738,34 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.38 --------------------------------------------------------------
+  {
+    version: "0.69.38",
+    name: "invite-link",
+    async run(k) {
+      // A friend taps the guild's invite link with Concord open: it comes up
+      // at Join with the guild already named, one press from inside.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya] });
+      const code = await maya.rpc("InviteCode", g.id);
+      const env = {
+        ...process.env,
+        CONCORD_HOME: tomas.home,
+        XDG_CONFIG_HOME: path.join(tomas.home, "xdg-config"),
+        CONCORD_WEB_ADDR: `127.0.0.1:${tomas.port}`,
+        CONCORD_NO_OPEN: "1",
+        XDG_RUNTIME_DIR: tomas.runtimeDir(),
+      };
+      for (const theme of k.THEMES) {
+        const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 } });
+        execFileSync(k.world.bin, [`concord://join?c=${code}`], { env, timeout: 15000 });
+        await m.page.getByTestId("join-pasted").waitFor({ timeout: 30000 });
+        const box = await m.dialog().boundingBox();
+        await k.capture(m, "invite-link", { x: box.x - 24, y: box.y - 24, width: box.width + 48, height: box.height + 48 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
   // ---- 0.69.37 --------------------------------------------------------------
   {
     version: "0.69.37",

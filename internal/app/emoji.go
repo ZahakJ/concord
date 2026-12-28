@@ -152,3 +152,16 @@ func emojiRow(guildID string, e domain.CustomEmoji) store.CustomEmojiRow {
 func (s *Service) CustomEmojiTag(guildID string) (string, error) {
 	return s.store.CustomEmojiTag(guildID)
 }
+
+// CustomEmojiWithTag is a guild's emoji and their tag, read together.
+func (s *Service) CustomEmojiWithTag(guildID string) ([]domain.CustomEmoji, string, error) {
+	rows, tag, err := s.store.CustomEmojiWithTag(guildID)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]domain.CustomEmoji, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, domain.CustomEmoji{GuildID: r.GuildID, Name: r.Name, Image: r.Image, Author: r.Author, Sig: r.Sig})
+	}
+	return out, tag, nil
+}

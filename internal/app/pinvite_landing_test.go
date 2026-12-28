@@ -52,8 +52,9 @@ func TestLandingPagePolicy(t *testing.T) {
 		t.Fatal("the page does not withhold the referrer")
 	}
 	// Nothing loads: no src at all, and no href but anchors a person presses
-	// and the data: icon that stops the browser asking for /favicon.ico.
-	if strings.Contains(page, " src=") || strings.Contains(page, "<iframe") || strings.Contains(page, "@import") || regexp.MustCompile(`[^0-9a-z]url\(`).MatchString(page) {
+	// and the data: icon that stops the browser asking for /favicon.ico. A url(#id)
+	// is the mark's own gradient, inside the page.
+	if strings.Contains(page, " src=") || strings.Contains(page, "<iframe") || strings.Contains(page, "@import") || regexp.MustCompile(`[^0-9a-z]url\([^#]`).MatchString(page) {
 		t.Fatal("the page loads something")
 	}
 	for _, m := range regexp.MustCompile(`<link [^>]*>`).FindAllString(page, -1) {

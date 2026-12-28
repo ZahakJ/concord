@@ -1260,6 +1260,30 @@ func (s *Store) forgetEmoji(guildID string) {
 	s.emojiMu.Unlock()
 }
 
+// CustomEmojiWithTag is a guild's emoji and their tag from one reading, so
+// an answer never pairs one set's pictures with another set's tag.
+func (s *Store) CustomEmojiWithTag(guildID string) ([]CustomEmojiRow, string, error) {
+	for i := 0; ; i++ {
+		s.emojiMu.Lock()
+		gen := s.emojiGen[guildID]
+		s.emojiMu.Unlock()
+		rows, err := s.CustomEmoji(guildID)
+		if err != nil {
+			return nil, "", err
+		}
+		tag, err := s.CustomEmojiTag(guildID)
+		if err != nil {
+			return nil, "", err
+		}
+		s.emojiMu.Lock()
+		same := s.emojiGen[guildID] == gen
+		s.emojiMu.Unlock()
+		if same || i == 3 {
+			return rows, tag, nil
+		}
+	}
+}
+
 // CustomEmojiTag is a short hash over a guild's custom emoji, names and
 // pictures, that changes whenever any of them does; "" for a guild with none.
 // Every guild-list answer carries it, and a big guild's pictures run to
@@ -1304,6 +1328,7 @@ func (s *Store) CustomEmojiTag(guildID string) (string, error) {
 func (s *Store) CustomEmoji(guildID string) ([]CustomEmojiRow, error) {
 	s.emojiMu.Lock()
 	cached, ok := s.emoji[guildID]
+	gen := s.emojiGen[guildID]
 	s.emojiMu.Unlock()
 	if ok {
 		return append([]CustomEmojiRow(nil), cached...), nil
@@ -1325,10 +1350,13 @@ func (s *Store) CustomEmoji(guildID string) ([]CustomEmojiRow, error) {
 		return nil, err
 	}
 	s.emojiMu.Lock()
-	if s.emoji == nil {
-		s.emoji = map[string][]CustomEmojiRow{}
+	// Kept only if no save or delete came in while the rows were read.
+	if s.emojiGen[guildID] == gen {
+		if s.emoji == nil {
+			s.emoji = map[string][]CustomEmojiRow{}
+		}
+		s.emoji[guildID] = out
 	}
-	s.emoji[guildID] = out
 	s.emojiMu.Unlock()
 	return append([]CustomEmojiRow(nil), out...), nil
 }

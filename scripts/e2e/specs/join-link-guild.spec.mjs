@@ -47,6 +47,9 @@ test("a guild invite link from a cold start with no account lands in the guild",
     const note = a.page.getByTestId("first-run-invite");
     await note.waitFor({ timeout: 15000 });
     assert.ok((await note.textContent()).includes("Harbor"), "first run names the guild");
+    // A reload before the account exists keeps the invite (walkthrough 0.69.38).
+    await a.page.reload({ waitUntil: "domcontentloaded" });
+    await note.waitFor({ timeout: 15000 });
     const name = a.page.getByRole("textbox", { name: "Your name" });
     assert.equal(await name.count(), 1, "a guild invite still asks a name (no persona brings one)");
     if (out) await a.screenshot(path.join(out, `guild-link-first-run-${form}.png`));
@@ -118,18 +121,18 @@ test("a guild invite link reaches a running app, and a typed code stays in its b
   await app.page.getByRole("button", { name: "Join with an invite code" }).first().click();
   const box = app.dialog().getByRole("textbox", { name: "Invite code" });
   await box.click();
-  // In chunks, the way a person copies it off another screen. The preview
-  // can read the guild long before the code ends; the box must stay.
-  let previewed = false;
+  // In chunks, the way a person copies it off another screen. The box must
+  // stay, and a code not yet whole must not read as an invitation to step in.
   for (let i = 0; i < code.length; i += 7) {
     await box.pressSequentially(code.slice(i, i + 7), { delay: 1 });
     if (i + 7 < code.length) {
       assert.ok(await box.isVisible(), `the box folded away after ${i + 7} of ${code.length} characters`);
       assert.equal(await app.dialog().getByTestId("join-pasted").count(), 0, "the box gave way to the summary mid-code");
-      previewed ||= (await app.dialog().getByText("Harbor").count()) > 0;
+      assert.equal(await app.dialog().getByText("You're invited — step in.").count(), 0, `a code cut at ${i + 7} reads as whole`);
     }
   }
-  assert.ok(previewed, "the preview never showed while the code was typed");
+  await app.dialog().getByText("You're invited — step in.").waitFor({ timeout: 5000 });
+  assert.ok(await box.isVisible(), "the typed code folded away once whole");
   assert.equal(await box.inputValue(), code, "the typed code was cut");
   await app.dialog().getByRole("button", { name: "Join", exact: true }).click();
   await waitFor(async () => (await carol.guilds()).some((x) => x.name === "Harbor"), { timeout: 90000, message: "the join" });

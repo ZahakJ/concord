@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0PwNI7qe1jBTRzQj8PHrPXQcZDtJmgz0S0Q0dtGTAPk='; style-src 'sha256-E5bPxe76nKL0KUGrJLx4usZHYbn6iI1e5pXKWS2Du+g='; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Hcq0Nh7gTLlJKAR5j33ZKascqC5GJ0HOrMm3R8V0Ztc='; style-src 'sha256-E5bPxe76nKL0KUGrJLx4usZHYbn6iI1e5pXKWS2Du+g='; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
@@ -60,7 +60,7 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
     </div>
 
     <div class="card step">
-      <span class="num">2</span>
+      <span class="num" id="open-num">2</span>
       <div class="body">
         <h2>Open your invite</h2>
         <a class="btn primary" id="open" href="#">Open Concord</a>
@@ -102,7 +102,8 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
   function decode(code) {
     var guild = /^CI1[A-Za-z0-9_-]{20,4093}$/.test(code);
     if (!guild && !/^CP1[A-Za-z0-9_-]{40,2045}$/.test(code)) return null;
-    var b = b64url(code.slice(3)), p = 0;
+    var b, p = 0;
+    try { b = b64url(code.slice(3)); } catch (e) { return null; }
     function byte() { if (p >= b.length) throw 0; return b[p++]; }
     function uvarint() {
       var x = 0, mul = 1;
@@ -173,6 +174,7 @@ h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;over
     : "";
   if (os === "iOS") {
     $("ios").hidden = false;
+    $("open-num").textContent = "1";
     if (until) $("ios-until").textContent = " It stays valid until " + until + ".";
     $("get").hidden = true;
   } else if (os) {

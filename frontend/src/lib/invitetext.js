@@ -27,6 +27,10 @@ export function inviteText(guildName, code) {
 // trimmed, unchanged, for the core to judge.
 export function inviteCodeIn(text) {
   const t = String(text || "").trim();
+  // A code on its own that picked up line breaks or spaces on the way (a
+  // chat app wrapping it, a copy off another screen) is still the code.
+  const joined = t.replace(/\s+/g, "");
+  if (/^C[IP]1[A-Za-z0-9_-]{8,}$/.test(joined)) return joined;
   let best = "";
   for (const m of t.matchAll(/C[IP]1[A-Za-z0-9_-]{8,}/g)) if (m[0].length > best.length) best = m[0];
   if (best) return best;
@@ -59,6 +63,67 @@ function uvarint(b, i) {
 // the first two fields; the server remains the authority on validity — a
 // decode failure here never blocks joining, it just means no preview.
 export function peekInvite(t) {
+  const r = peekRaw(t);
+  // The name comes from whoever made the code, now often through a link any
+  // page can open: no control or direction characters, one line, and short,
+  // as the core cleans a guild's name.
+  if (r) r.name = cleanInviteName(r.name);
+  return r;
+}
+
+export function cleanInviteName(name) {
+  const t = String(name || "")
+    .replace(/\s+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .trim();
+  const chars = [...t];
+  return chars.length > 64 ? chars.slice(0, 64).join("") + "…" : t;
+}
+
+// wholeBody reports whether the rest of a code's body, after the guild's
+// name, is all there and ends where it should (internal/app/invitecode.go,
+// pinvite.go): the host, its addresses, the rendezvous list, the circuit
+// mask, and for a personal invite its seed and expiry. The preview reads only
+// the first fields, so a code cut short still names its guild; this is what
+// tells the person it is not whole before they press Join.
+function wholeBody(b, j, personal) {
+  try {
+    const byte = () => {
+      if (j >= b.length) throw new Error("short");
+      j++;
+    };
+    const bytes = () => {
+      let n;
+      [n, j] = uvarint(b, j);
+      if (j + n > b.length) throw new Error("short");
+      j += n;
+    };
+    byte();
+    bytes(); // the host's peer id
+    for (let k = 0; k < 2; k++) {
+      let n;
+      [n, j] = uvarint(b, j);
+      if (n > 64) return false;
+      for (let q = 0; q < n; q++) {
+        byte();
+        bytes();
+      }
+    }
+    if (personal) {
+      [, j] = uvarint(b, j); // circuit mask
+      if (j + 32 > b.length) return false;
+      j += 32; // seed
+      [, j] = uvarint(b, j); // expiry
+    } else if (j < b.length) {
+      [, j] = uvarint(b, j); // circuit mask, on codes made since it existed
+    }
+    return j === b.length;
+  } catch {
+    return false;
+  }
+}
+
+function peekRaw(t) {
   try {
     // A personal invite ("CP1", PERSONAL-INVITES 2.2) is a version byte
     // and then the same body, so the same two fields lead it.
@@ -81,11 +146,11 @@ export function peekInvite(t) {
       let nlen;
       [nlen, i] = uvarint(b, i);
       if (i + nlen > b.length) return null;
-      return { id: gid, name: new TextDecoder().decode(b.slice(i, i + nlen)), personal };
+      return { id: gid, name: new TextDecoder().decode(b.slice(i, i + nlen)), personal, whole: wholeBody(b, i + nlen, personal) };
     }
     if (t.length > 80 && !/\s/.test(t)) {
       const j = JSON.parse(new TextDecoder().decode(b64url(t)));
-      if (j && typeof j.g === "string" && j.g && j.p) return { id: j.g, name: j.n || "" };
+      if (j && typeof j.g === "string" && j.g && j.p) return { id: j.g, name: j.n || "", whole: true };
     }
   } catch {
     /* not a decodable code */

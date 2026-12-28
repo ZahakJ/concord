@@ -177,7 +177,7 @@ func (b *Bridge) TakeLinkCode() string {
 
 // HoldJoinCode keeps the invite from a concord://join link the OS opened
 // (PERSONAL-INVITES 4.3), for the page to take once: a personal invite, or a
-// guild invite (CI1). Memory only, for linkCodeTTL at most. Only what the
+// guild invite (CI1). Memory only, for joinCodeTTL at most. Only what the
 // landing page itself accepts is held, CP1 and 40 to 2045 base64url
 // characters, or a CI1 code that decodes whole; anything else is dropped.
 // Reports whether the code was kept. The page only fills in the Join dialog
@@ -215,15 +215,27 @@ func wellFormedPersonalCode(c string) bool {
 
 var personalCodeRe = regexp.MustCompile(`^CP1[A-Za-z0-9_-]+$`)
 
-// TakeJoinCode hands the held personal invite over once, and forgets it.
+// joinCodeTTL: how long an invite the OS opened waits for the person. A
+// newcomer installs Concord, comes back to the invite page, taps the link
+// and may make the account much later; ten minutes lost it (walkthrough
+// 0.69.38).
+var joinCodeTTL = 24 * time.Hour
+
+// TakeJoinCode hands the held invite over, and forgets it once an account is
+// open. Before that (the first-run or unlock screen) it stays held, so a page
+// that reloads mid-setup still has it; the page takes it again after sign-in
+// (Login.svelte), which is the take that forgets.
 func (b *Bridge) TakeJoinCode() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.heldJoinCode
-	if time.Since(b.heldJoinAt) > linkCodeTTL {
+	if time.Since(b.heldJoinAt) > joinCodeTTL {
 		c = ""
+		b.heldJoinCode = ""
 	}
-	b.heldJoinCode = ""
+	if b.svc != nil {
+		b.heldJoinCode = ""
+	}
 	return c
 }
 
@@ -231,7 +243,7 @@ const contactLinkPrefix = "concord://contact?c="
 
 // holdContactCode keeps a contact link (concord://contact?c=CC1…) the OS
 // opened, in a slot of its own so it never replaces a personal invite that
-// waits, for the page to take once. Memory only, for linkCodeTTL at most, and
+// waits, for the page to take once. Memory only, for joinCodeTTL at most, and
 // only a well-formed CC1 code of bounded length.
 func (b *Bridge) holdContactCode(code string) bool {
 	if !wellFormedContactCode(code) {
@@ -260,7 +272,7 @@ func (b *Bridge) TakeContactCode() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.heldContactCode
-	if time.Since(b.heldContactAt) > linkCodeTTL {
+	if time.Since(b.heldContactAt) > joinCodeTTL {
 		c = ""
 	}
 	b.heldContactCode = ""

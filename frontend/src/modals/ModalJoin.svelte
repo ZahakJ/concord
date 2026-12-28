@@ -46,7 +46,9 @@
   const failure = $derived(showError ? joinFailure(error) : null);
   // A refusal that is not the code's fault keeps the preview: the person
   // should still see which guild the code is for.
-  const ready = $derived(!!preview && !failure?.field);
+  // A code cut short still names its guild (the preview reads its first
+  // fields only); it is ready only when the whole code is there.
+  const ready = $derived(!!preview && preview.whole !== false && !failure?.field);
   // A guild this device is already a member of (and not thrown out of).
   const already = $derived(preview ? S.guilds.find((g) => g.id === preview.id && !g.evicted) : null);
 
@@ -153,9 +155,14 @@
   <div class="actions">
     <!-- Beside the buttons, not over the text: inside the field it covered
          the code it was pasting. -->
-    <button class="ghost paste" title="Paste from clipboard" aria-label="Paste from clipboard" onclick={paste}>
-      <Icon name="download" size={13} /> Paste
-    </button>
+    <!-- Not while the summary stands for a whole invitation already here. -->
+    {#if !(ready && whole && !editing && !failure)}
+      <button class="ghost paste" title="Paste from clipboard" aria-label="Paste from clipboard" onclick={paste}>
+        <Icon name="download" size={13} /> Paste
+      </button>
+    {:else}
+      <span class="paste" aria-hidden="true"></span>
+    {/if}
     <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <!-- The decoder is a preview, not a gate: an undecodable code can still be
          submitted and judged by the server, so a peek bug can't lock anyone out. -->

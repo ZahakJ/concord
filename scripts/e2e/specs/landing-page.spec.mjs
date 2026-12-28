@@ -111,9 +111,11 @@ test("the landing page shows the invite, hands it to the app, and sends nothing"
     assert.equal(await gp.locator("#lead").textContent(), "You're invited to");
     assert.equal(await gp.locator("#until").textContent(), "Anyone with this link can join.");
     assert.equal(await gp.locator("#open").getAttribute("href"), `concord://join?c=${GUILD_CODE}`);
-    await gp.goto(`${base}/concord/j/#c=${GUILD_CODE.slice(0, 30)}`);
-    await gp.reload();
-    assert.ok(await gp.locator("#bad").isVisible(), "a cut guild code reads as a whole invite");
+    for (const n of [30, 40, 41, 42]) {
+      await gp.goto(`${base}/concord/j/#c=${GUILD_CODE.slice(0, n)}`);
+      await gp.reload();
+      assert.ok(await gp.locator("#bad").isVisible(), `a guild code cut at ${n} did not say the link is incomplete`);
+    }
     if (out) {
       await gp.goto(`${base}/concord/j/#c=${GUILD_CODE}`);
       await gp.reload();
