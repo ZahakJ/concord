@@ -146,3 +146,9 @@ func emojiRow(guildID string, e domain.CustomEmoji) store.CustomEmojiRow {
 		Author: e.Author, Sig: e.Sig,
 	}
 }
+
+// CustomEmojiTag changes whenever any of a guild's custom emoji does (name
+// or picture); "" for a guild with none. Worked out once per change.
+func (s *Service) CustomEmojiTag(guildID string) (string, error) {
+	return s.store.CustomEmojiTag(guildID)
+}

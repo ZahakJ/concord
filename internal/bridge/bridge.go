@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -4955,19 +4954,16 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	emoji := []EmojiView{}
 	var emojiTag string
 	if ee, err := svc.CustomEmoji(g.ID); err == nil && len(ee) > 0 {
-		h := sha256.New()
 		for _, e := range ee {
 			ev := EmojiView{Name: e.Name}
 			if !vc.leanEmoji {
 				ev.Image = e.Image
 			}
 			emoji = append(emoji, ev)
-			h.Write([]byte(e.Name))
-			h.Write([]byte{0})
-			h.Write([]byte(e.Image))
-			h.Write([]byte{0})
 		}
-		emojiTag = hex.EncodeToString(h.Sum(nil)[:8])
+		// Hashed once per change of the emoji, not per answer (the store
+		// keeps it): 12 MB of pictures were read through on every call.
+		emojiTag, _ = svc.CustomEmojiTag(g.ID)
 	}
 	name := cleanName(g.Name)
 	// A peer DM shows the OTHER member (name + avatar handled UI-side via the

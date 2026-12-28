@@ -130,3 +130,36 @@ func TestCustomEmojiCacheFollowsWrites(t *testing.T) {
 		t.Fatalf("caller's slice leaked into the cache: %q", got)
 	}
 }
+
+// The emoji tag is worked out once per change, and every write moves it.
+func TestCustomEmojiTagFollowsWrites(t *testing.T) {
+	st := sidebarStore(t)
+	tag := func() string {
+		t.Helper()
+		v, err := st.CustomEmojiTag("g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if got := tag(); got != "" {
+		t.Fatalf("no emoji: tag %q", got)
+	}
+	_ = st.SaveCustomEmoji(CustomEmojiRow{GuildID: "g", Name: "a", Image: "1"})
+	t1 := tag()
+	if t1 == "" || tag() != t1 {
+		t.Fatalf("tag not stable: %q", t1)
+	}
+	if _, cached := st.emojiTag["g"]; !cached {
+		t.Fatal("tag not kept")
+	}
+	_ = st.SaveCustomEmoji(CustomEmojiRow{GuildID: "g", Name: "a", Image: "2"})
+	t2 := tag()
+	if t2 == t1 || t2 == "" {
+		t.Fatalf("picture change kept the tag: %q", t2)
+	}
+	_ = st.DeleteCustomEmoji("g", "a")
+	if got := tag(); got != "" {
+		t.Fatalf("after delete: %q", got)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -61,8 +62,10 @@ type Store struct {
 	// guild's set on each refresh, and each set is a handful of inline images
 	// tens of kilobytes apiece; the rows only change through SaveCustomEmoji
 	// and DeleteCustomEmoji, which drop the guild's entry.
-	emojiMu sync.Mutex
-	emoji   map[string][]CustomEmojiRow
+	emojiMu  sync.Mutex
+	emoji    map[string][]CustomEmojiRow
+	emojiTag map[string]string
+	emojiGen map[string]uint64 // bumped by every save or delete of a guild's emoji
 
 	// pvol holds data cells between their disk writes (panelvolatile.go).
 	pvol panelVolatile
@@ -1249,7 +1252,51 @@ func (s *Store) DeleteCustomEmoji(guildID, name string) error {
 func (s *Store) forgetEmoji(guildID string) {
 	s.emojiMu.Lock()
 	delete(s.emoji, guildID)
+	delete(s.emojiTag, guildID)
+	if s.emojiGen == nil {
+		s.emojiGen = map[string]uint64{}
+	}
+	s.emojiGen[guildID]++
 	s.emojiMu.Unlock()
+}
+
+// CustomEmojiTag is a short hash over a guild's custom emoji, names and
+// pictures, that changes whenever any of them does; "" for a guild with none.
+// Every guild-list answer carries it, and a big guild's pictures run to
+// megabytes, so it is worked out once per change rather than per call.
+func (s *Store) CustomEmojiTag(guildID string) (string, error) {
+	s.emojiMu.Lock()
+	t, ok := s.emojiTag[guildID]
+	gen := s.emojiGen[guildID]
+	s.emojiMu.Unlock()
+	if ok {
+		return t, nil
+	}
+	rows, err := s.CustomEmoji(guildID)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) > 0 {
+		h := sha256.New()
+		for _, e := range rows {
+			h.Write([]byte(e.Name))
+			h.Write([]byte{0})
+			h.Write([]byte(e.Image))
+			h.Write([]byte{0})
+		}
+		t = hex.EncodeToString(h.Sum(nil)[:8])
+	}
+	s.emojiMu.Lock()
+	// Kept only if no save or delete came in between: that one's tag would
+	// be stale from the start.
+	if s.emojiGen[guildID] == gen {
+		if s.emojiTag == nil {
+			s.emojiTag = map[string]string{}
+		}
+		s.emojiTag[guildID] = t
+	}
+	s.emojiMu.Unlock()
+	return t, nil
 }
 
 // CustomEmoji returns a guild's custom emoji, ordered by name. The slice is the
