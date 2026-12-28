@@ -1738,6 +1738,31 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.36 --------------------------------------------------------------
+  {
+    version: "0.69.36",
+    name: "formatted-rows",
+    async run(k) {
+      // A few formatted messages in the book club's channel, drawn as they
+      // always were: a quote, a list, code, a link with its site beside it.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const general = g.allChannels[0];
+      await maya.send(general.id, "> The book is a bit of a trap, Le Guin said, and she was right.\nWho is bringing **The Dispossessed** on Thursday?");
+      await tomas.send(general.id, "Me. Also on the list:\n- *Always Coming Home*\n- `The Lathe of Heaven` (the short one)\n- [the reading guide](https://www.ursulakleguin.com/)");
+      await maya.send(general.id, "Perfect. Doors at seven.");
+      for (const theme of k.THEMES) {
+        const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await m.openChannel(general.name, "Night Owls");
+        await m.page.getByText("Doors at seven.").waitFor();
+        const first = await m.messageRow("The book is a bit of a trap").boundingBox();
+        const last = await m.messageRow("Doors at seven.").boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        await k.capture(m, "formatted-rows", { x: feed.x, y: first.y - 10, width: feed.width, height: last.y + last.height - first.y + 20 }, { settle: 700 });
+        await m.close();
+      }
+    },
+  },
   // ---- 0.69.26 --------------------------------------------------------------
   {
     version: "0.69.26",
