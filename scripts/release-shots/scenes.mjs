@@ -25,6 +25,53 @@ async function joinVoice(app, guild, channel) {
 
 export const SCENES = [
   {
+    version: "0.69.39",
+    name: "member-history",
+    async run(k) {
+      // Night Owls came over from Discord with its old messages, and #general
+      // is still mirrored from there. Lina joins after the mirror has been
+      // running and sees what came before her: the archive, the mirrored
+      // rows under their authors' names, and the composer saying the
+      // conversation is still on Discord.
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const dir = path.join(k.world.dir, "export");
+      writeExport(dir);
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+      await k.waitFor(async () => {
+        const s = await maya.rpc("ChronicleImportStatus", job);
+        if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+        return !s.running && s.phase !== "scanning";
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      const general = g.channels["general"];
+      await maya.rpc("SetBridgePolicy", g.id, JSON.stringify({
+        bridge: tomas.fingerprint, net: "discord", space: "1101234567890123456", spaceName: "Night Owls", state: "on", auto: "ask",
+        rooms: [{ channel: general, remote: "1101234567890999999", mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
+      }));
+      await k.waitFor(async () => (await tomas.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "the bridge to hold the policy" });
+      const said = [
+        ["Inés", "Finished it on the train. The last chapter is a whole other book."],
+        ["Kofi", "Same night as usual? I'll bring the good tea."],
+      ];
+      for (const [i, [name, text]] of said.entries()) {
+        await tomas.rpc("E2ESendMirrored", general, text, JSON.stringify({ net: "discord", mid: `120123456789012300${i}`, pid: String(i + 1).repeat(32).slice(0, 32), name, t: Date.now() - (2 - i) * 60000 }), `shot-${i}`);
+      }
+      const code = await maya.rpc("InviteCode", g.id);
+      await lina.rpc("JoinViaInvite", code);
+      await k.waitFor(async () => (await lina.rpc("ChronicleInfo", g.id))?.id, { timeout: 90000, message: "Lina to hold the archive" });
+      await k.waitFor(async () => (await lina.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "Lina to hold the mirror policy" });
+      await k.waitFor(async () => (await lina.messages(general)).some((m) => m.content === said[1][1]), { timeout: 90000, message: "Lina to hold the mirrored rows" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(lina, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls", { readOnly: true });
+        await m.page.getByText(said[1][1]).first().waitFor({ timeout: 60000 });
+        await m.page.locator(".locked-strip").first().waitFor({ timeout: 30000 });
+        await k.capture(m, "member-history", { x: 0, y: 0, width: 1280, height: 900 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.34",
     name: "aurora-steady",
     async run(k) {
