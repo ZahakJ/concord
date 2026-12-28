@@ -3962,6 +3962,15 @@
   :global(:root[data-platform="android"]) .app.offline-shift {
     padding-top: 0;
   }
+  /* A phone in landscape with the keyboard up has about a hundred pixels
+     left: the conversation's header gives its room to the line being typed
+     and the last message, until the keyboard goes (lib/kbinset.js). */
+  :global(:root[data-platform="android"][data-kb-tight="1"]) .app :global(.chat-head) {
+    display: none;
+  }
+  :global(:root[data-platform="android"][data-kb-tight="1"]) .app :global(.composer) {
+    padding-bottom: var(--sp-1);
+  }
   /* Room for the offline bar. Shifting the whole shell rather than overlaying
      it is the entire point: the header underneath stays usable. */
   .app.offline-shift {
