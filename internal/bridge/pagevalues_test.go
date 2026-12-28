@@ -104,6 +104,25 @@ func TestClaimSendsOneTabAtATime(t *testing.T) {
 	if c["s2"].Tab != "tab-a" {
 		t.Fatalf("lapsed claim kept: %v", c)
 	}
+	// Unless its page is still attached: hidden, it cannot renew in time.
+	old := SendClaim{Tab: "tab-c", At: time.Now().Add(-sendClaimTTL - time.Second).UnixMilli()}
+	b.AttachClient("tab-c")
+	b.mu.Lock()
+	b.sendClaims["s4"] = old
+	b.mu.Unlock()
+	c, _ = b.ClaimSends("tab-a", []string{"s4"}, nil, false)
+	if c["s4"].Tab != "tab-c" || c["s4"].At <= old.At {
+		t.Fatalf("an attached page lost its claim: %v", c)
+	}
+	// Gone, it lapses like any other.
+	b.DropClient("tab-c")
+	b.mu.Lock()
+	b.sendClaims["s4"] = old
+	b.mu.Unlock()
+	c, _ = b.ClaimSends("tab-a", []string{"s4"}, nil, false)
+	if c["s4"].Tab != "tab-a" {
+		t.Fatalf("a page that is gone kept its claim: %v", c)
+	}
 	if err := b.Logout(); err != nil {
 		t.Fatal(err)
 	}

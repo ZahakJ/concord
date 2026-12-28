@@ -5,6 +5,7 @@
 // Split out of outbox.svelte.js the way the importer is split from the job that
 // runs it: this half has no state, no network and no runes, so it can be tested
 // in plain node — and both of the rules in it were bugs before they were rules.
+import { splitBody } from "./editbody.js";
 
 // unsettled: of `entries`, the ones the feed should still draw given the
 // messages the channel already holds.
@@ -172,12 +173,17 @@ export function goneLine(files) {
 }
 
 // landedWithFiles: did the message these words belonged to reach the channel
-// after all, files and all? The words end it, after its files' tokens.
-export function landedWithFiles(messages, me, caption, since) {
+// after all, files and all? It is then its files' tokens and, on the next line,
+// exactly these words (withText in internal/app/attach.go). A caption that only
+// ends with them is another message.
+export function landedWithFiles(messages, me, body, since) {
   const from = (since || 0) - 5000;
-  return (messages || []).some(
-    (m) => m.sender === me && !m.deleted && Date.parse(m.sent) >= from && /concord:\/\/(attach|file)\//.test(m.content || "") && m.content.endsWith(caption),
-  );
+  const end = `\n${body}`;
+  return (messages || []).some((m) => {
+    if (m.sender !== me || m.deleted || !(Date.parse(m.sent) >= from) || !m.content?.endsWith(end)) return false;
+    const before = m.content.slice(0, -end.length);
+    return /concord:\/\/(attach|file)\//.test(before) && !splitBody(before).text;
+  });
 }
 
 // claimedElsewhere: is this row being sent by another open tab right now?
@@ -194,14 +200,21 @@ export function restorable(rows, claims, tab, now = Date.now()) {
   );
 }
 
-// toStore: what this tab writes down. Its own rows, plus any row already
-// written down that another open tab is still sending, which this tab never
-// took on and must not erase.
-export function toStore(mine, stored, claims, tab, now = Date.now()) {
-  const own = new Set(mine.map((e) => e.sendId).filter(Boolean));
-  const theirs = (Array.isArray(stored) ? stored : []).filter(
-    (e) => e && e.sendId && !own.has(e.sendId) && claimedElsewhere(claims, e.sendId, tab, now),
-  );
+// lapseIn: how long until the first of these rows, all claimed by other pages,
+// may be nobody's. A little over, so the core has let the claim go by then, and
+// never longer than a claim lasts, should this device's clock differ from the
+// core's.
+export function lapseIn(rows, claims, now = Date.now()) {
+  const first = Math.min(...rows.map((e) => claims[e.sendId].at + CLAIM_TTL_MS - now));
+  return Math.min(CLAIM_TTL_MS, Math.max(0, first)) + 1000;
+}
+
+// toStore: what this tab writes down. Its own rows, plus every row already
+// written down that it never had (`taken`: the sendIds it did). Whether that
+// row's page is still sending it makes no difference: if the page died, what
+// is written down is the only copy of the words.
+export function toStore(mine, stored, taken) {
+  const theirs = (Array.isArray(stored) ? stored : []).filter((e) => e?.sendId && !taken.has(e.sendId));
   return [...mine, ...theirs];
 }
 

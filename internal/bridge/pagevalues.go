@@ -87,7 +87,8 @@ const (
 // lock it releases the ids in release that tab holds (all it holds, with
 // all), claims the ids in claim that no other tab holds, and returns the
 // whole table: a page reads its grants there. A claim older than
-// sendClaimTTL is nobody's.
+// sendClaimTTL is nobody's, unless its page is still attached: a browser holds
+// a hidden page's timers back to one a minute, too slow for it to renew.
 func (b *Bridge) ClaimSends(tab string, claim, release []string, all bool) (map[string]SendClaim, error) {
 	if _, err := b.service(); err != nil {
 		return nil, err
@@ -102,7 +103,10 @@ func (b *Bridge) ClaimSends(tab string, claim, release []string, all bool) (map[
 		b.sendClaims = map[string]SendClaim{}
 	}
 	for id, c := range b.sendClaims {
-		if now.Sub(time.UnixMilli(c.At)) >= sendClaimTTL {
+		if b.clientStreams[c.Tab] > 0 {
+			c.At = now.UnixMilli()
+			b.sendClaims[id] = c
+		} else if now.Sub(time.UnixMilli(c.At)) >= sendClaimTTL {
 			delete(b.sendClaims, id)
 		}
 	}

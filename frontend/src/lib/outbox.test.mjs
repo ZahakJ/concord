@@ -16,6 +16,7 @@ import {
   landedWithFiles,
   restorable,
   toStore,
+  lapseIn,
   landedSince,
   CLAIM_TTL_MS,
 } from "./outbox.js";
@@ -162,6 +163,12 @@ eq(alreadySaid([msg("ok", ME, { deleted: true })], ME, "ok"), 0, "…and not del
   eq(landedWithFiles([m(`${tok}\nmy words`, "2026-12-27T09:00:00Z")], ME, "my words", at), false, "an older one");
   eq(landedWithFiles([m(`${tok}\nmy words`, undefined, { sender: "x" }), m(`${tok}\nmy words`, undefined, { deleted: true })], ME, "my words", at), false, "somebody else's, or deleted");
   eq(landedWithFiles(null, ME, "my words", at), false, "nothing there");
+  // A later picture message that only ends with the saved words is another one.
+  eq(landedWithFiles([m(`${tok}\nlook ok`)], ME, "ok", at), false, "words that end the same");
+  eq(landedWithFiles([m(`${tok}\nlook\nok`)], ME, "ok", at), false, "words whose last line is the same");
+  eq(landedWithFiles([m(`${tok}\n${tok}\nok`)], ME, "ok", at), true, "an album");
+  eq(landedWithFiles([m(`[file](concord://file/v2/ab/cd)\nLarge file. Update Concord to open it.\nok`)], ME, "ok", at), true, "a large file, with the line older builds show");
+  eq(landedWithFiles([m(`${tok}\n[t](concord://t/v1/9)ok`)], ME, "[t](concord://t/v1/9)ok", at), true, "words with a stamp in front");
 }
 
 // The check a restored `handed` row gets before it is sent again: did the
@@ -190,11 +197,16 @@ eq(alreadySaid([msg("ok", ME, { deleted: true })], ME, "ok"), 0, "…and not del
   };
   eq(restorable(stored, claims, "me", now).map((e) => e.id).join(","), "b,c,d", "another open tab's row is left to it");
   eq(restorable(stored, {}, "me", now).length, 4, "with no claims every row comes back");
+  const taken = new Set(["s-m", "s-b", "s-c"]);
   eq(
-    toStore([row("mine", "s-m")], stored, claims, "me", now).map((e) => e.id).join(","),
+    toStore([row("mine", "s-m")], stored, taken).map((e) => e.id).join(","),
     "mine,a",
-    "writing down this tab's rows keeps the one another tab is sending",
+    "writing down this tab's rows keeps the one it never had, claimed or not",
   );
+  eq(toStore([], null, taken).length, 0, "nothing written down yet");
+  eq(lapseIn([stored[0]], claims, now), CLAIM_TTL_MS, "looked at again just after its claim lapses");
+  eq(lapseIn([stored[0], stored[2]], { ...claims, "s-c": { tab: "x", at: now - 40000 } }, now), 6000, "the first of them");
+  eq(lapseIn([stored[0]], { "s-a": { tab: "other", at: now + 1e9 } }, now), CLAIM_TTL_MS + 1000, "never later than a claim lasts, whatever the clocks say");
 }
 
 if (failures) {

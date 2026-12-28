@@ -299,6 +299,77 @@ test("the page goes away with a picture on its way: the words come back, and wai
   await waitFor(async () => (await a.page.locator(".pmsg").count()) === 0, { message: "the row to settle" });
 });
 
+// A crash gives nothing back: the page's claim on the message stands until it
+// lapses. Android rebuilds the page after one with the core still running.
+test("the page crashes with a picture on its way: the words come back once its claim lapses", async ({ world, assert, step, waitFor }) => {
+  const { alice, a, general } = await setup(world);
+  const [one] = photos(world.dir, 1);
+  await slowReads(a.page, 60_000);
+  await a.attach(one);
+  await a.composer().fill("Do not lose this");
+  await a.composer().press("Enter");
+  await a.page.locator(".pmsg").waitFor();
+  await a.page.evaluate(() => window.__concordPageStore?.flush?.());
+  const crashed = a.page.waitForEvent("crash");
+  a.page.goto("chrome://crash").catch(() => {});
+  await crashed;
+
+  step("a new page a moment later, and a message from it");
+  a.page = await a.ctx.newPage();
+  await a.unlock();
+  await a.openChannel("general", "Photos");
+  await a.composer().fill("hello again");
+  await a.composer().press("Enter");
+  await alice.waitForMessage(general, "hello again");
+
+  step("past the claim");
+  const row = a.page.locator(".pmsg.failed");
+  await row.waitFor({ timeout: 70_000 });
+  const said = await row.innerText();
+  assert.ok(said.includes("Do not lose this") && said.includes("picture with it is gone"), said);
+  await a.composer().fill("and again");
+  await a.composer().press("Enter");
+  await alice.waitForMessage(general, "and again");
+  await waitFor(async () => (await a.page.locator(".pmsg:not(.failed)").count()) === 0);
+  assert.equal(await row.count(), 1, "still there");
+  assert.equal((await alice.messages(general)).filter((m) => m.content.includes("Do not lose")).length, 0, "nothing went by itself");
+});
+
+// The first page renews nothing here, as one long hidden cannot in time.
+test("a picture that failed in one page is not called gone in another, and Retry sends it", async ({ world, assert, step }) => {
+  const [alice] = await world.peers(1);
+  const g = await world.guild({ name: "Photos", members: [alice] });
+  const a = await alice.open({
+    init: () => {
+      const every = window.setInterval;
+      window.setInterval = (fn, ms, ...rest) => (ms === 15000 ? 0 : every(fn, ms, ...rest));
+    },
+  });
+  await a.openChannel("general", "Photos");
+  let broken = true;
+  await a.page.route("**/rpc", (route) =>
+    broken && (route.request().postData() || "").includes('"SendAttachment"') ? route.fulfill({ json: { error: "the picture didn't arrive whole" } }) : route.continue(),
+  );
+  await a.attach(...photos(world.dir, 1));
+  await a.composer().fill("Still here");
+  await a.composer().press("Enter");
+  const row = a.page.locator(".pmsg.failed");
+  await row.waitFor();
+  await a.page.evaluate(() => window.__concordPageStore?.flush?.());
+
+  step("another page, for longer than a claim lasts");
+  const b = await alice.open();
+  await b.openChannel("general", "Photos");
+  await b.page.waitForTimeout(50_000);
+  assert.equal(await b.page.locator(".pmsg").count(), 0, "the first page still has the picture");
+
+  step("Retry in the first");
+  broken = false;
+  await row.getByRole("button", { name: "Retry" }).click();
+  const m = await alice.waitForMessage(g.channels.general, (x) => x.content.endsWith("Still here"), { timeout: 30_000 });
+  assert.deepEqual(widths(m), [600], "with its picture");
+});
+
 // Composer learnStaged, asked through the file's own load.
 test("a document's note about its stored details survives a switch of conversation and a Retry", async ({ world, assert, step, waitFor }) => {
   const [alice] = await world.peers(1);

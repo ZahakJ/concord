@@ -6,7 +6,7 @@
 //   - one picture failing neither stops nor loses the others, or the words;
 //   - Retry sends again only what did not go.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import { register } from "node:module";
 
 globalThis.$state = (x) => x;
@@ -28,12 +28,21 @@ register(
 // The core. answer(method, args) decides each call; the calls are kept.
 let calls = [];
 let claims = []; // [tab, claimed, released, all]
+let table = {}; // who holds what, as bridge ClaimSends keeps it
+let gone = false; // no core to answer for the claims
+function claimSends([tab, claim = [], release = [], all = false]) {
+  const now = Date.now();
+  for (const [id, c] of Object.entries(table)) if (now - c.at >= 45000 || ((all || release.includes(id)) && c.tab === tab)) delete table[id];
+  for (const id of claim) if (!table[id] || table[id].tab === tab) table[id] = { tab, at: now };
+  return structuredClone(table);
+}
 let answer = () => null;
 const rpc = async (body) => {
   const { method, args } = JSON.parse(body);
   if (method === "ClaimSends") {
+    if (gone) throw new Error("down");
     claims.push(args);
-    return { result: {} };
+    return { result: claimSends(args) };
   }
   calls.push({ method, args });
   try {
@@ -80,6 +89,13 @@ const until = async (ok, what) => {
   assert.fail(`never: ${what}`);
 };
 
+// The only interval the outbox has renews its claims; pass(ms) runs it.
+let renew = null;
+globalThis.setInterval = (fn) => (renew = fn);
+globalThis.clearInterval = (t) => {
+  if (t === renew) renew = null;
+};
+
 const S = globalThis.__S;
 const box = await import("./outbox.svelte.js");
 const { makeLoad } = await import("./stageload.js");
@@ -89,6 +105,8 @@ const reset = () => {
   S.outbox = [];
   calls = [];
   claims = [];
+  table = {};
+  gone = false;
   globalThis.__store.clear();
   S.ready = false;
   steps = [[5, 10, 0], [10, 10, 0]];
@@ -385,3 +403,128 @@ test("discard hands back the bare words of a message whose files are gone", asyn
   box.discard("o9");
   assert.deepEqual([copied, S.outbox.length], ["my words", 0]);
 });
+
+// These run on a clock of their own. pass(ms) moves it, and lets what that set
+// off finish.
+const onClock = (name, fn) =>
+  test(name, async () => {
+    reset();
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1e12 });
+    try {
+      await fn();
+    } finally {
+      S.outbox = [];
+      mock.timers.reset();
+    }
+  });
+async function pass(ms = 0) {
+  mock.timers.tick(ms);
+  if (ms >= 15000) renew?.();
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(1);
+  }
+}
+// What a page that died while sending leaves behind: its row, and its claim.
+let dead = 0;
+const leftBehind = (more = {}) => {
+  const row = { id: "o1", kind: "text", channelId: "ch", body: "my words", caption: "my words", state: "failed", error: "gone", sendId: `s-dead${++dead}`, filesGone: 1, at: Date.now(), ...more };
+  globalThis.__store.set("concord.outbox", JSON.stringify([row]));
+  return (table[row.sendId] = { tab: "dead", at: Date.now() });
+};
+const said = () => calls.filter((c) => /^SendMessage/.test(c.method)).map((c) => c.args[1]);
+
+onClock("takeOn: words of a page that died come back when its claim lapses, whatever was sent meanwhile", async () => {
+  S.ready = true;
+  leftBehind();
+  await pass(5000);
+  globalThis.__openAccount();
+  await pass();
+  assert.equal(S.outbox.length, 0, "that page may still be sending it");
+  // A send that fails, so this page has a row of its own, numbered like the other.
+  answer = (m) => {
+    if (m === "Messages") return [];
+    throw new Error("no");
+  };
+  box.sendText("ch", "hello");
+  await pass();
+  assert.deepEqual(stored().map((e) => e.body), ["hello", "my words"], "still written down");
+  await pass(42000);
+  assert.deepEqual(S.outbox.map((e) => [e.body, e.state]), [["my words", "failed"], ["hello", "failed"]]);
+  assert.notEqual(S.outbox[0].id, S.outbox[1].id);
+  answer = (m) => (m === "Messages" ? [] : null);
+  box.sendText("ch", "hello again");
+  await pass();
+  assert.deepEqual(stored().map((e) => e.body), ["my words", "hello"]);
+  assert.deepEqual(said(), ["hello", "hello again"], "the words wait for the person");
+  box.discard(S.outbox[0].id);
+  assert.deepEqual(stored().map((e) => e.body), ["hello"], "and a discard is for good");
+});
+
+onClock("toStore: a claim that lapsed does not make another page's row this page's to erase", async () => {
+  globalThis.__openAccount();
+  await pass();
+  leftBehind();
+  await pass(60000);
+  box.sendText("ch", "hello again");
+  await pass();
+  assert.deepEqual(stored().map((e) => e.body), ["my words"]);
+});
+
+onClock("lookAgain: a page still sending keeps its row, and a core that is away is asked again", async () => {
+  const theirs = leftBehind();
+  globalThis.__openAccount();
+  await pass(30000);
+  theirs.at = Date.now(); // renewed
+  await pass(17000);
+  assert.equal(S.outbox.length, 0, "it is alive");
+  gone = true;
+  await pass(60000);
+  assert.equal(S.outbox.length, 0, "nobody to say whose it is");
+  gone = false;
+  await pass(16000);
+  assert.equal(S.outbox.length, 1);
+});
+
+onClock("lookAgain: a link message a dead page was sending goes out by itself once its claim lapses", async () => {
+  S.ready = true;
+  leftBehind({ body: "look https://x.org", caption: undefined, filesGone: undefined, offline: true, handed: true });
+  answer = (m) => (m === "Messages" ? [] : null);
+  globalThis.__openAccount();
+  await pass(30000);
+  assert.deepEqual(said(), []);
+  await pass(17000);
+  assert.deepEqual([said(), S.outbox.length, stored().length], [["look https://x.org"], 0, 0]);
+});
+
+for (const how of ["sent", "discarded"]) {
+  onClock(`keepClaims: a failed picture message stays this page's until it is ${how}`, async () => {
+    for (const n of [1, 2]) {
+      const ok = answer;
+      answer = () => {
+        throw new Error("no");
+      };
+      if (n === 1) box.sendAttachment("ch", pic("a"), "", "w", "", "w");
+      else box.sendAlbum("ch", ["a", "b"].map(pic), "", "w", "", "w");
+      await pass();
+      assert.equal(row().state, "failed");
+      const { id, sendId } = row();
+      assert.ok(table[sendId], "not let go of by failing");
+      for (let i = 0; i < 6; i++) {
+        await pass(15000);
+        assert.ok(Date.now() - table[sendId].at < 45000, "nor by waiting");
+      }
+      // Another page, asking for it to send its words alone, is refused.
+      assert.notEqual(claimSends(["other", [sendId]])[sendId].tab, "other");
+      answer = ok;
+      if (how === "sent") box.retry(id);
+      else box.discard(id);
+      await pass();
+      assert.deepEqual([S.outbox.length, table[sendId]], [0, undefined], "let go of with its row");
+      const asked = claims.length;
+      await pass(15000);
+      await pass(15000);
+      assert.equal(claims.length, asked, "and nothing goes on renewing");
+    }
+  });
+}

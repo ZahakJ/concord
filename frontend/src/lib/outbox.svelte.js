@@ -58,6 +58,8 @@ import {
   unheard,
   toPersist,
   restorable,
+  claimedElsewhere,
+  lapseIn,
   toStore,
   landedSince,
   landedWithFiles,
@@ -104,15 +106,12 @@ const adoptClaims = (t) => {
   if (t && typeof t === "object") claims = t;
   return claims;
 };
-function readClaims() {
-  return claims;
-}
-// claim: a row this page just made, which no other page can know yet.
-function claim(sendId) {
-  if (!sendId) return;
-  claims = { ...claims, [sendId]: { tab: clientID, at: Date.now() } };
+// claim: rows this page made, which no other page took on.
+function claim(...sendIds) {
+  const at = Date.now();
+  claims = { ...claims, ...Object.fromEntries(sendIds.map((s) => [s, { tab: clientID, at }])) };
   api
-    .claimSends([sendId])
+    .claimSends(sendIds)
     .then(adoptClaims)
     .catch(() => {});
 }
@@ -140,6 +139,22 @@ function dropClaims() {
   claims = {};
   api.claimSendsNow([], true).catch(() => {});
 }
+// A message with files keeps its claim for as long as this page has its row, a
+// failed one too: only this page has the files. Another page would say they are
+// gone and offer to send the words alone, under the same id, and the core would
+// then answer a Retry here with "sent" for a picture that never went.
+const wordsKept = (e) => !!e && e.kind !== "text" && !!e.caption;
+let beat = null;
+function keepClaims() {
+  const ids = S.outbox.filter(wordsKept).map((e) => e.sendId);
+  if (ids.length) {
+    claim(...ids);
+    beat ||= setInterval(keepClaims, CLAIM_TTL_MS / 3);
+  } else {
+    clearInterval(beat);
+    beat = null;
+  }
+}
 // newSendId names one message across every attempt at it. Outside a secure
 // context randomUUID is missing, and getRandomValues is not: never Math.random,
 // whose ids can repeat.
@@ -151,15 +166,20 @@ export function newSendId() {
 
 function readStored() {
   try {
-    return JSON.parse(acct.getItem(STORE_KEY) || "[]");
+    const rows = JSON.parse(acct.getItem(STORE_KEY) || "[]");
+    return Array.isArray(rows) ? rows : [];
   } catch {
     return [];
   }
 }
 
+// taken: the sendId of every row this page has had. Any other row written down
+// is another page's, and stays written down (toStore).
+const taken = new Set();
+
 function persist() {
   try {
-    const keep = toStore(toPersist(S.outbox), readStored(), readClaims(), clientID);
+    const keep = toStore(toPersist(S.outbox), readStored(), taken);
     if (keep.length) acct.setItem(STORE_KEY, JSON.stringify(keep));
     else acct.removeItem(STORE_KEY);
   } catch {
@@ -171,21 +191,36 @@ function persist() {
 // arrived — so a reload that followed a failed send shows the row and its
 // Retry rather than a feed with a hole where the message was.
 function rehydrate() {
-  let rows = [];
+  const rows = readStored();
+  if (!rows.length) return;
+  S.outbox = [];
+  takeOn(rows);
+}
+
+// takeOn adds the rows no other open page is sending to this page's, and looks
+// again at the rest when their claims lapse: a page that died never gives its
+// claims back, and its rows are then this page's to show.
+let look = null;
+function takeOn(rows) {
+  const theirs = rows.filter((e) => claimedElsewhere(claims, e?.sendId, clientID));
+  for (const e of rows) if (e?.sendId && !theirs.includes(e)) taken.add(e.sendId);
+  // A fresh id each: two pages number their rows alike, and retry or discard
+  // must find the right one. In front, as they were written before this page's.
+  const mine = restorable(rows, claims, clientID).map((e) => ({ ...e, id: `o${++seq}` }));
+  if (mine.length) S.outbox = [...mine, ...S.outbox];
+  clearTimeout(look);
+  if (theirs.length) look = setTimeout(lookAgain, lapseIn(theirs, claims));
+}
+async function lookAgain() {
   try {
-    rows = JSON.parse(acct.getItem(STORE_KEY) || "[]");
+    adoptClaims(await api.claimSends());
   } catch {
+    // No core to say whose they are.
+    look = setTimeout(lookAgain, CLAIM_TTL_MS / 3);
     return;
   }
-  if (!Array.isArray(rows) || !rows.length) return;
-  // A row another open tab is still sending is that tab's (LC2-05).
-  S.outbox = restorable(rows, readClaims(), clientID);
-  // New ids must not collide with restored ones, or retry/discard would act on
-  // the wrong row.
-  for (const e of S.outbox) {
-    const n = Number(String(e.id).slice(1));
-    if (Number.isFinite(n) && n > seq) seq = n;
-  }
+  takeOn(readStored().filter((e) => e?.sendId && !taken.has(e.sendId)));
+  if (S.ready) flushOutbox();
 }
 // The claims first: a row another open page is sending stays that page's.
 onAccountOpen(() => {
@@ -249,14 +284,17 @@ export function entriesFor(channelId) {
 
 function add(entry) {
   S.outbox = [...S.outbox, entry];
+  taken.add(entry.sendId);
   scrollSoon();
   return entry;
 }
 
 function drop(id) {
+  const gone = rowOf(id);
   S.outbox = S.outbox.filter((e) => e.id !== id);
   delete progress[id];
   persist();
+  if (wordsKept(gone)) unclaim(gone.sendId);
 }
 
 function patch(id, fields) {
@@ -652,13 +690,8 @@ async function run(entry) {
     if (on && !over) timer = setTimeout(() => fail(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
   };
   // Its words are written down while it goes: another page of this account
-  // must not take them for a message that was lost. Claims lapse, and a large
-  // file can take longer than one lasts.
-  let beat;
-  if (entry.caption && entry.kind !== "text") {
-    claim(entry.sendId);
-    beat = setInterval(() => mine() && claim(entry.sendId), CLAIM_TTL_MS / 3);
-  }
+  // must not take them for a message that was lost.
+  if (wordsKept(entry)) keepClaims();
   let call;
   if (entry.kind === "album") call = deliverAlbum(entry, arm, mine);
   else if (entry.kind === "att") call = deliverOne(entry, arm, mine);
@@ -734,10 +767,10 @@ async function run(entry) {
   } finally {
     over = true;
     clearTimeout(timer);
-    clearInterval(beat);
     delete progress[entry.id];
-    // Not from under a newer attempt at the same row.
-    if (mine() || !rowOf(entry.id)) unclaim(entry.sendId);
+    // Not from under a newer attempt at the same row. One with files keeps its
+    // claim until its row goes (drop).
+    if (entry.kind === "text" && (mine() || !rowOf(entry.id))) unclaim(entry.sendId);
   }
 }
 
@@ -761,7 +794,7 @@ async function settleGone() {
       return;
     }
     // Sent or discarded by the person while we asked: theirs.
-    if (rowOf(e.id)?.filesGone && landedWithFiles(msgs, S.identity.fingerprint, e.caption, e.at)) drop(e.id);
+    if (rowOf(e.id)?.filesGone && landedWithFiles(msgs, S.identity.fingerprint, e.body, e.at)) drop(e.id);
   }
 }
 
