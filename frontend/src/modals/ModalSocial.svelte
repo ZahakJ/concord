@@ -260,14 +260,18 @@
   {/if}
   {@const most = room[roomKey] || STEP}
   {#each posts.slice(0, most) as post (postKey(post))}
-    <SocialPost
-      {post}
-      {now}
-      person={people.get(post.author)}
-      onperson={(id) => !(view.kind === "person" && view.id === id) && open({ kind: "person", id })}
-      onchanged={changed}
-      onpicture={(p, n) => open({ kind: "picture", post: p, n })}
-    />
+    <svelte:boundary>
+      <SocialPost
+        {post}
+        {now}
+        person={people.get(post.author)}
+        onperson={(id) => !(view.kind === "person" && view.id === id) && open({ kind: "person", id })}
+        onchanged={changed}
+        onpicture={(p, n) => open({ kind: "picture", post: p, n })}
+      />
+      <!-- A post that cannot be drawn costs its own place and no more. -->
+      {#snippet failed()}<p class="undrawn">{String(post.text ?? "").slice(0, 2000)}</p>{/snippet}
+    </svelte:boundary>
   {/each}
   {#if posts.length > most}
     <button type="button" class="ghost held" onclick={() => (room[roomKey] = most + STEP)}>Show older posts</button>
@@ -527,6 +531,14 @@
   }
   .link.danger {
     color: var(--danger);
+  }
+  .undrawn {
+    margin: 0;
+    padding: var(--sp-4) 0;
+    border-top: 1px solid var(--border);
+    unicode-bidi: plaintext;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .troubled {
     color: var(--text-muted);

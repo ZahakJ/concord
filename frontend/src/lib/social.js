@@ -82,9 +82,11 @@ export function offlineNow({ unreached, people }) {
 // draws an inline image written as ![image](data:…), and a picture here comes
 // only from the core. A link to a chat message would be drawn as a button with
 // nothing here to act on it, so it is broken the same way. Inside a code fence
-// nothing is drawn, so it is left as written.
+// nothing is drawn, so it is left as written. Control characters go first, as
+// the renderer drops them: one inside a mark would hide it from this look.
 export function postText(text) {
   return String(text || "")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
     .split("```")
     .map((part, i) => (i % 2 ? part : part.replaceAll("![image](", "![image] (").replaceAll("concord://msg/", "concord: //msg/")))
     .join("```");

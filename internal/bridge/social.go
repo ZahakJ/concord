@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/pagenet"
 	"github.com/ZahakJ/concord/internal/pages"
 )
@@ -302,6 +303,7 @@ func (b *Bridge) SocialPost(text string, pictures []string, unheard bool) (Socia
 	if err != nil {
 		return SocialPosted{}, err
 	}
+	text = domain.CleanBody(text) // as the core does: what is left may be nothing
 	if strings.TrimSpace(text) == "" && len(raw) == 0 {
 		return SocialPosted{}, &CodedError{Code: CodeSocialRefused, Msg: "Write something or add a picture."}
 	}
@@ -324,6 +326,7 @@ func (b *Bridge) SocialEdit(id, text string, unheard bool) (SocialSaved, error) 
 	if err != nil {
 		return SocialSaved{}, err
 	}
+	text = domain.CleanBody(text)
 	if strings.TrimSpace(text) == "" {
 		if p, ok := socialPost(c, id); ok && len(p.Pictures) == 0 {
 			return SocialSaved{}, &CodedError{Code: CodeSocialRefused, Msg: "A post needs words or a picture. Erase it if you want it gone."}

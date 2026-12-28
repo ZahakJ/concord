@@ -40,6 +40,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/pages"
 	"github.com/ZahakJ/concord/internal/store"
@@ -1189,7 +1190,7 @@ func (s *Service) PagePost(ctx context.Context, in PagePostInput) (string, error
 		return "", pages.ErrTooMany
 	}
 	now := s.pageNow()
-	it := pages.Item{ID: pages.NewID(), At: now.Unix(), Text: in.Text}
+	it := pages.Item{ID: pages.NewID(), At: now.Unix(), Text: domain.CleanBody(in.Text)}
 	if in.Life > 0 {
 		it.Exp = now.Add(in.Life).Unix()
 	}
@@ -1252,7 +1253,7 @@ func (s *Service) pageEdit(ctx context.Context, id, text string, unheard bool) e
 		return ErrPageUnheard
 	}
 	it := p.Item
-	it.Text = text
+	it.Text = domain.CleanBody(text)
 	if err := pageChunkOK(pages.Chunk{Items: []pages.Item{it}}); err != nil {
 		return err
 	}

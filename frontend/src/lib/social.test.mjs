@@ -91,6 +91,13 @@ test("hostile words stay words", () => {
   }
   // Without the guard the renderer does draw the inline picture.
   assert.match(renderMarkdown(hostile[2]), /<img/);
+  // A control character inside a mark hides neither the mark nor a fence.
+  for (let c = 0; c < 0x20; c++) {
+    if (c === 9 || c === 10) continue;
+    const ctl = String.fromCharCode(c);
+    for (const text of [`![im${ctl}age](data:image/png;base64,AAAA)`, `![image]${ctl}(data:image/png;base64,AAAA)`, `\`${ctl}\`\` ![image](data:image/png;base64,AAAA) \`\`\` ![image](data:image/png;base64,AAAA)`, `concord:${ctl}//msg/abcd1234/efgh5678`])
+      assert.doesNotMatch(renderMarkdown(postText(text)), /<img|msg-link/, `character ${c}`);
+  }
   // In a fence nothing is drawn, so nothing is changed.
   assert.equal(postText("```\n![image](x)\n``` ![image](y)"), "```\n![image](x)\n``` ![image] (y)");
   assert.equal(postText(undefined), "");

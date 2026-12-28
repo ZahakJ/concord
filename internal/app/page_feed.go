@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/pages"
 	"github.com/ZahakJ/concord/internal/pagestore"
 )
@@ -126,8 +127,10 @@ type PageFeed struct {
 	Posts  []PageFeedPost   `json:"posts"`
 }
 
+// pageFeedPost is a post as the screen gets it. Its words are cleaned as a
+// message's are (domain.CleanBody): a contact's device need not have done it.
 func pageFeedPost(author, id string, at int64, text string, media []pages.Media, exp int64) PageFeedPost {
-	p := PageFeedPost{Author: author, ID: id, At: at, Text: text, Expires: exp, Pictures: []PageFeedPicture{}}
+	p := PageFeedPost{Author: author, ID: id, At: at, Text: domain.CleanBody(text), Expires: exp, Pictures: []PageFeedPicture{}}
 	for _, m := range media {
 		p.Pictures = append(p.Pictures, PageFeedPicture{W: m.W, H: m.H})
 	}

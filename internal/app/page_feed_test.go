@@ -694,3 +694,50 @@ func TestPageSetCardNotKept(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+// A post goes out without the control characters no reader has a use for, and
+// a contact's is shown without them whatever the contact's device did.
+func TestPageFeedPostTextCleaned(t *testing.T) {
+	ctx := context.Background()
+	_, a, others, _, _ := feedPair(t, "Bo")
+	bo := others[0]
+	id, err := bo.s.PagePost(ctx, PagePostInput{Text: "o\x01ne\x1b\ntwo\tthree\x7f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(d *pgDevice) string {
+		t.Helper()
+		ps, err := d.s.PagePosts()
+		if err != nil || len(ps) != 1 {
+			t.Fatalf("%d posts, %v", len(ps), err)
+		}
+		return ps[0].Text
+	}
+	if got := text(bo); got != "one\ntwo\tthree" {
+		t.Fatalf("kept as %q", got)
+	}
+	if err := bo.s.PageEdit(ctx, id, "\x00new\r\nwords"); err != nil {
+		t.Fatal(err)
+	}
+	if got := text(bo); got != "new\nwords" {
+		t.Fatalf("edited to %q", got)
+	}
+	// A device that does not clean what it posts.
+	done, err := bo.s.pageReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := bo.s.pg.st.posts[id]
+	p.Item.Text, p.Rev = "![im\x01age](x)", bo.s.pageRev(p.Rev)
+	err = bo.s.pagePublish(ctx, false)
+	done()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.s.PageScreenOpen(); err != nil {
+		t.Fatal(err)
+	}
+	if got := feedTexts(feedRefresh(t, a)); !slices.Equal(got, []string{"![image](x)"}) {
+		t.Fatalf("a contact's words shown as %q", got)
+	}
+}

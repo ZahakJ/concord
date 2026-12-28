@@ -504,6 +504,7 @@ func TestSocialPostRefusals(t *testing.T) {
 		pics []string
 	}{
 		"empty":         {"  \n", nil},
+		"nothing seen":  {"\x01 \x1b", nil},
 		"not a picture": {"x", []string{"data:text/html;base64,AAAA"}},
 		"not base64":    {"x", []string{"data:image/png;base64,!!"}},
 		"no bytes":      {"x", []string{"data:image/png;base64,"}},
