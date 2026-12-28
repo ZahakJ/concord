@@ -246,6 +246,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `GovernanceLog` | `call` |
 | `GuestLinkHistory` | `call` |
 | `GuildDoor` | `call` |
+| `GuildEmoji` | `call` |
 | `GuildGifs` | `call` |
 | `GuildInsights` | `call` |
 | `GuildRetention` | `call` |
