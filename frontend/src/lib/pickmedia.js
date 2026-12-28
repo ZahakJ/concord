@@ -41,9 +41,11 @@ export function nativePicker(cap) {
 // `attachStaged(entry)`, and has the copies deleted afterwards, staged or
 // not. Resolves to { picked, staged, note } where note is the one line to
 // show for anything that did not make it ("" when everything did, or the
-// person backed out). `fetchImpl` is the page's fetch; tests pass their own.
-export async function pickAndStage({ core, cap, attach, attachStaged, discard, fetchImpl = fetch }) {
+// person backed out). `onBack` is called once the picker has answered, before
+// its files are fetched. `fetchImpl` is the page's fetch; tests pass their own.
+export async function pickAndStage({ core, cap, attach, attachStaged, discard, onBack, fetchImpl = fetch }) {
   const res = await core.pickMedia({ max: PICK_MAX });
+  onBack?.();
   return stageShare({ res, core, cap, attach, attachStaged, discard, fetchImpl });
 }
 

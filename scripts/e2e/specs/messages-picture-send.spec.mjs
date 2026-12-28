@@ -186,3 +186,170 @@ for (const [where, viewport] of SCREENS) {
     assert.equal(prepared, 1, "only the one that failed was sent again");
   });
 }
+
+// The Android app as far as its photo pickers go: the plugins are played here,
+// their copies are answered by the page's own route, each after ms.
+async function androidPage(world, files, ms) {
+  const [alice] = await world.peers(1);
+  const g = await world.guild({ name: "Photos", members: [alice] });
+  const a = await alice.open({ viewport: { width: 412, height: 915 }, mobile: true, unlock: false });
+  await a.ctx.addInitScript(
+    ({ port, token }) => {
+      const on = {};
+      const listen = (name, fn) => ((on[name] = fn), Promise.resolve({ remove() {} }));
+      window.__native = (name, ev) => on[name](ev);
+      const quiet = async () => ({});
+      window.Capacitor = {
+        getPlatform: () => "android",
+        convertFileSrc: (p) => `/__copy${p}`,
+        Plugins: {
+          App: { addListener: () => ({ remove() {} }), getLaunchUrl: quiet },
+          ConcordCore: { start: async () => ({ port, token }), addListener: listen, releaseShared: quiet, pickMedia: async () => ({ files: window.__picks }), setBackDepth: quiet },
+          ConcordPicker: { available: async () => ({ embedded: true }), addListener: listen, open: quiet, show: quiet, hide: quiet, close: quiet, prime: quiet, cover: quiet, deselect: quiet },
+        },
+      };
+    },
+    { port: Number(new URL(alice.url).port), token: alice.token },
+  );
+  await a.ctx.route("**/__copy/*", async (route) => {
+    const n = Number(new URL(route.request().url()).pathname.split("/").pop());
+    await new Promise((r) => setTimeout(r, ms));
+    await route.fulfill({ contentType: "image/png", body: fs.readFileSync(files[n]) });
+  });
+  await a.unlock();
+  await a.openChannel("general", "Photos");
+  return { alice, a, general: g.channels.general };
+}
+const copy = (n) => ({ path: `/${n}`, name: `p${n}.png`, type: "image/png", size: 1000 });
+
+test("five from the phone's photo picker: Send does not wait for them to be read", async ({ world, assert, step, waitFor, shot }) => {
+  const files = photos(world.dir, 5);
+  const { alice, a, general } = await androidPage(world, files, 0);
+  await slowReads(a.page, 2500);
+
+  step("five taps in the picker, their copies made at once");
+  await a.page.evaluate(
+    (picks) => {
+      const key = (n) => `pick-key-number-${n}`;
+      picks.forEach((_, n) => window.__native("picking", { key: key(n), kind: "image" }));
+      picks.forEach((f, n) => window.__native("picked", { key: key(n), files: [f] }));
+    },
+    [0, 1, 2, 3, 4].map(copy),
+  );
+  await waitFor(async () => (await a.page.locator(".chips [role=listitem] img").count()) === 5, { timeout: 2000, message: "a card with its picture for each, before any is read" });
+  await a.composer().fill("Five from the phone");
+  await a.page.getByRole("button", { name: "Send", exact: true }).click();
+  await waitFor(async () => (await a.page.locator(".pmsg .ptile").count()) === 5, { timeout: 1500, message: "the message with all five in the chat" });
+  assert.equal(await a.composer().inputValue(), "", "the box is free");
+  await shot(a, "five from the phone picker, after send");
+  const m = await alice.waitForMessage(general, (x) => x.content.endsWith("Five from the phone"), { timeout: 60_000 });
+  assert.deepEqual(widths(m), WIDTHS, "one message, in the order they were tapped");
+});
+
+// Composer holdSend, which the picker and the share sheet both use.
+for (const via of ["the full photo picker", "the share sheet"]) {
+  test(`Send pressed while ${via} still hands its files over: one message with all of them`, async ({ world, assert, step, waitFor }) => {
+    const files = photos(world.dir, 3);
+    const { alice, a, general } = await androidPage(world, files, 900);
+    const picks = [0, 1, 2].map(copy);
+    if (via === "the share sheet") await a.page.evaluate((files) => window.__native("shareIn", { files }), picks);
+    else {
+      await a.page.evaluate((files) => (window.__picks = files), picks);
+      await a.page.evaluate(() => (window.__concordPickerForce = "fallback"));
+      await a.page.locator(".composer .morebtn").click();
+      await a.page.locator("#composer-dock").getByRole("button", { name: /^(Photos and videos|Open photos|Choose photos.*)$/ }).first().click();
+    }
+    await waitFor(async () => (await a.page.locator(".chips [role=listitem]").count()) >= 1, { message: "the first of them" });
+    step("Send, with one of three in the tray");
+    await a.composer().fill("All three");
+    await a.composer().press("Enter");
+    await a.page.waitForTimeout(200);
+    if ((await a.composer().inputValue()) !== "") await a.page.getByRole("button", { name: "Send", exact: true }).click();
+    const m = await alice.waitForMessage(general, (x) => x.content.endsWith("All three"), { timeout: 60_000 });
+    assert.deepEqual(widths(m), WIDTHS.slice(0, 3), "none left behind in the tray");
+    await waitFor(async () => (await a.page.locator(".chips [role=listitem]").count()) === 0, { message: "an empty tray" });
+  });
+}
+
+test("the page goes away with a picture on its way: the words come back, and wait", async ({ world, assert, step, waitFor, shot }) => {
+  const { alice, a, general } = await setup(world);
+  const [one] = photos(world.dir, 1);
+  await slowReads(a.page, 60_000);
+  await a.attach(one);
+  await a.composer().fill("Do not lose this");
+  await a.composer().press("Enter");
+  await a.page.locator(".pmsg").waitFor();
+  a.page.on("dialog", (d) => d.accept());
+  await a.page.evaluate(() => window.__concordPageStore?.flush?.());
+
+  step("reload");
+  await a.reload();
+  await a.openChannel("general", "Photos");
+  const row = a.page.locator(".pmsg.failed");
+  await row.waitFor();
+  await shot(a, "words back after a reload");
+  const said = await row.innerText();
+  assert.ok(said.includes("Do not lose this") && said.includes("picture with it is gone"), said);
+  await a.page.waitForTimeout(1000);
+  assert.equal((await alice.messages(general)).filter((m) => m.content.includes("Do not lose")).length, 0, "nothing went by itself");
+
+  step("the words alone, because she says so");
+  await row.getByRole("button", { name: "Send the words only" }).click();
+  await alice.waitForMessage(general, "Do not lose this");
+  await waitFor(async () => (await a.page.locator(".pmsg").count()) === 0, { message: "the row to settle" });
+});
+
+// Composer learnStaged, asked through the file's own load.
+test("a document's note about its stored details survives a switch of conversation and a Retry", async ({ world, assert, step, waitFor }) => {
+  const [alice] = await world.peers(1);
+  await world.guild({ name: "Photos", members: [alice], channels: ["random"] });
+  const a = await alice.open();
+  await a.openChannel("general", "Photos");
+  const pdf = path.join(world.dir, "minutes.pdf");
+  fs.writeFileSync(pdf, "%PDF-1.4 tiny");
+  const note = a.page.locator('[data-testid="as-is-note"]');
+
+  step("away while it is read");
+  await slowReads(a.page, 1200);
+  await a.attach(pdf);
+  await a.page.locator(".att-chip").waitFor();
+  await a.openChannel("random", "Photos");
+  await a.page.waitForTimeout(2000);
+  assert.equal(await note.count(), 0);
+  await a.openChannel("general", "Photos");
+  await note.waitFor({ timeout: 10_000 });
+  await a.page.getByRole("button", { name: "Remove attachment" }).click();
+  await waitFor(async () => (await note.count()) === 0);
+
+  step("a first read that fails, then Retry");
+  await a.page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    let n = 0;
+    FileReader.prototype.readAsDataURL = function (blob) {
+      if (n++) return read.call(this, blob);
+      setTimeout(() => this.onerror(new Event("error")));
+    };
+  });
+  await a.attach(pdf);
+  await a.page.locator(".att-chip").getByRole("button", { name: "Retry" }).click();
+  await note.waitFor({ timeout: 10_000 });
+});
+
+test("a spoiler set while a picture is read comes off, out loud, when it can only go as a file", async ({ world, assert, waitFor }) => {
+  const { a } = await setup(world);
+  const heic = path.join(world.dir, "face.heic");
+  fs.writeFileSync(heic, Buffer.from("not a picture this browser can draw"));
+  await a.page.evaluate(() => {
+    const make = window.createImageBitmap;
+    window.createImageBitmap = async (...args) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      return make(...args);
+    };
+  });
+  await a.page.locator('input[type="file"]').first().setInputFiles({ name: "face.heic", mimeType: "image/heic", buffer: fs.readFileSync(heic) });
+  await a.page.getByRole("button", { name: "Mark as spoiler" }).click();
+  await a.page.locator(".att-chip.spoilered").waitFor();
+  await a.page.getByText("without its spoiler").and(a.page.locator(":not(.sr-only)")).first().waitFor();
+  await waitFor(async () => (await a.page.locator(".att-chip.file").count()) === 1);
+  assert.equal(await a.page.locator(".att-chip.spoilered").count(), 0, "the card does not promise what will not be sent");
+});

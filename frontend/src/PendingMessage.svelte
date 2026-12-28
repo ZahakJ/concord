@@ -97,7 +97,7 @@
           </svg>
         {/if}
       </span>
-    {:else}
+    {:else if st !== "unsent"}
       <span class="pmark"><Icon name={st === "sent" ? "check" : "alert"} size={12} /></span>
     {/if}
   </span>
@@ -111,7 +111,7 @@
     <span class="pname">{a.name || "file"}</span>
     <span class="pprog">
       {#if st === "sending" && pct > 0 && pct < 100}{a.large ? "Preparing" : "Sending"} {pct}%
-      {:else}{{ waiting: "Waiting", sending: "Sending…", sent: "Sent", failed: "Not sent" }[st]}{/if}
+      {:else}{{ waiting: "Waiting", sending: "Sending…", sent: "Sent", failed: "Not sent", unsent: "Not sent" }[st]}{/if}
     </span>
   </span>
 {/snippet}
@@ -203,7 +203,7 @@
           <button type="button" class="pbtn" onclick={() => sendAsIs(entry.id)}>{AS_IS_BUTTON}</button>
         {:else}
           <button type="button" class="pbtn" disabled={waitLeft > 0} onclick={() => retry(entry.id)}>
-            Retry
+            {entry.filesGone ? "Send the words only" : "Retry"}
           </button>
         {/if}
         {#if entry.kind === "album" && entry.failedParts?.length && entry.failedParts.length < entry.atts.length}

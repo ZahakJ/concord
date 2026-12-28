@@ -67,7 +67,7 @@
   import { midTrunc, fileLabel } from "./lib/attachments.js";
   import { isLargeFile, LARGE_MAX, limitsLine } from "./lib/largefile.js";
   import { stageLarge } from "./lib/transfers.svelte.js";
-  import { makeLoad, withLoaded, letGoItem, needsRestage, stageState } from "./lib/stageload.js";
+  import { makeLoad, followLoad, inTurns, letGoItem, needsRestage, stageState, lostLine } from "./lib/stageload.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { parseShare, skippedNote } from "./lib/sharein.js";
   import { CAPTURE, captureRefusal } from "./lib/capture.js";
@@ -604,8 +604,8 @@
     }
   }
 
-  // Send was pressed while a pick was still being copied out of the phone's
-  // photo picker: there is no file yet to put in a message, so it goes once
+  // Send was pressed while a pick or a share was still being copied out of the
+  // phone: there is no file yet to put in a message, so it goes once
   // there is (send). A file that is here but still being read does not hold a
   // send back: the outbox waits for it, with the message already in the chat.
   // `sendQueued` is the conversation it was pressed in, or "". Typing again,
@@ -613,9 +613,26 @@
   // it go: what was in the box when Send was pressed is not what is there
   // now, and nothing is sent the person did not just send.
   let sendQueued = $state("");
-  const trayLoading = $derived(pickStaging.length > 0);
+  // fetching: how many batches (the full photo picker's, a share's) are on
+  // their way into the tray.
+  let fetching = $state(0);
+  const trayLoading = $derived(pickStaging.length > 0 || fetching > 0);
   function dropQueuedSend() {
     sendQueued = "";
+  }
+  // holdSend makes a Send wait for the files the caller is about to attach.
+  // The caller calls what it answers once they are in the tray, with false when
+  // some did not make it: a Send already pressed is let go of then, so the
+  // message does not go short of a file without the person choosing it.
+  export function holdSend() {
+    fetching++;
+    let holding = true;
+    return (whole = true) => {
+      if (!holding) return;
+      holding = false;
+      if (!whole) dropQueuedSend();
+      fetching--;
+    };
   }
   $effect(() => {
     if (!sendQueued || trayLoading) return;
@@ -1549,28 +1566,30 @@
   // failed. Nothing is taken off the tray for failing; the card says so and
   // offers to try again. An item sent or removed meanwhile is not here to change.
   const changeStaged = (id, change) => (pending = pending.map((p) => (p.id === id ? change(p) : p)));
+  const tray = {
+    find: (id) => pending.find((p) => p.id === id),
+    change: changeStaged,
+    ready: (now) => {
+      const lost = lostLine(now);
+      if (lost) {
+        changeStaged(now.id, (p) => ({ ...p, lost: null }));
+        flash(lost, "info");
+      }
+      if (now.large) followStaged(now);
+    },
+    failed: (id, err) => {
+      changeStaged(id, (p) => ({ ...p, loadErr: humanError(err) }));
+      flash(err);
+    },
+  };
   function followStaged(item) {
-    const { id } = item;
-    if (item.loading) {
-      return item.load.get().then(
-        (got) => {
-          changeStaged(id, (p) => (p.loading ? withLoaded(p, got) : p));
-          const now = pending.find((p) => p.id === id);
-          if (now?.large) followStaged(now);
-        },
-        (err) => {
-          if (!pending.some((p) => p.id === id)) return;
-          changeStaged(id, (p) => ({ ...p, loadErr: humanError(err) }));
-          flash(err);
-        },
-      );
-    }
-    if (item.large && !item.ls.deferred && !item.ls.err) {
+    if (item.large && !item.loading) {
+      if (item.ls.deferred || item.ls.err) return;
       item.ls.done.catch((err) => {
         if (String(err?.message || err).includes("cancelled")) return;
-        if (pending.some((p) => p.id === id)) flash(err);
+        if (tray.find(item.id)) flash(err);
       });
-    }
+    } else followLoad(item, tray);
   }
   function retryStaged(id) {
     const p = pending.find((x) => x.id === id);
@@ -1629,11 +1648,32 @@
     return { large: true, ls: restage(), restage, name, isImage: false, bytes: file.size };
   }
 
+  // learnStaged: what takes longer than reading the file, for its item in the
+  // tray (stageload.js facts). Neither holds up a send: one sent before the
+  // core has said whether the file goes as it is goes under the same rules,
+  // and a video without its poster shows the reader's player its first frame.
+  function learnStaged(file, got) {
+    const facts = [];
+    if (got.isImage === false && got.dataUrl) facts.push(sentAsIs(got.dataUrl, api.fileGoesAsIs).then((asIs) => ({ asIs })));
+    // A poster frame for the video (lib/poster.js), drawn while it sits in
+    // the tray. It needs a <video> element, which an engine without an audio
+    // sink must never be handed (lib/mediasupport.svelte.js).
+    if (file.type.startsWith("video/")) {
+      facts.push(
+        mediaReady()
+          .then((ok) => (ok ? makePoster(file) : null))
+          .then((p) => p && { poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs }),
+      );
+    }
+    return facts;
+  }
+  const readTurn = inTurns(2);
+
   // attachFile: the general entry point (paste / drop / file button). Images and
   // other files alike are STAGED; nothing sends until submit. The file is in
   // the tray, in the order it was picked, before a byte of it is read, and
-  // the promise settles once it is read or has failed (it never rejects).
-  export async function attachFile(file) {
+  // nobody waits for the reading: its card says how that goes.
+  export function attachFile(file) {
     if (!file || !S.activeChannelId) return;
     // An empty file reads as a data URL with nothing in it, which the core
     // refuses ("attachment must be a data URL") — after the row was already in
@@ -1658,8 +1698,9 @@
     }
     const preview = isImage ? URL.createObjectURL(file) : "";
     const load = makeLoad(
-      () => readStaged(file),
+      () => readTurn(() => readStaged(file)),
       () => preview && URL.revokeObjectURL(preview),
+      (got) => learnStaged(file, got),
     );
     // Defaults come from stagedImage (lib/attachopts.js), which keeps `name`
     // empty so an unedited image still goes out as the v1 token older peers
@@ -1668,28 +1709,6 @@
       ? stagedImage({ id, dataUrl: "", w: 0, h: 0, fileName: displayFileName(file.name) })
       : { id, dataUrl: "", name: displayFileName(file.name) || "file", isImage: false, isVideo, asIs: false };
     stageInto(into, { ...item, bytes: file.size, loading: true, load, preview });
-    let got;
-    try {
-      got = await load.get();
-    } catch {
-      return; // said on its card, or on its row if it was sent already
-    }
-    // Neither of these holds up a send: one sent before the core has said
-    // whether the file goes as it is goes under the same rules, and a video
-    // without its poster shows the reader's player its first frame.
-    if (!got.isImage && got.dataUrl && !got.w) {
-      sentAsIs(got.dataUrl, api.fileGoesAsIs).then((asIs) => asIs && changeStaged(id, (p) => ({ ...p, asIs })));
-    }
-    // A poster frame for the video (lib/poster.js), drawn while it sits in
-    // the tray. It needs a <video> element, which an engine without an audio
-    // sink must never be handed (lib/mediasupport.svelte.js).
-    if (isVideo) {
-      mediaReady()
-        .then((ok) => (ok ? makePoster(file) : null))
-        .then((p) => {
-          if (p) changeStaged(id, (x) => ({ ...x, poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs }));
-        });
-    }
   }
   // attachStaged holds a file the Android side already streamed into the
   // core's large-file store (a pick or a share over 25 MB, ShareIntake): it
@@ -2474,9 +2493,10 @@
         cap: window.Capacitor,
         attach: async (f) => {
           if (cancelled()) return;
-          const read = attachFile(f);
+          // Not waited for: the picks behind this one get their cards too,
+          // and Send is free.
+          attachFile(f);
           tag();
-          await read;
         },
         attachStaged: (e) => !cancelled() && attachStaged(e),
         discard: discardStaged,
@@ -2533,13 +2553,17 @@
   async function pickPhotos() {
     if (picking) return;
     picking = true;
+    let release;
+    let whole = false;
     try {
-      const r = await pickAndStage({ core: picker, cap: window.Capacitor, attach: attachFile, attachStaged, discard: discardStaged });
+      const r = await pickAndStage({ core: picker, cap: window.Capacitor, attach: attachFile, attachStaged, discard: discardStaged, onBack: () => (release = holdSend()) });
+      whole = !r.note;
       if (r.note) flash(r.note, "error");
     } catch (err) {
       flash(`Couldn't open your photos: ${humanError(err)}`, "error");
     } finally {
       picking = false;
+      release?.(whole);
     }
   }
   // A capture came back with nothing: the person backed out of the camera
@@ -3240,15 +3264,17 @@
               placeholder={p.origName || "image.png"}
             />
           </label>
-          <label>
-            <span>Description</span>
-            <input
-              value={p.desc || ""}
-              oninput={(e) => setAtt(p.id, "desc", e.currentTarget.value)}
-              maxlength="500"
-              placeholder="Describe it for people who can't see it"
-            />
-          </label>
+          {#if p.isImage}
+            <label>
+              <span>Description</span>
+              <input
+                value={p.desc || ""}
+                oninput={(e) => setAtt(p.id, "desc", e.currentTarget.value)}
+                maxlength="500"
+                placeholder="Describe it for people who can't see it"
+              />
+            </label>
+          {/if}
           {#if mobile}
             <!-- The actions the card does not carry on touch. Full-width rows,
                  with the destructive one last and visually apart; the first

@@ -28,19 +28,20 @@
 // back on load; and while anything is still unsettled the page asks before it
 // goes away.
 //
-// Text only, and the asymmetry is deliberate. An attachment's data URL is
+// Words only, and the asymmetry is deliberate. An attachment's data URL is
 // megabytes and localStorage is a handful, so persisting one would break the
 // storage the drafts live in — and the picture still exists on the user's disk,
-// which is exactly what the typed words do not. The unload guard covers that
-// case; persistence covers the one where there is nothing to go back to.
+// which is exactly what the typed words do not. So of a message with files the
+// words are written down, from Send on, and come back as a row that says its
+// files are gone and waits for the person (outbox.js wordsOf).
 //
-// Only FAILED rows are persisted. A row still in flight at unload may well have
-// landed — the core stores before it answers — so writing it down as something
-// to retry is how you send the same message twice. A row that waited for its
-// link card is the exception: the core has never seen it while it waits
-// (`held`), and once the wait ends it stays written down until its send has
-// finished (`handed`), checked against the channel before it is sent again
-// (outbox.js, "rows that must outlive the page").
+// Of text rows only FAILED ones are persisted. A row still in flight at unload
+// may well have landed — the core stores before it answers — so writing it down
+// as something to retry is how you send the same message twice. A row that
+// waited for its link card is the exception: the core has never seen it while
+// it waits (`held`), and once the wait ends it stays written down until its
+// send has finished (`handed`), checked against the channel before it is sent
+// again (outbox.js, "rows that must outlive the page").
 //
 // LINK CARDS. A message with a link waits up to CARD_WAIT_MS for the card this
 // device fetches for it, and goes out the moment the card comes. The wait is
@@ -59,6 +60,8 @@ import {
   restorable,
   toStore,
   landedSince,
+  landedWithFiles,
+  CLAIM_TTL_MS,
 } from "./outbox.js";
 import { makeCardGate } from "./cardgate.js";
 import { CARD_WAIT_MS, cardLink, bodyLink, wantsThumb, withCard, sendingCards, cardChoice, placeLinkFirst } from "./linkcard.js";
@@ -66,7 +69,7 @@ import { youtubeID, instagramID } from "./embeds.js";
 import { heldRow, fileSendOp } from "./mediastrip.js";
 import { acct, onAccountOpen } from "./pagestore.js";
 import { albumPart, withoutParts, attsOf } from "./album.js";
-import { withLoaded, letGoItem, needsRestage } from "./stageload.js";
+import { withLoaded, letGoItem, needsRestage, lostLine } from "./stageload.js";
 
 let seq = 0;
 
@@ -191,7 +194,11 @@ onAccountOpen(() => {
     .claimSends()
     .then(adoptClaims)
     .catch(() => {})
-    .finally(rehydrate);
+    .finally(() => {
+      rehydrate();
+      // The unlock's own flush may have come and gone before there were rows.
+      if (S.ready) flushOutbox();
+    });
 });
 
 // The unload guard. Not "are there failed rows" but "is anything unsettled":
@@ -296,6 +303,13 @@ async function readied(id, i) {
     const got = await a.load.get();
     putAtt(id, a.id, (now) => (now.loading ? withLoaded(now, got) : now));
     a = attsOf(rowOf(id)).find((x) => x.id === a.id) || withLoaded(a, got);
+  }
+  // It goes as a file, without the spoiler or description set on it while it
+  // was read. Not behind the person's back: the row says so, and Retry sends it.
+  const lost = lostLine(a);
+  if (lost) {
+    putAtt(id, a.id, (now) => ({ ...now, lost: null }));
+    throw new Error(lost);
   }
   if (needsRestage(a, a?.lastErr)) {
     a = { ...a, ls: a.restage(), lastErr: "" };
@@ -475,6 +489,11 @@ function upload(id, at, arm, mine) {
   };
 }
 
+// letGoPart: the core need not keep what it prepared of a file that will not go.
+function letGoPart(part) {
+  if (part?.prepared) api.discardPreparedAttachment(part.prepared).catch(() => {});
+}
+
 const STOOD_DOWN = "another attempt has this row";
 
 // deliverAlbum readies every file, then sends the message. mine() is false once
@@ -501,18 +520,24 @@ async function deliverAlbum(entry, arm, mine) {
       } else part = { prepared: await api.prepareAttachment(albumItem(a), said) };
     } catch (err) {
       if (!mine()) throw STOOD_DOWN;
+      // Nobody is answering: the rest would only fail the same way, and
+      // nothing is wrong with this one, so the row blames no file.
+      if (unheard(err)) {
+        delete progress[id];
+        patch(id, { failedParts: [] });
+        throw err;
+      }
       failed.push({ i, err });
       patch(id, { failedParts: failed.map((f) => f.i) });
-      // Nobody is answering: the rest would only fail the same way.
-      if (unheard(err)) break;
       continue;
     }
     if (!mine()) {
-      if (part.prepared) api.discardPreparedAttachment(part.prepared).catch(() => {});
+      letGoPart(part);
       throw STOOD_DOWN;
     }
     parts[i] = part;
-    patch(id, { parts: [...parts] });
+    // It may have been given up on (the deadline passed) and come after all.
+    patch(id, { parts: [...parts], failedParts: (rowOf(id)?.failedParts || []).filter((x) => x !== i) });
   }
   delete progress[id];
   if (failed.length) {
@@ -532,6 +557,7 @@ async function deliverAlbum(entry, arm, mine) {
       patch(id, { parts: parts.map((p) => (p?.staged ? p : null)) });
     } else if (i >= 0) {
       const next = [...parts];
+      letGoPart(next[i]);
       next[i] = null;
       patch(id, { parts: next, failedParts: [i] });
       const at = entry.atts[i];
@@ -625,6 +651,14 @@ async function run(entry) {
     clearTimeout(timer);
     if (on && !over) timer = setTimeout(() => fail(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
   };
+  // Its words are written down while it goes: another page of this account
+  // must not take them for a message that was lost. Claims lapse, and a large
+  // file can take longer than one lasts.
+  let beat;
+  if (entry.caption && entry.kind !== "text") {
+    claim(entry.sendId);
+    beat = setInterval(() => mine() && claim(entry.sendId), CLAIM_TTL_MS / 3);
+  }
   let call;
   if (entry.kind === "album") call = deliverAlbum(entry, arm, mine);
   else if (entry.kind === "att") call = deliverOne(entry, arm, mine);
@@ -700,8 +734,10 @@ async function run(entry) {
   } finally {
     over = true;
     clearTimeout(timer);
+    clearInterval(beat);
     delete progress[entry.id];
-    unclaim(entry.sendId);
+    // Not from under a newer attempt at the same row.
+    if (mine() || !rowOf(entry.id)) unclaim(entry.sendId);
   }
 }
 
@@ -712,6 +748,21 @@ function landed(id) {
   const e = S.outbox.find((x) => x.id === id);
   if (!e || e.kind !== "text" || !e.match || e.channelId !== S.activeChannelId) return false;
   return alreadySaid(S.messages, S.identity.fingerprint, e.match) > (e.seen || 0);
+}
+
+// settleGone: words kept of a message whose page went away while it was being
+// sent. If the message got through all the same, there is nothing to say.
+async function settleGone() {
+  for (const e of S.outbox.filter((x) => x.filesGone)) {
+    let msgs;
+    try {
+      msgs = await api.messages(e.channelId);
+    } catch {
+      return;
+    }
+    // Sent or discarded by the person while we asked: theirs.
+    if (rowOf(e.id)?.filesGone && landedWithFiles(msgs, S.identity.fingerprint, e.caption, e.at)) drop(e.id);
+  }
 }
 
 // flushOutbox sends again, in the order they were written, every row that failed
@@ -725,6 +776,7 @@ export async function flushOutbox() {
   if (flushing) return;
   flushing = true;
   try {
+    await settleGone();
     for (const e of toFlush(S.outbox)) {
       if (!S.outbox.some((x) => x.id === e.id && x.state === "failed")) continue;
       // Its send had started when the last page went: it may have arrived.
@@ -756,8 +808,12 @@ export async function flushOutbox() {
 export function retry(id) {
   const entry = S.outbox.find((e) => e.id === id);
   if (!entry || entry.state !== "failed") return;
-  patch(id, { state: "sending", error: "", timedOut: false });
-  run({ ...entry, state: "sending" });
+  const fields = { state: "sending", error: "", timedOut: false };
+  // The words of a message whose files are gone, sent alone because the person
+  // chose to: from here on a text like any other.
+  if (entry.filesGone) Object.assign(fields, { filesGone: 0, seen: alreadySaid(S.messages, S.identity.fingerprint, entry.body) });
+  patch(id, fields);
+  run({ ...entry, ...fields });
 }
 
 // sendAsIs: the person read that this file's details could not be removed and
@@ -803,6 +859,7 @@ export function sendWithout(id) {
   const r = withoutParts(entry.atts, entry.parts, entry.failedParts);
   if (!r) return;
   r.dropped.forEach(letGoItem);
+  r.droppedParts.forEach(letGoPart);
   const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedParts: [], atts: r.atts, parts: r.parts };
   patch(id, fields);
   run({ ...entry, ...fields });
@@ -813,13 +870,14 @@ export function sendWithout(id) {
 // when the row was created.
 export function discard(id) {
   const entry = S.outbox.find((e) => e.id === id);
-  const words = entry?.kind === "text" ? entry.body : entry?.caption;
+  // The caption, where there is one: the body has the stamps in front of it.
+  const words = entry?.caption || entry?.body;
   if (words) {
     navigator.clipboard?.writeText(words);
     flash("Copied to the clipboard", "success");
   }
   // Attachments let go of what the core holds for them.
-  for (const p of entry?.parts || []) if (p?.prepared) api.discardPreparedAttachment(p.prepared).catch(() => {});
+  (entry?.parts || []).forEach(letGoPart);
   attsOf(entry).forEach(letGoItem);
   drop(id);
 }

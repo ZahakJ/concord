@@ -10,22 +10,31 @@ import { test } from "node:test";
 import { register } from "node:module";
 
 globalThis.$state = (x) => x;
+// The page's stores: what the outbox writes down, and the account opening.
+globalThis.__store = new Map();
+const PAGE = `const m = globalThis.__store; export const acct = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+export const onAccountOpen = (cb) => (globalThis.__openAccount = cb);`;
 globalThis.__S = { outbox: [], messages: [], guilds: [], prefs: {}, identity: { fingerprint: "me" }, activeChannelId: "ch" };
 const STATE = `export const S = globalThis.__S; export const flash = () => {}; export const scrollSoon = () => {};
 export const humanError = (e) => String(e?.message ?? e); export const slowModeWait = () => 0;`;
 register(
   "data:text/javascript," +
     encodeURIComponent(`export async function resolve(s, c, next) {
+      if (/pagestore\\.js$/.test(s) && /outbox/.test(c.parentURL)) return { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(PAGE))}, shortCircuit: true };
       return /state\\.svelte\\.js$/.test(s) ? { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(STATE))}, shortCircuit: true } : next(s, c);
     }`),
 );
 
 // The core. answer(method, args) decides each call; the calls are kept.
 let calls = [];
+let claims = []; // [tab, claimed, released, all]
 let answer = () => null;
 const rpc = async (body) => {
   const { method, args } = JSON.parse(body);
-  if (method === "ClaimSends") return { result: {} };
+  if (method === "ClaimSends") {
+    claims.push(args);
+    return { result: {} };
+  }
   calls.push({ method, args });
   try {
     return { result: (await answer(method, args)) ?? null };
@@ -79,6 +88,9 @@ const pic = (id) => ({ id, isImage: true, dataUrl: `data:image/png;base64,${id}`
 const reset = () => {
   S.outbox = [];
   calls = [];
+  claims = [];
+  globalThis.__store.clear();
+  S.ready = false;
   steps = [[5, 10, 0], [10, 10, 0]];
   // Prepared ids say which picture they were made from.
   answer = (m, [a]) => (m === "PrepareAttachment" ? `p:${a.dataUrl.split(",")[1]}` : m === "SendAlbum" ? "msg" : null);
@@ -256,4 +268,120 @@ test("a core that is gone stops the album at once, with everything still in the 
   await box.sendAlbum("ch", ["a", "b", "c"].map(pic), "", "words", "", "words");
   assert.equal(sent("PrepareAttachment").length, 1, "the rest would only fail behind it");
   assert.deepEqual([row().state, row().offline, row().atts.length, row().caption], ["failed", true, 3, "words"]);
+  assert.deepEqual(row().failedParts, [], "and no picture is blamed for it");
+});
+
+test("a picture given up on that arrives after all is no longer one that failed", async () => {
+  reset();
+  const was = box.SEND_TIMEOUT_MS.album;
+  box.SEND_TIMEOUT_MS.album = 30;
+  try {
+    const go = {};
+    const ok = answer;
+    answer = (m, args) => {
+      const x = m === "PrepareAttachment" ? args[0].dataUrl.at(-1) : "";
+      return x === "a" || x === "c" ? new Promise((r) => (go[x] = () => r(`p:${x}`))) : ok(m, args);
+    };
+    await box.sendAlbum("ch", ["a", "b", "c"].map(pic), "", "", "", "");
+    assert.deepEqual(row().failedParts, [0], "the one it was stuck on");
+    go.a();
+    await until(() => go.c, "the last one's turn");
+    assert.deepEqual([row().state, row().failedParts], ["failed", []], "it came: nothing to leave out");
+    box.sendWithout(row().id);
+    assert.equal(row().atts.length, 3, "so no picture that arrived is dropped");
+    answer = ok;
+    box.retry(row().id);
+    await until(() => !S.outbox.length, "the row to settle");
+    assert.deepEqual(sent("SendAlbum")[0].args[1].map((p) => p.prepared), ["p:a", "p:b", "p:c"]);
+    go.c();
+    await until(() => sent("DiscardPreparedAttachment").length === 1, "the copy nobody needs to be let go of");
+  } finally {
+    box.SEND_TIMEOUT_MS.album = was;
+  }
+});
+
+test("letGoPart: what the core prepared of a picture that does not go is let go of", async () => {
+  reset();
+  const ok = answer;
+  answer = (m, args) => {
+    if (m === "SendAlbum" && args[1].length === 3) throw new Error("app: too big (album part 2)");
+    return ok(m, args);
+  };
+  await box.sendAlbum("ch", ["a", "b", "c"].map(pic), "", "", "", "");
+  assert.deepEqual(row().failedParts, [1]);
+  assert.deepEqual(sent("DiscardPreparedAttachment").map((c) => c.args[0]), ["p:b"], "the one the core refused");
+  // A row whose left-out picture was prepared all the same.
+  S.outbox = [{ ...row(), parts: ["a", "b", "c"].map((x) => ({ prepared: `p:${x}` })), failedParts: [2] }];
+  calls = [];
+  box.sendWithout(row().id);
+  await until(() => !S.outbox.length, "the row to settle");
+  assert.deepEqual(sent("DiscardPreparedAttachment").map((c) => c.args[0]), ["p:c"]);
+});
+
+test("a picture sent with a spoiler before it was read stops when it can only go as a file, and Retry sends it", async () => {
+  for (const n of [1, 2]) {
+    reset();
+    const load = makeLoad(async () => ({ isImage: false, name: "x.heic", dataUrl: "data:;base64,x" }));
+    const att = { ...pic("x"), dataUrl: "", spoiler: true, loading: true, load };
+    const done = n === 1 ? box.sendAttachment("ch", att, "", "w", "", "w") : box.sendAlbum("ch", [pic("a"), att], "", "w", "", "w");
+    assert.equal(await done, false);
+    assert.match(row().error, /goes as a file, without its spoiler/);
+    assert.equal(sent("SendFile").length + sent("SendAlbum").length, 0, "nothing went out without it");
+    box.retry(row().id);
+    await until(() => !S.outbox.length, "the row to settle");
+    assert.equal(sent(n === 1 ? "SendFile" : "SendAlbum").length, 1);
+  }
+});
+
+const stored = () => JSON.parse(globalThis.__store.get("concord.outbox") || "[]");
+const reload = async () => {
+  S.outbox = [];
+  S.ready = true;
+  globalThis.__openAccount();
+  await wait(20);
+};
+
+test("the words of a picture message outlive the page, from Send on, and wait for the person", async () => {
+  reset();
+  let read;
+  const load = makeLoad(() => new Promise((r) => (read = r)));
+  box.sendAttachment("ch", { ...pic("a"), dataUrl: "", loading: true, load }, "", "[t]my words", "", "my words");
+  assert.equal(stored()[0]?.caption, "my words", "written down in the same turn as Send");
+  assert.deepEqual(claims[0][1], [row().sendId], "and claimed, so another page does not take them for lost");
+  const { sendId } = row();
+  answer = (m) => (m === "Messages" ? [] : null);
+  await reload();
+  assert.deepEqual([row().state, row().body, row().filesGone], ["failed", "[t]my words", 1]);
+  assert.match(row().error, /picture with it is gone/);
+  assert.equal(sent("SendMessageOnce").length + sent("SendMessage").length, 0, "nothing goes by itself");
+  box.retry(row().id);
+  await until(() => !S.outbox.length, "the row to settle");
+  const c = calls.find((x) => /^SendMessage/.test(x.method));
+  assert.deepEqual([c.args[1], c.args.at(-1)], ["[t]my words", sendId], "the words alone, under the same id");
+  assert.equal(stored().length, 0);
+  read({ dataUrl: "data:image/png;base64,a", w: 4, h: 3 });
+  await wait(10);
+  // Only this message's: an upload an earlier test gave up on may end here.
+  assert.equal(sent("SendAttachment").filter((x) => x.args.at(-1) === sendId).length, 0, "the page that is gone sends nothing more");
+});
+
+test("settleGone: words kept of a message that did arrive go away by themselves", async () => {
+  reset();
+  let read;
+  box.sendAttachment("ch", { ...pic("a"), dataUrl: "", loading: true, load: makeLoad(() => new Promise((r) => (read = r))) }, "", "my words", "", "my words");
+  const content = "![image](concord://attach/v1/ab/cd/png/4x3)\nmy words";
+  answer = (m) => (m === "Messages" ? [{ sender: "me", content, sent: new Date().toISOString() }] : null);
+  await reload();
+  await until(() => !S.outbox.length, "the row to go");
+  assert.equal(stored().length, 0);
+  read({});
+});
+
+test("discard hands back the bare words of a message whose files are gone", async () => {
+  reset();
+  let copied = "";
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: (t) => (copied = t) }, configurable: true });
+  S.outbox = [{ id: "o9", kind: "text", channelId: "ch", body: "[t]my words", caption: "my words", filesGone: 1, state: "failed" }];
+  box.discard("o9");
+  assert.deepEqual([copied, S.outbox.length], ["my words", 0]);
 });

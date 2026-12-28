@@ -20,6 +20,8 @@ test("withoutParts leaves the others, in order, with what was readied", () => {
   assert.deepEqual(r.atts.map((a) => a.n), ["a", "c", "d"]);
   assert.deepEqual(r.parts, [{ prepared: "1" }, { staged: "s" }, null]);
   assert.deepEqual(r.dropped.map((a) => a.n), ["b"]);
+  assert.deepEqual(r.droppedParts, []);
+  assert.deepEqual(withoutParts(atts, [{ prepared: "1" }, null, { prepared: "3" }], [1, 2]).droppedParts, [{ prepared: "3" }], "what the core holds of one left out");
   const two = withoutParts(atts, [{ prepared: "1" }], [1, 3]);
   assert.deepEqual([two.atts.map((a) => a.n), two.parts], [["a", "c"], [{ prepared: "1" }, null]]);
   assert.equal(withoutParts([{ n: "a" }], [], [0]), null, "an album of one has nothing left without it");
@@ -34,7 +36,8 @@ test("partState: each file of a row says where it has got to", () => {
   const e = { kind: "album", state: "sending", atts, parts: [{ prepared: "1" }], failedParts: [1] };
   const now = { at: 2, pct: 40 };
   assert.deepEqual(atts.map((_, i) => partState(e, i, now)), ["sent", "failed", "sending", "waiting"]);
-  assert.equal(partState({ ...e, state: "failed" }, 2, now), "waiting", "nothing is on its way in a row that stopped");
+  assert.equal(partState({ ...e, state: "failed" }, 2, now), "unsent", "nothing is on its way in a row that stopped");
+  assert.equal(partLabel({ ...e, state: "failed" }, 3, now), "Picture 4 of 4, not sent");
   assert.equal(partState({ kind: "att", state: "sending", att: atts[0] }, 0), "sending");
   assert.equal(partState({ kind: "att", state: "failed", att: atts[0] }, 0), "failed");
   // A large file uploads from the moment it is picked, before its turn.

@@ -1814,6 +1814,9 @@
     shareStaging = true;
     const batch = pendingShareFiles;
     pendingShareFiles = [];
+    // A Send pressed before all of them are in the tray waits, so what was
+    // shared together goes together.
+    const release = composer.holdSend();
     let staged = 0;
     const waiting = [];
     // Chips that went back to a conversation other than the open one.
@@ -1848,7 +1851,7 @@
           const res = await fetch(fileSrc(f.path, window.Capacitor));
           if (!res.ok) throw new Error(`share copy ${res.status}`);
           const blob = await res.blob();
-          await composer?.attachFile(new File([blob], f.name, { type: f.type }));
+          composer?.attachFile(new File([blob], f.name, { type: f.type }));
           staged++;
         } catch {
           /* counted below */
@@ -1857,6 +1860,7 @@
     } finally {
       releaseShared(batch.filter((f) => f.path).map((f) => f.path));
       shareStaging = false;
+      release(staged === batch.length);
     }
     if (staged < batch.length) {
       flash(skippedNote(Array(batch.length - staged).fill({ reason: "unreadable" })), "error");

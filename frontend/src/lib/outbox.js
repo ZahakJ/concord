@@ -99,10 +99,16 @@ export function unheard(err) {
 export const CLAIM_TTL_MS = 45000;
 
 // toPersist: the outbox rows to write down, in the form they come back in.
+//
+// Of a message with files only its words can be written down, and they are from
+// the moment Send is pressed: the box was emptied then, and a phone may end
+// the app at any time. They come back as a row of words (`filesGone`) that
+// never goes by itself, as it is not the message the person sent.
 export function toPersist(entries) {
   return entries
-    .filter((e) => (e.state === "failed" || e.held || e.handed) && e.kind === "text" && e.body)
+    .filter((e) => (e.kind === "text" ? (e.state === "failed" || e.held || e.handed) && e.body : e.caption))
     .map((e) => {
+      if (e.kind !== "text") return wordsOf(e);
       const unsent = !!(e.held || e.handed);
       return {
         id: e.id,
@@ -127,8 +133,51 @@ export function toPersist(entries) {
         // Its send had started: ask the channel before sending it again.
         handed: !!e.handed,
         at: e.at,
+        ...(e.filesGone ? { filesGone: e.filesGone, caption: e.caption || "" } : {}),
       };
     });
+}
+
+// wordsOf: the row a message with files comes back as. It keeps its sendId, so
+// words sent for a message that did arrive whole send nothing more: the core
+// keeps one message per id.
+function wordsOf(e) {
+  const files = e.kind === "album" ? e.atts || [] : [e.att];
+  return {
+    id: e.id,
+    kind: "text",
+    channelId: e.channelId,
+    body: e.text || e.caption,
+    replyTo: e.replyTo || "",
+    dir: e.dir || "",
+    match: e.text || e.caption,
+    seen: 0,
+    state: "failed",
+    error: goneLine(files),
+    retryAt: 0,
+    offline: false,
+    sendId: e.sendId || "",
+    handed: false,
+    at: e.at,
+    filesGone: files.length,
+    caption: e.caption,
+  };
+}
+
+// goneLine: why a row holds only words.
+export function goneLine(files) {
+  const pictures = files.every((a) => a?.isImage);
+  if (files.length === 1) return `The ${pictures ? "picture" : "file"} with it is gone. Your words are still here.`;
+  return `The ${files.length} ${pictures ? "pictures" : "files"} with it are gone. Your words are still here.`;
+}
+
+// landedWithFiles: did the message these words belonged to reach the channel
+// after all, files and all? The words end it, after its files' tokens.
+export function landedWithFiles(messages, me, caption, since) {
+  const from = (since || 0) - 5000;
+  return (messages || []).some(
+    (m) => m.sender === me && !m.deleted && Date.parse(m.sent) >= from && /concord:\/\/(attach|file)\//.test(m.content || "") && m.content.endsWith(caption),
+  );
 }
 
 // claimedElsewhere: is this row being sent by another open tab right now?

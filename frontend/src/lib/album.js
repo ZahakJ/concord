@@ -28,6 +28,7 @@ export function withoutParts(atts, parts, out) {
     // By index over atts: parts may be shorter, and a hole must stay a hole.
     parts: atts.map((_, j) => parts?.[j] ?? null).filter(keep),
     dropped: atts.filter((_, j) => gone.has(j)),
+    droppedParts: atts.map((_, j) => parts?.[j] ?? null).filter((part, j) => part && gone.has(j)),
   };
 }
 
@@ -39,6 +40,8 @@ export const attsOf = (entry) => (entry?.kind === "album" ? entry.atts || [] : e
 //   "sending"  it is on its way to the core
 //   "sent"     the core has it, cleaned and sealed; the message goes once all are
 //   "failed"   it did not go; the row says why and offers Retry
+//   "unsent"   the row stopped before its turn: nothing is wrong with it, and
+//              nothing is on its way
 // now is the row's progress ({at, pct}, lib/outbox.svelte.js).
 export function partState(entry, i, now) {
   if (entry.parts?.[i]) return "sent";
@@ -48,7 +51,7 @@ export function partState(entry, i, now) {
   // A large file's upload starts in the composer and does not wait its turn.
   const a = entry.atts?.[i];
   if (a?.large && !a.ls?.err && a.ls?.pct > 0) return a.ls.pct >= 100 ? "sent" : "sending";
-  return "waiting";
+  return entry.state === "failed" ? "unsent" : "waiting";
 }
 
 // partPct: how much of attachment i has gone, 0 to 100. 0 when not known.
@@ -76,7 +79,7 @@ export function failedLine(entry) {
 }
 
 const NOUN = (a) => (a?.isImage ? "Picture" : a?.isVideo ? "Video" : "File");
-const SAY = { waiting: "waiting", sending: "sending", sent: "sent", failed: "not sent" };
+const SAY = { waiting: "waiting", sending: "sending", sent: "sent", failed: "not sent", unsent: "not sent" };
 
 // partLabel: one attachment and its state, for a screen reader.
 export function partLabel(entry, i, now) {

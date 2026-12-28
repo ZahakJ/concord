@@ -51,7 +51,10 @@ const okFetch = (failPath) => async (url) => ({
     skipped: [{ name: "huge.mov", reason: "size" }],
   });
   const attached = [];
-  const r = await pickAndStage({ core: c, cap, attach: async (f) => attached.push(f), fetchImpl: okFetch("/c/share-in/3") });
+  const order = [];
+  const get = okFetch("/c/share-in/3");
+  const r = await pickAndStage({ core: c, cap, attach: async (f) => attached.push(f), onBack: () => order.push("back"), fetchImpl: (u) => (order.push("fetch"), get(u)) });
+  assert(order.join() === "back,fetch,fetch,fetch", `the caller hears the picker is done before anything is fetched: ${order}`);
   assert(c.calls.pick.length === 1 && c.calls.pick[0].max === 10, "the picker is asked for at most ten");
   assert(attached.length === 2 && attached[0].name === "a.jpg" && attached[0].type === "image/jpeg", "each readable pick is staged as a File with its name and type");
   assert(attached[1].name === "b.mp4" && attached[1].type === "video/mp4", "a video is staged too");

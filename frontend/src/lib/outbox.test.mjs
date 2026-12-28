@@ -12,6 +12,8 @@ import {
   toFlush,
   unheard,
   toPersist,
+  goneLine,
+  landedWithFiles,
   restorable,
   toStore,
   landedSince,
@@ -125,6 +127,41 @@ eq(alreadySaid([msg("ok", ME, { deleted: true })], ME, "ok"), 0, "…and not del
   eq(sending?.handed, true, "marked to be checked against the channel first");
   eq(toFlush(kept).map((e) => e.id).join(","), "waiting,sending", "both go out by themselves after a reload");
   eq(kept.find((e) => e.id === "failed")?.handed, false, "an ordinary failure is not");
+}
+
+// A message with files cannot be written down, but its words can, and are from
+// Send on: the box was emptied then, and a phone may end the app at any time.
+// They come back as words that wait for the person (wordsOf).
+{
+  const pic = { isImage: true, dataUrl: "data:image/png;base64,AAAA" };
+  const base = { channelId: "ch", caption: "my words", text: "[stamp]my words", sendId: "s", replyTo: "r", dir: "rtl", at: 5 };
+  const rows = [
+    { ...base, id: "o1", kind: "att", att: pic, state: "failed", error: "no", offline: true },
+    { ...base, id: "o2", kind: "album", atts: [pic, pic, { name: "a.pdf" }], state: "failed" },
+    { ...base, id: "o3", kind: "att", att: pic, state: "sending" },
+    { ...base, id: "o4", kind: "att", att: pic, state: "failed", caption: "", text: "" },
+  ];
+  const kept = toPersist(rows);
+  eq(kept.map((e) => e.id).join(","), "o1,o2,o3", "failed or on its way; one without words has nothing to keep");
+  eq(kept.map((e) => `${e.kind} ${e.state} ${e.body} ${e.filesGone}`).join(","), "text failed [stamp]my words 1,text failed [stamp]my words 3,text failed [stamp]my words 1", "as words not sent");
+  eq([kept[0].sendId, kept[0].replyTo, kept[0].dir].join(), "s,r,rtl", "the same message, should it have arrived");
+  eq(JSON.stringify(kept).includes("base64"), false, "no picture is written down");
+  eq(toFlush(kept).length, 0, "never sent by themselves");
+  eq(restorable(kept, {}, "me").length, 3, "a page loading takes them on");
+  eq(JSON.stringify(toPersist(kept)), JSON.stringify(kept), "and writes them down again the same");
+  eq(goneLine([pic]), "The picture with it is gone. Your words are still here.", "one");
+  eq(goneLine([pic, {}]), "The 2 files with it are gone. Your words are still here.", "several");
+}
+
+{
+  const at = Date.parse("2026-12-27T10:00:00Z");
+  const tok = "![image](concord://attach/v1/ab/cd/png/4x3)";
+  const m = (content, sent = "2026-12-27T10:00:09Z", extra = {}) => ({ content, sender: ME, sent, ...extra });
+  eq(landedWithFiles([m(`${tok}\nmy words`)], ME, "my words", at), true, "it arrived whole");
+  eq(landedWithFiles([m("my words")], ME, "my words", at), false, "the same words alone are another message");
+  eq(landedWithFiles([m(`${tok}\nmy words`, "2026-12-27T09:00:00Z")], ME, "my words", at), false, "an older one");
+  eq(landedWithFiles([m(`${tok}\nmy words`, undefined, { sender: "x" }), m(`${tok}\nmy words`, undefined, { deleted: true })], ME, "my words", at), false, "somebody else's, or deleted");
+  eq(landedWithFiles(null, ME, "my words", at), false, "nothing there");
 }
 
 // The check a restored `handed` row gets before it is sent again: did the
