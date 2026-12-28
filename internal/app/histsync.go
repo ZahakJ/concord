@@ -38,6 +38,7 @@ type histState struct {
 	pending map[string]bool
 	newer   map[string]string // guildID -> what came in a format this build cannot read
 	done    map[string]bool   // guildID -> histDoneKey written this launch
+	never   map[string]bool   // guildID -> neverCaughtUp, read once a launch
 }
 
 func (s *Service) histState() *histState {
@@ -83,6 +84,7 @@ func (s *Service) forgetHistoryState(guildID string) {
 	delete(st.pending, guildID)
 	delete(st.newer, guildID)
 	delete(st.done, guildID)
+	delete(st.never, guildID)
 	_ = s.store.DeleteSetting(histPendingKey + guildID)
 	_ = s.store.DeleteSetting(histDoneKey + guildID)
 }
@@ -113,7 +115,7 @@ func (s *Service) HistoryPending(guildID string) bool {
 	}
 	// Read outside the lock: neverCaughtUp takes s.mu and the store.
 	v, _ := s.store.GetSetting(histPendingKey + guildID)
-	p := v == "1" || s.neverCaughtUp(guildID)
+	p := v == "1"
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if !st.loaded[guildID] {
@@ -122,11 +124,34 @@ func (s *Service) HistoryPending(guildID string) bool {
 	return st.pending[guildID]
 }
 
-// joinHistoryPending is the join's own persisted mark alone, what a responder
-// tells others (handleSyncRequest).
-func (s *Service) joinHistoryPending(guildID string) bool {
-	v, _ := s.store.GetSetting(histPendingKey + guildID)
-	return v == "1"
+// HistoryLoading is what a guild's view says: history still on its way,
+// either because this device joined and is waiting (HistoryPending) or
+// because it has never finished a catch-up here at all (neverCaughtUp). The
+// second is the view's alone, read once per guild and launch, and moves
+// nothing else: no responder advertises it and no presence change waits on it.
+func (s *Service) HistoryLoading(guildID string) bool {
+	if s.HistoryPending(guildID) {
+		return true
+	}
+	st := s.histState()
+	st.mu.Lock()
+	if st.never == nil {
+		st.never = map[string]bool{}
+	}
+	v, ok := st.never[guildID]
+	st.mu.Unlock()
+	if !ok {
+		v = s.neverCaughtUp(guildID)
+		st.mu.Lock()
+		st.never[guildID] = v
+		st.mu.Unlock()
+	}
+	if v {
+		st.mu.Lock()
+		v = !st.done[guildID]
+		st.mu.Unlock()
+	}
+	return v
 }
 
 // neverCaughtUp: a guild (not a DM) this device does not own, where no
@@ -165,9 +190,13 @@ func (s *Service) noteHistoryDone(guildID string) {
 	}
 	was := st.done[guildID]
 	st.done[guildID] = true
+	inferred := st.never[guildID]
 	st.mu.Unlock()
 	if !was {
 		_ = s.store.SetSetting(histDoneKey+guildID, "1")
+		if inferred {
+			s.emitGuildUpdate() // the view's "loading" ends (HistoryLoading)
+		}
 	}
 }
 

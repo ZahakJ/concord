@@ -189,7 +189,7 @@ func (s *Service) HistoryDiagnostics() HistDiagnostics {
 			}
 		}
 		out.Guilds = append(out.Guilds, HistGuildState{
-			Guild: id, Archive: hasArchive, Policy: hasPolicy, Pending: s.HistoryPending(id),
+			Guild: id, Archive: hasArchive, Policy: hasPolicy, Pending: s.HistoryLoading(id),
 			LastCatchUp: caught[id], HeldStatus: s.heldStatuses.has(id),
 		})
 	}

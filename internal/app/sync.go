@@ -414,11 +414,11 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		payload, truncated := buildSyncPayloadWithin(src, req.Have, budget)
 		payload.Space = space
 		payload.MinReader = syncReaderFormat
-		// Only the join's own mark is advertised: a device that merely never
-		// finished a catch-up (neverCaughtUp) says so on its own screen, but
-		// telling others would make two such members call each other's
-		// answers incomplete for ever.
-		payload.HistPending = s.joinHistoryPending(guild.ID)
+		// Only the join's own mark (HistoryPending) is advertised: a device
+		// that merely never finished a catch-up says so on its own screen
+		// (HistoryLoading), but telling others would make two such members
+		// call each other's answers incomplete for ever.
+		payload.HistPending = s.HistoryPending(guild.ID)
 		if v := s.testMinReader.Load(); v != 0 {
 			payload.MinReader = int(v)
 		} else if v := e2eMinReader(); v != 0 {

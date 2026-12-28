@@ -5111,7 +5111,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 
 	door, doorOpen := svc.DoorSummary(g.ID)
 	histPending, histPeers := false, 0
-	if g.Kind == "" && svc.HistoryPending(g.ID) {
+	if g.Kind == "" && svc.HistoryLoading(g.ID) {
 		histPending, histPeers = true, svc.HistoryPeers(g.ID)
 	}
 	var meetingExpires int64

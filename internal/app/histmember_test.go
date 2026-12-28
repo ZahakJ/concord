@@ -327,16 +327,24 @@ func TestNeverCaughtUpMemberIsPendingUntilACatchUpFinishes(t *testing.T) {
 		st.mu.Unlock()
 	}
 	reload()
-	if !c.HistoryPending(g.ID) {
+	if !c.HistoryLoading(g.ID) {
 		t.Fatal("a member that never finished a catch-up was shown its channels as empty")
 	}
-	if a.HistoryPending(g.ID) {
+	if c.HistoryPending(g.ID) {
+		t.Fatal("the inferred loading state leaked into what the device advertises")
+	}
+	if a.HistoryLoading(g.ID) {
 		t.Fatal("the owner was shown its own guild as loading")
 	}
 	c.requestSync.Store(nil)
-	waitFor(t, 30*time.Second, func() bool { c.syncGuildFromAnyPeer(g.ID); return !c.HistoryPending(g.ID) }, "the finished catch-up to end loading")
+	waitFor(t, 30*time.Second, func() bool { c.syncGuildFromAnyPeer(g.ID); return !c.HistoryLoading(g.ID) }, "the finished catch-up to end loading")
 	reload()
-	if c.HistoryPending(g.ID) {
+	st := c.histState()
+	st.mu.Lock()
+	delete(st.never, g.ID)
+	delete(st.done, g.ID)
+	st.mu.Unlock()
+	if c.HistoryLoading(g.ID) {
 		t.Fatal("loading came back after a launch, with a catch-up finished")
 	}
 }
