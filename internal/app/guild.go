@@ -2281,6 +2281,15 @@ func (s *Service) sendCoreWith(channelID, content, kind, replyTo, guestName, dir
 		return domain.Message{}, ErrTargetNotHeld
 	}
 
+	// A body, a guest's line or an edit goes out without the control
+	// characters no reader has a use for (domain.CleanBody): what this peer
+	// sends is the text every view will show.
+	if kind == "" || kind == "guest" || kind == "edit" {
+		content = domain.CleanBody(content)
+		if content == "" {
+			return domain.Message{}, fmt.Errorf("app: message content is empty")
+		}
+	}
 	// Whatever sent it, a message into a chat with a disappearing timer
 	// carries the timer (chattimer.go).
 	if kind == "" || kind == "guest" {
@@ -2685,7 +2694,7 @@ func (s *Service) MessageVersions(channelID, messageID string) ([]MessageVersion
 	}
 	out := make([]MessageVersion, 0, len(vs))
 	for _, v := range vs {
-		out = append(out, MessageVersion{Content: v.Content, At: v.At})
+		out = append(out, MessageVersion{Content: domain.CleanBody(v.Content), At: v.At})
 	}
 	return out, nil
 }

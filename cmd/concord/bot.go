@@ -561,7 +561,7 @@ func (b *bot) onMessage(m domain.Message) {
 		why := b.svc.MentionReasons(m)
 		b.emit(botMessageEvent{
 			Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
-			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
+			MessageID: m.ID, Sender: sender, SenderName: name, Content: domain.CleanBody(m.Content),
 			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: kind, RelayedBy: relayedBy,
 			MentionsMe: len(why) > 0, MentionReasons: why,
 			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
@@ -575,7 +575,7 @@ func (b *bot) onMessage(m domain.Message) {
 			b.emit(b.place(g).on(map[string]any{"type": "delete", "channelId": c.ID, "channel": c.Name, "messageId": m.ID}))
 		}
 	case m.Edited && m.Content != prev:
-		b.emit(b.place(g).on(map[string]any{"type": "edit", "channelId": c.ID, "channel": c.Name, "messageId": m.ID, "sender": sender, "content": m.Content}))
+		b.emit(b.place(g).on(map[string]any{"type": "edit", "channelId": c.ID, "channel": c.Name, "messageId": m.ID, "sender": sender, "content": domain.CleanBody(m.Content)}))
 	}
 }
 

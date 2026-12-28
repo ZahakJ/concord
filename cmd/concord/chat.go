@@ -1090,7 +1090,7 @@ func (c *chatCLI) messageJSON(g domain.Guild, ch domain.Channel, m domain.Messag
 		ID: safeID(m.ID), Chat: g.Name + "/#" + ch.Name, ChannelID: ch.ID,
 		Sender: hex.EncodeToString(m.Sender), Name: c.senderName(m),
 		Mine: string(m.Sender) == string(c.svc.PublicKey()),
-		Sent: m.Sent.UTC().Format(time.RFC3339Nano), Text: renderBody(m), Content: m.Content,
+		Sent: m.Sent.UTC().Format(time.RFC3339Nano), Text: renderBody(m), Content: domain.CleanBody(m.Content),
 		ReplyTo: safeID(m.ReplyTo), Edited: m.Edited, Deleted: m.Deleted,
 	}
 	if len(m.Reactions) > 0 {

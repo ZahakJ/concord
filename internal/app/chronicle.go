@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ZahakJ/concord/internal/domain"
 	"io"
 	"regexp"
 	"runtime"
@@ -1481,7 +1482,7 @@ func (s *Service) archivePageViews(guildID, chronicleID string, m chronicleManif
 			if t.Author >= 0 && t.Author < len(m.Authors) {
 				v.ReplyAuthor = m.Authors[t.Author].Name
 			}
-			v.ReplyText = replyQuote(t.Content)
+			v.ReplyText = replyQuote(domain.CleanBody(t.Content))
 			if v.ReplyText == "" && len(t.Attach) > 0 {
 				v.ReplyText = "an attachment"
 			}
@@ -1494,7 +1495,7 @@ func (s *Service) archivePageViews(guildID, chronicleID string, m chronicleManif
 // archiveView is one archived message as the UI draws it, without its reply quote.
 func archiveView(m chronicleManifest, msg chronicleMessage, roles map[string]Role, links map[int]*ChronicleLinkView) ChronicleMessageView {
 	v := ChronicleMessageView{
-		ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
+		ID: msg.ID, Nano: msg.Nano, Content: domain.CleanBody(msg.Content), ReplyTo: msg.ReplyTo,
 		Reactions: msg.Reactions, Attach: msg.Attach,
 		Pinned: msg.Pinned, Edited: msg.Edited, Bot: msg.Bot,
 		AuthorIx: -1,
@@ -1756,7 +1757,7 @@ func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe b
 			}
 			hit := ChronicleSearchHit{
 				ChannelID: ref.Channel, ChannelName: ch.Name, Mapped: ch.Mapped,
-				Nano: msg.Nano, Content: msg.Content, AuthorIx: -1,
+				Nano: msg.Nano, Content: domain.CleanBody(msg.Content), AuthorIx: -1,
 			}
 			if msg.Author >= 0 && msg.Author < len(m.Authors) {
 				hit.Author = m.Authors[msg.Author].Name

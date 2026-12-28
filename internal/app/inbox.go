@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
@@ -209,7 +210,7 @@ func (s *Service) Inbox(words []string, beforeNano int64, limit int, unreadOnly 
 			Sender:    accountFingerprintOf(h.Sender),
 			Reason:    reason,
 			Term:      term,
-			Snippet:   snippet(h.Content),
+			Snippet:   snippet(domain.CleanBody(h.Content)),
 			At:        h.Sent.UnixMilli(),
 		}
 		e.Unread = inboxUnread(e.At, readAt, chanRead[h.ChannelID], s.arrivedNanoMemo(arrived, guildID)/int64(time.Millisecond))

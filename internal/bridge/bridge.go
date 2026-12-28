@@ -5639,13 +5639,16 @@ func messageView(m domain.Message) MessageView {
 		name = ""
 	}
 	return MessageView{
-		ID:          m.ID,
-		ChannelID:   m.ChannelID,
-		Sender:      identity.FingerprintOf(m.Sender),
-		SenderName:  name,
-		Kind:        m.Kind,
-		ReplyTo:     m.ReplyTo,
-		Content:     m.Content,
+		ID:         m.ID,
+		ChannelID:  m.ChannelID,
+		Sender:     identity.FingerprintOf(m.Sender),
+		SenderName: name,
+		Kind:       m.Kind,
+		ReplyTo:    m.ReplyTo,
+		// Cleaned on the way out, whoever sent it and whenever it was stored
+		// (domain.CleanBody): a hostile or older peer does not run our send
+		// path, and history stored before 0.69.36 holds what it was sent.
+		Content:     domain.CleanBody(m.Content),
 		Dir:         domain.ValidDir(m.Dir),
 		Deleted:     m.Deleted,
 		Expired:     m.Expired,
