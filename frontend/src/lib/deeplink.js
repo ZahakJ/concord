@@ -14,7 +14,7 @@
 import { S, jumpToChannel, signOut } from "./state.svelte.js";
 import { api } from "./api.js";
 import { conversationFromURL, isConversationLink } from "./openlink.js";
-import { joinCodeFromURL } from "./invitetext.js";
+import { joinCodeFromURL, peekInvite } from "./invitetext.js";
 
 // linkCodeFrom extracts a link code from scanned/pasted text: a concord://link
 // URL or a raw CL1… code. Returns "" when it's neither.
@@ -119,10 +119,20 @@ function handleURL(url) {
 // the invite waits behind it, and App opens it once nothing is open.
 export function openJoinCode(code) {
   if (!code) return;
+  // A link to a guild this device is already in asks nothing. Android hands
+  // the page the link the app was first opened with on every later start, so
+  // without this the Join sheet came back, "You're already in this guild",
+  // each time the app was opened after joining from it.
+  if (S.ready && code.startsWith("CI1") && alreadyIn(code)) return;
   // The same invite already waiting, or already open: once is enough.
   if (S.pendingJoinCode === code || (S.modal?.kind === "join" && S.modal.code === code)) return;
   if (S.ready && !S.modal) S.modal = { kind: "join", code };
   else S.pendingJoinCode = code;
+}
+
+function alreadyIn(code) {
+  const id = peekInvite(code)?.id;
+  return !!id && S.guilds.some((g) => g.id === id && !g.evicted);
 }
 
 // contactCodeFromURL is the CC1 code of a concord://contact link, or "".

@@ -146,6 +146,32 @@ test("a guild invite link opened on Android lands in the guild from a cold start
       return { taTop: ta.top, taBottom: ta.bottom, last: rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : null };
     });
     await shot("android-guild-keyboard");
+    // Android hands the page the link the app was first opened with on every
+    // later start: joined already, that link must not raise Join again.
+    adb("shell", "am", "force-stop", PKG);
+    adb("shell", "am", "start", "-n", `${PKG}/.MainActivity`);
+    // The page may be replaced while it starts (unlock, a reload): look
+    // again each time for a while, never counting a page that went away.
+    let unlocked = false;
+    let looked = 0;
+    const until = Date.now() + 25000;
+    while (Date.now() < until) {
+      try {
+        const p2 = await (await dev.webView({ pkg: PKG }, { timeout: 5000 })).page();
+        const pass = p2.locator('input[type="password"]').first();
+        if (!unlocked && (await pass.isVisible().catch(() => false))) {
+          await pass.fill("emu-pass-guild-1");
+          await p2.keyboard.press("Enter");
+          unlocked = true;
+        }
+        if ((await p2.locator(".channel, .dm-name").count()) > 0) looked++;
+        assert.equal(await p2.getByTestId("join-pasted").count(), 0, "the old link raised Join again after a restart");
+      } catch (e) {
+        if (e.code === "ERR_ASSERTION") throw e;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    assert.ok(looked > 3, "the app never came back after the restart");
     assert.ok(imeTop > 0 && geo.taBottom <= imeTop + 1, `the composer (bottom ${geo.taBottom}) is under the keyboard (top ${imeTop})`);
     assert.ok(geo.last != null && geo.last <= geo.taTop + 1, `the last message (bottom ${geo.last}) is under the composer (top ${geo.taTop})`);
   } finally {
