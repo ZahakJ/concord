@@ -1721,6 +1721,18 @@
       setTimeout(ask, 300);
     });
     window.Capacitor?.Plugins?.App?.addListener?.("resume", ask);
+    // A text field took focus, so the keyboard is coming: ask once its slide
+    // is done, in case the push for it never landed (lib/kbinset.js). A
+    // composer left under the keyboard was that miss (0.69.37, Android).
+    // And when it leaves, so the keyboard's room is given back.
+    const askAfterSlide = (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== "checkbox" && t.type !== "radio"))) return;
+      setTimeout(ask, 450);
+      setTimeout(ask, 1100);
+    };
+    document.addEventListener("focusin", askAfterSlide);
+    document.addEventListener("focusout", askAfterSlide);
   }
 
   // ---- how much back the web side wants ----
@@ -3936,6 +3948,19 @@
        scroll internally instead of pushing the layout past the screen. */
     grid-template-rows: 100%;
     overflow: hidden;
+  }
+  /* The wide layout inside the Android app (a phone in landscape, a tablet,
+     a foldable open): the activity is edge-to-edge, so nothing but the inset
+     bridge keeps the header out from under the status bar and the composer
+     out from under the keyboard. The phone shell pads itself (MobileShell);
+     this is the same for the wide one, which used to pad nothing at all, and
+     in landscape the keyboard covered the composer. */
+  :global(:root[data-platform="android"]) .app {
+    box-sizing: border-box;
+    padding: var(--safe-top) var(--safe-right) max(var(--kb, 0px), var(--safe-bottom)) var(--safe-left);
+  }
+  :global(:root[data-platform="android"]) .app.offline-shift {
+    padding-top: 0;
   }
   /* Room for the offline bar. Shifting the whole shell rather than overlaying
      it is the entire point: the header underneath stays usable. */

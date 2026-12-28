@@ -433,6 +433,10 @@ public class MainActivity extends BridgeActivity {
                     if (!ime(a)) return;
                     imeGate.end();
                     pushInsets();
+                    // The settled reading can lag the end by a layout pass on
+                    // some OEM builds: say it again once that pass is done.
+                    View v = getWindow() != null ? getWindow().getDecorView() : null;
+                    if (v != null) v.postDelayed(MainActivity.this::forcePushInsets, 120);
                 }
             }
         );
@@ -616,6 +620,25 @@ public class MainActivity extends BridgeActivity {
         };
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) reassertInsets();
+    }
+
+    // Forget any slide in progress and the last value sent, push now, and
+    // again once the next layouts have settled: the keyboard's height on the
+    // page must never be one a missed event left behind.
+    private void reassertInsets() {
+        imeGate.end();
+        forcePushInsets();
+        WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv != null) {
+            wv.postDelayed(this::forcePushInsets, 250);
+            wv.postDelayed(this::forcePushInsets, 800);
+        }
+    }
+
     // ---- status/navigation bar appearance ----
     // Concord's light/dark choice is made IN the app, not by the system setting,
     // so the platform default (bar icons follow the phone's theme) is wrong half
@@ -680,6 +703,10 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         inFront = true;
+        // Back in front: whatever slide was running when Concord left is
+        // over, and the insets are said again from scratch (the keyboard may
+        // have come or gone, or changed, while another app was in front).
+        reassertInsets();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) holdSecure(false);
         NativeRing.maybeAskFullScreen(this);
     }

@@ -21,13 +21,27 @@ package app.concord.mobile;
  * covers rotation, a floating keyboard and OEMs that never animate.
  */
 final class ImeGate {
+    /**
+     * The longest a slide is believed. A slide whose end never reaches us (its
+     * callback replaced mid-slide, the activity stopped under it) would
+     * otherwise hold the gate shut for good, and every keyboard after it would
+     * publish the height from before: 0, the composer under the keyboard.
+     */
+    static final long MAX_SLIDE_MS = 700;
+
     private boolean animating;
     private int target = -1; // px; -1 until the end state is known
+    private long preparedAt;
 
     /** An IME animation is about to run: stop trusting live readings. */
     void prepare() {
+        prepare(System.nanoTime() / 1_000_000L);
+    }
+
+    void prepare(long now) {
         animating = true;
         target = -1;
+        preparedAt = now;
     }
 
     /** The end state of the running animation (the insets listener's value). */
@@ -51,6 +65,11 @@ final class ImeGate {
      * value already on the page: a sample of the slide is never published.
      */
     int publish(int livePx, int lastPx) {
+        return publish(livePx, lastPx, System.nanoTime() / 1_000_000L);
+    }
+
+    int publish(int livePx, int lastPx, long now) {
+        if (animating && now - preparedAt > MAX_SLIDE_MS) end();
         if (!animating) return Math.max(0, livePx);
         return target >= 0 ? target : Math.max(0, lastPx);
     }

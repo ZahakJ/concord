@@ -99,4 +99,23 @@ public class ImeGateTest {
         g.end();
         assertEquals(0, g.publish(0, 900));
     }
+
+    // A slide whose end never arrives (its callback replaced mid-slide, the
+    // activity stopped under it) must not hold the gate shut: every keyboard
+    // after it published the height from before it, 0, and the composer sat
+    // under the keyboard (owner's Pixel and Samsung, 0.69.37).
+    @Test
+    public void aSlideWithNoEndStopsHoldingTheGate() {
+        ImeGate g = new ImeGate();
+        g.prepare(1000);
+        // Mid-slide, nothing known: what is on the page stays.
+        assertEquals(0, g.publish(500, 0, 1100));
+        // The end never came; long after, the live reading stands.
+        assertEquals(900, g.publish(900, 0, 1000 + ImeGate.MAX_SLIDE_MS + 1));
+        assertEquals(false, g.animating());
+        // And the next slide is gated again as usual.
+        g.prepare(5000);
+        g.endState(0);
+        assertEquals(0, g.publish(400, 900, 5050));
+    }
 }
