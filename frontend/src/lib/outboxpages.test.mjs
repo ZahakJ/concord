@@ -221,7 +221,7 @@ test("unclaimWritten: a discarded message is not shown by a page that opens at o
     assert.deepEqual([written(), Object.keys(claims).length], [["secret"], kind === "a text" ? 0 : 1]);
     let took;
     core.WritePageValues = async (...x) => {
-      await new Promise((r) => (took = r));
+      if (x[2] === a.api.clientID) await new Promise((r) => (took = r));
       return write(...x);
     };
     try {
