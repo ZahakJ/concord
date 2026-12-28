@@ -1754,7 +1754,7 @@ export const SCENES = [
       for (const theme of k.THEMES) {
         const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
         await m.openChannel(general.name, "Night Owls");
-        await m.page.getByText("Doors at seven.").waitFor();
+        await m.waitForMessage("Doors at seven.");
         const first = await m.messageRow("The book is a bit of a trap").boundingBox();
         const last = await m.messageRow("Doors at seven.").boundingBox();
         const feed = await m.page.locator(".feed").first().boundingBox();
