@@ -122,6 +122,13 @@ func (s *Service) HistoryPending(guildID string) bool {
 	return st.pending[guildID]
 }
 
+// joinHistoryPending is the join's own persisted mark alone, what a responder
+// tells others (handleSyncRequest).
+func (s *Service) joinHistoryPending(guildID string) bool {
+	v, _ := s.store.GetSetting(histPendingKey + guildID)
+	return v == "1"
+}
+
 // neverCaughtUp: a guild (not a DM) this device does not own, where no
 // catch-up has ever run to the end here: no done mark, and no channel with a
 // sync floor. Read once per guild and launch.

@@ -707,7 +707,7 @@ func (s *Service) ingestChronicle(guildID string, raw []byte) bool {
 			s.noteNewerFormat(guildID, "archive")
 			histDiagState.note(histArchiveRefused, guildID, "made by a newer Concord")
 		} else {
-			histDiagState.note(histArchiveRefused, guildID, "did not verify: "+err.Error())
+			histDiagState.note(histArchiveRefused, guildID, "did not decode or verify")
 		}
 		return false
 	}

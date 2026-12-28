@@ -12,6 +12,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/identity"
 )
 
 // The Benzene report, 28 Dec: a member who joined a guild with an imported
@@ -238,23 +239,63 @@ func TestBridgeStatusBeforeItsPolicyIsHeldThenTaken(t *testing.T) {
 	}
 }
 
-// A held status is not kept past freshness, and a policy naming another
-// bridge does not take it.
-func TestHeldStatusExpiresAndNeedsItsOwnBridge(t *testing.T) {
-	var c heldStatusCache
+func heldStatusRaw(t *testing.T, id *identity.Identity, guildID string, at int64, inst string) []byte {
+	t.Helper()
+	body, _ := json.Marshal(BridgeStatus{V: bridgeStatusVersion, Guild: guildID, Instance: inst, At: at, State: "live"})
+	raw, _ := json.Marshal(bridgeStatusRecord{Status: body, By: id.PublicKey(), Sig: id.Sign(append([]byte(bridgeStatusDomain), body...))})
+	return raw
+}
+
+// The hold keeps only fresh statuses, the newest per signer, a few signers a
+// guild, and a bounded number of guilds: a member signing junk cannot push
+// the bridge's own status out, nor fill the device.
+func TestHeldStatusesAreFreshNewestPerSignerAndBounded(t *testing.T) {
+	bridge, _ := identity.Generate()
+	g := domain.NewID()
 	now := time.Now()
-	c.hold("g", []byte("x"), now.Add(-BridgeStatusFresh-time.Second))
-	if _, ok := c.take("g", now); ok {
-		t.Fatal("a stale held status was given back")
+	var c heldStatusCache
+	if c.hold(g, heldStatusRaw(t, bridge, g, now.Add(-BridgeStatusFresh-time.Minute).Unix(), "0123456789abcdef"), now) {
+		t.Fatal("a stale status was held")
+	}
+	if c.hold(g, heldStatusRaw(t, bridge, g, now.Add(time.Hour).Unix(), "0123456789abcdef"), now) {
+		t.Fatal("a status dated an hour ahead was held")
+	}
+	if c.hold(g, []byte(`{"status":{},"by":"","sig":""}`), now) {
+		t.Fatal("a status that does not verify was held")
+	}
+	real := heldStatusRaw(t, bridge, g, now.Unix(), "0123456789abcdef")
+	if !c.hold(g, real, now) {
+		t.Fatal("the bridge's fresh status was not held")
+	}
+	// An older one from the same signer does not replace it.
+	c.hold(g, heldStatusRaw(t, bridge, g, now.Add(-time.Minute).Unix(), "0123456789abcdef"), now)
+	// Junk from many other members does not push it out.
+	for i := 0; i < 10; i++ {
+		m, _ := identity.Generate()
+		c.hold(g, heldStatusRaw(t, m, g, now.Add(-time.Duration(i+1)*time.Second).Unix(), "fedcba9876543210"), now)
+	}
+	got := c.take(g, now)
+	if len(got) > maxHeldSigners {
+		t.Fatalf("%d statuses held for one guild", len(got))
+	}
+	found := false
+	for _, r := range got {
+		if string(r) == string(real) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("members' junk pushed the bridge's newest status out of the hold")
 	}
 	for i := 0; i < maxHeldStatusGuilds+10; i++ {
-		c.hold(fmt.Sprintf("g%d", i), []byte("x"), now)
+		gg := domain.NewID()
+		c.hold(gg, heldStatusRaw(t, bridge, gg, now.Unix(), "0123456789abcdef"), now)
 	}
 	c.mu.Lock()
 	n := len(c.by)
 	c.mu.Unlock()
 	if n > maxHeldStatusGuilds {
-		t.Fatalf("the held statuses grew to %d", n)
+		t.Fatalf("the held statuses grew to %d guilds", n)
 	}
 }
 

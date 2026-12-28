@@ -101,8 +101,17 @@ export function makeInsetWriter({ style, raf, onKb = null, onWrite = null, zoom 
     else if (onWrite) onWrite();
   }
 
+  // A value that no longer applies (its one writer went away): forgotten,
+  // so a later zoom change does not write it back.
+  function clear(name) {
+    pending.delete(name);
+    raw.delete(name);
+    style.removeProperty?.(name);
+  }
+
   return {
     set,
+    clear,
     setZoom,
     zoom: () => z,
     read: (name) => parseFloat(current(name)) || 0,

@@ -348,6 +348,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			(!s.headsClear(guild.ID, ch.ID) || !s.canSeeChannel(guild.ID, ch.ID, src.reqFpr) || !s.canSeeChannel(guild.ID, ch.ID, src.selfFpr)) {
 			continue
 		}
+		sealed := s.channelSealed(guild.ID, ch.ID)
 		if req.Marks == nil || space == "" {
 			// A requester from before marks: rows changed since its time cursor,
 			// in send order, as this protocol always served them.
@@ -357,7 +358,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			}
 			msgs, _ = botFromFilter(msgs, nil, s.botHistoryFrom(guild.ID, ch.ID, src.reqFpr))
 			s.attachOrigins(msgs)
-			src.channels = append(src.channels, syncChannelRows{id: ch.ID, rows: msgs})
+			src.channels = append(src.channels, syncChannelRows{id: ch.ID, rows: msgs, sealed: sealed})
 			continue
 		}
 		// Marked: everything that changed here after the requester's mark, in
@@ -393,7 +394,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		}
 		src.channels = append(src.channels, syncChannelRows{
 			id: ch.ID, rows: page.Msgs, marked: true, seqs: page.Seqs,
-			after: after, head: head, lastRead: page.LastRead, full: page.Full, held: held,
+			after: after, head: head, lastRead: page.LastRead, full: page.Full, held: held, sealed: sealed,
 		})
 	}
 	// The answer must fit one frame of the transport (1 MiB), and the payload
@@ -413,7 +414,11 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		payload, truncated := buildSyncPayloadWithin(src, req.Have, budget)
 		payload.Space = space
 		payload.MinReader = syncReaderFormat
-		payload.HistPending = s.HistoryPending(guild.ID)
+		// Only the join's own mark is advertised: a device that merely never
+		// finished a catch-up (neverCaughtUp) says so on its own screen, but
+		// telling others would make two such members call each other's
+		// answers incomplete for ever.
+		payload.HistPending = s.joinHistoryPending(guild.ID)
 		if v := s.testMinReader.Load(); v != 0 {
 			payload.MinReader = int(v)
 		} else if v := e2eMinReader(); v != 0 {
@@ -1050,7 +1055,7 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			// Said, not swallowed: a catch-up that fails the same way every
 			// beat is how a member went a day without any history (28 Dec).
 			if s.ctx.Err() == nil {
-				histDiagState.note(histSyncFailed, guildID, err.Error())
+				histDiagState.note(histSyncFailed, guildID, syncFailureReason(err))
 			}
 			return err
 		}

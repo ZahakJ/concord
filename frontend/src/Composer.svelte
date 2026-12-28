@@ -786,7 +786,7 @@
       window.__concordKbInset = false;
       vv.removeEventListener("resize", syncKbInset);
       vv.removeEventListener("scroll", syncKbInset);
-      document.documentElement.style.removeProperty("--kb-inset");
+      insets.clear("--kb-inset");
     };
   });
 

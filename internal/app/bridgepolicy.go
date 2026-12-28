@@ -443,10 +443,14 @@ func (s *Service) applyBridgePolicyMeta(guildID string, m guildMeta) {
 
 // policyRefusalReason says why, in the words the diagnostics show.
 func (s *Service) policyRefusalReason(guildID string, err error) string {
-	if errors.Is(err, errBridgePolicyNotOwner) && s.effectiveOwner(guildID) == "" {
+	switch {
+	case errors.Is(err, errBridgePolicyNotOwner) && s.effectiveOwner(guildID) == "":
 		return "the guild's owner is not confirmed on this device yet"
+	case errors.Is(err, errBridgePolicyNotOwner):
+		return "not signed by the guild's owner"
+	default:
+		return "malformed, not verifying, or not stored"
 	}
-	return err.Error()
 }
 
 // applySyncedBridgePolicies folds policies from a history-sync payload. The

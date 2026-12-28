@@ -475,6 +475,7 @@ type syncChannelRows struct {
 	lastRead int64           // the last change number the page read (store.SeqRows.LastRead)
 	full     bool            // the page hit its row limit
 	held     map[string]bool // row digests the requester says it already holds
+	sealed   bool            // a restricted channel: its rows travel sealed (sealSyncPayload)
 }
 
 // syncSource is everything the responder gathered locally for one guild, before
@@ -744,7 +745,13 @@ func buildSyncPayloadWithin(src syncSource, have *syncDigest, budget int) (syncP
 			// bridge's signed origin) weighs about 800: a member missing a
 			// few hundred of them was answered with ~2 MB, past the 1 MiB an
 			// answer may be, and the answer was dropped unsent on every beat.
-			if !b.take(jsonCost(m)) {
+			cost := jsonCost(m)
+			if ch.sealed {
+				// A restricted channel's rows travel sealed, base64'd: a
+				// third again (sealSyncPayload holds back what overflows).
+				cost = cost * 4 / 3
+			}
+			if !b.take(cost) {
 				cut = true
 				break
 			}

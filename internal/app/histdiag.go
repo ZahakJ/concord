@@ -1,7 +1,11 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"io"
 	"log"
+	"strings"
 	"strconv"
 	"sync"
 	"time"
@@ -129,6 +133,25 @@ func noteSyncShrunk(guildID string, size, budget int) {
 
 func noteSyncTooLarge(guildID string, size int) {
 	histDiagState.note(histSyncTooLarge, guildID, "an answer of "+kib(size)+" went without its payload")
+}
+
+// syncFailureReason maps a catch-up's transport error to a closed list: a raw
+// libp2p error names peers and their addresses, which the diagnostics, the
+// log and Copy diagnostics must not carry.
+func syncFailureReason(err error) string {
+	msg := err.Error()
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(msg, "deadline") || strings.Contains(msg, "timeout"):
+		return "timed out"
+	case strings.Contains(msg, "open sync stream"):
+		return "could not reach the member"
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(msg, "reset") || strings.Contains(msg, "closed"):
+		return "the answer was cut off or never sent"
+	case strings.Contains(msg, "frame too large"):
+		return "the answer was too large"
+	default:
+		return "another transport error"
+	}
 }
 
 func kib(n int) string {
