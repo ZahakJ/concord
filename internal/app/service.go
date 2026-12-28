@@ -741,6 +741,9 @@ type Service struct {
 	// bridgePolicies caches each guild's Discord-bridge policy (bridgepolicy.go).
 	bridgePolicies bridgePolicyCache
 	bridgeStatuses bridgeStatusCache
+	// heldStatuses: a guild's newest bridge status that arrived before the
+	// policy naming its bridge did (bridgestatus.go).
+	heldStatuses heldStatusCache
 	// chronNamed remembers which guild archive named each picture on the
 	// archive pages read lately, so a picture fetched for one of them can be
 	// pinned (chroniclepins.go). Guarded by chronNamedMu.

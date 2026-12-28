@@ -842,6 +842,7 @@ export const api = {
   checkPeerUpdate: () => call("CheckPeerUpdate"),
   applyPeerUpdate: () => call("ApplyPeerUpdate"),
   members: (guildID) => call("Members", guildID),
+  historyDiagnostics: () => call("HistoryDiagnostics"),
   removeMember: (guildID, fingerprint, reason = "") => call("RemoveMember", guildID, fingerprint, reason),
   readmitMember: (guildID, fingerprint) => call("ReadmitMember", guildID, fingerprint),
   removedMembers: (guildID) => call("RemovedMembers", guildID),

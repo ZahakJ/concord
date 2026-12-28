@@ -529,7 +529,14 @@ type syncSource struct {
 // digests and message cursor are what asked for it, and they only advance over
 // what it actually ingested.
 func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
-	b := syncBudget{left: maxSyncPayload}
+	return buildSyncPayloadWithin(src, have, maxSyncPayload)
+}
+
+// buildSyncPayloadWithin is buildSyncPayload against a budget of its own: the
+// responder asks again with a smaller one when an answer would not fit the
+// transport's frame (handleSyncRequest).
+func buildSyncPayloadWithin(src syncSource, have *syncDigest, budget int) (syncPayload, bool) {
+	b := syncBudget{left: budget}
 	out := syncPayload{Guild: src.guild, Messages: map[string][]domain.Message{}}
 	// The images come back at the end, if they are wanted and if they fit.
 	out.Guild.Icon, out.Guild.Banner = "", ""
@@ -732,7 +739,12 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 				through = ch.seqs[i]
 				continue
 			}
-			if !b.take(len(m.Content) + 256) {
+			// What the row really costs on the wire. This was the text plus
+			// 256 bytes, and a mirrored row (signature, row signature, the
+			// bridge's signed origin) weighs about 800: a member missing a
+			// few hundred of them was answered with ~2 MB, past the 1 MiB an
+			// answer may be, and the answer was dropped unsent on every beat.
+			if !b.take(jsonCost(m)) {
 				cut = true
 				break
 			}

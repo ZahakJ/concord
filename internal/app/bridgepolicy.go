@@ -433,28 +433,36 @@ func (s *Service) applyBridgePolicyMeta(guildID string, m guildMeta) {
 	}
 	ok, err := s.ingestBridgePolicy(guildID, m.BridgePolicy)
 	if err != nil && !errors.Is(err, errBridgePolicyStale) {
-		refusedBridge.noteBecause(1, "bridge policies", guildID, err.Error())
+		histDiagState.note(histPolicyRefused, guildID, s.policyRefusalReason(guildID, err))
 	}
 	if ok {
 		s.emitGuildUpdate()
+		s.retryHeldStatus(guildID)
 	}
+}
+
+// policyRefusalReason says why, in the words the diagnostics show.
+func (s *Service) policyRefusalReason(guildID string, err error) string {
+	if errors.Is(err, errBridgePolicyNotOwner) && s.effectiveOwner(guildID) == "" {
+		return "the guild's owner is not confirmed on this device yet"
+	}
+	return err.Error()
 }
 
 // applySyncedBridgePolicies folds policies from a history-sync payload. The
 // responder attests nothing; each record proves itself or is dropped.
 func (s *Service) applySyncedBridgePolicies(guildID string, raws []json.RawMessage) {
 	changed := false
-	refused := 0
 	for _, raw := range raws {
 		ok, err := s.ingestBridgePolicy(guildID, raw)
 		if err != nil && !errors.Is(err, errBridgePolicyStale) {
-			refused++
+			histDiagState.note(histPolicyRefused, guildID, "served by catch-up: "+s.policyRefusalReason(guildID, err))
 		}
 		changed = changed || ok
 	}
-	refusedBridge.noteBecause(refused, "backfilled bridge policies", guildID, "that did not verify as the owner's")
 	if changed {
 		s.emitGuildUpdate()
+		s.retryHeldStatus(guildID)
 	}
 }
 

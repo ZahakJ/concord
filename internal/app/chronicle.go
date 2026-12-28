@@ -705,6 +705,9 @@ func (s *Service) ingestChronicle(guildID string, raw []byte) bool {
 		// archive should be and no reason why (histsync.go).
 		if chronicleFromNewerBuild(raw, guildID, s.effectiveOwner(guildID)) {
 			s.noteNewerFormat(guildID, "archive")
+			histDiagState.note(histArchiveRefused, guildID, "made by a newer Concord")
+		} else {
+			histDiagState.note(histArchiveRefused, guildID, "did not verify: "+err.Error())
 		}
 		return false
 	}
@@ -712,6 +715,7 @@ func (s *Service) ingestChronicle(guildID string, raw []byte) bool {
 	// than rewritten — rewriting would break the signature and store a record no
 	// peer could ever re-verify (the storyRecord rule).
 	if m.GuildID != guildID {
+		histDiagState.note(histArchiveRefused, guildID, "names another guild")
 		return false
 	}
 	// THE OWNER GATE, and the only moment it is asked. The effective owner, not
@@ -720,7 +724,12 @@ func (s *Service) ingestChronicle(guildID string, raw []byte) bool {
 	// transfer op that would authorize it is simply refused; we never claim to
 	// hold it, so the requester's digest asks for it again on the next beat, by
 	// which time the governance log has caught up.
-	if m.Signer == "" || m.Signer != s.effectiveOwner(guildID) {
+	if owner := s.effectiveOwner(guildID); m.Signer == "" || m.Signer != owner {
+		why := "not signed by the guild's owner"
+		if owner == "" {
+			why = "the guild's owner is not confirmed on this device yet"
+		}
+		histDiagState.note(histArchiveRefused, guildID, why)
 		return false
 	}
 	inserted, err := s.store.SaveChronicleManifest(chronicleIDOf(raw), guildID, raw)
@@ -942,6 +951,7 @@ func (s *Service) fetchChronicleChunk(guildID, chunkID string) ([]byte, error) {
 		_ = s.store.SaveChronicleChunk(chunkID, ct, false)
 		return ct, nil
 	}
+	histDiagState.note(histArchivePage, guildID, "no connected member served it")
 	return nil, ErrChronicleUnavailable
 }
 

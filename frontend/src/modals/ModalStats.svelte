@@ -8,6 +8,7 @@
   import InfoDot from "./InfoDot.svelte";
   import { S, activeGuild, flash, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
+  import { displayDiagnostics } from "../lib/layoutdiag.js";
   import { haptic } from "../lib/touch.js";
   import { reducedMotion } from "../lib/motion.js";
   import { shownDevices } from "../lib/linkwatch.js";
@@ -23,6 +24,28 @@
 
   let gs = $state(null); // guild stats
   let ns = $state(null); // network stats
+  let hist = $state(null); // history diagnostics (core histdiag.go)
+  // Guilds worth a line: the ones missing something, or holding an archive or
+  // a mirror. A guild with nothing imported and nothing wrong says nothing.
+  const histGuilds = $derived(
+    (hist?.guilds || [])
+      .filter((g) => g.pending || g.archive || g.policy || g.heldStatus)
+      .map((g) => ({ ...g, name: S.guilds.find((x) => x.id === g.guild)?.name || g.guild.slice(0, 8) })),
+  );
+  const histCounts = $derived(Object.entries(hist?.counts || {}).sort((a, b) => b[1] - a[1]));
+  async function copyDiagnostics() {
+    const text = JSON.stringify(
+      { ua: navigator.userAgent, at: new Date().toISOString(), history: hist, display: displayDiagnostics() },
+      null,
+      1,
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      flash("Diagnostics copied", "success");
+    } catch {
+      flash("Couldn't copy the diagnostics", "error");
+    }
+  }
   let props = $state(null); // top members by received props
   let activity = $state(null); // guild insights
   // Which week the pointer is on. Native `title` + cursor:help was a question
@@ -40,6 +63,7 @@
         if (activity === null) activity = (await api.guildInsights(guildId)) || {};
       }
       ns = await api.networkStats();
+      hist = await api.historyDiagnostics().catch(() => hist);
     } catch {
       /* transient — next tick retries */
     }
@@ -630,6 +654,50 @@
     {/if}
   </section>
 
+  <hr />
+  <section>
+    <strong class="label">History</strong>
+    {#if hist}
+      {#if histGuilds.length}
+        <div class="pushlog">
+          {#each histGuilds as g (g.guild)}
+            <div class="pushrow muted">
+              {g.name}: archive {g.archive ? "held" : "none"} · mirror policy {g.policy ? "held" : "none"} · {g.pending
+                ? "history still loading"
+                : "caught up"}{g.lastCatchUp ? ` (last ${fmtAgo(g.lastCatchUp)})` : ""}{g.heldStatus ? " · bridge status waiting for its policy" : ""}
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#if histCounts.length}
+        <div class="grid">
+          {#each histCounts as [k, n] (k)}
+            <div class="stat">
+              <span class="k">{k}</span>
+              <span class="v">{n}</span>
+            </div>
+          {/each}
+        </div>
+        <div class="pushlog">
+          {#each (hist.recent || []).slice(-8).reverse() as e, i (i)}
+            <div class="pushrow muted">
+              <span class="pushage">{fmtAgo(e.at)}</span>
+              {e.kind}: {e.reason}
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="muted tiny note">Nothing owed to this device has failed to arrive since it started.</p>
+      {/if}
+    {:else}
+      <p class="muted tiny">Loading…</p>
+    {/if}
+    <button class="ghost sm copydiag" onclick={copyDiagnostics}>Copy diagnostics</button>
+    <p class="muted tiny note">
+      Copies the history and display numbers above, with no messages or names in them, to paste to whoever asked.
+    </p>
+  </section>
+
   {#if ins}
     <hr />
     <!-- Phone-only (S.isMobile gates the sampler): the numbers behind the
@@ -708,6 +776,9 @@
     flex-direction: column;
     gap: var(--sp-2);
     text-align: left;
+  }
+  .copydiag {
+    align-self: flex-start;
   }
   .label {
     font-size: var(--fs-small);

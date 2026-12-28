@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"github.com/ZahakJ/concord/internal/chanseal"
@@ -395,40 +396,72 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			after: after, head: head, lastRead: page.LastRead, full: page.Full, held: held,
 		})
 	}
-	payload, truncated := buildSyncPayload(src, req.Have)
-	payload.Space = space
-	payload.MinReader = syncReaderFormat
-	payload.HistPending = s.HistoryPending(guild.ID)
-	if v := s.testMinReader.Load(); v != 0 {
-		payload.MinReader = int(v)
-	} else if v := e2eMinReader(); v != 0 {
-		payload.MinReader = v
+	// The answer must fit one frame of the transport (1 MiB), and the payload
+	// travels base64'd inside it beside the commits. An answer past that was
+	// never written: the requester saw a closed stream, asked the same
+	// question a minute later and got the same nothing, for ever (a new
+	// member of a mirrored guild, 28 Dec). The budget is what keeps it in,
+	// and this is the backstop if anything in it was under-counted: ask
+	// again with half the budget, which only ever means fewer rows, picked up
+	// on the next round.
+	commitBytes := 0
+	for _, c := range resp.Commits {
+		commitBytes += base64.StdEncoding.EncodedLen(len(c)) + 4
 	}
-	z := s.newSealServer(guild.ID, src.reqFpr)
-	if s.sealSyncPayload(guild.ID, &payload, z) {
-		truncated = true
-		payload.RowsDone = false // a gated channel's rows were left for later
-	}
-	if req.PanelsOK {
-		used, _ := json.Marshal(payload)
-		var more bool
-		var sealed map[string][]panel.Cell
-		payload.Cells, sealed, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, req.PanelSkip, syncSealedCap-len(used)-4096)
-		if s.sealPanelCells(guild.ID, &payload, sealed, z) || more {
-			truncated = true
+	budget := maxSyncPayload
+	for attempt := 0; ; attempt++ {
+		payload, truncated := buildSyncPayloadWithin(src, req.Have, budget)
+		payload.Space = space
+		payload.MinReader = syncReaderFormat
+		payload.HistPending = s.HistoryPending(guild.ID)
+		if v := s.testMinReader.Load(); v != 0 {
+			payload.MinReader = int(v)
+		} else if v := e2eMinReader(); v != 0 {
+			payload.MinReader = v
 		}
+		z := s.newSealServer(guild.ID, src.reqFpr)
+		if s.sealSyncPayload(guild.ID, &payload, z) {
+			truncated = true
+			payload.RowsDone = false // a gated channel's rows were left for later
+		}
+		if req.PanelsOK {
+			used, _ := json.Marshal(payload)
+			var more bool
+			var sealed map[string][]panel.Cell
+			payload.Cells, sealed, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, req.PanelSkip, syncSealedCap-len(used)-4096)
+			if s.sealPanelCells(guild.ID, &payload, sealed, z) || more {
+				truncated = true
+			}
+		}
+		s.serveAskedGrants(guild.ID, src.reqFpr, req.NeedKeys, &payload)
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			resp.More = false
+			return json.Marshal(resp)
+		}
+		// The ciphertext is the plaintext and a few hundred bytes; base64
+		// makes it four thirds of that.
+		if fits := base64.StdEncoding.EncodedLen(len(raw)+syncCipherOverhead)+commitBytes+syncFrameSlack <= maxSyncFrame; !fits && attempt < maxSyncShrinks {
+			noteSyncShrunk(guild.ID, len(raw), budget)
+			budget /= 2
+			continue
+		}
+		resp.More = truncated
+		// Encrypt to the group: only members can read the served history.
+		if ct, err := s.mls.Encrypt(ctx, guild.GroupID, raw); err == nil {
+			resp.Payload = ct
+		}
+		out, err := json.Marshal(resp)
+		if err == nil && len(out) > maxSyncFrame {
+			// Still too large (commits alone, or a payload that would not
+			// shrink): say so, and answer with what can travel, the commits
+			// and the epoch, rather than with nothing.
+			noteSyncTooLarge(guild.ID, len(out))
+			resp.Payload, resp.More = nil, false
+			return json.Marshal(resp)
+		}
+		return out, err
 	}
-	s.serveAskedGrants(guild.ID, src.reqFpr, req.NeedKeys, &payload)
-	resp.More = truncated
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return json.Marshal(resp)
-	}
-	// Encrypt to the group: only members can read the served history.
-	if ct, err := s.mls.Encrypt(ctx, guild.GroupID, raw); err == nil {
-		resp.Payload = ct
-	}
-	return json.Marshal(resp)
 }
 
 // bridges reports whether rows form a gapless commit chain from afterEpoch+1
@@ -1014,6 +1047,11 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 		respBytes, err := ask(ctx, p, reqBytes)
 		cancel()
 		if err != nil {
+			// Said, not swallowed: a catch-up that fails the same way every
+			// beat is how a member went a day without any history (28 Dec).
+			if s.ctx.Err() == nil {
+				histDiagState.note(histSyncFailed, guildID, err.Error())
+			}
 			return err
 		}
 		if len(respBytes) == 0 {
@@ -1171,8 +1209,12 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			s.markCaughtUp(guildID)
 			// A catch-up that ran to the end: every channel still empty now is
 			// empty, not loading (histsync.go).
-			if complete && (rowsDone || !resp.More) && s.clearHistoryPending(guildID) {
-				s.emitGuildUpdate()
+			if complete && (rowsDone || !resp.More) {
+				histDiagState.caughtUp(guildID)
+				s.noteHistoryDone(guildID)
+				if s.clearHistoryPending(guildID) {
+					s.emitGuildUpdate()
+				}
 			}
 			if complete && !newerIn && s.trustedSyncSource(guildID, s.presence(p).Fingerprint) {
 				s.clearNewerFormat(guildID)

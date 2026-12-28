@@ -1626,6 +1626,16 @@ func (b *Bridge) NetworkStats() (appsvc.NetworkStatsView, error) {
 	return svc.NetworkStats(), nil
 }
 
+// HistoryDiagnostics: history this device was owed and did not get, with the
+// reasons, and what it holds of each guild's history records (histdiag.go).
+func (b *Bridge) HistoryDiagnostics() (appsvc.HistDiagnostics, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.HistDiagnostics{}, err
+	}
+	return svc.HistoryDiagnostics(), nil
+}
+
 // LinkedDevices lists the devices signed in to THIS account (see
 // app.LinkedDeviceView). Separate from NetworkStats' peer list on purpose: your
 // own phone is not one of the strangers your rendezvous introduced you to.
@@ -6743,6 +6753,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.PropsTally(argStr(args, 0))
 	case "NetworkStats":
 		return b.NetworkStats()
+	case "HistoryDiagnostics":
+		return b.HistoryDiagnostics()
 	case "LinkedDevices":
 		return b.LinkedDevices()
 	case "ContactDevices":

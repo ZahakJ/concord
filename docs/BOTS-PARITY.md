@@ -257,6 +257,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `HasIdentity` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `HiddenMessages` | `call` |
 | `HideMessage` | `call` |
+| `HistoryDiagnostics` | `call` |
 | `HoldLinkCode` | human only: linking and unlinking this account's devices; one bot is one device |
 | `Identity` | `ready` (fingerprint, peerId, name) |
 | `ImportArchive` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |

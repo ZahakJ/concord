@@ -19,16 +19,25 @@ import (
 // end, readably, clears it. The mark is persisted: a member who closes the
 // app a minute after joining is still owed the same honesty on the next start.
 //
-// Only a join sets it. A member who was already here before this existed has
-// history (or has had every chance to), and an empty channel is empty.
+// A join sets it, and so does a member's device that has never finished a
+// catch-up in a guild at all: a member who joined before the mark existed,
+// whose every catch-up failed (an answer too large to send, 28 Dec), was told
+// "this is the start of #channel" above a few live lines in a guild with
+// years of history. Such a device holds no sync floor for any channel, since
+// only a finished catch-up raises one; the first catch-up that runs to the
+// end writes histDoneKey, and from then on an empty channel is empty.
 
-const histPendingKey = "histpending:"
+const (
+	histPendingKey = "histpending:"
+	histDoneKey    = "histdone:"
+)
 
 type histState struct {
 	mu      sync.Mutex
 	loaded  map[string]bool // guildID -> the persisted mark has been read
 	pending map[string]bool
 	newer   map[string]string // guildID -> what came in a format this build cannot read
+	done    map[string]bool   // guildID -> histDoneKey written this launch
 }
 
 func (s *Service) histState() *histState {
@@ -73,7 +82,9 @@ func (s *Service) forgetHistoryState(guildID string) {
 	delete(st.loaded, guildID)
 	delete(st.pending, guildID)
 	delete(st.newer, guildID)
+	delete(st.done, guildID)
 	_ = s.store.DeleteSetting(histPendingKey + guildID)
+	_ = s.store.DeleteSetting(histDoneKey + guildID)
 }
 
 // anyHistoryPending: some guild here still waits for its history, so a member
@@ -95,12 +106,62 @@ func (s *Service) anyHistoryPending() bool {
 func (s *Service) HistoryPending(guildID string) bool {
 	st := s.histState()
 	st.mu.Lock()
+	loaded, pending := st.loaded[guildID], st.pending[guildID]
+	st.mu.Unlock()
+	if loaded {
+		return pending
+	}
+	// Read outside the lock: neverCaughtUp takes s.mu and the store.
+	v, _ := s.store.GetSetting(histPendingKey + guildID)
+	p := v == "1" || s.neverCaughtUp(guildID)
+	st.mu.Lock()
 	defer st.mu.Unlock()
 	if !st.loaded[guildID] {
-		v, _ := s.store.GetSetting(histPendingKey + guildID)
-		st.loaded[guildID], st.pending[guildID] = true, v == "1"
+		st.loaded[guildID], st.pending[guildID] = true, p
 	}
 	return st.pending[guildID]
+}
+
+// neverCaughtUp: a guild (not a DM) this device does not own, where no
+// catch-up has ever run to the end here: no done mark, and no channel with a
+// sync floor. Read once per guild and launch.
+func (s *Service) neverCaughtUp(guildID string) bool {
+	if v, _ := s.store.GetSetting(histDoneKey + guildID); v == "1" {
+		return false
+	}
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var chans []string
+	if ok {
+		for _, c := range g.Channels {
+			chans = append(chans, c.ID)
+		}
+	}
+	s.mu.RUnlock()
+	if !ok || g.Kind != "" || len(chans) == 0 || s.ownsGuild(guildID) {
+		return false
+	}
+	for _, id := range chans {
+		if f, err := s.store.SyncFloor(id); err != nil || f > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// noteHistoryDone records that a catch-up ran to the end in guildID, once.
+func (s *Service) noteHistoryDone(guildID string) {
+	st := s.histState()
+	st.mu.Lock()
+	if st.done == nil {
+		st.done = map[string]bool{}
+	}
+	was := st.done[guildID]
+	st.done[guildID] = true
+	st.mu.Unlock()
+	if !was {
+		_ = s.store.SetSetting(histDoneKey+guildID, "1")
+	}
 }
 
 // HistoryPeers is how many members of guildID this device is connected to

@@ -286,13 +286,104 @@ func (s *Service) applyBridgeStatusMeta(guildID string, m guildMeta) {
 		return
 	}
 	ok, err := s.ingestBridgeStatus(guildID, m.BridgeStatus, time.Now())
+	if errors.Is(err, errStatusNotBridge) && s.bridgePolicyCount(guildID) == 0 {
+		// No policy here yet, so nobody to check the signer against: the
+		// policy may simply not have reached this device (a member whose
+		// catch-up has not run). Held, not refused for good: the policy's
+		// arrival takes it up again (retryHeldStatus). One per guild, the
+		// newest, and only while a status counts at all.
+		s.heldStatuses.hold(guildID, m.BridgeStatus, time.Now())
+		histDiagState.note(histStatusHeld, guildID, "no mirror policy held yet")
+		return
+	}
 	if err != nil && !errors.Is(err, errStatusStale) {
-		refusedBridge.noteBecause(1, "bridge statuses", guildID, err.Error())
+		histDiagState.note(histStatusRefused, guildID, err.Error())
 	}
 	if ok {
 		s.emitGuildUpdate()
 		go s.autoAdoptBridgeRooms(guildID)
 	}
+}
+
+// bridgePolicyCount is how many networks' policies are in force for a guild.
+func (s *Service) bridgePolicyCount(guildID string) int {
+	n := 0
+	for net := range bridgeNets {
+		if s.bridgePolicy(guildID, net) != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// retryHeldStatus runs a held status through the ordinary gate again, now
+// that a policy has been taken: accepted only if the policy names its signer,
+// and only while it is still fresh.
+func (s *Service) retryHeldStatus(guildID string) {
+	raw, ok := s.heldStatuses.take(guildID, time.Now())
+	if !ok {
+		return
+	}
+	accepted, err := s.ingestBridgeStatus(guildID, raw, time.Now())
+	switch {
+	case accepted:
+		histDiagState.note(histStatusReapplied, guildID, "its policy arrived")
+		s.emitGuildUpdate()
+		go s.autoAdoptBridgeRooms(guildID)
+	case err != nil && !errors.Is(err, errStatusStale):
+		histDiagState.note(histStatusRefused, guildID, err.Error())
+	}
+}
+
+// heldStatusCache keeps, per guild, the newest status that came before its
+// policy, for BridgeStatusFresh at most.
+type heldStatusCache struct {
+	mu sync.Mutex
+	by map[string]heldRaw
+}
+
+type heldRaw struct {
+	raw []byte
+	at  time.Time
+}
+
+// maxHeldStatusGuilds bounds the cache: one entry a guild, and a device is
+// in a few hundred guilds at most.
+const maxHeldStatusGuilds = 512
+
+func (c *heldStatusCache) hold(guildID string, raw []byte, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.by == nil {
+		c.by = map[string]heldRaw{}
+	}
+	for id, h := range c.by {
+		if now.Sub(h.at) > BridgeStatusFresh {
+			delete(c.by, id)
+		}
+	}
+	if _, ok := c.by[guildID]; !ok && len(c.by) >= maxHeldStatusGuilds {
+		return
+	}
+	c.by[guildID] = heldRaw{raw: append([]byte(nil), raw...), at: now}
+}
+
+func (c *heldStatusCache) take(guildID string, now time.Time) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, ok := c.by[guildID]
+	delete(c.by, guildID)
+	if !ok || now.Sub(h.at) > BridgeStatusFresh {
+		return nil, false
+	}
+	return h.raw, true
+}
+
+func (c *heldStatusCache) has(guildID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.by[guildID]
+	return ok
 }
 
 // PublishBridgeStatus signs and sends this bridge's status. Only the
