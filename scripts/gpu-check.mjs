@@ -177,7 +177,14 @@ const plain = await runSpec(path.join(OUT, "plain"));
 summary.runs.push({ name: "plain", pass: plain.pass });
 
 if (PRESSURE) {
-  const c1 = card();
+  // The plain run's own Chromium has just let go of the card, and the
+  // utilization nvidia-smi reports trails by a sample period: read it again
+  // for a few seconds before calling the card busy.
+  let c1 = card();
+  for (let i = 0; i < 10 && c1.util >= BUSY_UTIL; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    c1 = card();
+  }
   const g2 = gameRunning();
   if (g2 || c1.free < MIN_FREE || c1.util >= BUSY_UTIL) {
     const why = g2 ? `a game is running (${g2})` : c1.free < MIN_FREE ? `only ${c1.free} MiB free (needs ${MIN_FREE})` : `card ${c1.util}% busy`;
