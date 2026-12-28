@@ -21,12 +21,19 @@
   // with an icon).
   import { cursive } from "./lib/bidi.js";
   import Icon from "./Icon.svelte";
+  import Mark from "./Mark.svelte";
 
   let { icon = "diamond", headline, sub = "", compact = false, center = false, actions, meta } = $props();
 </script>
 
 <div class="empty" class:compact class:center>
-  <div class="mark" aria-hidden="true"><Icon name={icon} size={compact ? 16 : 26} /></div>
+  {#if icon === "concorde"}
+    <!-- The app's own mark is the mark itself, not a glyph on a stage tile:
+         one Concord mark everywhere (Mark.svelte). -->
+    <div class="brandmark" aria-hidden="true"><Mark size={compact ? 32 : 64} /></div>
+  {:else}
+    <div class="mark" aria-hidden="true"><Icon name={icon} size={compact ? 16 : 26} /></div>
+  {/if}
   <h3 data-cursive={cursive(headline)}>{headline}</h3>
   {#if sub}<p>{sub}</p>{/if}
   {#if actions}<div class="acts">{@render actions()}</div>{/if}
@@ -92,6 +99,10 @@
   }
   /* A second, wider pool of the same light under the tile, so the mark sits
      in a glow of its own room rather than on a flat page. Static. */
+  .brandmark {
+    display: flex;
+    line-height: 0;
+  }
   .mark::before {
     content: "";
     position: absolute;

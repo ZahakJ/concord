@@ -17,7 +17,7 @@
          is what every generated-default icon in this class looks like, and on a
          home screen it read as "some green app". The mark carries the brand;
          the tile should get out of its way. -->
-    <color name="concord_icon_bg">#0C0D0E</color> <!-- kit: Dark.bg -->
+    <color name="concord_icon_bg">#0F1518</color> <!-- the mark's tile (frontend/src/lib/brandmark.js) -->
     <!-- The AppCompat theme colours. Until these existed the shell's windows took
          Capacitor's library defaults, an indigo and a pink. -->
     <color name="colorPrimary">#0C0D0E</color> <!-- kit: Dark.bg -->

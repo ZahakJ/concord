@@ -1,5 +1,21 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { markSVG } from "./src/lib/brandmark.js";
+
+// The Concord mark in index.html (the favicon and the boot screen), from its
+// one source, src/lib/brandmark.js: the page's first frame wears the same
+// mark as every screen after it.
+function brandMark() {
+  return {
+    name: "concord-brand-mark",
+    transformIndexHtml(html) {
+      const favicon = "data:image/svg+xml," + encodeURIComponent(markSVG({ id: "f", xmlns: true }));
+      return html
+        .replace("%CONCORD_FAVICON%", favicon)
+        .replace(/<!--concord-mark:[^>]*-->/, markSVG({ id: "boot-mark", attrs: 'aria-hidden="true"' }));
+    },
+  };
+}
 
 // Every dynamic import goes through the gate in src/lib/lazygate.js, which
 // api.js closes while it cannot prove the port is still its core: a lazy
@@ -43,7 +59,7 @@ function lazyGate() {
 // Wails serves the built assets from frontend/dist and injects its runtime
 // bindings at window.go / window.runtime.
 export default defineConfig({
-  plugins: [svelte(), lazyGate()],
+  plugins: [svelte(), lazyGate(), brandMark()],
   build: {
     // Emit assets Wails embeds; keep it self-contained.
     outDir: "dist",
