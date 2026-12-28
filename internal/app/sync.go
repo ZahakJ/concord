@@ -391,6 +391,8 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	payload.MinReader = syncReaderFormat
 	if v := s.testMinReader.Load(); v != 0 {
 		payload.MinReader = int(v)
+	} else if v := e2eMinReader(); v != 0 {
+		payload.MinReader = v
 	}
 	z := s.newSealServer(guild.ID, src.reqFpr)
 	if s.sealSyncPayload(guild.ID, &payload, z) {
@@ -990,6 +992,9 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			PanelSkip:  skip,
 			NeedKeys:   s.sealedWaiting.keysWaited(guildID),
 		})
+		if e2eHoldSync() {
+			return errors.New("app: catch-up held by the e2e suite")
+		}
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 		ask := s.host.RequestSync
 		if f := s.requestSync.Load(); f != nil {
