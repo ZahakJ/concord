@@ -1202,7 +1202,7 @@
   }
   .pop.tall {
     min-width: 240px;
-    max-height: min(420px, 60vh);
+    max-height: min(420px, calc(60 * var(--vh)));
     overflow-y: auto;
   }
   .mi-note {

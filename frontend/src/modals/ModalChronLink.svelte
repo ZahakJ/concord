@@ -242,7 +242,7 @@
     display: flex;
     flex-direction: column;
     margin-top: var(--sp-2);
-    max-height: min(52vh, 440px);
+    max-height: min(calc(52 * var(--vh)), 440px);
     overflow-y: auto;
   }
   .row {

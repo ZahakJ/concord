@@ -201,7 +201,7 @@
      is at a phone's width, and never wider than the strip leaves room for
      beside the count. */
   .chip-wrap.held {
-    width: min(240px, calc(100vw - 96px));
+    width: min(240px, calc(100 * var(--vw) - 96px));
   }
   .chip.held {
     width: 100%;

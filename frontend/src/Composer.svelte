@@ -756,12 +756,18 @@
     // Read and written through the one inset writer (lib/kbinset.js): the
     // latest native value even if it is still pending, and at most one write
     // per frame however many resize and scroll events a slide fires.
-    if (insets.read("--kb") > 0) {
-      insets.set({ "--kb-inset": "0px" });
+    // The reverse holds too: a native report SMALLER than what the visual
+    // viewport says is covered (a keyboard whose toolbar or a floating part
+    // the system leaves out of its inset) leaves the difference to here.
+    // Both are screen px (lib/kbinset.js divides by the UI zoom on write).
+    const covered = window.innerHeight - vv.height - vv.offsetTop;
+    const native = insets.read("--kb");
+    if (native > 0) {
+      const extra = covered - native;
+      insets.set({ "--kb-inset": (extra > 24 ? Math.round(extra) : 0) + "px" });
       queueAutosize();
       return;
     }
-    const covered = window.innerHeight - vv.height - vv.offsetTop;
     // A collapsing browser toolbar moves this by ~50px and is not a keyboard;
     // no IME is under ~150px tall. Anything below the threshold is chrome.
     insets.set({ "--kb-inset": (covered > 90 ? Math.round(covered) : 0) + "px" });
@@ -5253,7 +5259,7 @@
   /* ---- the media picker: Recent, the four big ones, then the rest ---- */
   .picker {
     width: 352px;
-    max-width: calc(100vw - 32px);
+    max-width: calc(100 * var(--vw) - 32px);
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);

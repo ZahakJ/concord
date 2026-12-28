@@ -343,7 +343,7 @@
     display: grid;
     grid-template-columns: 168px minmax(0, 1fr);
     min-height: 0;
-    height: min(460px, 58vh);
+    height: min(460px, calc(58 * var(--vh)));
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--bg-1);
@@ -718,7 +718,7 @@
     .pb {
       grid-template-columns: 1fr;
       grid-template-rows: auto minmax(0, 1fr);
-      height: min(560px, 68vh);
+      height: min(560px, calc(68 * var(--vh)));
     }
     .side {
       flex-direction: row;

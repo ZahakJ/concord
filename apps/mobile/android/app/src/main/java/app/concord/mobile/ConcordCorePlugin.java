@@ -1255,6 +1255,24 @@ public class ConcordCorePlugin extends Plugin {
         });
     }
 
+    // The device, WebView and display scaling for the in-app display
+    // diagnostics (MainActivity.displayInfoJSON).
+    @PluginMethod
+    public void displayInfo(PluginCall call) {
+        if (!(getActivity() instanceof MainActivity)) {
+            call.resolve(new JSObject());
+            return;
+        }
+        MainActivity act = (MainActivity) getActivity();
+        act.runOnUiThread(() -> {
+            try {
+                call.resolve(new JSObject(act.displayInfoJSON()));
+            } catch (Exception e) {
+                call.resolve(new JSObject());
+            }
+        });
+    }
+
     @PluginMethod
     public void appReady(PluginCall call) {
         MainActivity.markWebReady();

@@ -469,10 +469,10 @@
   .wn {
     position: relative;
     isolation: isolate;
-    width: min(1160px, calc(100vw - var(--sp-7)));
+    width: min(1160px, calc(100 * var(--vw) - var(--sp-7)));
     /* A fixed size, not a maximum: a deck that resized on every slide moved
        Next out from under the pointer. The copy scrolls when it is longer. */
-    height: min(740px, calc(100dvh - var(--sp-7)));
+    height: min(740px, calc(100 * var(--dvh) - var(--sp-7)));
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
     background: var(--stage-ground);
@@ -1337,8 +1337,12 @@
       place-items: stretch;
     }
     .wn {
-      width: 100vw;
-      height: 100dvh;
+      /* The overlay's box, which is the screen (fixed, inset 0), at every
+         Interface scale. 100vw and 100dvh were the screen only at 100%: under
+         the scale's zoom they shrank with it, and at 85% the sheet stopped
+         short of the right edge and the bottom by the same 15%. */
+      width: 100%;
+      height: 100%;
       border-radius: 0;
       border: none;
       padding-top: var(--safe-top);

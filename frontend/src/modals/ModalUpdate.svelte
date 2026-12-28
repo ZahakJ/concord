@@ -289,7 +289,7 @@
     color: var(--text-muted);
   }
   .notes {
-    max-height: min(46vh, 420px);
+    max-height: min(calc(46 * var(--vh)), 420px);
     overflow: auto;
     padding: var(--sp-3) var(--sp-4);
     border: 1px solid var(--hairline);
@@ -353,7 +353,7 @@
   }
   @media (max-width: 768px) {
     .notes {
-      max-height: 56dvh;
+      max-height: calc(56 * var(--dvh));
     }
   }
   .bar {

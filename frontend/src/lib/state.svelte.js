@@ -2,6 +2,7 @@
 // that mutate it. Components import { S, ... } and read/mutate S's properties;
 // api.js stays the only transport layer underneath.
 import { gridShown, setTimeline } from "./dashview.svelte.js";
+import { insets } from "./kbinset.js";
 import { releasePhonePick } from "./phonepick.js";
 import { tick, untrack } from "svelte";
 import { buildForward, canJump } from "./forward.js";
@@ -3709,6 +3710,10 @@ export function applyAppearance() {
   el.style.setProperty("--ui-zoom", String(scale));
   if (scale !== 1) el.style.zoom = scale;
   else el.style.removeProperty("zoom");
+  // The keyboard and system-bar insets are screen px; under the zoom they are
+  // written divided by it, or the shell pads 85% of the keyboard at 85%
+  // (lib/kbinset.js).
+  insets.setZoom(scale);
   // Changing the zoom changes how much room there is without firing a resize,
   // so the squeezed-column flag has to be recomputed here or it stays stuck at
   // whatever the last window resize decided.

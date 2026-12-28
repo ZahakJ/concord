@@ -187,8 +187,8 @@
     gap: 6px;
     width: max-content;
     min-width: 200px;
-    max-width: min(360px, 80vw);
-    max-height: 50vh;
+    max-width: min(360px, calc(80 * var(--vw)));
+    max-height: calc(50 * var(--vh));
     overflow-y: auto;
     padding: 8px 10px;
     border-radius: var(--radius-md);

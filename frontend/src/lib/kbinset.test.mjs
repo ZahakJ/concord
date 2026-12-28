@@ -67,4 +67,40 @@ function fakeRaf() {
   assert.equal(style.log.length, 1, "a flicker inside a frame never reaches the page");
 }
 
+
+// THE UI SCALE: values come in screen px and are written in layout px, the
+// value divided by the zoom, so a padding under html { zoom: 0.85 } still
+// paints the keyboard's whole height. A zoom change rewrites what is held.
+{
+  const style = fakeStyle();
+  const raf = fakeRaf();
+  const w = makeInsetWriter({ style, raf, zoom: 0.85 });
+  w.set({ "--kb": "340px", "--sa-top": "34px", "--dock-h": "200px" });
+  raf.frame();
+  assert.equal(style.getPropertyValue("--kb"), "400px", "340 screen px at 85% is 400 layout px");
+  assert.equal(style.getPropertyValue("--sa-top"), "40px");
+  assert.equal(style.getPropertyValue("--dock-h"), "200px", "a layout value of the page's own is left alone");
+  assert.equal(w.read("--kb"), 340, "readers get screen px back");
+  w.setZoom(1);
+  assert.equal(style.getPropertyValue("--kb"), "340px", "back to 100%: the raw value");
+  w.setZoom(1.25);
+  assert.equal(style.getPropertyValue("--kb"), "272px");
+  // The same screen value again is no write.
+  const n = w.writes();
+  w.set({ "--kb": "340px" });
+  raf.frame();
+  assert.equal(w.writes(), n);
+}
+
+// A value the bridge wrote before the writer existed is taken as screen px.
+{
+  const style = fakeStyle();
+  style.setProperty("--kb", "300px");
+  const raf = fakeRaf();
+  const w = makeInsetWriter({ style, raf });
+  w.setZoom(1.5);
+  assert.equal(style.getPropertyValue("--kb"), "200px");
+  assert.equal(w.read("--kb"), 300);
+}
+
 console.log("kbinset: ok");

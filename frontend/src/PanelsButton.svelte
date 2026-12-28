@@ -172,8 +172,8 @@
     z-index: 61;
     display: flex;
     flex-direction: column;
-    width: min(1180px, calc(100vw - 300px));
-    min-width: min(600px, 100vw);
+    width: min(1180px, calc(100 * var(--vw) - 300px));
+    min-width: min(600px, calc(100 * var(--vw)));
     background: var(--bg-1, var(--bg));
     border-left: 1px solid var(--hairline);
     box-shadow: var(--shadow-pop);

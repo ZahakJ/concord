@@ -1682,7 +1682,6 @@
   // the CSS floor (app.css, --sa-floor-top) stays under both paths.
   function applyNativeInsets(r) {
     if (!r || typeof r.top !== "number") return;
-    const st = document.documentElement.style;
     const px = (n) => `${Math.max(0, Math.round(n))}px`;
     // The same per-document log the push writes (Settings › Connection →
     // Stats reads it), tagged, so a phone we cannot hold can still say which
@@ -1704,10 +1703,7 @@
         "--kb": px(r.kb || 0),
       });
     }
-    if (r.floor > 0) {
-      st.setProperty("--sa-bars-top", px(r.floor));
-      st.setProperty("--sa-floor-top", px(r.floor));
-    }
+    if (r.floor > 0) insets.set({ "--sa-bars-top": px(r.floor), "--sa-floor-top": px(r.floor) });
   }
   function pullInsets() {
     const core = window.Capacitor?.Plugins?.ConcordCore;

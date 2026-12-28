@@ -641,8 +641,8 @@
     box-shadow: 0 0 0 2px var(--accent);
   }
   .vp.fs {
-    width: 100vw;
-    height: 100vh;
+    width: calc(100 * var(--vw));
+    height: calc(100 * var(--vh));
     aspect-ratio: auto;
     border-radius: 0;
     border: none;

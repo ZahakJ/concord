@@ -844,7 +844,7 @@
     }
   }
   .body {
-    max-height: 46vh;
+    max-height: calc(46 * var(--vh));
     overflow-y: auto;
     padding: var(--sp-2) 0 var(--sp-3);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
@@ -1195,7 +1195,7 @@
     position: fixed;
     z-index: 61;
     width: 340px;
-    max-height: calc(100vh - 32px);
+    max-height: calc(100 * var(--vh) - 32px);
     overflow-y: auto;
     padding: var(--sp-4);
     background: var(--bg-elevated);

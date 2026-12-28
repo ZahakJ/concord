@@ -313,7 +313,7 @@
     line-height: 1.5;
     overflow-wrap: anywhere;
     min-height: calc(5lh + 22px);
-    max-height: 40vh;
+    max-height: calc(40 * var(--vh));
     field-sizing: content;
   }
   .paste {

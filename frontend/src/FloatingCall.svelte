@@ -533,7 +533,7 @@
   }
   /* A large share: a wider window, still never wider than the screen allows. */
   .dock.wide {
-    width: min(440px, calc(100vw - 32px));
+    width: min(440px, calc(100 * var(--vw) - 32px));
   }
   @keyframes dock-in {
     from {

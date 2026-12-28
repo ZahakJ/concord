@@ -14,30 +14,67 @@
 // with the latest value, written or still pending, so a reader never acts on
 // a value that is about to be replaced.
 
-export function makeInsetWriter({ style, raf, onKb = null }) {
+// THE UI SCALE. Every value reported here is in CSS px of the SCREEN: the
+// native bridge's dp, and visualViewport's numbers, neither of which the page
+// zoom touches. But the Interface scale is CSS zoom on <html>, and a length
+// written under a zoomed root is multiplied by it: at 85% the shell's
+// keyboard padding was 85% of the keyboard, and the composer sat under the
+// rest of it (the owner's phone, 0.69.38). So the writer is handed screen px
+// and writes layout px, value / zoom, and writes them all again when the
+// zoom changes (setZoom). read() answers in screen px, as it was handed them.
+export const ZOOMED = new Set([
+  "--kb",
+  "--kb-inset",
+  "--sa-top",
+  "--sa-bottom",
+  "--sa-left",
+  "--sa-right",
+  "--sa-bars-top",
+  "--sa-floor-top",
+]);
+
+export function makeInsetWriter({ style, raf, onKb = null, onWrite = null, zoom = 1 }) {
   const pending = new Map();
+  const raw = new Map(); // name -> screen-px string as handed in
+  let z = zoom > 0 ? zoom : 1;
   let queued = false;
   let writes = 0;
-  const current = (name) => (pending.has(name) ? pending.get(name) : style.getPropertyValue(name) || "");
+  // A value written before this writer existed (the bridge writes straight
+  // onto the style until the page has loaded this module) was written raw.
+  for (const name of ZOOMED) {
+    const v = style.getPropertyValue(name) || "";
+    if (v) raw.set(name, v);
+  }
+  const layout = (name, v) => {
+    if (!ZOOMED.has(name) || z === 1) return v;
+    const n = parseFloat(v);
+    if (!Number.isFinite(n) || !/px$/.test(v.trim())) return v;
+    return `${Math.round((n / z) * 100) / 100}px`;
+  };
+  const current = (name) => (pending.has(name) ? pending.get(name) : raw.has(name) ? raw.get(name) : style.getPropertyValue(name) || "");
 
   function flush() {
     queued = false;
     let kbMoved = false;
+    const before = writes;
     for (const [name, value] of pending) {
-      if ((style.getPropertyValue(name) || "") === value) continue;
-      style.setProperty(name, value);
+      raw.set(name, value);
+      const out = layout(name, value);
+      if ((style.getPropertyValue(name) || "") === out) continue;
+      style.setProperty(name, out);
       writes++;
       if (name === "--kb") kbMoved = true;
     }
     pending.clear();
-    if (kbMoved && onKb) onKb(parseFloat(style.getPropertyValue("--kb")) || 0);
+    if (kbMoved && onKb) onKb(parseFloat(raw.get("--kb")) || 0);
+    if (writes > before && onWrite) onWrite();
   }
 
   // set({ "--kb": "300px", ... }): queue the values for the next frame.
   function set(vars) {
     for (const [name, value] of Object.entries(vars)) {
       const v = String(value);
-      if (current(name) === v) continue;
+      if (current(name) === v && (style.getPropertyValue(name) || "") === layout(name, v)) continue;
       pending.set(name, v);
     }
     if (pending.size && !queued) {
@@ -46,8 +83,28 @@ export function makeInsetWriter({ style, raf, onKb = null }) {
     }
   }
 
+  // The zoom moved: every held value is written again in the new layout px,
+  // now, so the padding and the zoom change in the same frame.
+  function setZoom(next) {
+    const nz = Number(next) > 0 ? Number(next) : 1;
+    if (nz === z) return;
+    z = nz;
+    for (const [name, v] of raw) {
+      if (pending.has(name)) continue;
+      const out = layout(name, v);
+      if ((style.getPropertyValue(name) || "") !== out) {
+        style.setProperty(name, out);
+        writes++;
+      }
+    }
+    if (pending.size) flush();
+    else if (onWrite) onWrite();
+  }
+
   return {
     set,
+    setZoom,
+    zoom: () => z,
     read: (name) => parseFloat(current(name)) || 0,
     flush,
     writes: () => writes,
@@ -64,7 +121,13 @@ const markTight = (kb) => {
   else delete doc.dataset.kbTight;
 };
 export const insets = doc
-  ? makeInsetWriter({ style: doc.style, raf: (f) => requestAnimationFrame(f), onKb: markTight })
+  ? makeInsetWriter({
+      style: doc.style,
+      raf: (f) => requestAnimationFrame(f),
+      onKb: markTight,
+      // The display diagnostics take a sample after each write (lib/layoutdiag.js).
+      onWrite: () => window.dispatchEvent(new Event("concord:insets")),
+    })
   : makeInsetWriter({ style: { getPropertyValue: () => "", setProperty() {} }, raf: (f) => f() });
 
 // The bridge's entry point: MainActivity's pushed script hands its values here

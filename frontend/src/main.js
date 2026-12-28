@@ -13,6 +13,7 @@ import { themePacksReady } from "./lib/state.svelte.js";
 import { loadAnimatedEmoji } from "./lib/markdown.js";
 import { emojiFallback } from "./lib/anemoji.js";
 import { installInputMode } from "./lib/inputmode.js";
+import { installLayoutDiag } from "./lib/layoutdiag.js";
 import { tradeLaunchCode, showLaunchSpent } from "./lib/launch.js";
 
 // Focus rings answer the keyboard, not the mouse (lib/inputmode.js).
@@ -139,7 +140,11 @@ async function boot() {
     configureTransport({ baseURL: "", authToken: token });
   }
   await packs;
-  return mount(App, { target: document.getElementById("app") });
+  const mounted = mount(App, { target: document.getElementById("app") });
+  // On a phone, record every inset and viewport change for the display
+  // diagnostics (lib/layoutdiag.js).
+  if (cap?.Plugins?.ConcordCore) installLayoutDiag();
+  return mounted;
 }
 
 const app = boot();

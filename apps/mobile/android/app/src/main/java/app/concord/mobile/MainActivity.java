@@ -470,6 +470,53 @@ public class MainActivity extends BridgeActivity {
         return lastValues;
     }
 
+    /**
+     * What the in-app display diagnostics need to read numbers from a phone we
+     * cannot hold: the device and its Android and One UI versions, the
+     * WebView that draws the page, and the display's scaling. No account,
+     * name or address: the model and versions only.
+     */
+    String displayInfoJSON() {
+        org.json.JSONObject o = new org.json.JSONObject();
+        try {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            android.content.res.Configuration c = getResources().getConfiguration();
+            o.put("maker", android.os.Build.MANUFACTURER);
+            o.put("model", android.os.Build.MODEL);
+            o.put("android", android.os.Build.VERSION.RELEASE);
+            o.put("sdk", android.os.Build.VERSION.SDK_INT);
+            o.put("oneUi", oneUiVersion());
+            o.put("density", dm.density);
+            o.put("densityDpi", dm.densityDpi);
+            o.put("fontScale", c.fontScale);
+            o.put("screenWdp", c.screenWidthDp);
+            o.put("screenHdp", c.screenHeightDp);
+            o.put("orientation", c.orientation);
+            o.put("multiWindow", isInMultiWindowMode());
+            android.content.pm.PackageInfo wvp = android.webkit.WebView.getCurrentWebViewPackage();
+            if (wvp != null) {
+                o.put("webview", wvp.packageName);
+                o.put("webviewVersion", wvp.versionName);
+            }
+        } catch (Exception ignored) {
+            // diagnostics only
+        }
+        return o.toString();
+    }
+
+    // One UI's version from Samsung's own build field, SEM_PLATFORM_INT, which
+    // is 90000 + major*10000 + minor*100 (150100 is One UI 6.1); "" elsewhere.
+    private static String oneUiVersion() {
+        try {
+            java.lang.reflect.Field f = android.os.Build.VERSION.class.getDeclaredField("SEM_PLATFORM_INT");
+            int v = f.getInt(null) - 90000;
+            if (v <= 0) return "";
+            return (v / 10000) + "." + ((v % 10000) / 100);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /** Forget what was sent and say it again — the plugin's pull path and rotation both call this. */
     void forcePushInsets() {
         runOnUiThread(() -> {
@@ -517,6 +564,18 @@ public class MainActivity extends BridgeActivity {
         // Window coordinates, not screen: insets are window-relative, and the
         // two differ whenever the window itself is offset (multi-window, DeX,
         // Samsung's "hide camera cutout" letterboxing).
+        // Diagnostics only (the push log below): whether the system says the
+        // keyboard and the navigation bar are showing, the cutout, the
+        // window's width, and the keyboard as the DECOR view sees it, which
+        // differs from the WebView's when insets are delivered to another
+        // view than the one this listener is on.
+        boolean imeVisible = wi.isVisible(WindowInsetsCompat.Type.ime());
+        boolean navVisible = wi.isVisible(WindowInsetsCompat.Type.navigationBars());
+        Insets cut = wi.getInsets(WindowInsetsCompat.Type.displayCutout());
+        View decorView = getWindow() != null ? getWindow().getDecorView() : null;
+        WindowInsetsCompat decorWi = decorView != null ? ViewCompat.getRootWindowInsets(decorView) : null;
+        int decorIme = decorWi != null ? decorWi.getInsets(WindowInsetsCompat.Type.ime()).bottom : -1;
+
         int[] loc = new int[2];
         wv.getLocationInWindow(loc);
         int wvTop = loc[1];
@@ -524,6 +583,7 @@ public class MainActivity extends BridgeActivity {
         View root = wv.getRootView();
         int winH = root != null ? root.getHeight() : 0;
         if (winH <= 0) winH = getResources().getDisplayMetrics().heightPixels;
+        int winW = root != null ? root.getWidth() : 0;
 
         int topPx = Math.max(0, bars.top - wvTop);
         int bottomBarsPx = Math.max(0, bars.bottom - Math.max(0, winH - wvBottom));
@@ -560,8 +620,13 @@ public class MainActivity extends BridgeActivity {
             "(function(s){if(!s)return false;" +
             "var v={'--sa-top':'" + top + "px','--sa-bottom':'" + bottom + "px','--sa-left':'" + left +
             "px','--sa-right':'" + right + "px','--kb':'" + kb + "px'};" +
-            "if(window.__concordInsets)window.__concordInsets(v);else for(var k in v)s.setProperty(k,v[k]);" +
+            // The page's writer divides every one of these by the Interface
+            // scale's zoom (lib/kbinset.js), the floor included.
+            "if(window.__concordInsets){window.__concordInsets(v);" +
+            "window.__concordInsets({'--sa-bars-top':'" + barsTopDp + "px','--sa-floor-top':'" + barsTopDp + "px'});}" +
+            "else{for(var k in v)s.setProperty(k,v[k]);" +
             "s.setProperty('--sa-bars-top','" + barsTopDp + "px');" +
+            "s.setProperty('--sa-floor-top','" + barsTopDp + "px');}" +
             // A per-document history of what this bridge pushed, readable from
             // the in-app diagnostics (Settings → Connection → Stats). This is
             // the logcat we cannot get from a user's phone: a correct top later
@@ -570,7 +635,11 @@ public class MainActivity extends BridgeActivity {
             "var L=window.__saLog=window.__saLog||[];" +
             "L.push({t:Date.now(),top:" + top + ",bottom:" + bottom + ",kb:" + kb +
             ",barsTopPx:" + bars.top + ",wvTopPx:" + wvTop + ",winHPx:" + winH +
-            ",d:" + d + "});" +
+            ",d:" + d + ",imePx:" + ime.bottom + ",imePub:" + imeRaw + ",imeVis:" + imeVisible +
+            ",barsBottomPx:" + bars.bottom + ",barsLeftPx:" + bars.left + ",barsRightPx:" + bars.right +
+            ",cutTopPx:" + cut.top + ",cutBottomPx:" + cut.bottom + ",navVis:" + navVisible +
+            ",wvHPx:" + wv.getHeight() + ",wvWPx:" + wv.getWidth() + ",winWPx:" + winW +
+            ",decorImePx:" + decorIme + ",sliding:" + imeGate.animating() + "});" +
             "if(L.length>40)L.shift();" +
             // THE FLOOR IS UNCONDITIONAL NOW. Three generations of detection —
             // integer viewport comparison, then sub-pixel visualViewport with a
@@ -589,8 +658,6 @@ public class MainActivity extends BridgeActivity {
             // anyway, the cost is a visible dead band — annoying, fixable, and
             // strictly better than an unusable bar under the clock, which is
             // the direction that has actually been failing for two weeks.
-            "document.documentElement.style.setProperty('--sa-floor-top'," +
-            "document.documentElement.style.getPropertyValue('--sa-bars-top')||'0px');" +
             "return true;})(document.documentElement&&document.documentElement.style)";
         // onGlobalLayout fires on every frame of a scroll; only cross the bridge
         // when something actually moved.
