@@ -177,9 +177,16 @@ func TestASaveThatFailsAfterPublishIsStillOneMessage(t *testing.T) {
 			shown.Add(1)
 		}
 	})
+	const row = "concord.outbox.disk-1" // the page's copy of the words
+	if err := alice.WritePageValues(map[string]string{row: "{}"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	first, err := alice.SendMessageOnce(ch, body, "", "", "disk-1")
 	if err != nil {
 		t.Fatalf("a message that went out was reported as failed: %v", err)
+	}
+	if _, ok, _ := alice.store.PageValue(row); !ok {
+		t.Fatal("the words were let go while the message is only in memory")
 	}
 	if shown.Load() != 1 {
 		t.Fatalf("the sent message was shown %d times here, want once", shown.Load())
@@ -207,6 +214,9 @@ func TestASaveThatFailsAfterPublishIsStillOneMessage(t *testing.T) {
 	// And a retry after that still sends nothing.
 	if m, err := alice.SendMessageOnce(ch, body, "", "", "disk-1"); err != nil || m.ID != first.ID {
 		t.Fatalf("retry after the save: %v %s", err, m.ID)
+	}
+	if _, ok, _ := alice.store.PageValue(row); ok {
+		t.Fatal("the words are still written down beside the saved message")
 	}
 	marker, err := alice.SendMessage(ch, "after", "", "")
 	if err != nil {
@@ -421,6 +431,64 @@ func TestSentOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked("pic", true, true)
+}
+
+// The words the page wrote down for a message go when the message is held
+// here, whether or not the page is still there to delete them.
+func TestSentMessageDropsItsOutboxRow(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	pic := pngURL(t, 8, 6)
+	write := func(sid string) {
+		t.Helper()
+		if err := s.WritePageValues(map[string]string{"concord.outbox." + sid: `{"body":"look"}`}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	there := func(sid string, want bool) {
+		t.Helper()
+		if _, ok, err := s.store.PageValue("concord.outbox." + sid); err != nil || ok != want {
+			t.Fatalf("the row of %s is there: %v %v, want %v", sid, ok, err, want)
+		}
+	}
+	for _, sid := range []string{"pic", "album", "text", "other", "unsent"} {
+		write(sid)
+	}
+	if _, err := s.SendAttachment(ch, pic, 8, 6, "", false, "", "", "look", "", "pic"); err != nil {
+		t.Fatal(err)
+	}
+	there("pic", false)
+	part := AlbumPart{Prepared: prepare(t, s, AttachmentItem{Kind: "image", DataURL: pic, W: 8, H: 6})}
+	if _, err := s.SendAlbum(ch, []AlbumPart{part}, "look", "", "", "album"); err != nil {
+		t.Fatal(err)
+	}
+	there("album", false)
+	if _, err := s.SendMessageOnce(ch, "look", "", "", "text"); err != nil {
+		t.Fatal(err)
+	}
+	there("text", false)
+	there("other", true)
+
+	// Written again after the send: a repeat, which sends nothing, clears it.
+	write("text")
+	if _, err := s.SendMessageOnce(ch, "look", "", "", "text"); err != nil {
+		t.Fatal(err)
+	}
+	there("text", false)
+
+	// Files refused because the words went alone: they are still to be sent.
+	write("text")
+	if _, err := s.SendAttachment(ch, pic, 8, 6, "", false, "", "", "look", "", "text"); err == nil {
+		t.Fatal("the words answered for the picture")
+	}
+	there("text", true)
+	// A send that failed keeps its words.
+	if _, err := s.SendMessageOnce("nowhere", "look", "", "", "unsent"); err == nil {
+		t.Fatal("sent to no channel")
+	}
+	there("unsent", true)
 }
 
 // wordsOnly tells the words of a message sent alone from one that has files,

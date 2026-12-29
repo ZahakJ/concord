@@ -2016,9 +2016,38 @@ func (s *Service) SendMessage(channelID, content, replyTo, dir string) (domain.M
 // The id is bound to this account and channel, so the same sendID used
 // elsewhere names a different message.
 func (s *Service) SendMessageOnce(channelID, content, replyTo, dir, sendID string) (domain.Message, error) {
-	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+	m, err := s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
 		return s.sendCore(channelID, content, "", replyTo, "", dir, nil, true, id)
 	})
+	if err == nil {
+		s.dropOutboxRow(sendID, m.ID)
+	}
+	return m, err
+}
+
+// outboxRowKey is the page value holding the words of a message that has not
+// gone out yet (frontend lib/outbox.js rowKey).
+const outboxRowKey = "concord.outbox."
+
+// dropOutboxRow deletes the words the page wrote down for a message that is
+// now held here. The page does it too, once it has its answer. But one that
+// was closed right after Send never gets it, and the words of a disappearing
+// message then stayed behind, after the message had gone, until a page was
+// opened again. While the message is only in memory (saveOwn is still trying
+// the disk) the words stay: they are the one copy a crash would leave.
+func (s *Service) dropOutboxRow(sendID, msgID string) {
+	if sendID == "" {
+		return
+	}
+	if _, waiting := s.unsavedMessage(msgID); waiting {
+		return
+	}
+	key := outboxRowKey + sendID
+	if _, there, err := s.store.PageValue(key); err == nil && !there {
+		return
+	}
+	// A failure leaves the row to the page, which asks SentOnce about it.
+	_ = s.store.WritePageValues(nil, []string{key})
 }
 
 // sendOnceAs runs a send under a client's send id: send is called with the
@@ -2083,6 +2112,9 @@ func (s *Service) sendFilesOnce(channelID, sendID string, send func(msgID string
 	m, err := s.sendOnceAs(channelID, sendID, send)
 	if err == nil && wordsOnly(m) {
 		return domain.Message{}, errWordsAlone
+	}
+	if err == nil {
+		s.dropOutboxRow(sendID, m.ID)
 	}
 	return m, err
 }
