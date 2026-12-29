@@ -57,6 +57,7 @@ func mtAll(t testing.TB, st *Store, ch string, page int) []mtKey {
 	var out []mtKey
 	for _, tab := range []mediatok.Tab{mediatok.TabVisual, mediatok.TabFiles} {
 		cur := MediaCursor{}
+		var all []MediaItem
 		for i := 0; ; i++ {
 			items, next, err := st.MediaPage(ch, tab, cur, page)
 			if err != nil {
@@ -68,6 +69,7 @@ func mtAll(t testing.TB, st *Store, ch string, page int) []mtKey {
 				}
 				out = append(out, mtKey{it.MessageID, it.Item.Ord, it.Item.Kind})
 			}
+			all = append(all, items...)
 			if next.MessageID == "" {
 				break
 			}
@@ -76,8 +78,49 @@ func mtAll(t testing.TB, st *Store, ch string, page int) []mtKey {
 			}
 			cur = next
 		}
+		mtNewerAgrees(t, st, ch, tab, all, page)
 	}
 	return out
+}
+
+// mtNewerAgrees reads the same tab the other way: from its oldest item toward
+// the present, MediaNewer must give the rest in exactly the opposite order.
+// And MediaOf must list each message's items as the pages do.
+func mtNewerAgrees(t testing.TB, st *Store, ch string, tab mediatok.Tab, all []MediaItem, page int) {
+	t.Helper()
+	if len(all) == 0 {
+		return
+	}
+	last := all[len(all)-1]
+	cur := MediaCursor{Sent: last.Sent, MessageID: last.MessageID, Ord: last.Item.Ord}
+	got := []MediaItem{last}
+	for cur.MessageID != "" {
+		items, next, err := st.MediaNewer(ch, tab, cur, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, items...)
+		cur = next
+		if len(got) > len(all) {
+			break
+		}
+	}
+	if len(got) != len(all) {
+		t.Fatalf("tab %d: %d items toward the present, %d toward the past", tab, len(got), len(all))
+	}
+	of := map[string]int{}
+	for i, it := range got {
+		if w := all[len(all)-1-i]; it.MessageID != w.MessageID || it.Item.Ord != w.Item.Ord {
+			t.Fatalf("tab %d: item %d toward the present is %s/%d, want %s/%d", tab, i, it.MessageID, it.Item.Ord, w.MessageID, w.Item.Ord)
+		}
+		of[it.MessageID]++
+	}
+	for id, n := range of {
+		items, err := st.MediaOf(ch, tab, id)
+		if err != nil || len(items) != n {
+			t.Fatalf("MediaOf(%s): %d items, want %d (%v)", id, len(items), n, err)
+		}
+	}
 }
 
 // mtOracle recomputes what the gallery must show from the rows themselves:
@@ -560,23 +603,25 @@ func TestMediaBackgroundDrain(t *testing.T) {
 // index table, no sort of the channel's items.
 func TestMediaPageUsesItsIndex(t *testing.T) {
 	st := sidebarStore(t)
-	rows, err := st.db.Query(`EXPLAIN QUERY PLAN `+mediaPageQuery, "c", 1, 0, 0, int64(1), "x", 0, 120)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var id, parent, notused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+	for name, query := range map[string]string{"older": mediaPageQuery, "newer": mediaNewerQuery} {
+		rows, err := st.db.Query(`EXPLAIN QUERY PLAN `+query, "c", 1, 0, 0, int64(1), "x", 0, 120)
+		if err != nil {
 			t.Fatal(err)
 		}
-		plan = append(plan, detail)
-	}
-	got := strings.Join(plan, " | ")
-	if !strings.Contains(got, "idx_media_page") || strings.Contains(got, "TEMP B-TREE") || strings.Contains(got, "SCAN mi") || strings.Contains(got, "SCAN m ") {
-		t.Fatalf("the page query does not walk idx_media_page: %s", got)
+		var plan []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		got := strings.Join(plan, " | ")
+		if !strings.Contains(got, "idx_media_page") || strings.Contains(got, "TEMP B-TREE") || strings.Contains(got, "SCAN mi") || strings.Contains(got, "SCAN m ") {
+			t.Fatalf("the %s page does not walk idx_media_page: %s", name, got)
+		}
 	}
 }
 

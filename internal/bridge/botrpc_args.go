@@ -111,6 +111,8 @@ var botRPCArgs = map[string][]RPCArg{
 	"MarkReadLatest":              {{"channelIDs", "json"}},
 	"MarkStorySeen":               {{"storyID", "string"}},
 	"MediaCounts":                 {{"channelID", "string"}},
+	"MediaFind":                   {{"channelID", "string"}, {"messageID", "string"}, {"archiveID", "string"}, {"blobID", "string"}},
+	"MediaNewer":                  {{"channelID", "string"}, {"tab", "int"}, {"cursor", "string"}, {"limit", "int"}},
 	"MediaPage":                   {{"channelID", "string"}, {"tab", "int"}, {"cursor", "string"}, {"limit", "int"}},
 	"MeetingExpiry":               {{"guildID", "string"}},
 	"Members":                     {{"guildID", "string"}},

@@ -6142,6 +6142,10 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.MediaPage(argStr(args, 0), argInt(args, 1), argStr(args, 2), argInt(args, 3))
 	case "EnsureMedia":
 		return b.EnsureMedia(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "MediaNewer":
+		return b.MediaNewer(argStr(args, 0), argInt(args, 1), argStr(args, 2), argInt(args, 3))
+	case "MediaFind":
+		return b.MediaFind(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "MediaCounts":
 		return b.MediaCounts(argStr(args, 0))
 	case "RecentMedia":

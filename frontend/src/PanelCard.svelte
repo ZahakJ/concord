@@ -456,7 +456,7 @@
     <div class="d-pics" class:one={linked.images.length === 1} aria-label="Pictures from the linked message">
       {#each linked.images as tok (tok.blobId)}
         <div class="d-pic">
-          <Attachment channelId={linked.channelId} {tok} messageId={linked.msg.id} sender={linked.msg.sender} sent={linked.msg.sent} tile />
+          <Attachment channelId={linked.channelId} {tok} messageId={linked.msg.id} sender={linked.msg.sender} sent={linked.msg.sent} tile walk={false} />
         </div>
       {/each}
     </div>

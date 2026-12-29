@@ -1,0 +1,234 @@
+// A picture opened in the chat walks on into the conversation's older and
+// newer pictures. The viewer used to know only the pictures of the message it
+// was opened from, so with one picture a swipe did nothing; and it lived in
+// the message's row, so it went when the row did.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { test } from "../harness.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+// A solid-colour PNG, its colour made of its number.
+function picture(i, w = 160, h = 120) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(td));
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array(w).fill(Buffer.from([(i * 53) % 256, (i * 97) % 256, (i * 151) % 256])))]);
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(Buffer.concat(Array(h).fill(row)))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString("base64")}`;
+}
+const post = (peer, ch, i, spoiler = false) => peer.rpc("SendAttachment", ch, picture(i), 160, 120, "", spoiler, "", `walk ${i}.`, `walk ${i}.`, "");
+
+const viewer = (page) => {
+  const dlg = page.locator('[role="dialog"][aria-label="Image viewer"]');
+  return {
+    dlg,
+    desc: async () => ((await dlg.locator(".mv-desc").count()) ? dlg.locator(".mv-desc").innerText() : ""),
+    drawn: async () => (await dlg.locator("img.mv-media").count()) === 1,
+    counter: async () => {
+      const t = await dlg.locator(".mv-top-start .mv-pill:not(.mv-zoom)").allInnerTexts();
+      return t.find((x) => / of /.test(x)) || "";
+    },
+  };
+};
+const frame = (page, id, n = 0) => page.locator(`.msg[data-msg-id="${id}"] .frame.done`).nth(n);
+
+test("a picture in the chat walks through the conversation, both ways", async ({ world, assert, step, waitFor }) => {
+  const [alice, bashir] = await world.peers(2);
+  const g = await world.guild({ name: "Walk", members: [alice, bashir] });
+  const ch = g.allChannels[0];
+
+  step("40 pictures with a clip among them, chat that pushes them out of the feed, then more pictures and an album");
+  for (let i = 1; i <= 40; i++) {
+    await post(alice, ch.id, i);
+    if (i === 20) {
+      const mp4 = Buffer.from("\0\0\0\x18ftypisom\0\0\x02\0isomiso2" + "V".repeat(64), "latin1");
+      await alice.rpc("SendFileAsIs", ch.id, `data:video/mp4;base64,${mp4.toString("base64")}`, "clip.mp4", "", "", "");
+    }
+  }
+  for (let i = 0; i < 260; i++) await alice.sendRaw(ch.id, `chatter ${i}`);
+  await post(alice, ch.id, 41);
+  await post(alice, ch.id, 42, true);
+  await post(alice, ch.id, 43);
+  const msg = async (peer, i) => peer.waitForMessage(ch.id, (m) => m.content.includes(`walk ${i}.`), { timeout: 60000 });
+  const tok = async (i) => (await msg(alice, i)).content.match(/!\[[^\]]*\]\([^)]+\)/)[0];
+  await alice.sendRaw(ch.id, `${await tok(41)}\n${await tok(43)}\nthe album`);
+  await post(alice, ch.id, 44);
+  await msg(bashir, 44);
+  await waitFor(async () => (await bashir.rpc("MediaCounts", ch.id)).visual === 47, { timeout: 90000, message: "every picture at Bashir" });
+  // The first ones lie further back than Messages reads.
+  const all = (await bashir.rpc("MediaPage", ch.id, 1, "", 100)).items;
+  const ids = Object.fromEntries([2, 3, 44].map((i) => [i, all.find((it) => it.desc === `walk ${i}.`).messageId]));
+  const album = (await bashir.waitForMessage(ch.id, (m) => m.content.includes("the album"))).id;
+
+  const b = await bashir.open({ viewport: { width: 1280, height: 800 } });
+  await b.openChannel(ch.name, "Walk");
+  const page = b.page;
+  const v = viewer(page);
+  const at = (i) => waitFor(async () => (await v.desc()) === `walk ${i}.` && (await v.drawn()), { timeout: 20000, message: `picture ${i} on screen` });
+
+  step("a message's own pictures first, in their order, then on");
+  await frame(page, album, 1).click();
+  await at(43);
+  assert.equal(await v.counter(), "2 of 2", "the second of the message's two");
+  await page.keyboard.press("ArrowLeft");
+  await at(41);
+  assert.equal(await v.counter(), "1 of 2");
+  const next = v.dlg.getByRole("button", { name: "Next" });
+  await page.keyboard.press("ArrowRight");
+  await at(43);
+  await waitFor(async () => !(await next.isDisabled()), { message: "a newer picture past the message" });
+  await page.keyboard.press("ArrowRight");
+  await at(44);
+  assert.equal(await v.counter(), "", "one picture in its message: no count");
+  assert.ok(await next.isDisabled(), "nothing newer");
+  await page.keyboard.press("Escape");
+  await v.dlg.waitFor({ state: "detached" });
+
+  step("the row leaves the feed: the viewer stays");
+  await frame(page, ids[44]).click();
+  await at(44);
+  await page.evaluate(() => (document.querySelector(".feed").scrollTop = 0));
+  await waitFor(async () => (await page.locator(`.msg[data-msg-id="${ids[44]}"]`).count()) === 0, { message: "the row to leave" });
+  await at(44);
+
+  step("a covered picture stays covered on the way past");
+  for (const i of [43, 41]) {
+    await page.keyboard.press("ArrowLeft"); // the album
+    await at(i);
+  }
+  await page.keyboard.press("ArrowLeft");
+  await at(43);
+  await page.keyboard.press("ArrowLeft");
+  await v.dlg.getByRole("button", { name: "Show spoiler" }).waitFor();
+  assert.equal(await v.desc(), "", "nor does its description tell");
+  await page.keyboard.press("ArrowLeft");
+  await at(41);
+
+  step("on past the loaded feed to the first picture; the clip is not a stop");
+  for (let i = 40; i >= 1; i--) {
+    await page.keyboard.press("ArrowLeft");
+    await at(i);
+  }
+  assert.ok(await v.dlg.getByRole("button", { name: "Previous" }).isDisabled(), "nothing older");
+
+  step("the picture on screen is deleted: the next older one");
+  await page.keyboard.press("ArrowRight");
+  await at(2);
+  await alice.rpc("DeleteMessage", ch.id, ids[2]);
+  await at(1);
+  await page.keyboard.press("ArrowRight");
+  await at(3);
+
+  step("Go to message");
+  await v.dlg.getByRole("button", { name: "Go to message" }).click();
+  await v.dlg.waitFor({ state: "detached" });
+  await waitFor(async () => (await page.locator(`.msg[data-msg-id="${ids[3]}"]`).count()) === 1, { timeout: 30000, message: "its message in the feed" });
+  assert.equal(b.errors.length, 0, `page errors: ${b.errors.join(" | ")}`);
+}, { timeout: 300000 });
+
+test("phone: a swipe right in the chat's viewer goes to the older picture", async ({ world, assert, step, waitFor }) => {
+  const [alice, bashir] = await world.peers(2);
+  await world.guild({ name: "Shared", members: [alice, bashir] });
+  const dm = await world.dm(alice, bashir);
+  for (const i of [1, 2, 3]) await post(alice, dm.channelId, i);
+  const last = await bashir.waitForMessage(dm.channelId, (m) => m.content.includes("walk 3."), { timeout: 60000 });
+  const b = await bashir.open({ viewport: "phone" });
+  await b.openDM("Alice");
+  await b.settled();
+  const page = b.page;
+  const v = viewer(page);
+  const at = (i) => waitFor(async () => (await v.desc()) === `walk ${i}.` && (await v.drawn()), { timeout: 20000, message: `picture ${i} on screen` });
+  await frame(page, last.id).tap();
+  await at(3);
+  await waitFor(async () => !(await v.dlg.getByRole("button", { name: "Previous" }).isDisabled()), { message: "older pictures to join" });
+  await page.waitForTimeout(500);
+  const cdp = (b.cdp ||= await b.ctx.newCDPSession(page));
+  const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y: 420, id: 0 }] });
+  const swipe = async (from, to) => {
+    await touch("touchStart", from);
+    for (let k = 1; k <= 8; k++) {
+      await touch("touchMove", from + ((to - from) * k) / 8);
+      await page.waitForTimeout(16);
+    }
+    await touch("touchEnd");
+  };
+  step("right for older, left for newer");
+  await swipe(90, 320);
+  await at(2);
+  await page.waitForTimeout(500);
+  await swipe(90, 320);
+  await at(1);
+  await page.waitForTimeout(500);
+  await swipe(320, 90);
+  await at(2);
+  assert.equal(b.errors.length, 0, `page errors: ${b.errors.join(" | ")}`);
+});
+
+test("the walk goes from live pictures into the imported archive and back", async ({ world, assert, step, waitFor }) => {
+  const [alice] = await world.peers(1);
+  const g = await world.guild({ name: "Benzene", members: [alice] });
+  const dir = path.join(alice.home, "..", "walk-export");
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: repo, stdio: "ignore" });
+  const job = await alice.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+  await waitFor(async () => {
+    const st = await alice.rpc("ChronicleImportStatus", job);
+    if (st && !st.running && st.error) throw new Error(`import: ${st.error}`);
+    return st && !st.running && st.finished;
+  }, { timeout: 90000, message: "the import to finish" });
+  const general = (await alice.rpc("Guilds")).find((x) => x.id === g.id).channels.find((c) => c.name === "general");
+  await post(alice, general.id, 1);
+  const live = await alice.waitForMessage(general.id, (m) => m.content.includes("walk 1."));
+  const page1 = await alice.rpc("MediaPage", general.id, 1, "", 50);
+  const old = page1.items.filter((it) => it.archived && it.kind === 1);
+  assert.ok(old.length >= 1, "the archive has a picture in general");
+
+  const a = await alice.open({ viewport: { width: 1280, height: 800 } });
+  await a.openChannel("general", "Benzene");
+  const page = a.page;
+  const v = viewer(page);
+  const prev = v.dlg.getByRole("button", { name: "Previous" });
+  const next = v.dlg.getByRole("button", { name: "Next" });
+
+  step("from the live picture back into the archive");
+  await frame(page, live.id).click();
+  await waitFor(async () => (await v.desc()) === "walk 1.", { message: "the live picture" });
+  await waitFor(async () => !(await prev.isDisabled()), { message: "an older picture" });
+  for (let i = 0; i < old.length; i++) {
+    await page.keyboard.press("ArrowLeft");
+    await waitFor(async () => (await v.dlg.locator(".mv-sender").innerText()) === old[i].senderName, { message: `archived picture ${i + 1}` });
+  }
+  assert.ok(await prev.isDisabled(), "the archive's first picture");
+  await page.keyboard.press("Escape");
+  await v.dlg.waitFor({ state: "detached" });
+
+  step("opened from the archived message, forward to the live one");
+  await page.locator(".msg.arc .frame.done").first().click();
+  await v.dlg.waitFor();
+  await waitFor(async () => !(await next.isDisabled()), { message: "a newer picture" });
+  for (let i = 0; i < old.length && (await v.desc()) !== "walk 1."; i++) {
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(400);
+  }
+  assert.equal(await v.desc(), "walk 1.", "the live picture, from the archive");
+  assert.equal(a.errors.length, 0, `page errors: ${a.errors.join(" | ")}`);
+}, { timeout: 240000 });

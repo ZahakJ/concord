@@ -51,6 +51,7 @@
     index = 0,
     count = 1,
     more = false, // `count` is only what is loaded so far
+    place = null, // the counter's words, when index and count are not them
     origin = () => null,
     onStep = null,
     onClose,
@@ -617,7 +618,7 @@
     });
   });
 
-  const counter = $derived(count > 1 ? `${index + 1} of ${count}${more ? "+" : ""}` : "");
+  const counter = $derived(place !== null ? place : count > 1 ? `${index + 1} of ${count}${more ? "+" : ""}` : "");
   const label = $derived(video ? "Video viewer" : "Image viewer");
   const showMedia = $derived(!!item.src && !item.note);
 </script>

@@ -183,17 +183,35 @@ func mediaBefore(it store.MediaItem, c store.MediaCursor) bool {
 func mergeMediaPage(live []store.MediaItem, liveNext store.MediaCursor, arc []store.MediaItem, cursor store.MediaCursor, limit int) ([]store.MediaItem, store.MediaCursor) {
 	// The archive's items after the cursor: a binary search, the list is sorted.
 	start := sort.Search(len(arc), func(i int) bool { return mediaBefore(arc[i], cursor) })
-	arc = arc[start:]
+	return mergeMedia(live, liveNext, arc[start:], limit, mediaAfter)
+}
+
+// mergeMediaNewer is mergeMediaPage for a page read toward the present: live
+// is oldest first (store.MediaNewer), arc newest first as archiveMedia gives
+// it, and the result is oldest first.
+func mergeMediaNewer(live []store.MediaItem, liveNext store.MediaCursor, arc []store.MediaItem, cursor store.MediaCursor, limit int) ([]store.MediaItem, store.MediaCursor) {
+	c := store.MediaItem{MessageID: cursor.MessageID, Sent: cursor.Sent, Item: mediatok.Item{Ord: cursor.Ord}}
+	end := sort.Search(len(arc), func(i int) bool { return !mediaAfter(arc[i], c) })
+	up := make([]store.MediaItem, end)
+	for i := range up {
+		up[i] = arc[end-1-i]
+	}
+	return mergeMedia(live, liveNext, up, limit, func(a, b store.MediaItem) bool { return mediaAfter(b, a) })
+}
+
+// mergeMedia merges two lists already in the order `first` gives and past the
+// cursor, and returns at most limit items and the next cursor.
+func mergeMedia(live []store.MediaItem, liveNext store.MediaCursor, arc []store.MediaItem, limit int, first func(a, b store.MediaItem) bool) ([]store.MediaItem, store.MediaCursor) {
 	// A live page that stopped short of limit because the store ran out is
 	// complete; one with a next cursor is complete only down to its last item,
-	// so archive items older than that wait for the next page.
+	// so archive items past that wait for the next page.
 	out := make([]store.MediaItem, 0, limit)
 	i, j := 0, 0
 	for len(out) < limit && (i < len(live) || j < len(arc)) {
 		if j < len(arc) && liveNext.MessageID != "" && i == len(live) {
-			break // older than everything this live page covered
+			break // past everything this live page covered
 		}
-		if i < len(live) && (j >= len(arc) || mediaAfter(live[i], arc[j])) {
+		if i < len(live) && (j >= len(arc) || first(live[i], arc[j])) {
 			out = append(out, live[i])
 			i++
 		} else {

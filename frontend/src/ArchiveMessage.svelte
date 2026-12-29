@@ -239,7 +239,7 @@
     {/if}
 
     {#each images as tok (tok.blobId)}
-      <Attachment {channelId} {tok} />
+      <Attachment {channelId} {tok} archiveId={m.id} />
     {/each}
     {#each files as tok (tok.blobId)}
       {#if tok.mime?.startsWith("video/")}

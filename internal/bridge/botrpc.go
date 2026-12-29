@@ -275,7 +275,7 @@ func init() {
 		"InviteCode", "InviteLink", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
 		"LargeFileLimit", "LargeFileLimits", "LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
 		"MailboxRecords", "MailboxRequirePQ", "MarkBot", "BotAccess", "MarkInboxRead",
-		"MarkRead", "MarkReadLatest", "MarkStorySeen", "MediaCounts", "MediaPage",
+		"MarkRead", "MarkReadLatest", "MarkStorySeen", "MediaCounts", "MediaFind", "MediaNewer", "MediaPage",
 		"MediaSupport", "MeetingExpiry", "Members", "MessageRequests", "Messages",
 		"MessagesBefore", "MessageVersions", "MuteMember", "NetworkStats",
 		"NetworkStatus", "NewDMInvite", "NotesDM", "Nudge", "OpenEventGuests",

@@ -329,21 +329,36 @@ func ParseMediaCursor(s string) MediaCursor {
 // MediaPageMax caps one page.
 const MediaPageMax = 2000
 
-// mediaPageQuery is the feed's own rule for which rows are somebody's
+// mediaPageQuery is one page toward the oldest item.
+const mediaPageQuery = mediaSelect + `
+  AND (mi.sent, mi.message_id, mi.ord) < (?, ?, ?)
+ORDER BY mi.sent DESC, mi.message_id DESC, mi.ord DESC
+LIMIT ?`
+
+// mediaNewerQuery is the same page read the other way, for the viewer opened
+// on a picture in the middle of the history.
+const mediaNewerQuery = mediaSelect + `
+  AND (mi.sent, mi.message_id, mi.ord) > (?, ?, ?)
+ORDER BY mi.sent, mi.message_id, mi.ord
+LIMIT ?`
+
+// mediaOfQuery is one message's items of a tab.
+const mediaOfQuery = mediaSelect + `
+  AND mi.message_id = ?
+ORDER BY mi.ord`
+
+// mediaSelect is the feed's own rule for which rows are somebody's
 // message to show, repeated here rather than trusted to the index: live, a
 // person's or a relayed guest's message, not hidden on
 // this account, and not past a disappearing deadline the sweeper has yet to
 // act on (the row's or the one read from the body).
-const mediaPageQuery = `
+const mediaSelect = `
 SELECT mi.message_id, mi.ord, mi.kind, mi.sent, mi.expires, m.expires, m.sender, m.name, m.unverified, m.kind, m.content_enc, m.nonce
 FROM media_index mi JOIN messages m ON m.id = mi.message_id
 WHERE mi.channel_id = ? AND mi.tab = ?
   AND m.deleted = 0 AND m.kind IN ('', 'guest')
   AND (m.expires = 0 OR m.expires > ?) AND (mi.expires = 0 OR mi.expires > ?)
-  AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.message_id = mi.message_id AND h.hidden = 1)
-  AND (mi.sent, mi.message_id, mi.ord) < (?, ?, ?)
-ORDER BY mi.sent DESC, mi.message_id DESC, mi.ord DESC
-LIMIT ?`
+  AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.message_id = mi.message_id AND h.hidden = 1)`
 
 // MediaPage returns up to limit items of one tab of a channel, newest first,
 // starting after cursor, and the cursor for the next page ("" at the end).
@@ -361,7 +376,42 @@ func (s *Store) MediaPage(channelID string, tab mediatok.Tab, cursor MediaCursor
 		cursor = MediaCursor{Sent: int64(^uint64(0) >> 1), MessageID: "\U0010FFFF", Ord: 1 << 30}
 	}
 	now := time.Now().Unix()
-	rows, err := s.rd().Query(mediaPageQuery, channelID, int(tab), now, now, cursor.Sent, cursor.MessageID, cursor.Ord, limit)
+	return s.mediaRows(channelID, limit, mediaPageQuery, channelID, int(tab), now, now, cursor.Sent, cursor.MessageID, cursor.Ord, limit)
+}
+
+// MediaNewer is MediaPage the other way: up to limit items strictly newer than
+// cursor, the oldest of them first, and the cursor to read on from ("" when it
+// has reached the newest). The zero cursor has nothing newer.
+func (s *Store) MediaNewer(channelID string, tab mediatok.Tab, cursor MediaCursor, limit int) ([]MediaItem, MediaCursor, error) {
+	if cursor.MessageID == "" {
+		return nil, MediaCursor{}, nil
+	}
+	if limit <= 0 || limit > MediaPageMax {
+		limit = MediaPageMax
+	}
+	if _, err := s.drainMedia(channelID, 0); err != nil {
+		return nil, MediaCursor{}, err
+	}
+	now := time.Now().Unix()
+	return s.mediaRows(channelID, limit, mediaNewerQuery, channelID, int(tab), now, now, cursor.Sent, cursor.MessageID, cursor.Ord, limit)
+}
+
+// MediaOf is one message's items of a tab, in the order of its body; empty
+// when the gallery would not list the message.
+func (s *Store) MediaOf(channelID string, tab mediatok.Tab, messageID string) ([]MediaItem, error) {
+	if _, err := s.drainMedia(channelID, 0); err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	items, _, err := s.mediaRows(channelID, MediaPageMax, mediaOfQuery, channelID, int(tab), now, now, messageID)
+	return items, err
+}
+
+// mediaRows runs one of the gallery's queries and opens the bodies of the
+// rows it returns. The cursor is the last row's, or "" when there were fewer
+// than limit.
+func (s *Store) mediaRows(channelID string, limit int, query string, args ...any) ([]MediaItem, MediaCursor, error) {
+	rows, err := s.rd().Query(query, args...)
 	if err != nil {
 		return nil, MediaCursor{}, err
 	}

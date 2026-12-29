@@ -34,6 +34,55 @@ func (s *Service) MediaPage(channelID string, tab mediatok.Tab, cursor string, l
 	return items, next.String(), nil
 }
 
+// MediaNewer is MediaPage toward the present: the items strictly newer than
+// cursor, the oldest of them first, and the cursor to read on from.
+func (s *Service) MediaNewer(channelID string, tab mediatok.Tab, cursor string, limit int) ([]store.MediaItem, string, error) {
+	if tab != mediatok.TabVisual && tab != mediatok.TabFiles {
+		return nil, "", fmt.Errorf("app: no such gallery tab")
+	}
+	cur := store.ParseMediaCursor(cursor)
+	if cur.MessageID == "" {
+		return nil, "", nil
+	}
+	if limit <= 0 || limit > store.MediaPageMax {
+		limit = store.MediaPageMax
+	}
+	items, next, err := s.store.MediaNewer(channelID, tab, cur, limit)
+	if err != nil {
+		return nil, "", err
+	}
+	if arc := s.archiveMedia(channelID, tab); len(arc) > 0 {
+		items, next = mergeMediaNewer(items, next, arc, cur, limit)
+	}
+	return items, next.String(), nil
+}
+
+// MediaFind is the gallery entry of one picture or clip shown in the feed:
+// blobID in the message messageID, or in the archived message whose source id
+// is archiveID when that is set. It reports false when the gallery does not
+// list it (deleted, hidden, expired, or not a photo or video).
+func (s *Service) MediaFind(channelID, messageID, archiveID, blobID string) (store.MediaItem, bool, error) {
+	var items []store.MediaItem
+	if archiveID != "" {
+		for _, it := range s.archiveMedia(channelID, mediatok.TabVisual) {
+			if it.ArchiveID == archiveID {
+				items = append(items, it)
+			}
+		}
+	} else {
+		var err error
+		if items, err = s.store.MediaOf(channelID, mediatok.TabVisual, messageID); err != nil {
+			return store.MediaItem{}, false, err
+		}
+	}
+	for _, it := range items {
+		if it.Item.BlobID == blobID {
+			return it, true, nil
+		}
+	}
+	return store.MediaItem{}, false, nil
+}
+
 // MediaCounts is the size of each gallery tab of a conversation, by sender
 // (store.MediaCounts); the bridge leaves out blocked senders.
 func (s *Service) MediaCounts(channelID string) ([]store.MediaCount, error) {

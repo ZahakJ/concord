@@ -69,6 +69,47 @@ func (b *Bridge) MediaPage(channelID string, tab int, cursor string, limit int) 
 	return MediaPageView{Items: mediaViews(svc, items), Next: next}, nil
 }
 
+// MediaNewer is MediaPage toward the present: the items newer than cursor,
+// the oldest of them first.
+func (b *Bridge) MediaNewer(channelID string, tab int, cursor string, limit int) (MediaPageView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return MediaPageView{}, err
+	}
+	items, next, err := svc.MediaNewer(channelID, mediatok.Tab(tab), cursor, limit)
+	if err != nil {
+		return MediaPageView{}, err
+	}
+	return MediaPageView{Items: mediaViews(svc, items), Next: next}, nil
+}
+
+// MediaPlaceView is one feed picture's place in its conversation's gallery:
+// the entry itself (absent when the gallery does not list it) and the cursor
+// it stands at, from which MediaPage reads older items and MediaNewer newer.
+type MediaPlaceView struct {
+	Item   *MediaItemView `json:"item,omitempty"`
+	Cursor string         `json:"cursor,omitempty"`
+}
+
+// MediaFind looks up a picture shown in the feed, by its message (or, for an
+// archived message, the source id) and its blob.
+func (b *Bridge) MediaFind(channelID, messageID, archiveID, blobID string) (MediaPlaceView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return MediaPlaceView{}, err
+	}
+	it, ok, err := svc.MediaFind(channelID, messageID, archiveID, blobID)
+	if err != nil || !ok {
+		return MediaPlaceView{}, err
+	}
+	v := mediaViews(svc, []store.MediaItem{it})
+	if len(v) == 0 {
+		return MediaPlaceView{}, nil
+	}
+	cur := store.MediaCursor{Sent: it.Sent, MessageID: it.MessageID, Ord: it.Item.Ord}
+	return MediaPlaceView{Item: &v[0], Cursor: cur.String()}, nil
+}
+
 // MediaCountsView is how many items each gallery tab holds.
 type MediaCountsView struct {
 	Visual int `json:"visual"`

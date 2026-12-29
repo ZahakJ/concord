@@ -845,6 +845,12 @@ export const api = {
   // The conversation's gallery (lib/gallery.js): one page of tab 1 (photos
   // and videos) or tab 2 (files), newest first. Resolves to { items, next }.
   mediaPage: (channelID, tab, cursor = "", limit = 120) => call("MediaPage", channelID, tab, cursor, limit),
+  // The same toward the present: items newer than cursor, oldest first.
+  mediaNewer: (channelID, tab, cursor, limit = 120) => call("MediaNewer", channelID, tab, cursor, limit),
+  // Where a picture shown in the feed sits in the gallery: { item, cursor },
+  // or {} when the gallery does not list it. An archived message is named by
+  // its source id (archiveID) instead of a message id.
+  mediaFind: (channelID, messageID, archiveID, blobID) => call("MediaFind", channelID, messageID, archiveID, blobID),
   mediaCounts: (channelID) => call("MediaCounts", channelID),
   // Make sure an item's blob is on this device. Resolves to "local",
   // "fetched", or "metered" (nothing fetched: billed connection, not asked).

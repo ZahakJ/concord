@@ -73,6 +73,66 @@ func TestMergedMediaPagesVisitEverythingOnce(t *testing.T) {
 	}
 }
 
+// Read toward the present from any item, the merged pages hold every newer
+// item once, oldest first, and nothing else.
+func TestMergedMediaPagesTowardThePresent(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	for round := 0; round < 200; round++ {
+		var live, arc []store.MediaItem
+		for i := 0; i < 1+r.Intn(40); i++ {
+			live = append(live, store.MediaItem{MessageID: fmt.Sprintf("m%03d", i), Sent: int64(r.Intn(60)), Item: mediatok.Item{Ord: r.Intn(2)}})
+		}
+		for i := 0; i < r.Intn(40); i++ {
+			arc = append(arc, store.MediaItem{MessageID: fmt.Sprintf("arc:p:%03d", i), Sent: int64(r.Intn(60)), Item: mediatok.Item{Ord: r.Intn(2)}, Archived: true})
+		}
+		sort.Slice(live, func(i, j int) bool { return mediaAfter(live[i], live[j]) })
+		sort.Slice(arc, func(i, j int) bool { return mediaAfter(arc[i], arc[j]) })
+		all := append(append([]store.MediaItem{}, live...), arc...)
+		sort.Slice(all, func(i, j int) bool { return mediaAfter(all[i], all[j]) })
+		at := r.Intn(len(all))
+		cursor := func(it store.MediaItem) store.MediaCursor {
+			return store.MediaCursor{Sent: it.Sent, MessageID: it.MessageID, Ord: it.Item.Ord}
+		}
+		// The store's pager toward the present, by the keyset rule of its SQL.
+		livePage := func(c store.MediaCursor, limit int) ([]store.MediaItem, store.MediaCursor) {
+			from := store.MediaItem{MessageID: c.MessageID, Sent: c.Sent, Item: mediatok.Item{Ord: c.Ord}}
+			var out []store.MediaItem
+			for i := len(live) - 1; i >= 0 && len(out) < limit; i-- {
+				if mediaAfter(live[i], from) {
+					out = append(out, live[i])
+				}
+			}
+			if len(out) < limit {
+				return out, store.MediaCursor{}
+			}
+			return out, cursor(out[len(out)-1])
+		}
+		limit := 1 + r.Intn(7)
+		var got []store.MediaItem
+		cur := cursor(all[at])
+		for pages := 0; ; pages++ {
+			if pages > 200 {
+				t.Fatal("the pager does not end")
+			}
+			lp, ln := livePage(cur, limit)
+			page, next := mergeMediaNewer(lp, ln, arc, cur, limit)
+			got = append(got, page...)
+			if next.MessageID == "" {
+				break
+			}
+			cur = next
+		}
+		if len(got) != at {
+			t.Fatalf("round %d (limit %d): %d items newer than item %d, want %d", round, limit, len(got), at, at)
+		}
+		for i := range got {
+			if want := all[at-1-i]; got[i].MessageID != want.MessageID || got[i].Item.Ord != want.Item.Ord {
+				t.Fatalf("round %d: item %d is %s/%d, want %s/%d", round, i, got[i].MessageID, got[i].Item.Ord, want.MessageID, want.Item.Ord)
+			}
+		}
+	}
+}
+
 // A cloned guild's imported pictures are in its channel's Media tab, counted
 // and paged, with what the jump to the archived message needs. Before, the
 // gallery read live rows only and showed none of them.
@@ -131,6 +191,21 @@ func TestArchivePicturesAreInTheMediaTab(t *testing.T) {
 	p2, c2, _ := a.MediaPage(general, mediatok.TabVisual, c1, 1)
 	if len(p1) != 1 || len(p2) != 1 || c1 == "" || p1[0].MessageID+fmt.Sprint(p1[0].Item.Ord) == p2[0].MessageID+fmt.Sprint(p2[0].Item.Ord) {
 		t.Fatalf("paged: %v %q %v %q", p1, c1, p2, c2)
+	}
+	// Found from the feed by the archived message's own id, and from the
+	// older of the two the newer one is one step toward the present.
+	old := items[1]
+	it, ok, err := a.MediaFind(general, "", old.ArchiveID, old.Item.BlobID)
+	if err != nil || !ok || it.MessageID != old.MessageID {
+		t.Fatalf("find an archived picture: %+v %v %v", it, ok, err)
+	}
+	cur := store.MediaCursor{Sent: it.Sent, MessageID: it.MessageID, Ord: it.Item.Ord}
+	up, _, err := a.MediaNewer(general, mediatok.TabVisual, cur.String(), 10)
+	if err != nil || len(up) != 1 || up[0].MessageID+fmt.Sprint(up[0].Item.Ord) != items[0].MessageID+fmt.Sprint(items[0].Item.Ord) {
+		t.Fatalf("newer than the older one: %+v %v", up, err)
+	}
+	if _, ok, _ := a.MediaFind(general, "", old.ArchiveID, "nope"); ok {
+		t.Fatal("found a blob the message does not hold")
 	}
 }
 

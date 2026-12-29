@@ -7,7 +7,6 @@
   // touch, Esc / backdrop / ✕ close.
   import Icon from "./Icon.svelte";
   import FileAttachment from "./FileAttachment.svelte";
-  import MediaViewer from "./MediaViewer.svelte";
   import {
     loadAttachment,
     cachedAttachment,
@@ -18,12 +17,11 @@
     worthRetrying,
     placeholderName,
   } from "./lib/attachments.js";
-  import { dataUrlBytes } from "./lib/attachopts.js";
   import { knownRecipe } from "./lib/memerecipe.js";
-  import { openContextMenu, flash, S, memberByFpr, nameFor, fmtClock } from "./lib/state.svelte.js";
+  import { openContextMenu, flash, S, memberByFpr, nameFor } from "./lib/state.svelte.js";
   import { humanError } from "./lib/errors.js";
   import { longpress } from "./lib/touch.js";
-  import { registerFrame, frameEntry, whenLabel } from "./lib/viewerset.js";
+  import { registerFrame } from "./lib/viewerset.js";
 
   // `messageId`/`own` exist only for "Edit meme": editing a picture in place
   // means editing the message that carries it, and only its author may.
@@ -36,10 +34,12 @@
   // peers that hold its bytes, so "we can't get it" almost always means "the
   // person who sent it is offline", and naming them is the difference between
   // a broken frame and a wait with an end to it.
+  // `archiveId` is the source id of an archived message, which has no message
+  // id; `walk` false keeps the viewer to this message's own pictures.
   // `sent` (the message's time) and `text` (its words) are for the caption and
   // the viewer's details: a description that only repeats the message's own
   // text is not printed twice under the picture.
-  let { channelId, tok, messageId = "", own = false, tile = false, sender = "", sent = "", text = "" } = $props();
+  let { channelId, tok, messageId = "", own = false, tile = false, sender = "", sent = "", text = "", archiveId = "", walk = true } = $props();
 
   // Right-click on the image (thumbnail or lightbox): copy to the system
   // clipboard as a real image (paste it anywhere — in Concord or outside),
@@ -297,11 +297,11 @@
     }
   }
 
-  // ---- the viewer (MediaViewer.svelte) ----
+  // ---- the viewer (FeedViewer.svelte) ----
   // Each picture registers what the viewer needs under its frame. A message
-  // with several pictures is one set: the viewer opened on one of them walks
-  // the others without closing, found through the message id the grid stamps
-  // on every tile.
+  // with several pictures is one set, found through the message id the grid
+  // stamps on every tile; from there the viewer walks on into the
+  // conversation's older and newer pictures.
   let frameEl = $state(null);
   const captionShown = $derived(!!tok.desc && tok.desc.trim() !== String(text || "").trim());
   $effect(() => {
@@ -328,47 +328,13 @@
     const row = frameEl.closest("[data-msg-id]");
     return row ? [...row.querySelectorAll(`.frame.done[data-att-msg="${CSS.escape(messageId)}"]`)] : [];
   }
-  let lightbox = $state(false);
-  let set = $state([]);
-  let at = $state(0);
+  // The viewer itself is one for the app (FeedViewer.svelte): the feed draws
+  // only a window of rows, and a row that leaves must not take it along.
   function openLightbox() {
     full().catch(() => {});
     const list = tile ? siblings() : [];
-    set = list.length ? list : [frameEl];
-    at = Math.max(0, set.indexOf(frameEl));
-    lightbox = true;
-  }
-  const cur = $derived(lightbox ? frameEntry(set[at]) : null);
-  // The picture the viewer is on is shown full, whichever sibling it is.
-  $effect(() => {
-    cur?.load?.();
-  });
-  const viewItem = $derived.by(() => {
-    const e = cur;
-    if (!e) return null;
-    const t = e.tok;
-    return {
-      key: t.blobId,
-      kind: "image",
-      src: e.src,
-      w: t.w,
-      h: t.h,
-      name: t.name,
-      desc: t.desc,
-      size: dataUrlBytes(e.src),
-      sender: e.sender ? nameFor(e.sender) : "",
-      when: e.sent ? whenLabel(e.sent, fmtClock) : "",
-      spoiler: e.covered,
-    };
-  });
-  function closeLightbox() {
-    if (!lightbox) return;
-    const back = set[at];
-    lightbox = false;
-    set = [];
-    // Focus goes back to the picture the viewer ended on.
-    const to = back?.isConnected ? back : frameEl;
-    if (to?.isConnected) to.focus({ preventScroll: true });
+    const frames = list.length ? list : [frameEl];
+    S.viewer = { channelId, messageId, archiveId, frames, at: Math.max(0, frames.indexOf(frameEl)), walk };
   }
 </script>
 
@@ -415,20 +381,6 @@
       <span class="att-desc" dir="auto">{tok.desc}</span>
     {/if}
   </div>
-  {#if lightbox && viewItem}
-    <MediaViewer
-      item={viewItem}
-      index={at}
-      count={set.length}
-      origin={() => set[at]}
-      onStep={set.length > 1 ? (d) => (at = Math.max(0, Math.min(set.length - 1, at + d))) : null}
-      onClose={closeLightbox}
-      onSave={() => cur?.save()}
-      onCopy={() => cur?.copy()}
-      onMenu={(e) => cur?.menu(e)}
-      onReveal={() => cur?.reveal()}
-    />
-  {/if}
 {:else if asFile}
   <FileAttachment {channelId} tok={fileTok} />
 {:else}

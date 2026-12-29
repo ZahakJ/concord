@@ -303,6 +303,8 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `MarkReadLatest` | `read` |
 | `MarkStorySeen` | `call` |
 | `MediaCounts` | `call` |
+| `MediaFind` | `call` |
+| `MediaNewer` | `call` |
 | `MediaPage` | `call` |
 | `MediaSupport` | `call` |
 | `MeetingExpiry` | `call` |

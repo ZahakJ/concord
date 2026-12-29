@@ -136,6 +136,7 @@
   import { PERM, has } from "./lib/perms.js";
   import ProfilePopover from "./ProfilePopover.svelte";
   import ContextMenu from "./ContextMenu.svelte";
+  import FeedViewer from "./FeedViewer.svelte";
   import Toasts from "./Toasts.svelte";
   import { micReason, canCarryACall, noCallReason } from "./lib/devices.js";
   import { media, mediaReady } from "./lib/mediasupport.svelte.js";
@@ -2949,6 +2950,7 @@
 
   {#if GSW.open}<GuildSwitcher />{/if}
   <ProfilePopover />
+  {#if S.viewer}<FeedViewer />{/if}
   <ContextMenu />
 
   <!-- Knocking on a locked call: waiting to be admitted. The door icon ripples

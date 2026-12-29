@@ -236,6 +236,9 @@ export const S = $state({
   // viewport box. Opened by hovering/clicking a mention or a member row.
   profilePopover: null,
   modal: null,
+  // The chat's picture viewer (FeedViewer.svelte), null when closed:
+  // { channelId, messageId, archiveId, frames, at, walk }.
+  viewer: null,
   // Panels we drilled through to reach S.modal, so Back can walk out the way
   // it came in (see openPanel/backPanel).
   modalStack: [], // { kind, ... }

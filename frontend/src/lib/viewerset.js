@@ -1,4 +1,4 @@
-// viewerset.js — which pictures the feed's viewer can step between.
+// viewerset.js — which pictures of one message the feed's viewer opens on.
 //
 // Every picture in the feed owns its own decrypted source. A message with
 // several of them is one set: the viewer opened on one of them walks the
