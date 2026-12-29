@@ -50,6 +50,7 @@
     item,
     index = 0,
     count = 1,
+    more = false, // `count` is only what is loaded so far
     origin = () => null,
     onStep = null,
     onClose,
@@ -616,7 +617,7 @@
     });
   });
 
-  const counter = $derived(count > 1 ? `${index + 1} of ${count}` : "");
+  const counter = $derived(count > 1 ? `${index + 1} of ${count}${more ? "+" : ""}` : "");
   const label = $derived(video ? "Video viewer" : "Image viewer");
   const showMedia = $derived(!!item.src && !item.note);
 </script>

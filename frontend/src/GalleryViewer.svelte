@@ -2,8 +2,8 @@
   // The Media tab's side of the viewer: it fetches the bytes of the item it
   // is given and hands the shared viewer (MediaViewer.svelte) the picture or
   // the clip, with "Go to message", Save, Copy for a photo, and Previous /
-  // Next through what the gallery has loaded. It opens out of the item's tile
-  // when the tile is on screen.
+  // Next through the gallery, which loads older items as the end comes near.
+  // It opens out of the item's tile when the tile is on screen.
   import MediaViewer from "./MediaViewer.svelte";
   import { api } from "./lib/api.js";
   import { loadAttachment, copyImageToClipboard, saveImageSrc, unavailableNote } from "./lib/attachments.js";
@@ -15,7 +15,7 @@
   import { saveBlob } from "./lib/savefile.js";
   import { media, mediaReady, MEDIA_OUTSIDE_NOTE } from "./lib/mediasupport.svelte.js";
 
-  let { item, index = 0, count = 1, onClose, onGoto, onStep, onLoaded = () => {} } = $props();
+  let { item, index = 0, count = 1, more = false, onClose, onGoto, onStep, onLoaded = () => {} } = $props();
 
   const video = $derived(item.kind === KIND_VIDEO);
   mediaReady();
@@ -111,6 +111,7 @@
   item={viewItem}
   {index}
   {count}
+  {more}
   {origin}
   onStep={count > 1 ? onStep : null}
   {onClose}

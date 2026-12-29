@@ -6,6 +6,9 @@ import {
   layout,
   visibleRange,
   needMore,
+  needOlder,
+  seatOf,
+  VIEW_AHEAD,
   mergePage,
   withoutMessage,
   liveItems,
@@ -35,6 +38,21 @@ const eq = (a, b, msg) => assert(JSON.stringify(a) === JSON.stringify(b), `${msg
 
 const at = (y, m, d) => new Date(y, m - 1, d, 12).toISOString();
 const item = (id, sent, extra = {}) => ({ messageId: id, ord: 0, sent, kind: 1, ...extra });
+
+// ---- the viewer's place ----
+{
+  const l = [item("d", at(2026, 11, 4)), item("c", at(2026, 11, 3)), item("b", at(2026, 11, 2)), item("a", at(2026, 11, 1))];
+  eq(seatOf(l, l[2]), 2, "an item sits where it is");
+  eq(seatOf([item("e", at(2026, 11, 5)), ...l], l[2]), 3, "a new picture in front moves the seat, not the item");
+  eq(seatOf([l[0], l[1], l[3]], l[2]), 2, "a deleted item gives its seat to the next older one");
+  eq(seatOf([l[0], l[1], l[2]], l[3]), 2, "the oldest one deleted: the last that is left");
+  eq(seatOf([], l[0]), -1, "nothing left: no seat");
+  const two = [item("m", at(2026, 11, 2), { ord: 1 }), item("m", at(2026, 11, 2))];
+  eq(seatOf(two, two[1]), 1, "two pictures of one message are two seats");
+  assert(needOlder(120 - VIEW_AHEAD, 120, "x") && !needOlder(119 - VIEW_AHEAD, 120, "x"), `asks within ${VIEW_AHEAD} of the end`);
+  assert(!needOlder(119, 120, ""), "the end of the history asks for nothing");
+  assert(needOlder(0, 1, "x"), "a short first page asks at once");
+}
 
 // ---- rows and month headings ----
 {

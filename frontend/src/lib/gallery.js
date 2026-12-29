@@ -159,6 +159,26 @@ export function needMore(range, rowCount, next) {
   return !!next && range[1] >= rowCount - PREFETCH_ROWS;
 }
 
+// needOlder: the viewer's half of needMore. Within VIEW_AHEAD items of the end
+// of what is loaded, and there is a next page. Half a page, because a held
+// arrow key walks 30 a second and the answer can wait behind the pictures.
+export const VIEW_AHEAD = 60;
+export function needOlder(index, count, next) {
+  return !!next && index >= count - VIEW_AHEAD;
+}
+
+// seatOf is where the viewer's item sits in the list now. An item that has
+// left it (deleted, hidden, expired) gives its seat to the next older one, or
+// to the last there is; -1 when the list is empty. Send times are the core's
+// fixed-width UTC strings, so they compare as text.
+export function seatOf(items, it) {
+  const k = itemKey(it);
+  const i = items.findIndex((x) => itemKey(x) === k);
+  if (i >= 0) return i;
+  const older = items.findIndex((x) => x.sent <= it.sent);
+  return older >= 0 ? older : items.length - 1;
+}
+
 // tileRatio is the placeholder's aspect ratio from the token's dimensions,
 // clamped so a panorama or a receipt still reads as a tile.
 export function tileRatio(it) {

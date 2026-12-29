@@ -155,3 +155,64 @@ test("a channel of 40+ pictures and videos: every tile settles, none shimmers fo
   await settle("reopened");
   await waitFor(() => page.evaluate(() => (globalThis.__concordMediaFetches ?? -1) === 0), { timeout: 30000, message: "the gallery's fetches all finished" });
 }, { timeout: 300000 });
+
+// The viewer used to stop at what the grid had loaded (120 items): only a
+// scroll of the grid asked for more. And it held a place in the list, so a
+// picture that arrived while it was open changed the one on screen.
+test("the Media tab's viewer walks past the first page and keeps its picture when the list changes", async ({ world, assert, step, waitFor }) => {
+  const [alice, bashir] = await world.peers(2);
+  const g = await world.guild({ name: "Longroll", members: [alice, bashir] });
+  const ch = g.allChannels[0];
+  const N = 130;
+
+  step(`Alice posts ${N} pictures`);
+  const post = (i) => alice.rpc("SendAttachment", ch.id, dataUrl(png(96, 72, [(i * 53) % 256, (i * 97) % 256, (i * 151) % 256])), 96, 72, "", false, "", `roll ${i}.`, `roll ${i}.`, "");
+  for (let i = 1; i <= N; i++) await post(i);
+  await waitFor(async () => (await bashir.rpc("MediaCounts", ch.id)).visual === N, { timeout: 120000, message: `all ${N} pictures at Bashir` });
+
+  const b = await bashir.open({ viewport: { width: 1280, height: 800 } });
+  await b.openChannel(ch.name, "Longroll");
+  const page = b.page;
+  await openMediaTab(b);
+  await page.locator('[data-testid="gallery-scroll"] .tile').first().click();
+  const dlg = page.locator('[role="dialog"][aria-label="Image viewer"]');
+  await dlg.waitFor();
+  const pill = () => dlg.locator(".mv-top-start .mv-pill").first().innerText();
+  const desc = () => dlg.locator(".mv-desc").innerText();
+  await waitFor(async () => (await desc()) === `roll ${N}.`, { message: "the newest picture first" });
+  assert.equal(await pill(), "1 of 120+", "the counter says there is more than what is loaded");
+
+  step("a picture arrives while the viewer is on the second one: it stays on it");
+  await page.keyboard.press("ArrowRight");
+  await waitFor(async () => (await desc()) === `roll ${N - 1}.`, { message: "the second picture" });
+  await post(N + 1);
+  await waitFor(async () => (await pill()).startsWith("3 of "), { timeout: 30000, message: "the new picture to join in front" });
+  assert.equal(await desc(), `roll ${N - 1}.`, "the same picture on screen");
+
+  step("that picture is deleted: the next older one takes its place");
+  const gone = (await bashir.messages(ch.id)).find((m) => m.content.includes(`roll ${N - 1}.`));
+  await alice.rpc("DeleteMessage", ch.id, gone.id);
+  await waitFor(async () => (await desc()) === `roll ${N - 2}.`, { timeout: 30000, message: "the next older picture" });
+
+  step("on to the very first picture, without touching the grid");
+  // At the pace of somebody looking: each picture is drawn before the next.
+  let whole = 0; // the place at which the rest of the list had arrived
+  for (let i = N - 3; i >= 1; i--) {
+    await page.keyboard.press("ArrowRight");
+    await waitFor(async () => (await desc()) === `roll ${i}.` && (await dlg.locator("img.mv-media").count()) === 1, { timeout: 10000, message: `picture ${i}` });
+    const p = await pill();
+    if (!whole && !p.endsWith("+")) whole = parseInt(p, 10);
+  }
+  step(`the second page was there at picture ${whole}`);
+  assert.ok(whole > 50 && whole < 110, `the next page comes before the end is reached (at ${whole})`);
+  assert.equal(await pill(), `${N} of ${N}`, "the whole history, and the counter says so");
+  assert.ok(await dlg.getByRole("button", { name: "Next" }).isDisabled(), "nothing older");
+  await waitFor(async () => (await dlg.locator("img.mv-media").count()) === 1, { timeout: 20000, message: "the first picture drawn" });
+
+  step("back works, and Escape closes");
+  await page.keyboard.press("ArrowLeft");
+  await waitFor(async () => (await desc()) === "roll 2.", { message: "one newer" });
+  await page.keyboard.press("Escape");
+  await dlg.waitFor({ state: "detached" });
+  assert.equal(b.errors.length, 0, `page errors: ${b.errors.join(" | ")}`);
+}, { timeout: 300000 });

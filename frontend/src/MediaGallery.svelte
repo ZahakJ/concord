@@ -68,6 +68,8 @@
     layout,
     visibleRange,
     needMore,
+    needOlder,
+    seatOf,
     durationOf,
     fmtDuration,
     isVoice,
@@ -129,6 +131,11 @@
   let loading = $state(false);
   let failed = $state("");
   let loaded = $state(false); // the first page has answered
+  // A later page that failed is asked for again after a pause, for as long as
+  // the grid or the viewer still wants it.
+  let paused = $state(false);
+  let pauseTimer = 0;
+  const RETRY_MS = 3000;
   let gen = 0;
 
   async function loadPage(reset) {
@@ -146,7 +153,13 @@
       next = page?.next || "";
       loaded = true;
     } catch (e) {
-      if (g === gen) failed = String(e?.message || e);
+      if (g !== gen) return;
+      failed = String(e?.message || e);
+      if (!reset) {
+        paused = true;
+        clearTimeout(pauseTimer);
+        pauseTimer = setTimeout(() => (paused = false), RETRY_MS);
+      }
     } finally {
       if (g === gen) loading = false;
     }
@@ -213,6 +226,8 @@
       next = "";
       loaded = false;
       failed = "";
+      paused = false;
+      viewing = null;
       zoom = 0;
       tileState.clear();
       endSelect();
@@ -319,6 +334,7 @@
       offMsg?.();
       offHide?.();
       clearTimeout(refreshTimer);
+      clearTimeout(pauseTimer);
       clearTimeout(expiryTimer);
       clearTimeout(restTimer);
       clearTimeout(scrubIdle);
@@ -389,7 +405,7 @@
   const mounted = $derived(rows.slice(rStart, rEnd).map((row, i) => ({ row, top: lay.tops[rStart + i] })));
 
   $effect(() => {
-    if (loaded && tab !== "links" && needMore([rStart, rEnd], rows.length, next) && !loading) untrack(() => loadPage(false));
+    if (loaded && tab !== "links" && needMore([rStart, rEnd], rows.length, next) && !loading && !paused) untrack(() => loadPage(false));
   });
 
   // The month heading that stays at the top: the last heading above the
@@ -647,14 +663,28 @@
   }
 
   // ---- actions ----
-  let viewing = $state(-1); // index into the visual items, -1 = closed
+  // The viewer holds the item it is on, not a place in the list: a new
+  // picture joins at the front and a deleted one leaves from anywhere, and
+  // neither may change what is on screen. When the item itself is gone the
+  // viewer moves on to the next older one, and closes when nothing is left.
+  let viewing = $state(null); // the item, null = closed
   const visual = $derived(visualTab ? shown : []);
+  const viewAt = $derived(viewing ? seatOf(visual, viewing) : -1);
+  const viewItem = $derived(visual[viewAt] || null);
+  $effect(() => {
+    if (viewing !== viewItem) viewing = viewItem;
+  });
+  // Stepping toward the end of what is loaded brings the next page, as
+  // scrolling the grid does, so the viewer walks the whole history.
+  $effect(() => {
+    if (viewItem && needOlder(viewAt, visual.length, next) && !loading && !paused) untrack(() => loadPage(false));
+  });
   function open(it) {
     const k = itemKey(it);
     // On a billed connection a tap is the go-ahead for this one.
     const st = tileState.get(k);
     if (st === "metered" || st === "missing") queue?.push(it, true);
-    viewing = visual.findIndex((x) => itemKey(x) === k);
+    viewing = visual.find((x) => itemKey(x) === k) || null;
   }
   function tap(it, opener) {
     if (eatClick) {
@@ -665,7 +695,7 @@
     else opener(it);
   }
   function goTo(it) {
-    viewing = -1;
+    viewing = null;
     wide = false;
     endSelect();
     onGoto(it);
@@ -779,7 +809,7 @@
   };
 
   function onKey(e) {
-    if (e.key !== "Escape" || viewing >= 0) return;
+    if (e.key !== "Escape" || viewing) return;
     if (selecting) {
       e.stopPropagation();
       endSelect();
@@ -1082,14 +1112,15 @@
   </section>
 </div>
 
-{#if viewing >= 0 && visual[viewing]}
+{#if viewItem}
   <GalleryViewer
-    item={visual[viewing]}
-    index={viewing}
+    item={viewItem}
+    index={viewAt}
     count={visual.length}
-    onClose={() => (viewing = -1)}
-    onGoto={() => goTo(visual[viewing])}
-    onStep={(d) => (viewing = Math.max(0, Math.min(visual.length - 1, viewing + d)))}
+    more={!!next}
+    onClose={() => (viewing = null)}
+    onGoto={() => goTo(viewItem)}
+    onStep={(d) => (viewing = visual[Math.max(0, Math.min(visual.length - 1, viewAt + d))] || null)}
     onLoaded={() => cacheTick++}
   />
 {/if}
