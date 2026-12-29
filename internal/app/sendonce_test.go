@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 func countByID(t *testing.T, s *Service, channelID, id string) int {
@@ -489,6 +490,110 @@ func TestSentMessageDropsItsOutboxRow(t *testing.T) {
 		t.Fatal("sent to no channel")
 	}
 	there("unsent", true)
+}
+
+// The words of a picture message, sent alone under its id and then deleted, do
+// not answer for the pictures: a deleted row has no body left to tell by, so
+// what went out with files is remembered beside it. The page holding the
+// pictures would otherwise drop them as sent.
+func TestDeletedWordsAloneDoNotAnswerForTheFiles(t *testing.T) {
+	smallLargeFiles(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	pic := pngURL(t, 8, 6)
+	big := stageLarge(t, s, randomBytes(3, 300_000), "application/octet-stream", "big.bin")
+	part := AlbumPart{Prepared: prepare(t, s, AttachmentItem{Kind: "image", DataURL: pic, W: 8, H: 6})}
+	asked := func(sid string, withFiles, want bool) {
+		t.Helper()
+		if got, err := s.SentOnce(ch, sid, withFiles); err != nil || got != want {
+			t.Fatalf("SentOnce(%s, %v) = %v %v, want %v", sid, withFiles, got, err, want)
+		}
+	}
+
+	words, err := s.SendMessageOnce(ch, "look", "", "", "words")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked("words", true, false)
+	if err := s.DeleteMessage(ch, words.ID); err != nil {
+		t.Fatal(err)
+	}
+	asked("words", false, true)
+	asked("words", true, false)
+
+	for name, send := range map[string]func(id string) (domain.Message, error){
+		"SendAttachment": func(id string) (domain.Message, error) {
+			return s.SendAttachment(ch, pic, 8, 6, "", false, "", "", "look", "", id)
+		},
+		"SendFile": func(id string) (domain.Message, error) {
+			return s.SendFile(ch, pdfURL(1, 100), "a.pdf", "", "look", "", id)
+		},
+		"SendStagedFile": func(id string) (domain.Message, error) {
+			return s.SendStagedFile(ch, big, "clean", "look", "", "", id)
+		},
+		"SendAlbum": func(id string) (domain.Message, error) {
+			return s.SendAlbum(ch, []AlbumPart{part}, "look", "", "", id)
+		},
+	} {
+		if m, err := send("words"); err == nil || !strings.Contains(err.Error(), WordsAloneMarker) {
+			t.Fatalf("%s over deleted words: %q %v", name, m.ID, err)
+		}
+		// One that did go with its files is sent, deleted or not: it must not
+		// be offered again.
+		m, err := send("own-" + name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := s.DeleteMessage(ch, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		asked("own-"+name, true, true)
+		if again, err := send("own-" + name); err != nil || again.ID != m.ID {
+			t.Fatalf("%s again after a delete: %q %v", name, again.ID, err)
+		}
+	}
+
+	// One that disappeared is a deleted row as well.
+	m, err := s.SendAttachment(ch, pic, 8, 6, "", false, "", "", "look", "", "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ExpireMessage(ch, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	asked("gone", true, true)
+}
+
+// noteFilesSent failing does not fail a send that went out, and leaves a
+// question, not a silent loss: once such a message is deleted nobody knows
+// what it carried, so wordsAlone says the files are not known to have gone.
+func TestNoteFilesSentFailing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	s.InjectStoreFault(func(op string) error {
+		if op == store.OpAction {
+			return errors.New("disk I/O error (10)")
+		}
+		return nil
+	})
+	m, err := s.SendAttachment(ch, pngURL(t, 8, 6), 8, 6, "", false, "", "", "look", "", "pic")
+	s.InjectStoreFault(nil)
+	if err != nil {
+		t.Fatalf("a picture that went out was reported as failed: %v", err)
+	}
+	if sent, err := s.SentOnce(ch, "pic", true); err != nil || !sent {
+		t.Fatalf("while its body is there: %v %v", sent, err)
+	}
+	if err := s.DeleteMessage(ch, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if sent, err := s.SentOnce(ch, "pic", true); err != nil || sent {
+		t.Fatalf("with nothing left to tell by: %v %v", sent, err)
+	}
 }
 
 // wordsOnly tells the words of a message sent alone from one that has files,

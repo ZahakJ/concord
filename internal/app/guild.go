@@ -2109,18 +2109,61 @@ var errWordsAlone = errors.New("app: this message " + WordsAloneMarker)
 // message sent alone under its id would answer for the pictures too: the page
 // holding them would take them for sent, and they never went.
 func (s *Service) sendFilesOnce(channelID, sendID string, send func(msgID string) (domain.Message, error)) (domain.Message, error) {
-	m, err := s.sendOnceAs(channelID, sendID, send)
-	if err == nil && wordsOnly(m) {
-		return domain.Message{}, errWordsAlone
+	sent := false
+	m, err := s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+		m, err := send(id)
+		if err == nil {
+			sent = true
+			if id != "" {
+				s.noteFilesSent(id)
+			}
+		}
+		return m, err
+	})
+	if err != nil {
+		return m, err
 	}
-	if err == nil {
-		s.dropOutboxRow(sendID, m.ID)
+	if !sent {
+		if alone, err := s.wordsAlone(m); err != nil {
+			return domain.Message{}, err
+		} else if alone {
+			return domain.Message{}, errWordsAlone
+		}
 	}
-	return m, err
+	s.dropOutboxRow(sendID, m.ID)
+	return m, nil
 }
 
-// wordsOnly reports whether a message is words and no file. One deleted since
-// has no body left to tell by, and is not called so: it went out.
+// filesSentKey names, among the applied actions, a message that went out with
+// files. An action's own key starts with its sender's fingerprint
+// (actionKey), so no peer can make this one.
+func filesSentKey(msgID string) string { return "files-sent/" + msgID }
+
+// noteFilesSent remembers that a message sent under a send id carried files,
+// for when it is deleted and its body no longer says so. A failure is only
+// logged: the message is out, and without the note wordsAlone errs towards
+// asking the person.
+func (s *Service) noteFilesSent(msgID string) {
+	if _, err := s.store.NoteActionApplied(filesSentKey(msgID)); err != nil {
+		log.Printf("concord/app: could not note that message %s has files: %v", msgID, err)
+	}
+}
+
+// wordsAlone reports whether a message that went out under a send id went
+// without files. A deleted one is known to have had them only by
+// noteFilesSent; without that note (it failed, was pruned, or an older build
+// sent the message) the answer is yes: the page then keeps the files and the
+// person decides, where a no would drop them as sent.
+func (s *Service) wordsAlone(m domain.Message) (bool, error) {
+	if !m.Deleted && !wordsOnly(m) {
+		return false, nil
+	}
+	withFiles, err := s.store.ActionApplied(filesSentKey(m.ID))
+	return err == nil && !withFiles, err
+}
+
+// wordsOnly reports whether a message's body is words and no file. A deleted
+// one has no body to tell by, and is not called so (wordsAlone).
 func wordsOnly(m domain.Message) bool {
 	return !m.Deleted && m.Content != "" && !carriesFile(m.Content)
 }
@@ -2135,7 +2178,7 @@ func carriesFile(content string) bool {
 // by reloading say: exact, whatever the message says and however far up the
 // channel it is by now. It does not wait for a send still under way, which is
 // not sent yet. withFiles asks for a message that has files: words sent alone
-// under the id do not answer for them (sendFilesOnce).
+// under the id do not answer for them, deleted since or not (wordsAlone).
 func (s *Service) SentOnce(channelID, sendID string, withFiles bool) (bool, error) {
 	id, err := s.OnceMessageID(channelID, sendID)
 	if err != nil {
@@ -2150,7 +2193,11 @@ func (s *Service) SentOnce(channelID, sendID string, withFiles bool) (bool, erro
 			return false, nil
 		}
 	}
-	return !withFiles || !wordsOnly(m), nil
+	if !withFiles {
+		return true, nil
+	}
+	alone, err := s.wordsAlone(m)
+	return err == nil && !alone, err
 }
 
 // sendOnceKeySetting stores the install's send-once secret.
