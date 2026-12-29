@@ -24,7 +24,7 @@ type Kind int
 const (
 	// KindMessage is a new remote message.
 	KindMessage Kind = iota + 1
-	// KindEdit replaces a message's text.
+	// KindEdit replaces a message's text and card.
 	KindEdit
 	// KindDelete removes a message.
 	KindDelete
@@ -53,11 +53,17 @@ type Author struct {
 // Concord's markdown with the network's own references resolved to text; it
 // is not yet sanitised, which the runner does.
 type Event struct {
-	Kind    Kind
-	Room    RoomID
-	ID      string // the remote message id
-	Author  Author
-	Text    string
+	Kind   Kind
+	Room   RoomID
+	ID     string // the remote message id
+	Author Author
+	Text   string
+	// Card is what the message shows under its text that its author did
+	// not type: a bot's card, a link's preview, a sticker's name. Treated as
+	// Text is, but kept apart from it: a page's owner chooses what its
+	// preview says, so it must never count as the author's words, which can
+	// carry a link code (Person).
+	Card    string
 	Sent    time.Time // when the message was posted
 	Edited  time.Time // KindMessage and KindEdit: the edit this text is; zero for none
 	ReplyTo string    // the remote id of the message this one answers, in the same room

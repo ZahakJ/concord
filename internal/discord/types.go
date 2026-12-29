@@ -289,7 +289,8 @@ type Message struct {
 	EditedTimestamp string            `json:"edited_timestamp"`
 	Type            int               `json:"type"`
 	Attachments     []Attachment      `json:"attachments"`
-	Embeds          []struct{}        `json:"embeds"`
+	Embeds          Lenient[Embed]    `json:"embeds"`
+	Stickers        Lenient[Sticker]  `json:"sticker_items"`
 	Reactions       []Reaction        `json:"reactions"`
 	Mentions        []User            `json:"mentions"`
 	MentionRoles    []string          `json:"mention_roles"`
@@ -430,9 +431,9 @@ func DecodeMessage(b []byte) (*Message, error) {
 }
 
 // MessageUpdate is MESSAGE_UPDATE's data as the mirror reads it. Discord
-// sends a partial message: Content is nil when the update does not touch
-// the text (an embed unfurling), and only an update with an edit time
-// changes what a mirror shows.
+// may send a partial message: Content is nil when the update does not touch
+// the text. An update without an edit time is not the author's: it is how a
+// link's preview arrives, some time after the message.
 type MessageUpdate struct {
 	ID              string  `json:"id"`
 	ChannelID       string  `json:"channel_id"`
@@ -440,12 +441,16 @@ type MessageUpdate struct {
 	Content         *string `json:"content"`
 	EditedTimestamp string  `json:"edited_timestamp"`
 	Mentions        []User  `json:"mentions"`
+	// What the message shows beside its text after the edit: an edit
+	// replaces the whole body, so a card left out of it would be erased.
+	Embeds   Lenient[Embed]   `json:"embeds"`
+	Stickers Lenient[Sticker] `json:"sticker_items"`
 }
 
 func (u *MessageUpdate) validate() error {
 	if !snowflake(u.ID) || !snowflake(u.ChannelID) || !optSnowflake(u.GuildID) ||
 		(u.Content != nil && !text(*u.Content, maxContent)) || !isoTime(u.EditedTimestamp, false) ||
-		len(u.Mentions) > maxMentions {
+		len(u.Mentions) > maxMentions || len(u.Embeds) > maxEmbeds {
 		return shapeErr("message update")
 	}
 	for i := range u.Mentions {

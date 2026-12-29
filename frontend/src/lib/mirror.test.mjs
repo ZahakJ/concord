@@ -82,3 +82,42 @@ assert.equal(offersReactions(bad), true);
 assert.equal(offersReactions(null), false);
 
 console.log("mirror: ok");
+
+// An embed's card, as the bridge writes one (internal/mirror/discordnet/card.go):
+// its title links to its page with the real site beside it, and nothing in it
+// is ever HTML or a link to anything but the web.
+{
+  const { renderMarkdown } = await import("./markdown.js");
+  const html = renderMarkdown(
+    [
+      "> [**Garden Club \\[Winter\\]**](https://garden.example/notes/Winter_%282026%29/)",
+      "> ~~Monday~~ **Tuesday** at 28 Dec 2026 17:00 UTC",
+      "> **Places**: 4/5",
+      "> [Picture](https://img.garden.example/winter.jpg)",
+    ].join("\n"),
+  );
+  assert.match(html, /<a href="https:\/\/garden\.example\/notes\/Winter_%282026%29\/"[^>]*><strong>Garden Club \[Winter\]<\/strong><\/a>/);
+  assert.match(html, /link-dom[^>]*>garden\.example</, "the real site is printed beside the title");
+  assert.match(html, /<s>Monday<\/s> <strong>Tuesday<\/strong>/);
+  assert.match(html, /<strong>Places<\/strong>: 4\/5/);
+  assert.ok(!/<img[^>]+garden/.test(html), "a third-party picture is a link, never fetched");
+
+  // An address in a name keeps its own end: card.go leaves the stars off.
+  const named = renderMarkdown("> Patch notes https://a.example/notes: out now\n> [Notes https://a.example/n](https://b.example/x)");
+  assert.deepEqual([...named.matchAll(/href="([^"]*)"/g)].map((m) => m[1]), ["https://a.example/notes", "https://b.example/x"]);
+  assert.ok(!named.includes("*"), named);
+  // A picture written out in the text, as the bridge breaks it (runner.go).
+  assert.ok(!/<img/.test(renderMarkdown("> !! [image](data:image/png;base64,AAAA)")));
+
+  const hostile = renderMarkdown(
+    [
+      "> [**paypal.com**](https://evil.example/login)",
+      "> **<script>alert(1)</script>**",
+      "> <img src=x onerror=alert(1)> [click](javascript:alert(1)) [data](data:text/html,x)",
+      '> **a**: "><svg onload=alert(1)>',
+    ].join("\n"),
+  );
+  assert.ok(!/<(script|svg|iframe)|<img src=x/i.test(hostile), hostile);
+  assert.deepEqual([...hostile.matchAll(/href="([^"]*)"/g)].map((m) => m[1]), ["https://evil.example/login"]);
+  assert.ok(!/<a [^>]*>(<strong>)?paypal\.com/.test(hostile), "a title naming another site is not the link's face");
+}

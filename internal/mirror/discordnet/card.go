@@ -1,0 +1,273 @@
+package discordnet
+
+import (
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/ZahakJ/concord/internal/chronimport"
+	"github.com/ZahakJ/concord/internal/discord"
+	"github.com/ZahakJ/concord/internal/mirror"
+)
+
+const (
+	maxCards      = 10 // Discord's limits on what one message shows
+	maxCardFields = 25
+	maxCardFiles  = 10
+	// maxCardText is how many characters all the cards of one message may
+	// take, addresses included: what Discord lets their words come to.
+	maxCardText = 6000
+	maxCardURL  = 512
+)
+
+// shown is what a message shows beside its text.
+type shown struct {
+	cards    []discord.Embed
+	stickers []discord.Sticker
+}
+
+// extras is what a message shows under its text, in Concord's markdown: its
+// cards as quotes, and the names of stickers that have no picture. Like
+// text, it is not sanitised; the runner does that.
+func (a *Adapter) extras(show shown, mentions []discord.User) string {
+	var quotes, parts []string
+	for _, e := range show.cards {
+		if c := a.card(e, mentions); c != "" {
+			quotes = append(quotes, c)
+		}
+	}
+	if len(quotes) > 0 {
+		parts = append(parts, cutCard(strings.Join(quotes, "\n")))
+	}
+	for _, s := range show.stickers {
+		if name := plain(s.Name); s.PictureURL() == "" && name != "" {
+			parts = append(parts, "[sticker: "+name+"]")
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// cards are a message's embeds, a bot's own and link previews alike. A preview
+// that is only a picture of a link in the text is left out: with no words of
+// its own it would repeat the link and nothing more.
+func cards(content string, embeds []discord.Embed) []discord.Embed {
+	var out []discord.Embed
+	for _, e := range embeds {
+		if e.Type != "rich" && wordless(e) && e.URL != "" && strings.Contains(content, e.URL) {
+			continue
+		}
+		if out = append(out, e); len(out) == maxCards {
+			break
+		}
+	}
+	return out
+}
+
+func wordless(e discord.Embed) bool {
+	return e.Title == "" && e.Description == "" && e.Author.Name == "" && e.Footer.Text == "" && len(e.Fields) == 0
+}
+
+// quote gathers the lines of a card.
+type quote []string
+
+func (q *quote) add(s string) {
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(s))
+	for _, l := range strings.Split(s, "\n") {
+		*q = append(*q, "> "+l)
+	}
+}
+
+func (q quote) String() string { return strings.Join(q, "\n") }
+
+// link adds words that open an address, or the address alone.
+func (q *quote) link(words, to string) {
+	if words == "" {
+		q.add(to)
+		return
+	}
+	q.add("[" + words + "](" + to + ")")
+}
+
+// picture adds a link to a picture Discord does not hold; one it holds is
+// attached (pictures).
+func (q *quote) picture(raw string) {
+	if p := webURL(raw); p != "" && !onFileHost(p) {
+		q.link("Picture", p)
+	}
+}
+
+const fence = "```"
+
+// closeFence ends a code block that s leaves open, which would otherwise take
+// in the rest of the message. Invisible characters go first, as the sanitiser
+// will take them out: one could stand inside a fence and hide it from the count.
+func closeFence(s string) string {
+	s = chronimport.Defuse(s)
+	if strings.Count(s, fence)%2 == 1 {
+		s += "\n" + fence
+	}
+	return s
+}
+
+// cutCard holds quoted cards to maxCardText. The cut is made at a space, so
+// an address is kept whole or not at all.
+func cutCard(s string) string {
+	if utf8.RuneCountInString(s) <= maxCardText {
+		return s
+	}
+	s = string([]rune(s)[:maxCardText])
+	s = s[:strings.LastIndexAny(s, " \n")] // every line starts with "> "
+	if strings.Count(s, fence)%2 == 1 {
+		s += "\n> " + fence + "\n>"
+	}
+	return s + " […]"
+}
+
+// emphasis is s between marks, or s alone when it holds a web address: the
+// reader's client takes everything up to the next space as the address, the
+// closing mark too, and would link to another page.
+func emphasis(mark, s string) string {
+	if l := strings.ToLower(s); strings.Contains(l, "://") || strings.Contains(l, "www.") {
+		return s
+	}
+	return mark + s + mark
+}
+
+// card is one embed as a quote. Everything in it was written by a bot or
+// by the page a link goes to: a link is only ever one webURL allows, and it is written as a
+// masked link, beside which the reader's client prints the site it goes to.
+func (a *Adapter) card(e discord.Embed, mentions []discord.User) string {
+	text := func(s string) string { return a.text(s, mentions) }
+	var q quote
+	if n := plain(text(e.Author.Name)); n != "" {
+		q.add(emphasis("*", n))
+	}
+	title, link := plain(text(e.Title)), webURL(e.URL)
+	switch {
+	case title != "" && link != "":
+		// Bold inside the link: outside it, the closing ** would be read as
+		// part of the address.
+		q.link(emphasis("**", title), link)
+	case title != "":
+		q.add(emphasis("**", title))
+	}
+	if d := closeFence(text(e.Description)); oneLine(d) != "" {
+		q.add(d)
+	}
+	for i, f := range e.Fields {
+		if i == maxCardFields {
+			break
+		}
+		// Bots leave a name or value blank with an invisible character.
+		n, v := plain(text(f.Name)), closeFence(text(f.Value))
+		blank := oneLine(v) == ""
+		switch {
+		case n != "" && !blank:
+			q.add(emphasis("**", n) + ": " + v)
+		case n != "":
+			q.add(emphasis("**", n))
+		case !blank:
+			q.add(v)
+		}
+	}
+	if title == "" && link != "" {
+		q.link("", link)
+	}
+	q.picture(picture(e))
+	if f := plain(text(e.Footer.Text)); f != "" {
+		q.add("— " + f)
+	}
+	return q.String()
+}
+
+// picture is the one picture of a card that is carried.
+func picture(e discord.Embed) string {
+	if e.Image.URL != "" {
+		return e.Image.URL
+	}
+	return e.Thumbnail.URL
+}
+
+// pictures are the files a message shows that are not attachments: its
+// stickers, and its cards' pictures that Discord itself holds. A picture
+// anywhere else is a link in the card (DISCORD-BRIDGE 6.2): the bridge
+// fetches from no host a bot or a page names.
+func pictures(show shown, attached []discord.Attachment) []mirror.MediaRef {
+	var out []mirror.MediaRef
+	seen := map[string]bool{}
+	for _, at := range attached {
+		seen[fileKey(at.URL)] = true
+	}
+	add := func(id, name, raw string) {
+		if k := fileKey(raw); !seen[k] && len(attached)+len(out) < maxCardFiles {
+			seen[k] = true
+			out = append(out, mirror.MediaRef{ID: id, Name: name, URL: raw})
+		}
+	}
+	for _, s := range show.stickers {
+		if u := s.PictureURL(); u != "" {
+			add(s.ID, s.PictureName(), u)
+		}
+	}
+	for i, e := range show.cards {
+		if p := webURL(picture(e)); p != "" && onFileHost(p) {
+			u, _ := url.Parse(p)
+			add("embed-"+strconv.Itoa(i), path.Base(u.Path), p)
+		}
+	}
+	return out
+}
+
+// fileKey is the same for two addresses of one file: Discord's file hosts
+// serve the same paths, a path can be spelled in more than one way, and the
+// signature after it differs from one reading to the next.
+func fileKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if onFileHost(raw) {
+		return u.Path
+	}
+	return strings.ToLower(u.Host) + u.Path
+}
+
+func onFileHost(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && slices.Contains(FileHosts, strings.ToLower(u.Host))
+}
+
+// linkSafe spells the characters that would end a masked link, or be read as
+// markdown inside one, so that the address stays whole.
+var linkSafe = strings.NewReplacer("(", "%28", ")", "%29", "[", "%5B", "]", "%5D", "<", "%3C", ">", "%3E",
+	"|", "%7C", "\\", "%5C", "`", "%60", `"`, "%22", " ", "%20", "{", "%7B", "}", "%7D")
+
+// webURL is an address a card may link to, or "": http or https, with a
+// host, and no user name before it (https://paypal.com@evil.example).
+func webURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > maxCardURL {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.Contains(u.Host, "[") {
+		return ""
+	}
+	return linkSafe.Replace(u.String())
+}
+
+// oneLine is s on one line without invisible characters, "" when that
+// leaves nothing.
+func oneLine(s string) string { return chronimport.SanitizeTopic(s) }
+
+// mdSafe escapes what is markdown in a title or a name. An underscore is
+// left: a custom emoji's name may hold one. The renderer has no escape for
+// a backtick.
+var mdSafe = strings.NewReplacer("\\", "\\\\", "*", "\\*", "~", "\\~", "|", "\\|",
+	"[", "\\[", "]", "\\]", "{", "\\{", "}", "\\}", "`", "'")
+
+// plain is a title or name as text on one line.
+func plain(s string) string { return mdSafe.Replace(oneLine(s)) }

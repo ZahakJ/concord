@@ -430,16 +430,24 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		return []mirror.Event{ev}
 	case "MESSAGE_UPDATE":
 		u, err := discord.DecodeMessageUpdate(e.Data)
-		if err != nil || u.GuildID != a.space || u.Content == nil || u.EditedTimestamp == "" {
+		if err != nil || u.GuildID != a.space || u.Content == nil {
 			return nil
 		}
-		at, err := time.Parse(time.RFC3339Nano, u.EditedTimestamp)
-		if err != nil {
+		// No edit time and a card: a link's preview, which Discord adds
+		// after the message. No edit time and no card (a pin, say) changes
+		// nothing a reader sees.
+		var at time.Time
+		if u.EditedTimestamp != "" {
+			if at, err = time.Parse(time.RFC3339Nano, u.EditedTimestamp); err != nil {
+				return nil
+			}
+		} else if len(u.Embeds) == 0 {
 			return nil
 		}
+		show := shown{cards(*u.Content, u.Embeds), u.Stickers}
 		return []mirror.Event{{
 			Kind: mirror.KindEdit, Room: mirror.RoomID(u.ChannelID), ID: u.ID,
-			Text: a.text(*u.Content, u.Mentions), Edited: at, Parent: a.parent(u.ChannelID),
+			Text: a.text(*u.Content, u.Mentions), Card: a.extras(show, u.Mentions), Edited: at, Parent: a.parent(u.ChannelID),
 		}}
 	case "MESSAGE_DELETE", "MESSAGE_DELETE_BULK":
 		d, err := discord.DecodeMessageDelete(e.Data)
@@ -601,10 +609,12 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	if err != nil {
 		sent = snowflakeTime(m.ID)
 	}
+	show := shown{cards(m.Content, m.Embeds), m.Stickers}
 	e := mirror.Event{
 		Kind: mirror.KindMessage, Room: mirror.RoomID(m.ChannelID), ID: m.ID,
 		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "", Picture: a.picture(m)},
 		Text:   a.text(m.Content, m.Mentions),
+		Card:   a.extras(show, m.Mentions),
 		Sent:   sent,
 	}
 	for _, at := range m.Attachments {
@@ -623,6 +633,7 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 		e.Text = joinLines(e.Text, pollText(m.Poll))
 	}
 	e.Stand = stand(m)
+	e.Files = append(e.Files, pictures(show, m.Attachments)...)
 	if m.EditedTimestamp != "" {
 		e.Edited, _ = time.Parse(time.RFC3339Nano, m.EditedTimestamp)
 	}

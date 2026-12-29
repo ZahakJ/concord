@@ -433,6 +433,9 @@ func (c *fakeCore) MessageContent(id string) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	if m.deleted {
+		return "", true // as the service has it
+	}
 	return m.content, true
 }
 

@@ -46,7 +46,7 @@ func TestForwardPollAndStandIn(t *testing.T) {
 	if e = a.event(&plain, selfID); e.Stand != "sticker or card" {
 		t.Fatalf("bare: %q", e.Stand)
 	}
-	plain.Embeds = make([]struct{}, 1)
+	plain.Embeds = make([]discord.Embed, 1)
 	if e = a.event(&plain, selfID); e.Stand != "embed" {
 		t.Fatalf("embed: %q", e.Stand)
 	}

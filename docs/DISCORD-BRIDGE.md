@@ -248,7 +248,7 @@ below the line where the archive ends.
 | A picture, video, file, voice message | Downloaded by the bridge, cleaned, sealed and attached (section 6) |
 | A raster sticker | A picture. A Lottie sticker is its name in text |
 | A custom emoji | The guild pack's emoji of that name; a new one is added to the pack |
-| A link preview or bot embed | Its text (title, description, fields) as a quoted card. Pictures on third-party hosts are not fetched |
+| A link preview or bot embed | Its text (title, description, fields) as a quoted card of at most 6,000 characters, the title linked to its page. Its picture is attached when it is on Discord's own file hosts; one on a third-party host is not fetched, and is a link. A preview Discord adds after the message is sent on as an edit, so the message reads "(edited)"; one added while the bridge was away, and one the author removes, is not followed. An edit carries the card's text; a picture it adds is not attached |
 | A mention of a user, role or channel | The name as text; it notifies nobody here (6.1, 8.5) |
 | `@everyone`, `@here` | Text that pings nobody |
 | A poll | Its question and options as text; results when it closes |

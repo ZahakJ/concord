@@ -1,0 +1,338 @@
+package discordnet
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/ZahakJ/concord/internal/discord"
+	"github.com/ZahakJ/concord/internal/mirror"
+)
+
+// streamed is what one gateway dispatch becomes.
+func streamed(t *testing.T, typ string, data []byte) mirror.Event {
+	t.Helper()
+	var got []mirror.Event
+	f := &fakeClient{events: []discord.Event{{Type: typ, Data: data}}}
+	if err := newAdapter(f, space, nil).Stream(context.Background(), func(e mirror.Event) { got = append(got, e) }, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d events: %+v", len(got), got)
+	}
+	return got[0]
+}
+
+// notes is a bot's post that is only an embed, as Discord sends one.
+const notes = `{
+  "id": "1300000000000000101", "channel_id": "` + room + `", "guild_id": "` + space + `",
+  "type": 0, "content": "", "timestamp": "2026-12-28T17:00:04.120000+00:00", "edited_timestamp": null,
+  "author": {"id": "1100000000000000060", "username": "Notes", "discriminator": "2041", "avatar": null, "bot": true},
+  "attachments": [], "mentions": [], "mention_roles": [], "pinned": false, "tts": false, "flags": 0, "components": [],
+  "embeds": [{
+    "type": "rich",
+    "title": "Garden Club [Winter]",
+    "url": "https://garden.example/notes/Winter_(2026)/",
+    "description": "~~Monday~~ **Tuesday** at <t:1798477200:d>\n\nBring gloves.",
+    "color": 3092790,
+    "fields": [
+      {"name": "Places", "value": "4/5 ★", "inline": true},
+      {"name": "\u200b", "value": "[Open the map](https://garden.example/map)", "inline": true}
+    ],
+    "image": {"url": "https://img.garden.example/winter.jpg", "proxy_url": "https://images-ext-1.discordapp.net/external/abc/https/img.garden.example/winter.jpg", "width": 460, "height": 215},
+    "footer": {"text": "via garden.example"}
+  }]
+}`
+
+// object is a JSON object a test can change before it is sent.
+func object(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+const notesCard = `> [**Garden Club \[Winter\]**](https://garden.example/notes/Winter_%282026%29/)
+> ~~Monday~~ **Tuesday** at 28 Dec 2026 17:00 UTC
+> 
+> Bring gloves.
+> **Places**: 4/5 ★
+> [Open the map](https://garden.example/map)
+> [Picture](https://img.garden.example/winter.jpg)
+> — via garden.example`
+
+func TestCardOfEmbedOnlyMessage(t *testing.T) {
+	e := streamed(t, "MESSAGE_CREATE", raw(t, object(t, notes)))
+	if e.Text != "" || e.Card != notesCard {
+		t.Fatalf("text %q, card\n%s\nwant\n%s", e.Text, e.Card, notesCard)
+	}
+	if len(e.Files) != 0 {
+		t.Fatalf("a picture on a third-party host would be fetched: %+v", e.Files)
+	}
+	if mirror.Shape(e.Card) != notesCard {
+		t.Fatalf("the sanitiser changed the card:\n%s", mirror.Shape(e.Card))
+	}
+}
+
+// An edit replaces the whole body, so it carries the card too.
+func TestCardKeptByEdit(t *testing.T) {
+	m := object(t, notes)
+	m["edited_timestamp"] = "2026-12-28T18:00:00+00:00"
+	if e := streamed(t, "MESSAGE_UPDATE", raw(t, m)); e.Kind != mirror.KindEdit || e.Card != notesCard {
+		t.Fatalf("edit: %+v", e)
+	}
+}
+
+func TestCardHostileEmbed(t *testing.T) {
+	a := newAdapter(&fakeClient{}, space, nil)
+	card := a.card(discord.Embed{
+		Title:       "Free](https://evil.example) <script>alert(1)</script>\n> # x",
+		URL:         "javascript:alert(1)",
+		Description: `<img src=x onerror=alert(1)> [eph](concord://eph/v1/1) @everyone`,
+		Fields:      []discord.EmbedField{{Name: "a**b", Value: "one\r\ntwo\rthree"}},
+		Image:       discord.EmbedPicture{URL: "javascript:alert(2)"},
+	}, nil)
+	got := mirror.Shape(card)
+	want := `> Free\](https://evil.example) <script>alert(1)</script> > # x
+> <img src=x onerror=alert(1)> [eph](concord-archived://eph/v1/1) @ everyone
+> **a\*\*b**: one
+> two
+> three`
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestWebURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://a.example/x?y=1&z=2":  "https://a.example/x?y=1&z=2",
+		" http://a.example ":           "http://a.example",
+		"https://a.example/a_(b)|c`d":  "https://a.example/a_%28b%29%7Cc%60d",
+		"HTTPS://a.example/x":          "https://a.example/x",
+		"javascript:alert(1)":          "",
+		"JavaScript://a.example/%0a1":  "",
+		"data:text/html,x":             "",
+		"concord://eph/v1/1":           "",
+		"attachment://a.png":           "",
+		"//a.example/x":                "",
+		"https:///x":                   "",
+		"https://paypal.com@evil.test": "",
+		"https://[::1]/x":              "",
+		"https://a.example/\nx":        "",
+		"":                             "",
+		"https://a.example/" + strings.Repeat("x", maxCardURL): "",
+	} {
+		if got := webURL(in); got != want {
+			t.Errorf("webURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Only pictures Discord itself holds become files; stickers are named when
+// they have no picture; what is attached is not attached twice.
+func TestPicturesFromFileHostsOnly(t *testing.T) {
+	const cdn = "https://cdn.discordapp.com/attachments/1/2/"
+	m := dmsg("1300000000000000102", typeDefault, userID, "")
+	m.Author.Bot = true
+	m.Attachments = []discord.Attachment{{ID: "1", Filename: "a.png", URL: cdn + "a.png"}}
+	m.Stickers = []discord.Sticker{
+		{ID: "11", Name: "Wave", Format: discord.StickerPNG},
+		{ID: "12", Name: "Dance", Format: discord.StickerGIF},
+		{ID: "13", Name: "Scream](x", Format: discord.StickerLottie},
+		{ID: "../x", Name: "Odd", Format: discord.StickerPNG},
+	}
+	m.Embeds = []discord.Embed{
+		{Type: "rich", Title: "One", Image: discord.EmbedPicture{URL: cdn + "b.png?ex=1"}},
+		{Type: "rich", Title: "Two", Thumbnail: discord.EmbedPicture{URL: cdn + "a.png"}},
+		{Type: "rich", Title: "Three", Image: discord.EmbedPicture{URL: "https://cdn.discordapp.com.evil.test/c.png"}},
+		{Type: "rich", Title: "Four", Image: discord.EmbedPicture{URL: "http://cdn.discordapp.com/d.png"}},
+	}
+	e := streamed(t, "MESSAGE_CREATE", raw(t, m))
+	var got []string
+	for _, f := range e.Files {
+		got = append(got, f.Name+" "+f.URL)
+	}
+	want := []string{"a.png " + cdn + "a.png", "Wave.png https://cdn.discordapp.com/stickers/11.png",
+		"Dance.gif https://media.discordapp.net/stickers/12.gif", "b.png " + cdn + "b.png?ex=1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("files\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	wantCard := "> **One**\n> **Two**\n> **Three**\n> [Picture](https://cdn.discordapp.com.evil.test/c.png)\n" +
+		"> **Four**\n> [Picture](http://cdn.discordapp.com/d.png)\n[sticker: Scream\\](x]\n[sticker: Odd]"
+	if e.Card != wantCard {
+		t.Fatalf("card\n%s\nwant\n%s", e.Card, wantCard)
+	}
+}
+
+// Link previews are cards too, whoever posted the link. One that is only a
+// picture of a link in the text would repeat that link.
+func TestCardsKeepPreviews(t *testing.T) {
+	const u = "https://a.example/page"
+	pic := discord.EmbedPicture{URL: "https://a.example/p.png"}
+	page := discord.Embed{Type: "article", Title: "A page", URL: u}
+	bare := discord.Embed{Type: "image", URL: u, Thumbnail: pic}
+	for _, c := range []struct {
+		content string
+		e       discord.Embed
+		want    int
+	}{
+		{"look " + u, page, 1},
+		{"look " + u, bare, 0},
+		{"look https://short.example/x", bare, 1},
+		{"look " + u, discord.Embed{Type: "rich", URL: u, Image: pic}, 1},
+	} {
+		if got := cards(c.content, []discord.Embed{c.e}); len(got) != c.want {
+			t.Errorf("%q %+v: %d cards, want %d", c.content, c.e, len(got), c.want)
+		}
+	}
+	if got := cards("", make([]discord.Embed, maxCards+5)); len(got) != maxCards {
+		t.Fatalf("%d cards", len(got))
+	}
+}
+
+// Any one thing a card says keeps it.
+func TestWordless(t *testing.T) {
+	if !wordless(discord.Embed{Type: "image", URL: "https://a.example/", Image: discord.EmbedPicture{URL: "https://a.example/p.png"}}) {
+		t.Error("a bare picture has words")
+	}
+	for _, e := range []discord.Embed{{Title: "x"}, {Description: "x"}, {Author: discord.EmbedAuthor{Name: "x"}},
+		{Footer: discord.EmbedFooter{Text: "x"}}, {Fields: []discord.EmbedField{{Name: "x"}}}} {
+		if wordless(e) {
+			t.Errorf("%+v has none", e)
+		}
+	}
+}
+
+// Discord adds a link's preview by an update that has no edit time. One with
+// no card either, as a pin sends, is no event.
+func TestLatePreviewIsAnEdit(t *testing.T) {
+	m := dmsg("1300000000000000106", typeDefault, userID, "look https://a.example/page")
+	m.Embeds = []discord.Embed{{Type: "article", Title: "A page", URL: "https://a.example/page", Description: "Words."}}
+	e := streamed(t, "MESSAGE_UPDATE", raw(t, m))
+	if e.Kind != mirror.KindEdit || !e.Edited.IsZero() || e.Text != m.Content || e.Card != "> [**A page**](https://a.example/page)\n> Words." {
+		t.Fatalf("%+v", e)
+	}
+	m.Embeds = nil
+	if got := newAdapter(&fakeClient{}, space, nil).convert(discord.Event{Type: "MESSAGE_UPDATE", Data: raw(t, m)}, selfID); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Neither a page's preview nor a sticker's name is what the author said: a
+// link code in one must not reach the code check, which reads Text.
+func TestPreviewIsNotTheAuthorsText(t *testing.T) {
+	m := dmsg("1300000000000000103", typeDefault, userID, "see this")
+	m.Embeds = []discord.Embed{{Type: "article", Title: "CODE-1234"}}
+	m.Stickers = []discord.Sticker{{ID: "13", Name: "CODE-5678", Format: discord.StickerLottie}}
+	e := streamed(t, "MESSAGE_CREATE", raw(t, m))
+	if !e.Person || e.Text != "see this" || e.Card != "> **CODE-1234**\n[sticker: CODE-5678]" {
+		t.Fatalf("%+v", e)
+	}
+}
+
+// The closing mark would be read as the end of the address.
+func TestEmphasisLeftOffAddresses(t *testing.T) {
+	for in, want := range map[string]string{
+		"Notes":                         "**Notes**",
+		"Notes https://a.example/notes": "Notes https://a.example/notes",
+		"Notes WWW.a.example":           "Notes WWW.a.example",
+	} {
+		if got := emphasis("**", in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	const u = "https://a.example/n"
+	got := newAdapter(&fakeClient{}, space, nil).card(discord.Embed{Title: "T " + u, URL: "https://b.example/",
+		Author: discord.EmbedAuthor{Name: "A " + u}, Fields: []discord.EmbedField{{Name: "F " + u, Value: "v"}, {Name: "G " + u}}}, nil)
+	want := "> A " + u + "\n> [T " + u + "](https://b.example/)\n> F " + u + ": v\n> G " + u
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestCloseFence(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":           "plain",
+		"```a```":         "```a```",
+		"```a":            "```a\n```",
+		"```a``` ```b":    "```a``` ```b\n```",
+		"`\u200b``a":      "```a\n```", // whole once the sanitiser is done with it
+		"``a``, `b`, ``c": "``a``, `b`, ``c",
+	} {
+		if got := closeFence(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	got := newAdapter(&fakeClient{}, space, nil).card(discord.Embed{Description: "```a",
+		Fields: []discord.EmbedField{{Name: "n", Value: "```b"}}, Footer: discord.EmbedFooter{Text: "end"}}, nil)
+	if want := "> ```a\n> ```\n> **n**: ```b\n> ```\n> — end"; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestCutCard(t *testing.T) {
+	if s := strings.Repeat("é", maxCardText); cutCard(s) != s {
+		t.Fatal("a card at the limit was cut")
+	}
+	// The address over the limit goes whole, not in part.
+	head := "> " + strings.Repeat("a ", maxCardText/2-10)
+	if got := cutCard(head + "https://a.example/" + strings.Repeat("x", 50)); got != strings.TrimSuffix(head, " ")+" […]" {
+		t.Fatalf("...%s", got[len(got)-40:])
+	}
+	if got := cutCard("> ```" + strings.Repeat("a ", maxCardText)); !strings.HasSuffix(got, "a\n> ```\n> […]") {
+		t.Fatalf("...%s", got[len(got)-40:])
+	}
+	if got := cutCard("> " + strings.Repeat("a", maxCardText)); got != "> […]" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Ten full cards come to one capped quote, and a sticker is still named.
+func TestExtrasAreCapped(t *testing.T) {
+	m := dmsg("1300000000000000104", typeDefault, userID, "")
+	m.WebhookID = "1100000000000000777"
+	for range maxCards {
+		m.Embeds = append(m.Embeds, discord.Embed{Type: "rich", Title: "T", Description: strings.Repeat("word ", 800)})
+	}
+	m.Stickers = []discord.Sticker{{ID: "13", Name: "Hey", Format: discord.StickerLottie}}
+	card := streamed(t, "MESSAGE_CREATE", raw(t, m)).Card
+	if n := utf8.RuneCountInString(card); n > maxCardText+100 || !strings.HasSuffix(card, " […]\n[sticker: Hey]") {
+		t.Fatalf("%d characters, ...%s", n, card[len(card)-60:])
+	}
+}
+
+func TestFileKey(t *testing.T) {
+	const cdn, media = "https://cdn.discordapp.com/attachments/1/2/", "https://media.discordapp.net/attachments/1/2/"
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{cdn + "a (1).png?ex=1", cdn + "a%20%281%29.png?ex=2", true},
+		{cdn + "a.png", media + "a.png?width=5", true},
+		{cdn + "a.png", cdn + "b.png", false},
+		{"https://x.example/a.png", "https://X.example/a.png", true},
+		{"https://x.example/attachments/1/2/a.png", cdn + "a.png", false},
+	} {
+		if got := fileKey(c.a) == fileKey(c.b); got != c.same {
+			t.Errorf("%s and %s: same %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestPictureAttachedOnce(t *testing.T) {
+	const cdn = "https://cdn.discordapp.com/attachments/1/2/"
+	m := dmsg("1300000000000000105", typeDefault, userID, "")
+	m.Author.Bot = true
+	m.Attachments = []discord.Attachment{{ID: "1", Filename: "a (1).png", URL: cdn + "a (1).png?ex=1"}}
+	for _, u := range []string{cdn + "a (1).png?ex=1", cdn + "b.png?ex=1", cdn + "b.png?ex=2"} {
+		m.Embeds = append(m.Embeds, discord.Embed{Type: "rich", Title: "T", Image: discord.EmbedPicture{URL: u}})
+	}
+	e := streamed(t, "MESSAGE_CREATE", raw(t, m))
+	if len(e.Files) != 2 || e.Files[1].URL != cdn+"b.png?ex=1" {
+		t.Fatalf("%+v", e.Files)
+	}
+}

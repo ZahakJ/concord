@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1574,7 +1575,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 	if e.Person {
 		r.linkCodes(rm, e, in.Pid)
 	}
-	text := shapeText(e.Text)
+	text := eventText(e)
 	fileLines := ""
 	if len(e.Files) > 0 {
 		// Files are fetched and sealed only for a message not yet sent: a
@@ -1585,7 +1586,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 			return err
 		}
 		if held, ok := r.core.MessageContent(id); ok {
-			fileLines = strings.TrimPrefix(strings.TrimPrefix(held, text), "\n")
+			fileLines = heldFiles(held, text, shapeText(e.Text))
 		} else {
 			ctx := rm.callCtx()
 			lines := r.files(ctx, rm, e)
@@ -1667,6 +1668,32 @@ func standIn(stand string) string {
 	return "*(" + stand + ")*"
 }
 
+// eventText is an event's words and card as they are sent, "" for neither.
+// Sanitised as one, so nothing forms at the seam between them. A code block the
+// words leave open is closed first, or it would take the card in. That is
+// counted on the sanitised words: an invisible character can hide a fence.
+func eventText(e Event) string {
+	text := shapeText(e.Text)
+	if e.Card == "" {
+		return text
+	}
+	if strings.Count(text, "```")%2 == 1 {
+		text += "\n```"
+	}
+	return shapeText(text + "\n" + e.Card)
+}
+
+// heldFiles is the file lines of a body that was sent: what follows its text.
+// The body may have been sent before a link's preview arrived, and then it
+// starts with the words alone.
+func heldFiles(held, text, words string) string {
+	rest, ok := strings.CutPrefix(held, text)
+	if !ok {
+		rest = strings.TrimPrefix(held, words)
+	}
+	return strings.TrimPrefix(rest, "\n")
+}
+
 // editedMS is the event's edit time in unix milliseconds, 0 for none.
 func editedMS(e Event) int64 {
 	if e.Edited.IsZero() {
@@ -1676,18 +1703,20 @@ func editedMS(e Event) int64 {
 }
 
 // applyEdit applies an edit only when it is newer than the one last
-// applied, so replayed and reordered edits change nothing (3.3).
+// applied, so replayed and reordered edits change nothing (3.3). One of the
+// same time can still bring a link's preview (applyPreview).
 func (r *Runner) applyEdit(rm *room, e Event) error {
-	if e.Edited.IsZero() {
-		return nil
-	}
 	row, held, err := r.st.MirrorSent(r.guild, r.net, e.ID)
 	if err != nil {
 		return err
 	}
 	at := editedMS(e)
 	switch {
-	case held && (row.Deleted || at <= row.Edited):
+	case held && (row.Deleted || at < row.Edited):
+		return nil
+	case held && at == row.Edited:
+		return r.applyPreview(rm, e, row)
+	case at == 0:
 		return nil
 	case !held && r.ad.Compare(Cursor(e.ID), rm.cursor) > 0:
 		// Not sent yet: its message will arrive with this text.
@@ -1696,7 +1725,7 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 	// An edit that leaves no text and no file (a bot editing an embed-only
 	// message) does not know what the message was: the body it has, which
 	// names it, stays.
-	if shapeText(e.Text) == "" && row.Files == "" && e.Stand == "" {
+	if eventText(e) == "" && row.Files == "" && e.Stand == "" {
 		return nil
 	}
 	target, err := r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ID, 0))
@@ -1704,13 +1733,39 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 		return err
 	}
 	// The files stay: an edit on Discord changes the text (review 22, F3).
-	if err := r.core.EditMessage(rm.channel, target, joinBody(shapeText(e.Text), row.Files, e.Stand), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
+	if err := r.core.EditMessage(rm.channel, target, joinBody(eventText(e), row.Files, e.Stand), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
 		!errors.Is(err, app.ErrTargetNotHeld) {
 		// Not held: the message was never mirrored (older than the mirror,
 		// passed over, or removed on Concord's side). Nothing to edit; done.
 		return err
 	}
 	return r.commit(rm, e, at, false, false)
+}
+
+// applyPreview gives a message the card Discord added to it after it was
+// sent. The words are those already here, as no edit came between, so only a
+// body that differs is sent: a pin or a replay repeats the card and changes
+// nothing. The row stays as it is, for the message was not edited there.
+func (r *Runner) applyPreview(rm *room, e Event, row store.MirrorSentRow) error {
+	if e.Card == "" || eventText(e) == "" {
+		return nil
+	}
+	target, err := r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ID, 0))
+	if err != nil {
+		return err
+	}
+	// Not held: passed over. Empty: deleted here.
+	held, ok := r.core.MessageContent(target)
+	body := joinBody(eventText(e), row.Files, e.Stand)
+	if !ok || held == "" || held == body {
+		return nil
+	}
+	// One preview, one edit: there is no edit time to tell two apart by.
+	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, body)
+	if err := r.core.EditMessage(rm.channel, target, body, "", sendID); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
+		return err
+	}
+	return nil
 }
 
 // applyDelete deletes a message that was sent, and tombstones one that was
@@ -1866,8 +1921,13 @@ func shapeText(text string) string {
 	if strings.TrimSpace(s) == "" {
 		return ""
 	}
-	return s
+	return inlinePicture.ReplaceAllString(s, "! [$1](data:")
 }
+
+// inlinePicture is a picture written out in a body. The reader's client draws
+// one, and it would be the one picture here that did not come through the
+// bridge's fetch, cleaning and seal (6.2). A space is enough to leave it text.
+var inlinePicture = regexp.MustCompile(`(?i)!\[(image)\]\(data:`)
 
 // watch looks at every room each tick. A room seen catching up for
 // stuckAfter with nothing applied by its catch-up is logged with why it is
