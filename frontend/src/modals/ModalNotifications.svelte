@@ -231,7 +231,7 @@
     <SettingRow
       icon="bubble"
       title="Default for direct messages"
-      sub="For direct messages and group DMs without a level of their own."
+      sub="For direct messages and group DMs without a level of their own. Ones left on All messages follow this too: pick it on them again to keep them loud."
     >
       <Select
         label="Default for direct messages"

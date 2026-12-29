@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import org.junit.Before;
@@ -190,5 +191,32 @@ public class RingTrackerTest {
         t.presence("dm", "bob-phone", "bob-fpr", "leave", 75_000);
         t.presence("dm", "bob-phone", "bob-fpr", "join", 80_000);
         assertEquals("ring dm bob-fpr", last());
+    }
+
+    /** The rings NativeRing would let sound: the tracker's, through the DM levels. */
+    private List<String> heard(String dmDefault, String silentDm) {
+        AlertRules.Levels levels = new AlertRules.Levels(dmDefault, Collections.emptySet(), Collections.emptySet(),
+            Collections.singleton(silentDm));
+        List<String> rang = new ArrayList<>();
+        RingTracker rt = new RingTracker(new RingTracker.Out() {
+            @Override
+            public void ring(String ch, String caller, boolean quiet) {
+                if (AlertRules.mayRing(false, levels.of(ch))) rang.add(ch);
+            }
+
+            @Override
+            public void stop(String ch, String why) {}
+        });
+        rt.setSelf("me");
+        rt.presence("dm", "bob-phone", "bob", "join", 0);
+        rt.presence("silent-dm", "carol-phone", "carol", "join", 0);
+        return rang;
+    }
+
+    @Test
+    public void aDefaultOfOnlyMentionsStillRingsAndNothingDoesNot() {
+        assertEquals(Collections.singletonList("dm"), heard("all", "silent-dm"));
+        assertEquals(Collections.singletonList("dm"), heard("mentions", "silent-dm"));
+        assertEquals(Collections.emptyList(), heard("none", "silent-dm"));
     }
 }

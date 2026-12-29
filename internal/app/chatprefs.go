@@ -308,12 +308,23 @@ func (s *Service) freshInArchivedChat(channelID string, msgs []domain.Message) m
 
 // notifsPageKey is the page value holding this device's notification levels
 // (frontend lib/notifs.js): {"channels": {id: level}, "guilds": {id: level},
-// "defaults": {"guilds": level, "dms": level}}, each part optional, level one of "all", "mentions", "none". The older "concord.mutes" map
-// (channel id -> true) means "none" for a channel the newer map leaves unset.
+// "defaults": {"guilds": level, "dms": level}}, each part optional, level one of
+// "all", "mentions", "none". The older "concord.mutes" map (channel id -> true)
+// means "none" for a channel the newer map leaves unset.
 const (
 	notifsPageKey = "concord.notifs"
 	mutesPageKey  = "concord.mutes"
 )
+
+// levelIn reads one stored notification level. Anything that is not a level
+// counts as unset, as it does on the page (lib/notifs.js normalize).
+func levelIn(levels map[string]string, id string) string {
+	switch lv := levels[id]; lv {
+	case "all", "mentions", "none":
+		return lv
+	}
+	return ""
+}
 
 // chatMutedHere reports whether the page on this device has silenced a chat
 // ("Nothing": no alerts, no badge), the one level that keeps an archived chat
@@ -328,7 +339,7 @@ func (s *Service) chatMutedHere(channelID, guildID string) bool {
 	if v, ok, err := s.store.PageValue(notifsPageKey); err == nil && ok {
 		_ = json.Unmarshal([]byte(v), &levels)
 	}
-	if lv, ok := levels.Channels[channelID]; ok && lv != "" {
+	if lv := levelIn(levels.Channels, channelID); lv != "" {
 		return lv == "none"
 	}
 	var mutes map[string]bool
@@ -338,7 +349,7 @@ func (s *Service) chatMutedHere(channelID, guildID string) bool {
 	if mutes[channelID] {
 		return true
 	}
-	if lv, ok := levels.Guilds[guildID]; ok && lv != "" {
+	if lv := levelIn(levels.Guilds, guildID); lv != "" {
 		return lv == "none"
 	}
 	// Only direct chats are archived one by one (resurfaceChat), so the default

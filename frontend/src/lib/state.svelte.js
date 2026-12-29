@@ -74,7 +74,7 @@ import { formatClock } from "./clockfmt.js";
 import { localeFor, setEasternDigits } from "./numerals.js";
 import { watchReceipts } from "./receipts.svelte.js";
 import { isBlankText } from "./compose.js";
-import { arrange, canPin, movePin, chatIdOf, isArchived, isGuildArchived, unsetLevel } from "./chatlist.js";
+import { arrange, canPin, movePin, chatIdOf, isArchived, isGuildArchived, guildKinds, unsetLevel } from "./chatlist.js";
 import { pinnedChannels, canPinChannel, movePinned } from "./channelpins.js";
 import { isReading, readThrough, attention, addressedToYou, mergeUnreadChunk } from "./readstate.js";
 import {
@@ -102,6 +102,8 @@ import {
   setChannel as setChannelNotif,
   setGuild as setGuildNotif,
   setDefault as setDefaultNotif,
+  directPick,
+  muteTap,
   wantsAlert,
   chimeFor,
   chimeGate,
@@ -1337,12 +1339,14 @@ export function guildNotifLevel(guildId) {
   return own(S.notifs.guilds, guildId) || levelFallback(guildId);
 }
 
+const kindsById = $derived(guildKinds(S.guilds));
+
 // An archived guild is silent by default: with no level chosen for it, it
 // resolves to "Nothing" (no alerts, no badge). A mention or a reply still
 // lands in the Inbox, which does not read the levels.
 // Any other follows the default chosen in Settings for its kind.
 function levelFallback(guildId) {
-  return unsetLevel(S.notifs, S.chatPrefs, S.guilds, guildId);
+  return unsetLevel(S.notifs, S.chatPrefs, () => kindsById, guildId);
 }
 
 // isMuted keeps the old vocabulary for the places that only ever asked the
@@ -1387,6 +1391,12 @@ export function setChannelNotifs(channelId, level) {
   saveNotifs(setChannelNotif(S.notifs, channelId, level));
 }
 
+// A level picked on a direct message. Picking the one it falls back to clears
+// its own, on every menu alike.
+export function setDirectNotifs(channelId, guildId, level) {
+  setChannelNotifs(channelId, directPick(level, guildNotifLevel(guildId)));
+}
+
 export function setGuildNotifs(guildId, level) {
   const ids = (S.guilds.find((g) => g.id === guildId)?.channels || []).map((c) => c.id);
   saveNotifs(setGuildNotif(S.notifs, guildId, level, ids, levelFallback(guildId)));
@@ -1401,11 +1411,9 @@ export function setNotifDefault(which, level) {
 // or hand the channel back to whatever its guild says. It clears rather than
 // pinning "all", so unmuting a channel in a guild you'd set to @mentions-only
 // returns it to @mentions-only rather than quietly making it the loud one.
-// Where its guild is itself silent, clearing would leave it muted and the bell
-// would do nothing, so there "all" is pinned.
+// Where its guild is itself silent, "all" is pinned (lib/notifs.js muteTap).
 export function toggleMute(channelId) {
-  const back = guildNotifLevel(guildIdOf(channelId)) === "none" ? "all" : null;
-  setChannelNotifs(channelId, isMuted(channelId) ? back : "none");
+  setChannelNotifs(channelId, muteTap(notifLevel(channelId), guildNotifLevel(guildIdOf(channelId))));
 }
 
 // clockOpts turns the clock pref into Intl options ({} = follow the locale).

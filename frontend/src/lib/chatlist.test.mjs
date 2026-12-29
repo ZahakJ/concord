@@ -1,6 +1,6 @@
 // chatlist.test.mjs — pinned and archived chat ordering.
 import assert from "node:assert/strict";
-import { arrange, canPin, movePin, archivedUnread, MAX_PINS, chatIdOf, guildPrefKey, isGuildArchived, splitGuilds, unsetLevel } from "./chatlist.js";
+import { arrange, canPin, movePin, archivedUnread, MAX_PINS, chatIdOf, guildPrefKey, isGuildArchived, splitGuilds, guildKinds, unsetLevel } from "./chatlist.js";
 import { resolve, setGuild } from "./notifs.js";
 
 const dm = (id, extra = {}) => ({ id: "g" + id, channels: [{ id }], ...extra });
@@ -78,7 +78,9 @@ assert.equal(guildPrefKey("G1"), "guild:G1");
   const gs = JSON.parse('[{"id":"G1"},{"id":"D1","kind":"dm"},{"id":"M1","kind":"meeting"},{"id":"G2"}]');
   const prefs = { "guild:G2": { a: true } };
   const notifs = { channels: {}, guilds: {}, defaults: { guilds: "mentions", dms: "none" } };
-  const unset = (id, n = notifs) => unsetLevel(n, prefs, gs, id);
+  const kinds = guildKinds(gs);
+  const unset = (id, n = notifs) => unsetLevel(n, prefs, () => kinds, id);
+  assert.deepEqual([...kinds], [["G1", ""], ["D1", "dm"], ["M1", "meeting"], ["G2", ""]], "guildKinds: a guild without a kind is a guild");
   assert.equal(unset("G1"), "mentions", "a guild without a kind follows the guild default");
   assert.equal(unset("M1"), "mentions");
   assert.equal(unset("D1"), "none", "a DM follows its own default");
@@ -86,6 +88,7 @@ assert.equal(guildPrefKey("G1"), "guild:G1");
   assert.equal(unset("NEW"), "all", "one not listed yet still pings");
   assert.equal(unset("G1", { channels: {}, guilds: {} }), "all", "no default chosen");
   assert.equal(unset("G2", { channels: {}, guilds: {} }), "none");
+  assert.equal(unsetLevel({ channels: {}, guilds: {} }, prefs, () => assert.fail("the list was read"), "G1"), "all", "no default chosen: the guild list is not read");
 
   const loud = setGuild(notifs, "G1", "all", [], unset("G1"));
   assert.deepEqual(loud.guilds, { G1: "all" }, "All messages is stored under a quieter default");

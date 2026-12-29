@@ -27,17 +27,22 @@ export const guildPrefKey = (guildId) => "guild:" + guildId;
 export const isGuildArchived = (prefs, guildId) => !!guildId && !!own(prefs, guildPrefKey(guildId))?.a;
 
 /**
- * The notification level of a guild or DM with none chosen for it: "none" when
- * archived, else the default for its kind (lib/notifs.js). The core leaves
- * `kind` out of an ordinary guild, so a listed one without it is a guild; only
- * one missing from the list has a kind nobody knows yet.
+ * Guild id -> kind for every listed guild and DM. The core leaves `kind` out of
+ * an ordinary guild, so a listed one without it is "", a guild; only one missing
+ * from the list has a kind nobody knows yet.
  */
-export function unsetLevel(notifs, prefs, guilds, guildId) {
+export const guildKinds = (guilds) => new Map(guilds.map((g) => [g.id, g.kind || ""]));
+
+/**
+ * The notification level of a guild or DM with none chosen for it: "none" when
+ * archived, else the default for its kind (lib/notifs.js). Asked for every
+ * channel on every render, so `kinds` is a function returning a kept guildKinds
+ * map, and is not called while no default is chosen.
+ */
+export function unsetLevel(notifs, prefs, kinds, guildId) {
   if (isGuildArchived(prefs, guildId)) return "none";
-  // Asked for every channel on every render: no search with no default chosen.
   if (!notifs.defaults) return "all";
-  const g = guilds.find((x) => x.id === guildId);
-  return defaultLevel(notifs, g && (g.kind || ""));
+  return defaultLevel(notifs, kinds().get(guildId));
 }
 
 /** Split guilds into { shown, archived }, each keeping the incoming order. */

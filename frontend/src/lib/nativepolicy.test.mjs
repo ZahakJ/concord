@@ -25,7 +25,7 @@ const me = (presence = "") => ({ fingerprint: "AAAA", presence });
   assert(sent.length === 0, "nor one with the identity but no guild list yet");
   st.guilds = [dmGuild];
   sync.guildsLoaded();
-  assert(sent.length === 1 && sent[0].quiet.includes("d1"), "once both have loaded, the real decision goes out");
+  assert(sent.length === 1 && sent[0].silent.includes("d1"), "once both have loaded, the real decision goes out");
 }
 {
   const sent = [];
@@ -46,6 +46,21 @@ const me = (presence = "") => ({ fingerprint: "AAAA", presence });
   st.identity = me("dnd"); // set on another device while this one is in the background
   sync.identityChanged();
   assert(sent.length === 2 && sent[1].dnd === true, "Do Not Disturb reaches the native side when it changes");
+}
+
+// A DM opened after the last push is in no list, so the default has to go too.
+{
+  const sent = [];
+  const st = { guilds: [dmGuild], notifs: { channels: {}, guilds: {} }, identity: me() };
+  const sync = createPolicySync({ read: () => st, send: (p) => sent.push(p) });
+  sync.guildsLoaded();
+  st.notifs = { channels: {}, guilds: {}, defaults: { dms: "none" } };
+  sync.push();
+  assert(sent.length === 2 && sent[1].dmDefault === "none", "a new default for direct messages is sent");
+  assert(!JSON.stringify(sent[1]).includes("d1"), "a DM at the default is not listed: no id is stored for it");
+  st.guilds = [dmGuild, { id: "g2", kind: "dm", channels: [{ id: "d2" }] }];
+  sync.push();
+  assert(sent.length === 2, "a new DM at the default changes nothing");
 }
 
 if (failures) {

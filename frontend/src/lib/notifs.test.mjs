@@ -17,6 +17,8 @@ import {
   chimeFor,
   chimeGate,
   nativePolicy,
+  directPick,
+  muteTap,
   CHIME_GAP_MS,
   CHATTER_GAP_MS,
 } from "./notifs.js";
@@ -172,8 +174,12 @@ eq(chimeFor({ ...away, background: false, trayCarries: true }), "message", "a tr
     { channelId: "d3", guildId: "gdm3" },
     { channelId: "d4", guildId: "gdm4" },
   ];
-  eq(nativePolicy({ notifs, dms }), { dnd: false, quiet: ["d2", "d3", "d4"] }, "DMs at Nothing or Only @mentions, set or inherited, are left to the page");
-  eq(nativePolicy({ notifs: EMPTY, dms, dnd: true }), { dnd: true, quiet: [] }, "Do Not Disturb travels");
+  eq(
+    nativePolicy({ notifs, dms }),
+    { dnd: false, dmDefault: "all", loud: [], quiet: ["d3"], silent: ["d2", "d4"] },
+    "nativePolicy keeps Nothing apart from Only @mentions, set or inherited: only the first silences a call",
+  );
+  eq(nativePolicy({ notifs: EMPTY, dms, dnd: true }), { dnd: true, dmDefault: "all", loud: [], quiet: [], silent: [] }, "Do Not Disturb travels");
 }
 
 // An archived guild falls back to "none": silent by default, a chosen level
@@ -184,6 +190,12 @@ eq(resolve({ channels: {}, guilds: { g: "mentions" } }, "c", "g", "none"), "ment
 eq(resolve({ channels: { c: "all" }, guilds: {} }, "c", "g", "none"), "all", "a chosen channel level holds when archived");
 eq(setGuild(EMPTY, "g", "all", [], "none").guilds, { g: "all" }, "'all' is stored for an archived guild");
 eq(setGuild({ channels: {}, guilds: { g: "all" } }, "g", "none", [], "none").guilds, {}, "'none' is an archived guild's default");
+
+// ---- one tap on the bell ----
+eq(muteTap("all", "all"), "none", "muteTap silences");
+eq(muteTap("mentions", "none"), "none", "muteTap silences a channel louder than its guild");
+eq(muteTap("none", "mentions"), null, "muteTap hands a muted channel back to its guild");
+eq(muteTap("none", "none"), "all", "muteTap pins All where the guild is silent, or the tap would do nothing");
 
 // ---- the default for guilds and for direct messages ----
 {
@@ -221,8 +233,29 @@ eq(setGuild({ channels: {}, guilds: { g: "all" } }, "g", "none", [], "none").gui
     { channelId: "d1", guildId: "g1" },
     { channelId: "d2", guildId: "g2" },
   ];
-  eq(nativePolicy({ notifs: { channels: { d2: "all" }, guilds: {}, defaults: { dms: "none" } }, dms }).quiet, ["d1"], "nativePolicy follows the DM default");
-  eq(nativePolicy({ notifs: quiet, dms }).quiet, [], "nativePolicy ignores the guild default");
+  eq(
+    nativePolicy({ notifs: { channels: { d2: "all" }, guilds: {}, defaults: { dms: "none" } }, dms }),
+    { dnd: false, dmDefault: "none", loud: ["d2"], quiet: [], silent: [] },
+    "nativePolicy sends the DM default itself, and lists only the DMs at another level",
+  );
+  eq(
+    nativePolicy({ notifs: { channels: { d2: "none" }, guilds: {}, defaults: { dms: "mentions" } }, dms }),
+    { dnd: false, dmDefault: "mentions", loud: [], quiet: [], silent: ["d2"] },
+    "nativePolicy: a DM at Nothing is told apart from a default of Only @mentions",
+  );
+  eq(nativePolicy({ notifs: quiet, dms }).dmDefault, "all", "nativePolicy ignores the guild default");
+
+  // A level picked on a DM: the one it falls back to is following it.
+  eq(directPick("none", "none"), null, "directPick: the default's own level is not pinned");
+  eq(directPick("all", "none"), "all", "directPick: any other level is");
+
+  // The settings text: a DM left on All messages has nothing stored, so it
+  // follows a quieter default until All messages is picked on it again.
+  const long = setChannel(EMPTY, "d1", directPick("all", defaultLevel(EMPTY, "dm")));
+  const hush = setDefault(long, "dms", "none");
+  eq(resolve(hush, "d1", "g1", defaultLevel(hush, "dm")), "none", "a DM left on All messages follows a new default");
+  const again = setChannel(hush, "d1", directPick("all", defaultLevel(hush, "dm")));
+  eq(resolve(again, "d1", "g1", defaultLevel(again, "dm")), "all", "picking All messages again keeps it loud");
 }
 
 if (failures) {

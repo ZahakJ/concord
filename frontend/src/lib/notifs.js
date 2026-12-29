@@ -120,6 +120,20 @@ export function setGuild(state, guildId, level, channelIds = [], fallback = "all
   return { ...state, channels, guilds };
 }
 
+// directPick is what to store when a level is picked on a direct message: null,
+// which follows the default, for the level it would have anyway (`unset`). The
+// menus of a DM have no "Use guild default" row, so this is the way back to it.
+export const directPick = (level, unset) => (level === unset ? null : level);
+
+// muteTap is what one tap on a channel's bell stores, given the level the
+// channel has now and its guild's. Unmuting hands it back to its guild (null),
+// except where the guild is itself silent: that would leave it muted, so "all"
+// is pinned.
+export function muteTap(level, guildLevel) {
+  if (level !== "none") return "none";
+  return guildLevel === "none" ? "all" : null;
+}
+
 // ---- what a level actually does ----
 
 // wantsAlert: should this message make a sound or raise an OS notification?
@@ -185,15 +199,19 @@ export function chimeFor({ alert, dm = false, mention = false, onScreen = false,
 
 // nativePolicy is what the Android side is told before the page goes to the
 // background. It posts direct messages on its own (NativeNotifier) when no
-// page is running to decide, and it cannot read the levels, so it gets the
-// decision instead: Do Not Disturb, and the DM channels it must leave alone.
-// A DM at "Nothing" never alerts. One at "Only @mentions" alerts for a mention,
-// which only the page can recognise, so the native side leaves those to the
-// page as well. `dms` is [{ channelId, guildId }].
+// page is running to decide, and it cannot read the levels, so it is told them:
+// Do Not Disturb, the default for direct messages, and the DM channels at some
+// other level, `loud` (all), `quiet` (mentions) and `silent` (none). The default
+// travels as itself because the native side meets DMs this page has not listed
+// yet. What each level allows there is AlertRules.java's to say. `dms` is
+// [{ channelId, guildId }].
 export function nativePolicy({ notifs, dms = [], dnd = false }) {
-  const fallback = defaultLevel(notifs, "dm");
-  const quiet = dms.filter(({ channelId, guildId }) => resolve(notifs, channelId, guildId, fallback) !== "all").map((d) => d.channelId);
-  return { dnd: !!dnd, quiet };
+  const dmDefault = defaultLevel(notifs, "dm");
+  const at = (level) =>
+    level === dmDefault
+      ? []
+      : dms.filter(({ channelId, guildId }) => resolve(notifs, channelId, guildId, dmDefault) === level).map((d) => d.channelId);
+  return { dnd: !!dnd, dmDefault, loud: at("all"), quiet: at("mentions"), silent: at("none") };
 }
 
 // chimeGate decides whether a sound chimeFor named actually plays, and records

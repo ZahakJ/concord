@@ -1,5 +1,6 @@
 package app.concord.mobile;
 
+import java.util.Collections;
 import java.util.Set;
 
 /**
@@ -24,15 +25,58 @@ final class AlertRules {
     }
 
     /**
-     * May the native side post a message in this channel? It runs only while
-     * Concord is not on screen and cannot read the levels itself, so the page
-     * hands it its decision (ConcordCorePlugin.setNotifyPolicy): the user's
-     * Do Not Disturb status in Concord, and the direct messages that must not
-     * notify on their own (level "Nothing", or "Only @mentions", where a mention
-     * is something this side cannot judge).
+     * The levels of direct messages, as the page last sent them
+     * (ConcordCorePlugin.setNotifyPolicy): the default, and the channels at
+     * another level. A channel in no set is at the default, which is how a DM
+     * opened since then gets its level.
      */
-    static boolean nativeMayPost(boolean dnd, Set<String> quiet, String channelId) {
-        if (dnd) return false;
-        return quiet == null || !quiet.contains(channelId);
+    static final class Levels {
+        private final String dmDefault;
+        private final Set<String> loud;
+        private final Set<String> quiet;
+        private final Set<String> silent;
+
+        Levels(String dmDefault, Set<String> loud, Set<String> quiet, Set<String> silent) {
+            this.dmDefault = dmDefault;
+            this.loud = loud;
+            this.quiet = quiet;
+            this.silent = silent;
+        }
+
+        /**
+         * What NotifyPolicy has stored. With no default there, it was saved by a
+         * version that kept "Nothing" and "Only @mentions" in one `quiet` set:
+         * until the page sends its levels, all of those stay fully silent, as
+         * they were. Nothing stored at all is "all".
+         */
+        static Levels stored(String dmDefault, Set<String> loud, Set<String> quiet, Set<String> silent) {
+            if (dmDefault == null) return new Levels("all", loud, Collections.emptySet(), quiet);
+            return new Levels(dmDefault, loud, quiet, silent);
+        }
+
+        /** "all", "mentions" or "none", the ids of lib/notifs.js. */
+        String of(String channelId) {
+            if (silent.contains(channelId)) return "none";
+            if (quiet.contains(channelId)) return "mentions";
+            if (loud.contains(channelId)) return "all";
+            return dmDefault;
+        }
+    }
+
+    /**
+     * May the native side post a message in a DM at this level? Not at
+     * "mentions" either: a mention is something this side cannot judge, so
+     * those are left to the page.
+     */
+    static boolean mayPost(boolean dnd, String level) {
+        return !dnd && !"none".equals(level) && !"mentions".equals(level);
+    }
+
+    /**
+     * May the native side ring for a call in a DM at this level? Only "none"
+     * silences a call: "mentions" is about messages.
+     */
+    static boolean mayRing(boolean dnd, String level) {
+        return !dnd && !"none".equals(level);
     }
 }

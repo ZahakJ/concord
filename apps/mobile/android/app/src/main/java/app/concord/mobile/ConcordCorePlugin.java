@@ -684,22 +684,28 @@ public class ConcordCorePlugin extends Plugin {
 
     /**
      * The page's notification decision for the native side: the user's Do Not
-     * Disturb status in Concord, and the direct messages whose level means the
-     * native side must not post them ({dnd, quiet: [channelId]}). Sent each
-     * time the page goes to the background; see NativeNotifier.
+     * Disturb status in Concord, the default level for direct messages, and the
+     * channel ids of those at another one ({dnd, dmDefault, loud, quiet, silent};
+     * lib/notifs.js nativePolicy). Sent when any of it changes and each time the
+     * page goes to the background; see NativeNotifier and NativeRing.
      */
     @PluginMethod
     public void setNotifyPolicy(PluginCall call) {
-        Set<String> quiet = new HashSet<>();
-        JSArray arr = call.getArray("quiet");
+        NotifyPolicy.save(getContext(), Boolean.TRUE.equals(call.getBoolean("dnd", false)),
+            call.getString("dmDefault", "all"), idSet(call, "loud"), idSet(call, "quiet"), idSet(call, "silent"));
+        call.resolve();
+    }
+
+    private static Set<String> idSet(PluginCall call, String key) {
+        Set<String> ids = new HashSet<>();
+        JSArray arr = call.getArray(key);
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 String id = arr.optString(i, "");
-                if (!id.isEmpty()) quiet.add(id);
+                if (!id.isEmpty()) ids.add(id);
             }
         }
-        NotifyPolicy.save(getContext(), Boolean.TRUE.equals(call.getBoolean("dnd", false)), quiet);
-        call.resolve();
+        return ids;
     }
 
     @PluginMethod

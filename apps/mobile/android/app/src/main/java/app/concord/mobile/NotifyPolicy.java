@@ -16,17 +16,32 @@ final class NotifyPolicy {
 
     private NotifyPolicy() {}
 
-    static void save(Context ctx, boolean dnd, Set<String> quiet) {
+    static void save(Context ctx, boolean dnd, String dmDefault, Set<String> loud, Set<String> quiet, Set<String> silent) {
         prefs(ctx).edit()
             .putBoolean("dnd", dnd)
+            .putString("dmDefault", dmDefault)
+            .putStringSet("loud", new HashSet<>(loud))
             .putStringSet("quiet", new HashSet<>(quiet))
+            .putStringSet("silent", new HashSet<>(silent))
             .apply();
     }
 
-    static boolean allows(Context ctx, String channelId) {
+    /** May a message in this DM be posted? */
+    static boolean mayPost(Context ctx, String channelId) {
         SharedPreferences p = prefs(ctx);
-        Set<String> quiet = p.getStringSet("quiet", Collections.emptySet());
-        return AlertRules.nativeMayPost(p.getBoolean("dnd", false), quiet, channelId);
+        return AlertRules.mayPost(p.getBoolean("dnd", false), levels(p).of(channelId));
+    }
+
+    /** May a call in this DM ring? */
+    static boolean mayRing(Context ctx, String channelId) {
+        SharedPreferences p = prefs(ctx);
+        return AlertRules.mayRing(p.getBoolean("dnd", false), levels(p).of(channelId));
+    }
+
+    private static AlertRules.Levels levels(SharedPreferences p) {
+        Set<String> none = Collections.emptySet();
+        return AlertRules.Levels.stored(p.getString("dmDefault", null),
+            p.getStringSet("loud", none), p.getStringSet("quiet", none), p.getStringSet("silent", none));
     }
 
     private static SharedPreferences prefs(Context ctx) {

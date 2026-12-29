@@ -55,6 +55,7 @@
     isMuted,
     notifLevel,
     setChannelNotifs,
+    setDirectNotifs,
     setGuildNotifs,
     guildNotifLevel,
     channelShort,
@@ -1399,7 +1400,7 @@
               label: l.label,
               icon: l.id === "none" ? "bellOff" : "bell",
               active: notifLevel(dm.channels[0].id, dm.id) === l.id,
-              onClick: () => setChannelNotifs(dm.channels[0].id, l.id === guildNotifLevel(dm.id) ? null : l.id),
+              onClick: () => setDirectNotifs(dm.channels[0].id, dm.id, l.id),
             })),
             { sep: true },
           ]

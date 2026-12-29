@@ -232,6 +232,10 @@ func TestArchivedChatResurfaces(t *testing.T) {
 		{`{"channels":{},"guilds":{"` + dm.ID + `":"all"},"defaults":{"dms":"none"}}`, false},
 		{`{"channels":{},"guilds":{},"defaults":{"dms":"mentions"}}`, false},
 		{`{"channels":{},"guilds":{},"defaults":{"guilds":"none"}}`, false},
+		// What is not a level counts as unset, as on the page.
+		{`{"channels":{"` + chat + `":"loud"},"guilds":{},"defaults":{"dms":"none"}}`, true},
+		{`{"channels":{},"guilds":{"` + dm.ID + `":"loud"},"defaults":{"dms":"none"}}`, true},
+		{`{"channels":{"` + chat + `":3},"guilds":{"` + dm.ID + `":"none"}}`, true},
 	} {
 		if err := desk.WritePageValues(map[string]string{notifsPageKey: c.levels}, nil); err != nil {
 			t.Fatal(err)

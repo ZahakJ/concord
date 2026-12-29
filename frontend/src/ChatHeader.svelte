@@ -34,6 +34,7 @@
     setPref,
     toggleSidebar,
     setChannelNotifs,
+    setDirectNotifs,
     guildNotifLevel,
     callHealth,
     channelMembers,
@@ -595,7 +596,7 @@
             <button
               class="menu-item"
               class:active={ticked}
-              onclick={() => setChannelNotifs(ch.id, g.kind === "dm" && l.id === guildNotifLevel(g.id) ? null : l.id)}
+              onclick={() => (g.kind === "dm" ? setDirectNotifs(ch.id, g.id, l.id) : setChannelNotifs(ch.id, l.id))}
             >
               <Icon name={l.id === "none" ? "bellOff" : "bell"} size={14} />
               {l.label}

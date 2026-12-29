@@ -1,9 +1,9 @@
 // nativepolicy.js — keeping the Android notifier's copy of the page's decision.
 //
 // While the page is in the background or gone, the native side posts direct
-// messages on its own and follows the decision it was last sent (lib/notifs.js
-// nativePolicy): Do Not Disturb, and the DMs to leave alone. Two rules keep
-// that copy right:
+// messages and rings for calls on its own, by the decision it was last sent
+// (lib/notifs.js nativePolicy): Do Not Disturb, the default for direct messages,
+// and the DMs at another level. Two rules keep that copy right:
 //
 //   • nothing is sent before the page knows the answer. Until the guild list
 //     has loaded once and the identity is known, the policy would read "no DND,

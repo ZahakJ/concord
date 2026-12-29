@@ -21,7 +21,8 @@ import concord.Node;
  * notification levels that live in the WebView's storage, which this side
  * can't read; guessing would notify for channels the user muted. For DMs the
  * page hands over its decision each time it goes to the background
- * (NotifyPolicy): Do Not Disturb, and the DMs whose level keeps them quiet.
+ * (NotifyPolicy): Do Not Disturb, the default level for DMs, and the DMs at
+ * another one.
  * (Guild @mention wakes are a separate, planned feature.)
  *
  * Both this path and the JS path post under tag=channelId with the same
@@ -116,7 +117,7 @@ final class NativeNotifier implements concord.EventSink {
             if (dms == null || !dms.containsKey(chId)) return;
             // The levels and Do Not Disturb, as the page last decided them: a
             // DM set to "Nothing" stays silent here too.
-            if (!NotifyPolicy.allows(app, chId)) return;
+            if (!NotifyPolicy.mayPost(app, chId)) return;
 
             String title = m.optString("senderName", "");
             if (title.isEmpty()) title = sender.length() > 9 ? sender.substring(0, 9) : sender;

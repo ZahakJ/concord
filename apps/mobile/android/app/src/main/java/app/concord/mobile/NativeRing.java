@@ -29,7 +29,7 @@ import concord.Node;
  * Answer and Decline, a full-screen IncomingCallActivity on the lock screen,
  * and the ringtone and vibration of a calls channel, which the system's Do
  * Not Disturb governs. The page's own Do Not Disturb and a DM set to
- * "Nothing" (NotifyPolicy) keep it silent too.
+ * "Nothing" (NotifyPolicy) keep it silent too; one at "Only @mentions" rings.
  *
  * One ring, never two: while Concord is on screen the page rings (App.svelte)
  * and this stands down; when it leaves the screen mid-ring this takes over,
@@ -178,7 +178,7 @@ final class NativeRing implements RingTracker.Out {
     private void present(String channelId) {
         if (!isRinging(channelId)) return;
         if (MainActivity.isVisible()) return; // the page rings
-        if (!NotifyPolicy.allows(app, channelId)) return; // the page's DND, or a DM set to "Nothing"
+        if (!NotifyPolicy.mayRing(app, channelId)) return; // the page's DND, or a DM set to "Nothing"
         ensureChannel();
         boolean quiet;
         synchronized (ringing) {
