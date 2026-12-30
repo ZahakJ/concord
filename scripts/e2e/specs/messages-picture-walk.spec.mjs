@@ -189,24 +189,88 @@ test("what changes while the older pictures are on their way counts when they ar
     await route.fulfill({ response: answer });
   });
 
-  step("the older pictures are read, not yet here: one is deleted, one covered");
+  step("the older pictures are read, not yet here: one is deleted, one covered, and the one on screen");
   await frame(page, pic(4).messageId).click();
   await at(4);
   await waitFor(() => read > 0, { message: "the older pictures to be read" });
   await alice.rpc("DeleteMessage", ch.id, pic(3).messageId);
   await alice.rpc("EditMessage", ch.id, pic(2).messageId, coveredToken(pic(2)), "");
+  await alice.rpc("EditMessage", ch.id, pic(4).messageId, coveredToken(pic(4)), "");
+  await v.dlg.getByRole("button", { name: "Show spoiler" }).waitFor();
   await waitFor(async () => (await frame(page, pic(3).messageId).count()) === 0, { message: "the deleted picture to leave the feed" });
   await page.locator(`.msg[data-msg-id="${pic(2).messageId}"] .spoiler-tag`).waitFor();
   release();
 
-  step("neither comes back as it was");
+  step("none comes back as it was");
   await waitFor(async () => !(await v.dlg.getByRole("button", { name: "Previous" }).isDisabled()), { message: "older pictures to join" });
+  await v.dlg.getByRole("button", { name: "Show spoiler" }).click();
+  await at(4);
   await page.keyboard.press("ArrowLeft");
   await v.dlg.getByRole("button", { name: "Show spoiler" }).waitFor();
   assert.equal(await v.desc(), "", "the covered one tells nothing");
   await page.keyboard.press("ArrowLeft");
   await at(1);
   assert.equal(b.errors.length, 0, `page errors: ${b.errors.join(" | ")}`);
+});
+
+// Runs in the page before the app's first script: its event streams, to speak on.
+function keepStreams() {
+  const Real = window.EventSource;
+  window.__streams = [];
+  window.EventSource = class extends Real {
+    constructor(...a) {
+      super(...a);
+      window.__streams.push(this);
+    }
+  };
+}
+
+test("the viewer follows a body replaced without an edit, and closes when events were lost", async ({ world, assert, step, waitFor }) => {
+  const [alice] = await world.peers(1);
+  const g = await world.guild({ name: "Lost", members: [alice] });
+  const ch = g.allChannels[0];
+  for (const i of [1, 2, 3]) await post(alice, ch.id, i);
+  const msgs = {};
+  for (const i of [1, 2, 3]) msgs[i] = await alice.waitForMessage(ch.id, (m) => m.content.includes(`walk ${i}.`));
+  const a = await alice.open({ viewport: { width: 1280, height: 800 }, init: keepStreams });
+  await a.openChannel(ch.name, "Lost");
+  await a.settled();
+  const page = a.page;
+  const v = viewer(page);
+  const at = (i) => waitFor(async () => (await v.desc()) === `walk ${i}.` && (await v.drawn()), { timeout: 20000, message: `picture ${i} on screen` });
+  const say = (name, data) =>
+    page.evaluate(([n, d]) => window.__streams.at(-1).dispatchEvent(new MessageEvent(n, { data: d })), [name, JSON.stringify(data)]);
+  const openLast = async () => {
+    await frame(page, msgs[3].id).click();
+    await at(3);
+    await waitFor(async () => !(await v.dlg.getByRole("button", { name: "Previous" }).isDisabled()), { message: "older pictures to join" });
+  };
+
+  step("a body replaced and not marked as edited: its picture goes");
+  await openLast();
+  await page.keyboard.press("ArrowLeft");
+  await at(2);
+  assert.ok(!msgs[2].edited, "not an edited message");
+  await say("message", { ...msgs[2], channelId: ch.id, content: "the author's own words" });
+  await at(1);
+  await page.keyboard.press("Escape");
+  await v.dlg.waitFor({ state: "detached" });
+
+  step("an event that changes nothing leaves the picture");
+  await openLast();
+  await say("message", { ...msgs[1], channelId: ch.id });
+  await page.waitForTimeout(300);
+  await at(3);
+
+  step("the core dropped events for this page");
+  await say("events-lost", null);
+  await v.dlg.waitFor({ state: "detached" });
+
+  step("the stream came back after a gap");
+  await openLast();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await v.dlg.waitFor({ state: "detached" });
+  assert.equal(a.errors.length, 0, `page errors: ${a.errors.join(" | ")}`);
 });
 
 test("phone: a swipe right in the chat's viewer goes to the older picture", async ({ world, assert, step, waitFor }) => {

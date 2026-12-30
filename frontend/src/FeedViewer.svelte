@@ -11,8 +11,8 @@
   // the person reaches it, never ahead.
   import { onMount, untrack } from "svelte";
   import MediaViewer from "./MediaViewer.svelte";
-  import { api, on } from "./lib/api.js";
-  import { loadAttachment, cachedAttachment, copyImageToClipboard, saveImageSrc, unavailableNote } from "./lib/attachments.js";
+  import { api, on, onStreamReopen } from "./lib/api.js";
+  import { loadAttachment, cachedAttachment, parseAttachTokens, copyImageToClipboard, saveImageSrc, unavailableNote } from "./lib/attachments.js";
   import { dataUrlBytes } from "./lib/attachopts.js";
   import { PAGE, TAB_VISUAL, itemKey, liveItems, nextExpiry, unsignedItem } from "./lib/gallery.js";
   import { photosOf, walkList, asNow, placeIn, wants, frameItem } from "./lib/feedwalk.js";
@@ -124,7 +124,7 @@
     return () => clearTimeout(t);
   });
   function change(id, body) {
-    changed.set(id, body);
+    changed.set(id, body === null ? null : parseAttachTokens(body));
     list = asNow(list, changed);
   }
   onMount(() => {
@@ -132,17 +132,24 @@
     const offMsg = on("message", (m) => {
       if (!m || m.channelId !== channelId) return;
       if (m.deleted || m.expired) change(m.id, null);
-      else if (m.edited && changed.get(m.id) !== null) change(m.id, m.content || "");
+      // Edited or not: a relayed copy can be replaced by the author's own.
+      else if (changed.get(m.id) !== null) change(m.id, m.content || "");
     });
     const offHide = on("message-hidden", (h) => {
       if (!h || h.channelId !== channelId) return;
       if (h.hidden) change(h.messageId, null);
       else changed.delete(h.messageId);
     });
+    // Events were lost: a delete or a cover may be among them, and what is
+    // drawn here can no longer be trusted.
+    const offLost = on("events-lost", () => close());
+    const offReopen = onStreamReopen(() => close());
     return () => {
       closed = true;
       offMsg?.();
       offHide?.();
+      offLost?.();
+      offReopen?.();
       clearTimeout(pauseTimer);
       S.viewer = null; // the app locked or went away around it
     };

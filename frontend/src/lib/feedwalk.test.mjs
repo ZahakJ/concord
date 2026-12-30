@@ -2,6 +2,7 @@
 // screen when the list changes, and which end needs its next page.
 import { photosOf, walkList, asNow, placeIn, wants, frameItem } from "./feedwalk.js";
 import { VIEW_AHEAD } from "./gallery.js";
+import { parseAttachTokens } from "./attachments.js";
 
 let failures = 0;
 const eq = (a, b, msg) => {
@@ -28,9 +29,9 @@ eq(placeIn(list, { messageId: "x", ord: 0, sent: "2026-11-03T12:00:00Z" }), 3, "
 {
   const A = "a".repeat(64);
   const B = "b".repeat(64);
-  const tok = (id, flags, desc = "") => `![image](concord://attach/v2/${id}/${"k".repeat(75)}/png/4x3/${flags}//${btoa(desc)})`;
+  const tok = (id, flags, desc = "", name = "") => `![image](concord://attach/v2/${id}/${"k".repeat(75)}/png/4x3/${flags}/${btoa(name)}/${btoa(desc)})`;
   const pics = [{ ...it("m", 1), blobId: A }, { ...it("m", 1, 1), blobId: B, spoiler: true }, { ...it("n", 2), blobId: A }];
-  const now = (id, body) => asNow(pics, new Map([[id, body]]));
+  const now = (id, body) => asNow(pics, new Map([[id, body === null ? null : parseAttachTokens(body)]]));
   const same = (l) => l === pics;
   eq(ids(now("m", null)), "n0", "a message that is gone takes all its pictures, and only its own");
   eq(ids(now("m", tok(B, 1))), "m1 n0", "an edit takes the picture it dropped, and only that");
@@ -38,6 +39,7 @@ eq(placeIn(list, { messageId: "x", ord: 0, sent: "2026-11-03T12:00:00Z" }), 3, "
   eq([same(now("m", tok(B, 1) + tok(A, 0))), same(now("zz", null)), same(asNow(pics, new Map()))], [true, true, true], "nothing changed: the same list");
   eq(now("m", tok(A, 1) + tok(B, 0)).map((x) => !!x.spoiler), [true, false, false], "an edit covers a picture or uncovers it");
   eq(now("m", tok(A, 0, "new") + tok(B, 1)).map((x) => x.desc || ""), ["new", "", ""], "an edited description");
+  eq(now("m", tok(A, 0, "", "n1.png") + tok(B, 1)).map((x) => x.name || ""), ["n1.png", "", ""], "an edited name");
   eq(ids(now("m", `${A} ${tok(B, 1)}`)), "m1 n0", "its id left as words is no picture");
   eq(now("m", tok(A, 0) + tok(A, 1) + tok(B, 1)).map((x) => !!x.spoiler), [true, true, false], "the same picture twice, once covered: covered");
 }

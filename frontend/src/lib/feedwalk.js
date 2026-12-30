@@ -7,7 +7,6 @@
 // nobody should swipe into a clip that starts playing.
 
 import { KIND_PHOTO, itemKey, needOlder } from "./gallery.js";
-import { parseAttachTokens } from "./attachments.js";
 
 export const photosOf = (page) => (page?.items || []).filter((it) => it.kind === KIND_PHOTO);
 
@@ -18,20 +17,20 @@ export function walkList(older, item, newer) {
 }
 
 // asNow brings items up to what has happened to their messages while the
-// viewer was open. `changed` holds a message's body as last edited, or null
-// when it is gone (deleted, hidden, expired). The list goes through it at each
-// change, and so does every page the core answers with: one read just before a
-// change still has the picture as it was.
+// viewer was open. `changed` holds the picture tokens of a message's body as it
+// is now, or null when it is gone (deleted, hidden, expired). The list goes
+// through it at each change, and so does every page the core answers with: one
+// read just before a change still has the picture as it was.
 export function asNow(items, changed) {
   let same = true;
   const out = [];
   for (const it of items) {
-    const body = changed.get(it.messageId);
-    if (body === undefined) {
+    const now = changed.get(it.messageId);
+    if (now === undefined) {
       out.push(it);
       continue;
     }
-    const toks = parseAttachTokens(body || "").filter((t) => t.blobId === it.blobId);
+    const toks = (now || []).filter((t) => t.blobId === it.blobId);
     if (!toks.length) {
       same = false;
       continue;
