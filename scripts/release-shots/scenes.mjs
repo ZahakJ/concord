@@ -49,6 +49,10 @@ export const SCENES = [
         await tomas.rpc("E2ESendMirrored", general, text, JSON.stringify({ net: "discord", mid: `120123456789012400${i}`, pid: String((i % 2) + 1).repeat(32).slice(0, 32), name, t: Date.now() - (4 - i) * 60000 }), `shot-fw-${i}`);
       }
       await k.waitFor(async () => (await lina.messages(general)).some((m) => m.content === said[3][1]), { timeout: 90000, message: "Lina to hold the mirrored rows" });
+      // The bridge reports live, so the header has nothing to say.
+      const sec = Math.floor(Date.now() / 1000);
+      await tomas.rpc("E2EPublishBridgeStatus", JSON.stringify({ guild: g.id, instance: "0123456789abcdef", at: sec, state: "live", last: sec - 5, rooms: { [general]: { state: "live", last: sec - 5 } } }));
+      await k.waitFor(async () => (await lina.rpc("BridgeStatus", g.id))?.at >= sec, { timeout: 60000, message: "Lina to hold the bridge status" });
       for (const theme of k.THEMES) {
         const m = await k.open(lina, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
         await m.openChannel("general", "Night Owls", { readOnly: true });
