@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -291,6 +292,7 @@ type Message struct {
 	Attachments     []Attachment      `json:"attachments"`
 	Embeds          Lenient[Embed]    `json:"embeds"`
 	Stickers        Lenient[Sticker]  `json:"sticker_items"`
+	Components      json.RawMessage   `json:"components"` // read by Parts
 	Reactions       []Reaction        `json:"reactions"`
 	Mentions        []User            `json:"mentions"`
 	MentionRoles    []string          `json:"mention_roles"`
@@ -443,8 +445,9 @@ type MessageUpdate struct {
 	Mentions        []User  `json:"mentions"`
 	// What the message shows beside its text after the edit: an edit
 	// replaces the whole body, so a card left out of it would be erased.
-	Embeds   Lenient[Embed]   `json:"embeds"`
-	Stickers Lenient[Sticker] `json:"sticker_items"`
+	Embeds     Lenient[Embed]   `json:"embeds"`
+	Stickers   Lenient[Sticker] `json:"sticker_items"`
+	Components json.RawMessage  `json:"components"`
 }
 
 func (u *MessageUpdate) validate() error {

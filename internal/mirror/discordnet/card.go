@@ -26,6 +26,7 @@ const (
 // shown is what a message shows beside its text.
 type shown struct {
 	cards    []discord.Embed
+	parts    []discord.Part
 	stickers []discord.Sticker
 }
 
@@ -38,6 +39,9 @@ func (a *Adapter) extras(show shown, mentions []discord.User) string {
 		if c := a.card(e, mentions); c != "" {
 			quotes = append(quotes, c)
 		}
+	}
+	if c := a.layout(show.parts, mentions); c != "" {
+		quotes = append(quotes, c)
 	}
 	if len(quotes) > 0 {
 		parts = append(parts, cutCard(strings.Join(quotes, "\n")))
@@ -183,6 +187,26 @@ func (a *Adapter) card(e discord.Embed, mentions []discord.User) string {
 	return q.String()
 }
 
+// layout is a message's components as a quote, under the rules of card.
+func (a *Adapter) layout(parts []discord.Part, mentions []discord.User) string {
+	var q quote
+	for _, p := range parts {
+		switch p.Kind {
+		case discord.PartText:
+			if s := closeFence(a.text(p.Text, mentions)); oneLine(s) != "" {
+				q.add(s)
+			}
+		case discord.PartLink:
+			if to := webURL(p.URL); to != "" {
+				q.link(plain(p.Text), to)
+			}
+		case discord.PartPicture:
+			q.picture(p.URL)
+		}
+	}
+	return q.String()
+}
+
 // picture is the one picture of a card that is carried.
 func picture(e discord.Embed) string {
 	if e.Image.URL != "" {
@@ -212,8 +236,17 @@ func pictures(show shown, attached []discord.Attachment) []mirror.MediaRef {
 			add(s.ID, s.PictureName(), u)
 		}
 	}
-	for i, e := range show.cards {
-		if p := webURL(picture(e)); p != "" && onFileHost(p) {
+	var urls []string
+	for _, e := range show.cards {
+		urls = append(urls, picture(e))
+	}
+	for _, p := range show.parts {
+		if p.Kind == discord.PartPicture {
+			urls = append(urls, p.URL)
+		}
+	}
+	for i, raw := range urls {
+		if p := webURL(raw); p != "" && onFileHost(p) {
 			u, _ := url.Parse(p)
 			add("embed-"+strconv.Itoa(i), path.Base(u.Path), p)
 		}

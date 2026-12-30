@@ -444,7 +444,7 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		} else if len(u.Embeds) == 0 {
 			return nil
 		}
-		show := shown{cards(*u.Content, u.Embeds), u.Stickers}
+		show := shown{cards(*u.Content, u.Embeds), discord.Parts(u.Components), u.Stickers}
 		return []mirror.Event{{
 			Kind: mirror.KindEdit, Room: mirror.RoomID(u.ChannelID), ID: u.ID,
 			Text: a.text(*u.Content, u.Mentions), Card: a.extras(show, u.Mentions), Edited: at, Parent: a.parent(u.ChannelID),
@@ -609,7 +609,7 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	if err != nil {
 		sent = snowflakeTime(m.ID)
 	}
-	show := shown{cards(m.Content, m.Embeds), m.Stickers}
+	show := shown{cards(m.Content, m.Embeds), discord.Parts(m.Components), m.Stickers}
 	e := mirror.Event{
 		Kind: mirror.KindMessage, Room: mirror.RoomID(m.ChannelID), ID: m.ID,
 		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "", Picture: a.picture(m)},
