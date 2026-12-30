@@ -1625,9 +1625,13 @@
   }
 
   // A feed reaching back past this year writes the year on every date.
+  // An archive says where it begins before its older pages are loaded.
   const spansYears = $derived.by(() => {
+    const year = new Date().getFullYear();
+    const from = arcChan?.firstNano ? new Date(msOf(arcChan.firstNano)) : null;
+    if (from && !isNaN(from) && from.getFullYear() !== year) return true;
     const first = items.find((x) => x.t === "arcday" || x.t === "day");
-    return !!first && new Date(first.day).getFullYear() !== new Date().getFullYear();
+    return !!first && new Date(first.day).getFullYear() !== year;
   });
   const fmtDay = (day) => dayLabel(day, new Date(), appLocale(), spansYears);
   const sysNameFor = (f) => {

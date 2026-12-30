@@ -1638,7 +1638,9 @@ type ChronicleSearchHit struct {
 	ChannelName string `json:"channelName"`
 	// Mapped is the live channel this archived one sits above, if any — what a
 	// "jump to it" has to open.
-	Mapped  string `json:"mapped,omitempty"`
+	Mapped string `json:"mapped,omitempty"`
+	// ID is the archived message's id, for opening the archive at it.
+	ID      string `json:"id,omitempty"`
 	Author  string `json:"author"`
 	Avatar  string `json:"avatar,omitempty"`
 	Nano    int64  `json:"nano"`
@@ -1772,7 +1774,7 @@ func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe b
 				continue
 			}
 			hit := ChronicleSearchHit{
-				ChannelID: ref.Channel, ChannelName: ch.Name, Mapped: ch.Mapped,
+				ChannelID: ref.Channel, ChannelName: ch.Name, Mapped: ch.Mapped, ID: msg.ID,
 				Nano: msg.Nano, Content: domain.CleanBody(msg.Content), AuthorIx: -1,
 			}
 			if msg.Author >= 0 && msg.Author < len(m.Authors) {

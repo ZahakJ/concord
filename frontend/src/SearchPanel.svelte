@@ -9,6 +9,7 @@
   import {
     S,
     jumpToChannel,
+    jumpToArchived,
     jumpToMessage,
     memberByFpr,
     flash,
@@ -143,6 +144,8 @@
       flash("That channel wasn't mapped into this guild — open the archive to read it", "info");
       return;
     }
+    // At the hit, as the Media tab opens one; an older core's hit has no id.
+    if (h.id && (await jumpToArchived(target, h.id, h.nano))) return;
     await jumpToChannel(target);
     await tick();
     S.jumpToArchive = target;

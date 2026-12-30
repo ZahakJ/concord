@@ -33,6 +33,9 @@ func TestSearchChronicleFindsImportedText(t *testing.T) {
 		t.Fatalf("got %d hits for a phrase that occurs once", len(res.Hits))
 	}
 	h := res.Hits[0]
+	if h.ID == "" {
+		t.Fatal("a hit carries no message id, so nothing can open the archive at it")
+	}
 	if !strings.HasPrefix(h.Content, "0498 ") {
 		t.Fatalf("hit content is %q", h.Content[:min(40, len(h.Content))])
 	}

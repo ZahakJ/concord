@@ -222,6 +222,16 @@ test("every brought-over head line carries the dotted time; groups break on prov
   await waitFor(async () => (await c.page.locator(".sp-arc-hit").count()) > 0, { timeout: 30000, message: "an archived hit" });
   assert.equal((await c.page.locator(".sp-arc-hit").first().getByTestId("byline").innerText()).trim(), "· from the archive");
   await shot(c, "search bylines");
+  // The archived hit opens the archive at itself, not at the channel's end.
+  const arcText = (await c.page.locator(".sp-arc-hit .sp-text").first().innerText()).trim().slice(0, 24);
+  await c.page.locator(".sp-arc-hit").first().click();
+  await c.page.locator(".search-panel").waitFor({ state: "detached" });
+  await c.page.locator("[data-arc-id]", { hasText: arcText }).first().waitFor({ timeout: 30000 });
+  assert.ok(await c.page.locator("[data-arc-id]", { hasText: arcText }).first().isVisible(), "the archived hit is on screen");
+  await c.page.locator(".search-box").click();
+  await c.page.keyboard.type("afternoon");
+  await c.page.keyboard.press("Enter");
+  await c.page.locator(".search-panel").waitFor();
   await c.page.keyboard.press("Escape");
   await c.page.locator(".search-panel").waitFor({ state: "detached" }).catch(() => {});
   if (!(await c.page.locator("aside.insp").count())) await c.page.keyboard.press("Control+u");
