@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
-	"github.com/ZahakJ/concord/internal/store"
 )
 
 func countByID(t *testing.T, s *Service, channelID, id string) int {
@@ -212,6 +211,8 @@ func TestASaveThatFailsAfterPublishIsStillOneMessage(t *testing.T) {
 	if _, ok := alice.unsavedMessage(first.ID); ok {
 		t.Fatal("the message is still marked unsaved")
 	}
+	// The page's copy of the words goes with that save, page or no page.
+	waitUntil(t, 5*time.Second, func() bool { _, ok, err := alice.store.PageValue(row); return err == nil && !ok }, "the written-down words to go")
 	// And a retry after that still sends nothing.
 	if m, err := alice.SendMessageOnce(ch, body, "", "", "disk-1"); err != nil || m.ID != first.ID {
 		t.Fatalf("retry after the save: %v %s", err, m.ID)
@@ -566,33 +567,74 @@ func TestDeletedWordsAloneDoNotAnswerForTheFiles(t *testing.T) {
 	asked("gone", true, true)
 }
 
-// noteFilesSent failing does not fail a send that went out, and leaves a
-// question, not a silent loss: once such a message is deleted nobody knows
-// what it carried, so wordsAlone says the files are not known to have gone.
-func TestNoteFilesSentFailing(t *testing.T) {
+// That a disappeared message had a file is not written down anywhere, so the
+// next session does not know it. That is a question to the person, not a silent
+// loss: wordsAlone says the files are not known to have gone.
+func TestFilesSentIsNotKeptOnDisk(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := startServiceDir(t, ctx, t.TempDir())
 	ch := ownChannel(t, s)
-	s.InjectStoreFault(func(op string) error {
-		if op == store.OpAction {
+	before, err := s.store.AppliedActionCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.SendAttachment(ch, pngURL(t, 8, 6), 8, 6, "", false, "", "", "look", "", "pic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ExpireMessage(ch, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.store.AppliedActionCount(); err != nil || n != before {
+		t.Fatalf("a picture that disappeared left %d rows in applied_actions, %v", n-before, err)
+	}
+	if sent, err := s.SentOnce(ch, "pic", true); err != nil || !sent {
+		t.Fatalf("in this session: %v %v", sent, err)
+	}
+	s.filesSent.Clear()
+	if sent, err := s.SentOnce(ch, "pic", true); err != nil || sent {
+		t.Fatalf("in the next one: %v %v", sent, err)
+	}
+}
+
+// Files refused because their words went alone keep their row, also when those
+// words are stored only later.
+func TestLateSaveKeepsARowWithFilesToSend(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	var failing atomic.Bool
+	failing.Store(true)
+	s.store.InjectSaveFault(func(domain.Message) error {
+		if failing.Load() {
 			return errors.New("disk I/O error (10)")
 		}
 		return nil
 	})
-	m, err := s.SendAttachment(ch, pngURL(t, 8, 6), 8, 6, "", false, "", "", "look", "", "pic")
-	s.InjectStoreFault(nil)
-	if err != nil {
-		t.Fatalf("a picture that went out was reported as failed: %v", err)
-	}
-	if sent, err := s.SentOnce(ch, "pic", true); err != nil || !sent {
-		t.Fatalf("while its body is there: %v %v", sent, err)
-	}
-	if err := s.DeleteMessage(ch, m.ID); err != nil {
+	defer s.store.InjectSaveFault(nil)
+	const row = "concord.outbox.late"
+	if err := s.WritePageValues(map[string]string{row: "{}"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if sent, err := s.SentOnce(ch, "pic", true); err != nil || sent {
-		t.Fatalf("with nothing left to tell by: %v %v", sent, err)
+	m, err := s.SendMessageOnce(ch, "look", "", "", "late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SendAttachment(ch, pngURL(t, 8, 6), 8, 6, "", false, "", "", "look", "", "late"); err == nil || !strings.Contains(err.Error(), WordsAloneMarker) {
+		t.Fatalf("the picture over its words: %v", err)
+	}
+	failing.Store(false)
+	waitUntil(t, 10*time.Second, func() bool {
+		s.unsavedMu.Lock()
+		defer s.unsavedMu.Unlock()
+		_, waiting := s.unsaved[m.ID]
+		return !waiting
+	}, "the words to be stored")
+	time.Sleep(200 * time.Millisecond) // what would delete the row runs right after
+	if _, ok, err := s.store.PageValue(row); err != nil || !ok {
+		t.Fatalf("the row of files still to be sent: %v %v", ok, err)
 	}
 }
 

@@ -851,6 +851,14 @@ type Service struct {
 	// written yet (saveOwn); a background retry stores them.
 	unsavedMu sync.Mutex
 	unsaved   map[string]domain.Message
+	// unsavedRow is the send id of such a message whose words the page wrote
+	// down: they go once it is stored (dropOutboxRow). Under unsavedMu.
+	unsavedRow map[string]string
+	// filesSent holds the ids of messages that went out with files under a send
+	// id, for when one is deleted and its body no longer says so (wordsAlone).
+	// In memory alone: a disappeared message must not leave on disk that it had
+	// a file, and a page that still holds the files ends with this session.
+	filesSent sync.Map
 
 	// regMu guards the persisted own-device registry (devices.go). Separate from
 	// deviceMu on purpose: the registry writes to the store, and the in-memory

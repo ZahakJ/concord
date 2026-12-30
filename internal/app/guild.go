@@ -2035,12 +2035,24 @@ const outboxRowKey = "concord.outbox."
 // message then stayed behind, after the message had gone, until a page was
 // opened again. While the message is only in memory (saveOwn is still trying
 // the disk) the words stay: they are the one copy a crash would leave.
+// saveOwnLater lets them go once it is stored.
 func (s *Service) dropOutboxRow(sendID, msgID string) {
 	if sendID == "" {
 		return
 	}
 	if _, waiting := s.unsavedMessage(msgID); waiting {
-		return
+		s.unsavedMu.Lock()
+		_, waiting = s.unsaved[msgID]
+		if waiting {
+			if s.unsavedRow == nil {
+				s.unsavedRow = map[string]string{}
+			}
+			s.unsavedRow[msgID] = sendID
+		}
+		s.unsavedMu.Unlock()
+		if waiting {
+			return
+		}
 	}
 	key := outboxRowKey + sendID
 	if _, there, err := s.store.PageValue(key); err == nil && !there {
@@ -2115,7 +2127,7 @@ func (s *Service) sendFilesOnce(channelID, sendID string, send func(msgID string
 		if err == nil {
 			sent = true
 			if id != "" {
-				s.noteFilesSent(id)
+				s.filesSent.Store(id, true)
 			}
 		}
 		return m, err
@@ -2123,43 +2135,29 @@ func (s *Service) sendFilesOnce(channelID, sendID string, send func(msgID string
 	if err != nil {
 		return m, err
 	}
-	if !sent {
-		if alone, err := s.wordsAlone(m); err != nil {
-			return domain.Message{}, err
-		} else if alone {
-			return domain.Message{}, errWordsAlone
-		}
+	if !sent && s.wordsAlone(m) {
+		// The files are still to be sent, so their row stays when the words
+		// that went are stored.
+		s.unsavedMu.Lock()
+		delete(s.unsavedRow, m.ID)
+		s.unsavedMu.Unlock()
+		return domain.Message{}, errWordsAlone
 	}
 	s.dropOutboxRow(sendID, m.ID)
 	return m, nil
 }
 
-// filesSentKey names, among the applied actions, a message that went out with
-// files. An action's own key starts with its sender's fingerprint
-// (actionKey), so no peer can make this one.
-func filesSentKey(msgID string) string { return "files-sent/" + msgID }
-
-// noteFilesSent remembers that a message sent under a send id carried files,
-// for when it is deleted and its body no longer says so. A failure is only
-// logged: the message is out, and without the note wordsAlone errs towards
-// asking the person.
-func (s *Service) noteFilesSent(msgID string) {
-	if _, err := s.store.NoteActionApplied(filesSentKey(msgID)); err != nil {
-		log.Printf("concord/app: could not note that message %s has files: %v", msgID, err)
-	}
-}
-
 // wordsAlone reports whether a message that went out under a send id went
-// without files. A deleted one is known to have had them only by
-// noteFilesSent; without that note (it failed, was pruned, or an older build
-// sent the message) the answer is yes: the page then keeps the files and the
-// person decides, where a no would drop them as sent.
-func (s *Service) wordsAlone(m domain.Message) (bool, error) {
+// without files. A deleted one is known to have had them only by filesSent;
+// one sent before this session is not in it, and the answer is yes: a page
+// that has the files then keeps them and the person decides, where a no would
+// drop them as sent.
+func (s *Service) wordsAlone(m domain.Message) bool {
 	if !m.Deleted && !wordsOnly(m) {
-		return false, nil
+		return false
 	}
-	withFiles, err := s.store.ActionApplied(filesSentKey(m.ID))
-	return err == nil && !withFiles, err
+	_, withFiles := s.filesSent.Load(m.ID)
+	return !withFiles
 }
 
 // wordsOnly reports whether a message's body is words and no file. A deleted
@@ -2196,8 +2194,7 @@ func (s *Service) SentOnce(channelID, sendID string, withFiles bool) (bool, erro
 	if !withFiles {
 		return true, nil
 	}
-	alone, err := s.wordsAlone(m)
-	return err == nil && !alone, err
+	return !s.wordsAlone(m), nil
 }
 
 // sendOnceKeySetting stores the install's send-once secret.
@@ -2634,7 +2631,10 @@ func (s *Service) saveOwnLater(msg domain.Message) {
 		if _, err := s.store.SaveMessage(msg); err == nil {
 			s.unsavedMu.Lock()
 			delete(s.unsaved, msg.ID)
+			sendID := s.unsavedRow[msg.ID]
+			delete(s.unsavedRow, msg.ID)
 			s.unsavedMu.Unlock()
+			s.dropOutboxRow(sendID, msg.ID)
 			return
 		}
 		wait = min(wait*2, time.Minute)
