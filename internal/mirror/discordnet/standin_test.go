@@ -26,6 +26,12 @@ func TestForwardPollAndStandIn(t *testing.T) {
 		t.Fatalf("forward: %+v", e)
 	}
 
+	// Snapshots without the forward's reference are a forward all the same.
+	m.Reference = nil
+	if e = a.event(m, selfID); e.Person || !strings.HasPrefix(e.Text, "*Forwarded message*") {
+		t.Fatalf("snapshots without a reference: %+v", e)
+	}
+
 	raw = `{"id":"1100000000000000410","channel_id":"` + room + `","author":{"id":"` + userID + `","username":"malik"},
 	  "timestamp":"2026-12-15T01:02:10.59Z","type":0,"content":"",
 	  "poll":{"question":{"text":"Tea or coffee?"},"answers":[{"answer_id":1,"poll_media":{"text":"Tea"}},{"answer_id":2,"poll_media":{"text":"Coffee"}}]}}`

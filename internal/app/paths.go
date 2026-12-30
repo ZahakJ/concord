@@ -119,10 +119,11 @@ func dbPathIn(dataDir string) string {
 	return filepath.Join(dataDir, "concord.db")
 }
 
-// WouldCreateAccount: an unlock of dataDir would make a new account, since
-// nothing of one is there (no keystore, no data, no erase pending).
+// WouldCreateAccount: an unlock of dataDir would make a new account: an
+// erase is pending (the start finishes it, then creates one), or nothing of
+// an account is there (no keystore, no data).
 func WouldCreateAccount(dataDir string) bool {
-	return !HasIdentity(dataDir) && !hasAccountData(dataDir) && !erasePendingIn(dataDir)
+	return erasePendingIn(dataDir) || (!identity.HasKeystore(keystorePathIn(dataDir)) && !hasAccountData(dataDir))
 }
 
 // HasIdentity reports whether an identity keystore already exists in dataDir,

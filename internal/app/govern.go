@@ -247,11 +247,10 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// replayGuildOps folds the log in Seq order, and Seq is a plain signed
 		// field: its author picks it. So a member who LOST authority could sign
 		// a new op carrying a Seq from before they lost it, and replay would
-		// fold it while they still had the power to issue it. Concretely, a
-		// former owner could backdate a ban on the member they handed the guild
-		// to — which then makes the real transfer_owner skip its banned target —
-		// or backdate a set_heir/claim_heir pair, and either way take the guild
-		// back for good.
+		// fold it while they still had the power to issue it: a former
+		// moderator's backdated ban, or a former owner's backdated
+		// set_heir/claim_heir pair taking the guild back (ownership ops are
+		// also refused on every path by rewritesPinLocked).
 		//
 		// A signer's own ops only ever move forward, so an op arriving LIVE
 		// that claims a Seq at or below one we already hold from that same
@@ -271,8 +270,8 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// used to refuse 4 as backdated, so the role never arrived until a
 		// sync. So an op of the signer's latest burst that arrives late is
 		// taken when its Seq is above everything this device held as the
-		// burst began (reorderedLocked): it folds before nothing that was
-		// already here, which is what the guard protects.
+		// burst began (reorderedLocked): it folds before nothing held when
+		// the burst began, only before the signer's own ops of the burst.
 		if live && o.Seq <= s.highestSeqBySignerLocked(guildID, o.signerFpr()) && !s.reorderedLocked(guildID, o) {
 			continue
 		}
@@ -446,13 +445,14 @@ func (s *Service) noteLiveSeqLocked(guildID string, o govOp) {
 
 // reorderedLocked: o is at or below its signer's high only because ops the
 // signer published after it arrived first. Its Seq is above every op this
-// device held when that burst began, the burst is recent and honest-shaped,
-// and no op of the signer's already holds the Seq. So it can fold before
-// nothing this device had seen. Callers hold s.mu.
+// device held when that burst began and within reorderSlack of it, the burst
+// is recent and honest-shaped, and no op of the signer's already holds the
+// Seq. So it can fold before nothing held when the burst began. Callers hold
+// s.mu.
 func (s *Service) reorderedLocked(guildID string, o govOp) bool {
 	signer := o.signerFpr()
 	b, ok := s.govBursts[guildID][signer]
-	if !ok || !b.ok || time.Since(b.at) > reorderWindow || o.Seq <= b.floor {
+	if !ok || !b.ok || time.Since(b.at) > reorderWindow || o.Seq <= b.floor || o.Seq > b.floor+reorderSlack {
 		return false
 	}
 	for _, h := range s.govOps[guildID] {

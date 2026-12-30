@@ -1693,6 +1693,12 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 		// Not sent yet: its message will arrive with this text.
 		return nil
 	}
+	// An edit that leaves no text and no file (a bot editing an embed-only
+	// message) does not know what the message was: the body it has, which
+	// names it, stays.
+	if shapeText(e.Text) == "" && row.Files == "" && e.Stand == "" {
+		return nil
+	}
 	target, err := r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ID, 0))
 	if err != nil {
 		return err

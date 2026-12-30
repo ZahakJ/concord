@@ -363,7 +363,7 @@ func (m *Message) validate() error {
 			return shapeErr("mentioned role")
 		}
 	}
-	if r := m.Reference; r != nil && (!optSnowflake(r.MessageID) || !optSnowflake(r.ChannelID) || !optSnowflake(r.GuildID)) {
+	if r := m.Reference; r != nil && (r.Type < 0 || r.Type > maxMessageType || !optSnowflake(r.MessageID) || !optSnowflake(r.ChannelID) || !optSnowflake(r.GuildID)) {
 		return shapeErr("message reference")
 	}
 	if len(m.Snapshots) > maxSnapshots {

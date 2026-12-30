@@ -610,7 +610,7 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	for _, at := range m.Attachments {
 		e.Files = append(e.Files, mirror.MediaRef{ID: at.ID, Name: at.Filename, Size: at.Size, URL: at.URL})
 	}
-	forward := m.Reference != nil && m.Reference.Type == refForward
+	forward := len(m.Snapshots) > 0 || (m.Reference != nil && m.Reference.Type == refForward)
 	if forward {
 		e.Text = a.forwarded(m)
 		for _, s := range m.Snapshots {
