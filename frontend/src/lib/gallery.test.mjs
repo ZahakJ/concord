@@ -11,6 +11,7 @@ import {
   VIEW_AHEAD,
   mergePage,
   withoutMessage,
+  afterEdit,
   liveItems,
   nextExpiry,
   columnsFor,
@@ -114,6 +115,10 @@ assert(columnsFor(300) === 3 && columnsFor(500) === 4 && columnsFor(2000) === 6,
   const two = [item("m", at(2026, 1, 3)), { ...item("m", at(2026, 1, 3)), ord: 1 }, item("n", at(2026, 1, 2))];
   eq(withoutMessage(two, "m").map(itemKey), ["n:0"], "a deleted message takes all its items");
   assert(withoutMessage(two, "zz") === two, "an unknown message changes nothing");
+  const pics = [item("m", at(2026, 1, 2), { blobId: "aa" }), item("m", at(2026, 1, 2), { ord: 1, blobId: "bb" }), item("n", at(2026, 1, 1), { blobId: "cc" })];
+  eq(afterEdit(pics, "m", "![image](concord-blob:bb:k)").map((x) => x.blobId), ["bb", "cc"], "an edit takes the picture it dropped, and only that");
+  eq(afterEdit(pics, "m", "").map((x) => x.blobId), ["cc"], "an edit to no pictures takes them all");
+  assert(afterEdit(pics, "m", "bb aa") === pics && afterEdit(pics, "zz", "") === pics, "an edit that keeps them changes nothing");
   const now = 1000;
   const exp = [item("x", at(2026, 1, 3), { expires: 999 }), item("y", at(2026, 1, 2), { expires: 1001 }), item("z", at(2026, 1, 1))];
   eq(liveItems(exp, now).map((x) => x.messageId), ["y", "z"], "an item past its deadline leaves the grid");

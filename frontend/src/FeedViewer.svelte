@@ -14,7 +14,7 @@
   import { api, on } from "./lib/api.js";
   import { loadAttachment, cachedAttachment, copyImageToClipboard, saveImageSrc, unavailableNote } from "./lib/attachments.js";
   import { dataUrlBytes } from "./lib/attachopts.js";
-  import { PAGE, TAB_VISUAL, itemKey, liveItems, nextExpiry, unsignedItem, withoutMessage } from "./lib/gallery.js";
+  import { PAGE, TAB_VISUAL, afterEdit, itemKey, liveItems, nextExpiry, unsignedItem, withoutMessage } from "./lib/gallery.js";
   import { photosOf, walkList, placeIn, wants, frameItem } from "./lib/feedwalk.js";
   import { frameEntry, whenLabel } from "./lib/viewerset.js";
   import { UNSIGNED_LABEL, UNSIGNED_TIP } from "./lib/unsigned.js";
@@ -124,7 +124,9 @@
   onMount(() => {
     locate();
     const offMsg = on("message", (m) => {
-      if (m && m.channelId === channelId && (m.deleted || m.expired)) list = withoutMessage(list, m.id);
+      if (!m || m.channelId !== channelId) return;
+      if (m.deleted || m.expired) list = withoutMessage(list, m.id);
+      else if (m.edited) list = afterEdit(list, m.id, m.content);
     });
     const offHide = on("message-hidden", (h) => {
       if (h && h.channelId === channelId && h.hidden) list = withoutMessage(list, h.messageId);

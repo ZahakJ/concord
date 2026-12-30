@@ -76,7 +76,7 @@ test("a picture in the chat walks through the conversation, both ways", async ({
   await waitFor(async () => (await bashir.rpc("MediaCounts", ch.id)).visual === 47, { timeout: 90000, message: "every picture at Bashir" });
   // The first ones lie further back than Messages reads.
   const all = (await bashir.rpc("MediaPage", ch.id, 1, "", 100)).items;
-  const ids = Object.fromEntries([2, 3, 44].map((i) => [i, all.find((it) => it.desc === `walk ${i}.`).messageId]));
+  const ids = Object.fromEntries([2, 3, 4, 44].map((i) => [i, all.find((it) => it.desc === `walk ${i}.`).messageId]));
   const album = (await bashir.waitForMessage(ch.id, (m) => m.content.includes("the album"))).id;
 
   const b = await bashir.open({ viewport: { width: 1280, height: 800 } });
@@ -136,6 +136,12 @@ test("a picture in the chat walks through the conversation, both ways", async ({
   await alice.rpc("DeleteMessage", ch.id, ids[2]);
   await at(1);
   await page.keyboard.press("ArrowRight");
+  await at(3);
+
+  step("an edit takes the picture on screen out of its message: the next older one");
+  await page.keyboard.press("ArrowRight");
+  await at(4);
+  await alice.rpc("EditMessage", ch.id, ids[4], "only words now", "");
   await at(3);
 
   step("Go to message");

@@ -64,6 +64,12 @@ export function withoutMessage(items, messageId) {
   return out.length === items.length ? items : out;
 }
 
+// afterEdit drops the items an edited message's body no longer holds.
+export function afterEdit(items, messageId, body) {
+  const out = items.filter((it) => it.messageId !== messageId || (body || "").includes(it.blobId));
+  return out.length === items.length ? items : out;
+}
+
 // liveItems drops items whose disappearing deadline (unix seconds) has
 // passed: the core stops listing them, and a grid left open must too.
 export function liveItems(items, nowSec) {
