@@ -37,6 +37,10 @@ function picture(i, w = 160, h = 120) {
 }
 const post = (peer, ch, i, spoiler = false) => peer.rpc("SendAttachment", ch, picture(i), 160, 120, "", spoiler, "", `walk ${i}.`, `walk ${i}.`, "");
 
+// A gallery item's token, covered as a spoiler.
+const coveredToken = (it) =>
+  `![image](concord://attach/v2/${it.blobId}/${it.keys}/${it.subtype}/${it.w}x${it.h}/1//${Buffer.from(it.desc).toString("base64url")})`;
+
 const viewer = (page) => {
   const dlg = page.locator('[role="dialog"][aria-label="Image viewer"]');
   return {
@@ -76,7 +80,7 @@ test("a picture in the chat walks through the conversation, both ways", async ({
   await waitFor(async () => (await bashir.rpc("MediaCounts", ch.id)).visual === 47, { timeout: 90000, message: "every picture at Bashir" });
   // The first ones lie further back than Messages reads.
   const all = (await bashir.rpc("MediaPage", ch.id, 1, "", 100)).items;
-  const ids = Object.fromEntries([2, 3, 4, 44].map((i) => [i, all.find((it) => it.desc === `walk ${i}.`).messageId]));
+  const ids = Object.fromEntries([2, 3, 4, 5, 44].map((i) => [i, all.find((it) => it.desc === `walk ${i}.`).messageId]));
   const album = (await bashir.waitForMessage(ch.id, (m) => m.content.includes("the album"))).id;
 
   const b = await bashir.open({ viewport: { width: 1280, height: 800 } });
@@ -138,9 +142,18 @@ test("a picture in the chat walks through the conversation, both ways", async ({
   await page.keyboard.press("ArrowRight");
   await at(3);
 
-  step("an edit takes the picture on screen out of its message: the next older one");
+  step("an edit covers the picture on screen");
   await page.keyboard.press("ArrowRight");
   await at(4);
+  await page.keyboard.press("ArrowRight");
+  await at(5);
+  await alice.rpc("EditMessage", ch.id, ids[5], coveredToken(all.find((it) => it.messageId === ids[5])), "");
+  await v.dlg.getByRole("button", { name: "Show spoiler" }).waitFor();
+  assert.equal(await v.desc(), "", "its description is covered too");
+  await page.keyboard.press("ArrowLeft");
+  await at(4);
+
+  step("an edit takes the picture on screen out of its message: the next older one");
   await alice.rpc("EditMessage", ch.id, ids[4], "only words now", "");
   await at(3);
 
@@ -150,6 +163,51 @@ test("a picture in the chat walks through the conversation, both ways", async ({
   await waitFor(async () => (await page.locator(`.msg[data-msg-id="${ids[3]}"]`).count()) === 1, { timeout: 30000, message: "its message in the feed" });
   assert.equal(b.errors.length, 0, `page errors: ${b.errors.join(" | ")}`);
 }, { timeout: 300000 });
+
+test("what changes while the older pictures are on their way counts when they arrive", async ({ world, assert, step, waitFor }) => {
+  const [alice, bashir] = await world.peers(2);
+  const g = await world.guild({ name: "Late", members: [alice, bashir] });
+  const ch = g.allChannels[0];
+  for (const i of [1, 2, 3, 4]) await post(alice, ch.id, i);
+  await waitFor(async () => (await bashir.rpc("MediaCounts", ch.id)).visual === 4, { timeout: 60000, message: "every picture at Bashir" });
+  const all = (await bashir.rpc("MediaPage", ch.id, 1, "", 10)).items;
+  const pic = (i) => all.find((it) => it.desc === `walk ${i}.`);
+  const b = await bashir.open({ viewport: { width: 1280, height: 800 } });
+  await b.openChannel(ch.name, "Late");
+  await b.settled();
+  const page = b.page;
+  const v = viewer(page);
+  const at = (i) => waitFor(async () => (await v.desc()) === `walk ${i}.` && (await v.drawn()), { timeout: 20000, message: `picture ${i} on screen` });
+  let release;
+  const held = new Promise((ok) => (release = ok));
+  let read = 0;
+  await page.route(/\/rpc$/, async (route) => {
+    if (route.request().postDataJSON()?.method !== "MediaPage") return route.continue();
+    const answer = await route.fetch(); // read now, handed over later
+    read++;
+    await held;
+    await route.fulfill({ response: answer });
+  });
+
+  step("the older pictures are read, not yet here: one is deleted, one covered");
+  await frame(page, pic(4).messageId).click();
+  await at(4);
+  await waitFor(() => read > 0, { message: "the older pictures to be read" });
+  await alice.rpc("DeleteMessage", ch.id, pic(3).messageId);
+  await alice.rpc("EditMessage", ch.id, pic(2).messageId, coveredToken(pic(2)), "");
+  await waitFor(async () => (await frame(page, pic(3).messageId).count()) === 0, { message: "the deleted picture to leave the feed" });
+  await page.locator(`.msg[data-msg-id="${pic(2).messageId}"] .spoiler-tag`).waitFor();
+  release();
+
+  step("neither comes back as it was");
+  await waitFor(async () => !(await v.dlg.getByRole("button", { name: "Previous" }).isDisabled()), { message: "older pictures to join" });
+  await page.keyboard.press("ArrowLeft");
+  await v.dlg.getByRole("button", { name: "Show spoiler" }).waitFor();
+  assert.equal(await v.desc(), "", "the covered one tells nothing");
+  await page.keyboard.press("ArrowLeft");
+  await at(1);
+  assert.equal(b.errors.length, 0, `page errors: ${b.errors.join(" | ")}`);
+});
 
 test("phone: a swipe right in the chat's viewer goes to the older picture", async ({ world, assert, step, waitFor }) => {
   const [alice, bashir] = await world.peers(2);

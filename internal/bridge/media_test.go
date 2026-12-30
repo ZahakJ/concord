@@ -76,7 +76,7 @@ func TestMediaFindAndNewerWalkWithoutBlockedSenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE messages SET sender = ? WHERE id = ?`, mallory, third.MessageID); err != nil {
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000; UPDATE messages SET sender = ? WHERE id = ?`, mallory, third.MessageID); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

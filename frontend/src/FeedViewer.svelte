@@ -14,8 +14,8 @@
   import { api, on } from "./lib/api.js";
   import { loadAttachment, cachedAttachment, copyImageToClipboard, saveImageSrc, unavailableNote } from "./lib/attachments.js";
   import { dataUrlBytes } from "./lib/attachopts.js";
-  import { PAGE, TAB_VISUAL, afterEdit, itemKey, liveItems, nextExpiry, unsignedItem, withoutMessage } from "./lib/gallery.js";
-  import { photosOf, walkList, placeIn, wants, frameItem } from "./lib/feedwalk.js";
+  import { PAGE, TAB_VISUAL, itemKey, liveItems, nextExpiry, unsignedItem } from "./lib/gallery.js";
+  import { photosOf, walkList, asNow, placeIn, wants, frameItem } from "./lib/feedwalk.js";
   import { frameEntry, whenLabel } from "./lib/viewerset.js";
   import { UNSIGNED_LABEL, UNSIGNED_TIP } from "./lib/unsigned.js";
   import { S, flash, openContextMenu, nameFor, fmtClock, jumpToMessage, jumpToArchived } from "./lib/state.svelte.js";
@@ -33,13 +33,15 @@
   for (const el of frames) {
     const e = frameEntry(el);
     if (!e) continue;
-    own.set(e.tok.blobId, { el, thumb: e.src, covered: e.covered });
+    own.set(e.tok.blobId, { el, thumb: e.src, uncovered: !!e.tok.spoiler && !e.covered });
     first.push(frameItem(channelId, messageId, e));
   }
 
   // ---- the walk ----
   let list = $state.raw(first);
   let cur = $state.raw(first[Math.min(startAt, first.length - 1)] || null);
+  // What happened to messages here since the viewer opened (asNow).
+  const changed = new Map();
   // Set once the core has placed the message: its id in the gallery (an
   // archived message has one of its own there).
   let homeId = $state("");
@@ -69,7 +71,7 @@
       ]);
       if (closed) return;
       const id = place.item.messageId;
-      const whole = walkList(photosOf(o), place.item, photosOf(n));
+      const whole = asNow(walkList(photosOf(o), place.item, photosOf(n)), changed);
       // The person may have stepped on meanwhile: stay on that picture.
       const here = whole.find((it) => it.messageId === id && it.blobId === cur.blobId);
       if (!here) return;
@@ -89,12 +91,12 @@
       if (older) {
         const p = await api.mediaPage(channelId, TAB_VISUAL, olderNext, PAGE);
         if (closed) return;
-        list = photosOf(p).reverse().concat(list);
+        list = asNow(photosOf(p), changed).reverse().concat(list);
         olderNext = p?.next || "";
       } else {
         const p = await api.mediaNewer(channelId, TAB_VISUAL, newerNext, PAGE);
         if (closed) return;
-        list = list.concat(photosOf(p));
+        list = list.concat(asNow(photosOf(p), changed));
         newerNext = p?.next || "";
       }
     } catch {
@@ -121,15 +123,21 @@
     }, Math.min(2 ** 31 - 1, Math.max(0, due * 1000 - Date.now()) + 50));
     return () => clearTimeout(t);
   });
+  function change(id, body) {
+    changed.set(id, body);
+    list = asNow(list, changed);
+  }
   onMount(() => {
     locate();
     const offMsg = on("message", (m) => {
       if (!m || m.channelId !== channelId) return;
-      if (m.deleted || m.expired) list = withoutMessage(list, m.id);
-      else if (m.edited) list = afterEdit(list, m.id, m.content);
+      if (m.deleted || m.expired) change(m.id, null);
+      else if (m.edited && changed.get(m.id) !== null) change(m.id, m.content || "");
     });
     const offHide = on("message-hidden", (h) => {
-      if (h && h.channelId === channelId && h.hidden) list = withoutMessage(list, h.messageId);
+      if (!h || h.channelId !== channelId) return;
+      if (h.hidden) change(h.messageId, null);
+      else changed.delete(h.messageId);
     });
     return () => {
       closed = true;
@@ -154,7 +162,9 @@
   const key = $derived(!item ? "" : mine ? `own:${item.blobId}` : itemKey(item));
   let full = $state.raw({ key: "", src: "", err: "" });
   let revealed = $state(new Set());
-  const covered = $derived(!!item?.spoiler && !revealed.has(key) && (mine ? mine.covered : true));
+  // Uncovered in the row counts here too. A picture the sender covers while the
+  // viewer is open was never uncovered by the person.
+  const covered = $derived(!!item?.spoiler && !revealed.has(key) && !mine?.uncovered);
   $effect(() => {
     const k = key;
     if (!k) return;
