@@ -13,4 +13,7 @@ assert.equal(dayLabel(new Date(2025, 10, 3).toDateString(), now, L), "3 November
 assert.equal(dayLabel(new Date(2025, 11, 31).toDateString(), new Date(2026, 0, 2), L), "Wednesday");
 assert.equal(dayLabel(new Date(2024, 1, 29).toDateString(), now, L), "29 February 2024");
 assert.equal(dayLabel("not a date", now, L), "");
+// In a feed that spans years, this year's dates carry the year too.
+assert.equal(dayLabel(new Date(2026, 9, 3).toDateString(), now, L, true), "3 October 2026");
+assert.equal(dayLabel(new Date(2026, 10, 10).toDateString(), now, L, true), "Today");
 console.log("daylabel ok");

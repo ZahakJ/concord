@@ -1182,6 +1182,11 @@ func (b *Bridge) Login(passphrase string) error {
 		}
 		return nil
 	}
+	// No account here yet: this unlock creates one, and its passphrase is
+	// held to the floor. An existing account is never asked.
+	if appsvc.WouldCreateAccount(dataDir) && utf8.RuneCountInString(passphrase) < MinNewPassphrase {
+		return shortPassphrase()
+	}
 	if err := b.startLocked(appsvc.Config{DataDir: dataDir, Passphrase: passphrase}); err != nil {
 		return err
 	}

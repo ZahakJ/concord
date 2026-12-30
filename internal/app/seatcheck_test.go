@@ -897,6 +897,12 @@ func TestAnAccountSeenSigningHasNoUnsignedDeletes(t *testing.T) {
 		ls := leavesWith(member, gid, owner.myCredential)
 		return len(ls) == 1 && bytes.Equal(ls[0].Key, other)
 	}, "setup: the member did not apply the removal")
+	// The flags are recomputed just after the tree changes; until then the
+	// lone leaf still wears the flag the two leaves under one key earned,
+	// and checking at once failed whenever the audit ran late.
+	for end := time.Now().Add(5 * time.Second); member.keyFlagged(g.ID, other) && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
 	if member.keyFlagged(g.ID, other) {
 		t.Fatalf("setup: the lone leaf is flagged with loss of authority: %+v", member.SeatFlags(g.ID))
 	}

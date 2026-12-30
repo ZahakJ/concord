@@ -696,12 +696,22 @@
     }
     let lastM = null;
     let first = true;
+    let carryDay = false;
     for (const row of rows) {
       const m = row.m;
+      // A channel made to hold an archive or a mirror announced itself on the
+      // day of the import, under years of older history: "created this
+      // channel · Today" at the bottom of a 2019 archive. The core no longer
+      // posts it there; one posted before that is not drawn, nor its day.
+      if (arcChan && m.kind === "system" && m.content === "created this channel") {
+        carryDay ||= row.newDay;
+        continue;
+      }
       // The seam already names its day: a "Today" rule straight under "The
       // move began on 17 December" was two rules for one day (walkthrough
       // 023). The first live day is drawn only when it is another day.
-      if (row.newDay && !(first && seamDay && row.day === seamDay)) out.push({ k: `d:${m.id}`, t: "day", day: row.day });
+      if ((row.newDay || carryDay) && !(first && seamDay && row.day === seamDay)) out.push({ k: `d:${m.id}`, t: "day", day: row.day });
+      carryDay = false;
       first = false;
       if (m.id === newLineId) out.push({ k: "new", t: "new" });
       // A join/create notice in a DM draws nothing at all (noise in a 1:1), and
@@ -1614,7 +1624,12 @@
     }
   }
 
-  const fmtDay = (day) => dayLabel(day, new Date(), appLocale());
+  // A feed reaching back past this year writes the year on every date.
+  const spansYears = $derived.by(() => {
+    const first = items.find((x) => x.t === "arcday" || x.t === "day");
+    return !!first && new Date(first.day).getFullYear() !== new Date().getFullYear();
+  });
+  const fmtDay = (day) => dayLabel(day, new Date(), appLocale(), spansYears);
   const sysNameFor = (f) => {
     const n = nameFor(f);
     return f && n === f.slice(0, 9) && !memberByFpr(f) ? "A former member" : n;

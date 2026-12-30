@@ -9,7 +9,9 @@
 // It sets NO minimum and blocks nothing. The field it decorates already accepts
 // whatever is typed, deliberately: a floor imposed here would strand every
 // account whose passphrase was chosen before the floor existed, and the app has
-// no way to ask those people to change it. This is a mirror, not a gate.
+// no way to ask those people to change it. This is a mirror, not a gate. (The
+// core refuses a NEW account under 8 characters, bridge.MinNewPassphrase;
+// existing accounts are never asked.)
 //
 // The model is a rough entropy estimate, not a dictionary check:
 //   • length dominates, because for a passphrase it genuinely does — four

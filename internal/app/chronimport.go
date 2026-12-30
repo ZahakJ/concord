@@ -798,7 +798,7 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 			if err != nil {
 				return nil, res, err
 			}
-			ch, err := s.CreateChannel(guildID, d.name, d.ctype, catID)
+			ch, err := s.createChannelWithID(guildID, domain.NewID(), d.name, d.ctype, catID, false)
 			if err != nil {
 				return nil, res, fmt.Errorf("app: could not create the channel %q: %w", d.name, err)
 			}

@@ -14,7 +14,12 @@ const DAY = 86400000;
 // written as the rest of Concord writes one, "18 May 2021": the divider
 // alone followed the system's "May 18, 2021", and a screen with the move
 // record or the seam on it carried two date formats (walkthrough 016).
-export function dayLabel(day, now = new Date(), locale = numLocale() || "en-GB") {
+//
+// withYear writes the year on every date, this year's too: a feed that holds
+// more than one year (an imported archive) read "18 May" for this May right
+// under "3 June 2025", and the reader could not tell this May from a later
+// year's.
+export function dayLabel(day, now = new Date(), locale = numLocale() || "en-GB", withYear = false) {
   const d = new Date(day);
   if (isNaN(d)) return "";
   const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -23,6 +28,6 @@ export function dayLabel(day, now = new Date(), locale = numLocale() || "en-GB")
   if (diff === 1) return "Yesterday";
   if (diff > 1 && diff < 7) return d.toLocaleDateString(locale, { weekday: "long" });
   const opts = { day: "numeric", month: "long" };
-  if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+  if (withYear || d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
   return d.toLocaleDateString(locale, opts);
 }

@@ -125,7 +125,7 @@ func TestBridgeRestoreOverExistingBranches(t *testing.T) {
 // A locked core says WHY it is locked, so a window can tell a restart from an
 // unlink without reading an error message.
 func TestBridgeSessionStateReasons(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	if v := b.SessionState(); v.Unlocked || v.Reason != LockSignedOut || !v.HasIdentity {
 		t.Fatalf("after sign-out: %+v", v)
 	}
@@ -139,7 +139,7 @@ func TestBridgeSessionStateReasons(t *testing.T) {
 	if code, _ := codeOf(err); code != CodeLocked {
 		t.Fatalf("locked call: %v (code %q)", err, code)
 	}
-	if err := fresh.Login("pw"); err != nil {
+	if err := fresh.Login("pw-pw-pw-pw"); err != nil {
 		t.Fatal(err)
 	}
 	if v := fresh.SessionState(); !v.Unlocked || v.Reason != "" {
@@ -184,7 +184,7 @@ func TestBridgeChangePassphrase(t *testing.T) {
 // account than the one it seals tells the user once, through the Login
 // result; the next unlock, after the correction, is quiet.
 func TestLoginSaysOnceThatTheKeystoreLabelWasAltered(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	ks, err := appsvc.KeystorePath()
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestLoginSaysOnceThatTheKeystoreLabelWasAltered(t *testing.T) {
 	if err := os.WriteFile(ks, out, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	notice, err := b.Dispatch("Login", rawArgs("pw"))
+	notice, err := b.Dispatch("Login", rawArgs("pw-pw-pw-pw"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestLoginSaysOnceThatTheKeystoreLabelWasAltered(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	_ = b.Logout()
-	if notice, err := b.Dispatch("Login", rawArgs("pw")); err != nil || notice != "" {
+	if notice, err := b.Dispatch("Login", rawArgs("pw-pw-pw-pw")); err != nil || notice != "" {
 		t.Fatalf("second unlock: %q, %v; want no notice", notice, err)
 	}
 }
@@ -231,7 +231,7 @@ func TestLoginSaysOnceThatTheKeystoreLabelWasAltered(t *testing.T) {
 // but its data has not: returns the keystore's bytes, to put back later.
 func lostKeystore(t *testing.T) (b *Bridge, ks string, saved []byte) {
 	t.Helper()
-	b, _ = newLockedDevice(t, "pw", "Ada")
+	b, _ = newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	ks, _ = appsvc.KeystorePath()
 	saved, err := os.ReadFile(ks)
 	if err != nil {
@@ -250,7 +250,7 @@ func adaIsBack(t *testing.T, b *Bridge, ks string, saved []byte) {
 	if err := os.WriteFile(ks, saved, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Login("pw"); err != nil {
+	if err := b.Login("pw-pw-pw-pw"); err != nil {
 		t.Fatal(err)
 	}
 	svc, _ := b.service()
@@ -323,7 +323,7 @@ func TestServiceStartingMidCopyDeletesNothing(t *testing.T) {
 // file does) has nobody to return the altered-account notice to: it is
 // logged, and still returned by the next Login through the UI.
 func TestHeadlessUnlockLogsTheNoticeAndKeepsItForTheUI(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	ks, _ := appsvc.KeystorePath()
 	raw, _ := os.ReadFile(ks)
 	var env map[string]json.RawMessage
@@ -338,13 +338,13 @@ func TestHeadlessUnlockLogsTheNoticeAndKeepsItForTheUI(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	if err := b.Login("pw"); err != nil { // headless
+	if err := b.Login("pw-pw-pw-pw"); err != nil { // headless
 		t.Fatal(err)
 	}
 	if !strings.Contains(logged.String(), "had been altered") {
 		t.Fatalf("a headless unlock did not log the notice: %q", logged.String())
 	}
-	notice, err := b.Dispatch("Login", rawArgs("pw")) // the UI attaching later
+	notice, err := b.Dispatch("Login", rawArgs("pw-pw-pw-pw")) // the UI attaching later
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestARecordedEraseAuthorisesNothing(t *testing.T) {
 // or with anything else, deletes nothing.
 func TestStartOverRefusesWithoutTheTypedWord(t *testing.T) {
 	for _, keystoreLost := range []bool{true, false} {
-		b, _ := newLockedDevice(t, "pw", "Ada")
+		b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 		ks, _ := appsvc.KeystorePath()
 		if keystoreLost {
 			_ = os.Remove(ks)
@@ -438,7 +438,7 @@ func TestStartOverRefusesWithoutTheTypedWord(t *testing.T) {
 // different account), the stale page erases nothing. The ticket is single
 // use, and a start over is refused while an account is open even with one.
 func TestStartOverIsBoundToWhatTheScreenShowed(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	dir, _ := appsvc.DataDir()
 	db := filepath.Join(dir, "concord.db")
 	view, err := b.BeginStartOver()
@@ -465,7 +465,7 @@ func TestStartOverIsBoundToWhatTheScreenShowed(t *testing.T) {
 	}
 	// Unlocked: refused even with a valid ticket and the word.
 	_ = os.Remove(db)
-	if err := b.Login("pw"); err != nil {
+	if err := b.Login("pw-pw-pw-pw"); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.ResetIdentity(again.Ticket, "ERASE"); err == nil {
@@ -488,7 +488,7 @@ func TestStartOverIsBoundToWhatTheScreenShowed(t *testing.T) {
 // failed (here the keystore cannot be removed, so nothing changed) cannot
 // be retried on the same ticket.
 func TestAStartOverTicketIsSpentOnUse(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	ks, _ := appsvc.KeystorePath()
 	_ = os.Remove(ks)
 	if err := os.MkdirAll(filepath.Join(ks, "held"), 0o700); err != nil {
@@ -516,7 +516,7 @@ func TestAStartOverTicketIsSpentOnUse(t *testing.T) {
 // A start-over ticket expires, and is bound to the keystore as well as the
 // data: either refuses the erase and deletes nothing.
 func TestAStartOverTicketExpiresAndCoversTheKeystore(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	ks, _ := appsvc.KeystorePath()
 	dir, _ := appsvc.DataDir()
 	db := filepath.Join(dir, "concord.db")
@@ -534,7 +534,7 @@ func TestAStartOverTicketExpiresAndCoversTheKeystore(t *testing.T) {
 	}
 
 	view, _ = b.BeginStartOver()
-	if err := identity.ChangePassphrase(ks, "pw", "changed"); err != nil {
+	if err := identity.ChangePassphrase(ks, "pw-pw-pw-pw", "changed"); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := codeOf(b.ResetIdentity(view.Ticket, "ERASE")); code != CodeConfirmStale {
@@ -551,11 +551,11 @@ func TestAStartOverTicketExpiresAndCoversTheKeystore(t *testing.T) {
 // The start-over confirmation is the lock screen's: it cannot be opened
 // while an account is open, and an unlock ends one opened before it.
 func TestStartOverBelongsToTheLockScreen(t *testing.T) {
-	b, _ := newLockedDevice(t, "pw", "Ada")
+	b, _ := newLockedDevice(t, "pw-pw-pw-pw", "Ada")
 	if _, err := b.BeginStartOver(); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Login("pw"); err != nil {
+	if err := b.Login("pw-pw-pw-pw"); err != nil {
 		t.Fatal(err)
 	}
 	b.mu.Lock()

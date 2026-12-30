@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 
@@ -29,6 +30,7 @@ const (
 	CodeLocked              = "locked"                // no unlocked session; ask SessionState why
 	CodeReplaceRefused      = "replace-refused"       // would erase the account on this device; detail says whose
 	CodeWrongPassphrase     = "wrong-passphrase"      // the passphrase does not open this device's keystore
+	CodePassphraseShort     = "passphrase-short"      // a new account's passphrase is under MinNewPassphrase characters
 	CodeErasePending        = "erase-pending"         // erased; the keystore file itself goes at the next chance (not a failure)
 	CodeDataWithoutKeystore = "data-without-keystore" // an account's data but no keystore: restore or start over; nothing was created
 	CodeDeviceUnlinked      = "device-unlinked"       // the start finished erasing a device its account unlinked
@@ -232,6 +234,15 @@ func (b *Bridge) ChangePassphrase(current, next string) error {
 		return err
 	}
 	return nil
+}
+
+// MinNewPassphrase is the fewest characters a new account's passphrase may
+// have. Only a new account is held to it: an account made before the floor
+// existed keeps opening with the passphrase it has.
+const MinNewPassphrase = 8
+
+func shortPassphrase() error {
+	return &CodedError{Code: CodePassphraseShort, Msg: fmt.Sprintf("a new account's passphrase needs at least %d characters", MinNewPassphrase)}
 }
 
 func wrongPassphrase() error {

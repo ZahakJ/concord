@@ -122,7 +122,9 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
       label: status ? `Mirror offline · ${ago(age)}` : "Mirror offline",
       tip: status
         ? `The computer that runs the mirror has been off since ${clock(status.at)}. Nothing is lost; messages will appear when it is back.`
-        : "The mirror has not started yet. Messages from Discord will appear when it does.",
+        : startedAt(policy)
+          ? "The computer that runs the mirror has not reported since the mirror started. Nothing is lost; messages will appear when it does."
+          : "The mirror has not started yet. Messages from Discord will appear when it does.",
     };
   }
   if (status.state === "problem") {
@@ -245,7 +247,9 @@ export function headerLine(policy, status, channelId, nowMs, ownerName = "The ow
     case "paused":
       return policy.pausedAt ? `Paused by ${ownerName} on ${longDay(policy.pausedAt, false)}.` : `Paused by ${ownerName}.`;
     case "offline":
-      return status ? `The copy is ${longAgo(nowMs - status.at * 1000)} behind.` : "The copy has not started yet.";
+      // No report at all: "not started" only when nothing says it started.
+      if (status) return `The copy is ${longAgo(nowMs - status.at * 1000)} behind.`;
+      return startedAt(policy) ? "The copy has not reported since it started." : "The copy has not started yet.";
     case "catching":
       return "The copy is catching up.";
     case "waiting":

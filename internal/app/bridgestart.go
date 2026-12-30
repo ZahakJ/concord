@@ -339,7 +339,7 @@ func (s *Service) bridgeRoomChannel(guildID, id, name, kind string, tags []strin
 	})
 	s.mu.RUnlock()
 	if have == nil {
-		if _, err := s.createChannelWithID(guildID, id, name, ctype, ""); err != nil {
+		if _, err := s.createChannelWithID(guildID, id, name, ctype, "", false); err != nil {
 			return err
 		}
 		if ctype == "forum" {

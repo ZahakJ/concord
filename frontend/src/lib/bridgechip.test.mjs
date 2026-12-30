@@ -94,6 +94,9 @@ assert.equal(twoWayNote(policy({ state: "off" }), "c2", "general"), "");
 // that names no other service (MIGRATION-DISCORD 2.18).
 assert.equal(headerLine(policy(), status(60_000), "c1", now), "", "a live copy says nothing");
 assert.equal(headerLine(policy(), status(2 * 3600_000), "c1", now), "The copy is 2 hours behind.");
+// A mirror that started and has not reported is not one that never started.
+assert.equal(headerLine(policy(), null, "c1", now), "The copy has not reported since it started.");
+assert.equal(headerLine(policy({ rooms: [{ channel: "c1", remote: "1", mode: "mirror", since: 0 }] }), null, "c1", now), "The copy has not started yet.");
 assert.equal(headerLine(policy({ state: "paused", pausedAt: sec(Date.UTC(2026, 11, 14, 9)) }), status(0), "c1", now, "Avicenna"), "Paused by Avicenna on 14 December.");
 assert.equal(headerLine(policy({ state: "off", offAt: sec(Date.UTC(2027, 0, 2, 9)) }), status(0), "c1", now), "", "an ended mirror's header says nothing");
 assert.equal(headerLine(policy(), status(0), "c3", now), "", "nor does an ended room's");

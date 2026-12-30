@@ -3727,13 +3727,15 @@ func (s *Service) SetNickname(guildID, nick string) error {
 // the other members so they add it too. ctype is "" (text), "voice", or
 // "announcement"; category is a category ID or "".
 func (s *Service) CreateChannel(guildID, name, ctype, category string) (domain.Channel, error) {
-	return s.createChannelWithID(guildID, domain.NewID(), name, ctype, category)
+	return s.createChannelWithID(guildID, domain.NewID(), name, ctype, category, true)
 }
 
 // createChannelWithID is CreateChannel under a given id: the bridge's rooms
 // take derived ids (bridgeChannelID), so two of the owner's devices adding
-// the same Discord channel make one channel, not two.
-func (s *Service) createChannelWithID(guildID, id, name, ctype, category string) (domain.Channel, error) {
+// the same Discord channel make one channel, not two. notice posts the
+// "created this channel" line; a channel made to hold an import or a mirror
+// posts none, since its history is older than the line would say.
+func (s *Service) createChannelWithID(guildID, id, name, ctype, category string, notice bool) (domain.Channel, error) {
 	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
 		return domain.Channel{}, err
 	}
@@ -3788,7 +3790,7 @@ func (s *Service) createChannelWithID(guildID, id, name, ctype, category string)
 	s.logChannelOp(guildID, "channel_create", ch.ID, ch.Name)
 	// Note the creation in the new channel itself (text channels only — voice
 	// channels have no chat feed).
-	if ch.ChannelType() != "voice" {
+	if notice && ch.ChannelType() != "voice" {
 		s.sendSystem(ch.ID, "created this channel")
 	}
 	return ch, nil

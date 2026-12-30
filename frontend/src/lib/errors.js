@@ -58,6 +58,7 @@ const BY_CODE = {
   // The sentence says both, so somebody sure of their passphrase is not
   // left assuming they misremembered it before choosing the recovery path.
   "wrong-passphrase": WRONG_PASSPHRASE,
+  "passphrase-short": "Choose a passphrase of at least 8 characters. It is the only lock on your account.",
   // Only the lock screen gets this one, and it already says above the error
   // what the device holds and what each choice does; the core's sentence
   // repeats that, so the error keeps just what happened.
@@ -162,7 +163,7 @@ const KNOWN = [
 // and is announced as invalid: "pass", "phrase" or "code", or "" when it is
 // about none of them.
 export function errorField(msg) {
-  if (msg?.code === "wrong-passphrase") return "pass";
+  if (msg?.code === "wrong-passphrase" || msg?.code === "passphrase-short") return "pass";
   const text = String(msg?.message ?? msg ?? "").replace(GO_PREFIX, "").trim();
   for (const [re, field] of KNOWN) if (re.test(text)) return field;
   return "";
