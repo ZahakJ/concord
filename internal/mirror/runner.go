@@ -1683,15 +1683,23 @@ func eventText(e Event) string {
 	return shapeText(text + "\n" + e.Card)
 }
 
-// heldFiles is the file lines of a body that was sent: what follows its text.
-// The body may have been sent before a link's preview arrived, and then it
-// starts with the words alone.
+// heldFiles is the file lines of a body that was sent: the lines at its end that
+// the bridge wrote for files. What comes before them may differ from the message
+// as it reads now, for a link's preview can come, change or go after the send, and
+// a card taken for a file line would stand under every later edit. The words are
+// taken off first when they are still there, as they can end in a line that looks
+// like one.
 func heldFiles(held, text, words string) string {
 	rest, ok := strings.CutPrefix(held, text)
 	if !ok {
 		rest = strings.TrimPrefix(held, words)
 	}
-	return strings.TrimPrefix(rest, "\n")
+	lines := strings.Split(rest, "\n")
+	i := len(lines)
+	for i > 0 && fileLine.MatchString(lines[i-1]) {
+		i--
+	}
+	return strings.Join(lines[i:], "\n")
 }
 
 // editedMS is the event's edit time in unix milliseconds, 0 for none.
@@ -1757,16 +1765,25 @@ func (r *Runner) applyPreview(rm *room, e Event, row store.MirrorSentRow) error 
 	// Not held: passed over. Empty: deleted here.
 	held, ok := r.core.MessageContent(target)
 	body := joinBody(eventText(e), row.Files, e.Stand)
-	if !ok || held == "" || held == body {
+	if !ok || held == "" || unsigned(held) == unsigned(body) {
 		return nil
 	}
 	// One preview, one edit: there is no edit time to tell two apart by.
-	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, body)
+	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, unsigned(body))
 	if err := r.core.EditMessage(rm.channel, target, body, "", sendID); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
 		return err
 	}
 	return nil
 }
+
+// linkSignature is what Discord's file hosts put after an address: when it was
+// signed, when it ends, and the signature.
+var linkSignature = regexp.MustCompile(`[?&](?:(?:ex|is)=[0-9a-f]{8,}|hm=[0-9a-f]{64})`)
+
+// unsigned is a body to compare with another. Discord signs the address of a file
+// anew each time it delivers it, and that alone is no change to the message. The
+// body that is sent keeps the signature, as the link does not open without it.
+func unsigned(body string) string { return linkSignature.ReplaceAllString(body, "") }
 
 // applyDelete deletes a message that was sent, and tombstones one that was
 // not yet, so it never is.

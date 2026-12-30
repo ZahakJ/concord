@@ -17,6 +17,8 @@ const (
 	maxCards      = 10 // Discord's limits on what one message shows
 	maxCardFields = 25
 	maxCardFiles  = 10
+	maxStickers   = 3
+	maxStickerLen = 30 // characters in a sticker's name
 	// maxCardText is how many characters all the cards of one message may
 	// take, addresses included: what Discord lets their words come to.
 	maxCardText = 6000
@@ -66,6 +68,19 @@ func cards(content string, embeds []discord.Embed) []discord.Embed {
 		if out = append(out, e); len(out) == maxCards {
 			break
 		}
+	}
+	return out
+}
+
+// stickers are a message's stickers within Discord's limits: their names stand
+// outside the cap on the cards.
+func stickers(ss []discord.Sticker) []discord.Sticker {
+	var out []discord.Sticker
+	for _, s := range ss[:min(len(ss), maxStickers)] {
+		if rs := []rune(s.Name); len(rs) > maxStickerLen {
+			s.Name = string(rs[:maxStickerLen])
+		}
+		out = append(out, s)
 	}
 	return out
 }

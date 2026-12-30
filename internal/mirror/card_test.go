@@ -1,9 +1,16 @@
 package mirror
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ZahakJ/concord/internal/app"
 )
 
 func withCard(e Event, card string) Event {
@@ -133,15 +140,23 @@ func TestRecheckLeavesOldMessagesAlone(t *testing.T) {
 }
 
 // A send repeated after a crash reads the message again, and the preview may
-// have come in between: the file lines are still only the file lines.
+// have come, changed or gone in between: the file lines are still only the file
+// lines.
 func TestHeldFiles(t *testing.T) {
-	const file = "[file](concord://file/v1/x)"
+	const file, said = "[file](concord://file/v1/x)", "*`a.png` was not mirrored.*"
 	for _, c := range []struct{ held, text, words, want string }{
 		{"look\n" + file, "look", "look", file},
 		{"look\n> **A**\n" + file, "look\n> **A**", "look", file},
 		{"look\n" + file, "look\n> **A**", "look", file},
 		{file, "> **A**", "", file},
 		{"look", "look\n> **A**", "look", ""},
+		{"look\n> **A**\n" + file, "look\n> **B**", "look", file},
+		{"look\n> **A**\n" + file, "look", "look", file},
+		{"> **A**\n" + file, "", "", file},
+		{"> **A**\n" + file, "> **B**", "", file},
+		{"look\n" + file, "looks", "looks", file},
+		{"look\n> **A**", "other", "other", ""},
+		{said + "\n" + file, said, said, file},
 	} {
 		if got := heldFiles(c.held, c.text, c.words); got != c.want {
 			t.Errorf("%q: %q, want %q", c.held, got, c.want)
@@ -183,5 +198,124 @@ func TestInlinePictureIsBroken(t *testing.T) {
 		if got := eventText(withCard(msg(1, ""), "> "+in)); got != "> "+want {
 			t.Errorf("in a card: %q", got)
 		}
+	}
+}
+
+// Every line files can write is one heldFiles finds again.
+func TestFileLine(t *testing.T) {
+	big := bytes.Repeat([]byte("x"), 3<<20)
+	for _, c := range []struct {
+		name  string
+		lim   Limits
+		seal  error
+		files []MediaRef
+		want  string
+	}{
+		{"sealed", Limits{}, nil, []MediaRef{ref("ok", "a.txt", 1)}, "[file](concord://file/v1/"},
+		{"announced over the cap", Limits{PerFile: 2 << 20}, nil, []MediaRef{ref("big", "a.bin", 3<<20)}, "(3 MB)"},
+		{"over the cap", Limits{PerFile: 2 << 20}, nil, []MediaRef{ref("big", "a.bin", 1)}, "limit for mirrored files"},
+		{"over the day", Limits{Daily: 1 << 20}, nil, []MediaRef{ref("big", "a.bin", 3<<20)}, "today's limit"},
+		{"over the share", Limits{Share: 1 << 20}, nil, []MediaRef{ref("big", "a.bin", 3<<20)}, "author's share"},
+		{"disk full", Limits{}, syscall.ENOSPC, []MediaRef{ref("ok", "a.txt", 1)}, "disk is full"},
+		{"refused", Limits{}, app.ErrMirrorFileRefused, []MediaRef{ref("ok", "a.txt", 1)}, "was not mirrored.*"},
+		{"failed", Limits{}, errors.New("odd"), []MediaRef{ref("ok", "a.txt", 1)}, "was not mirrored yet.*"},
+		{"one too many", Limits{}, nil, slices.Repeat([]MediaRef{ref("ok", "a.txt", 1)}, maxFiles+1), "*1 more file was"},
+		{"too many", Limits{}, nil, slices.Repeat([]MediaRef{ref("ok", "a.txt", 1)}, maxFiles+2), "*2 more files were"},
+	} {
+		w := newWorld(t)
+		w.net.files["https://cdn.example/ok"], w.net.files["https://cdn.example/big"] = []byte("x"), big
+		w.core.sealErr = c.seal
+		runFiles(t, w, c.lim, withFiles(1, "", c.files...))
+		got := w.core.find(mid(1)).content
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q", c.name, got)
+		}
+		for _, l := range strings.Split(got, "\n") {
+			if !fileLine.MatchString(l) {
+				t.Errorf("%s: not found again: %q", c.name, l)
+			}
+		}
+	}
+	if l := "![image](concord://attach/v1/ab12/k-_=/png/640x480)"; !fileLine.MatchString(l) {
+		t.Errorf("not found again: %q", l)
+	}
+	for _, l := range []string{"", "> **A**", "> [file](concord://file/v1/x)", "[file](https://a.example/)", "look"} {
+		if fileLine.MatchString(l) {
+			t.Errorf("taken for a file: %q", l)
+		}
+	}
+}
+
+// The preview changed while the bridge was down between a send and its commit.
+// The old card must not be kept as a file and stand under every edit after.
+func TestReplayDoesNotKeepOldCard(t *testing.T) {
+	w := newWorld(t)
+	w.net.files["https://cdn.example/f1"] = []byte("x")
+	e := withCard(withFiles(1, "look", ref("f1", "a.txt", 1)), "> **Old**")
+	r := w.runner(t)
+	r.afterSend = func(Event) error { return errors.New("stopped here") }
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
+		t.Fatal(err)
+	}
+	stop := start(t, r)
+	w.net.post(e)
+	w.net.live(e)
+	eventually(t, "the send", func() bool { return w.core.find(mid(1)) != nil })
+	_ = stop()
+	if c := w.cursor(t); c != mid(0) {
+		t.Fatalf("committed: %s", c)
+	}
+	w.net.remove(tRemote, mid(1))
+	w.net.post(withCard(e, "> **New**"))
+	start(t, w.runner(t))
+	eventually(t, "the replay", func() bool { return w.cursor(t) == mid(1) })
+	const file = "[file](concord://file/v1/blob1/a.txt)"
+	if row, ok, _ := w.st.MirrorSent(tGuild, "discord", mid(1)); !ok || row.Files != file {
+		t.Fatalf("file lines %q", row.Files)
+	}
+	ed := withCard(e, "> **New**")
+	ed.Kind, ed.Text, ed.Edited = KindEdit, "look now", e.Sent.Add(time.Minute)
+	w.net.live(ed)
+	eventually(t, "the edit", func() bool { return len(w.core.find(mid(1)).edits) > 0 })
+	if got := w.core.find(mid(1)).content; got != "look now\n> **New**\n"+file {
+		t.Fatalf("after the edit: %q", got)
+	}
+}
+
+func signed(n int) string {
+	return fmt.Sprintf("https://cdn.discordapp.com/attachments/1/2/a.pdf?ex=%08x&is=%08x&hm=%064x&", n, n, n)
+}
+
+func TestUnsigned(t *testing.T) {
+	const page = "https://cdn.discordapp.com/attachments/1/2/a.pdf"
+	if a, b := unsigned("> [**A**]("+signed(1)+") x"), unsigned("> [**A**]("+signed(2)+") x"); a != b || !strings.HasPrefix(a, "> [**A**]("+page) {
+		t.Fatalf("%q and %q", a, b)
+	}
+	for _, s := range []string{page, "https://a.example/?ex=1&is=2&hm=3", "https://a.example/?theex=0123456789", "ex=0123456789"} {
+		if got := unsigned(s); got != s {
+			t.Errorf("%q: %q", s, got)
+		}
+	}
+}
+
+// A pin repeats a message with its file addresses signed anew: no edit.
+func TestNewSignatureIsNoEdit(t *testing.T) {
+	w := newWorld(t)
+	stop, _ := mirrored(t, w, 0)
+	defer stop()
+	card := func(name string, n int) Event { return withCard(msg(1, "look"), "> [**"+name+"**]("+signed(n)+")") }
+	w.net.post(card("A", 1))
+	w.net.live(card("A", 1))
+	eventually(t, "the message", func() bool { return w.cursor(t) == mid(1) })
+	for _, e := range []Event{card("A", 2), card("B", 3), card("B", 4)} {
+		e.Kind = KindEdit
+		w.net.live(e)
+	}
+	w.net.post(msg(2, "last"))
+	w.net.live(msg(2, "last"))
+	eventually(t, "the last message", func() bool { return w.cursor(t) == mid(2) })
+	// The one that did change is sent whole: its link needs the signature.
+	if got := w.core.find(mid(1)); len(got.edits) != 1 || got.content != "look\n> [**B**]("+signed(3)+")" {
+		t.Fatalf("%+v", got)
 	}
 }

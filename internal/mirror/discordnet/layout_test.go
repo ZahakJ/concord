@@ -50,6 +50,21 @@ func TestLayoutOfComponentsOnlyMessage(t *testing.T) {
 	}
 }
 
+// A bot's post can gain parts without an edit time. An update whose components
+// show nothing, a pin of a post with only buttons for the bot, is no event.
+func TestLateLayoutIsAnEdit(t *testing.T) {
+	m := object(t, notesComponents)
+	if e := streamed(t, "MESSAGE_UPDATE", raw(t, m)); e.Kind != mirror.KindEdit || !e.Edited.IsZero() || e.Card != notesLayout {
+		t.Fatalf("%+v", e)
+	}
+	for _, c := range []any{nil, []any{}, []any{map[string]any{"type": 1, "components": []any{map[string]any{"type": 2, "style": 1, "label": "Vote"}}}}} {
+		m["components"] = c
+		if got := newAdapter(&fakeClient{}, space, nil).convert(discord.Event{Type: "MESSAGE_UPDATE", Data: raw(t, m)}, selfID); len(got) != 0 {
+			t.Fatalf("%v: %+v", c, got)
+		}
+	}
+}
+
 func TestLayoutHostile(t *testing.T) {
 	a := newAdapter(&fakeClient{}, space, nil)
 	got := a.layout([]discord.Part{

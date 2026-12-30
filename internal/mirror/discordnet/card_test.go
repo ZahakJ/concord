@@ -143,7 +143,6 @@ func TestPicturesFromFileHostsOnly(t *testing.T) {
 		{ID: "11", Name: "Wave", Format: discord.StickerPNG},
 		{ID: "12", Name: "Dance", Format: discord.StickerGIF},
 		{ID: "13", Name: "Scream](x", Format: discord.StickerLottie},
-		{ID: "../x", Name: "Odd", Format: discord.StickerPNG},
 	}
 	m.Embeds = []discord.Embed{
 		{Type: "rich", Title: "One", Image: discord.EmbedPicture{URL: cdn + "b.png?ex=1"}},
@@ -162,9 +161,30 @@ func TestPicturesFromFileHostsOnly(t *testing.T) {
 		t.Fatalf("files\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	wantCard := "> **One**\n> **Two**\n> **Three**\n> [Picture](https://cdn.discordapp.com.evil.test/c.png)\n" +
-		"> **Four**\n> [Picture](http://cdn.discordapp.com/d.png)\n[sticker: Scream\\](x]\n[sticker: Odd]"
+		"> **Four**\n> [Picture](http://cdn.discordapp.com/d.png)\n[sticker: Scream\\](x]"
 	if e.Card != wantCard {
 		t.Fatalf("card\n%s\nwant\n%s", e.Card, wantCard)
+	}
+}
+
+// Stickers are named outside the cap on the cards, so they have their own.
+func TestStickers(t *testing.T) {
+	m := dmsg("1300000000000000108", typeDefault, userID, "")
+	for range 500 {
+		m.Stickers = append(m.Stickers, discord.Sticker{ID: "13", Name: strings.Repeat("é", 200), Format: discord.StickerLottie})
+	}
+	m.Stickers[1] = discord.Sticker{ID: "../x", Name: "Odd", Format: discord.StickerPNG}
+	long := "[sticker: " + strings.Repeat("é", maxStickerLen) + "]"
+	want := long + "\n[sticker: Odd]\n" + long
+	if e := streamed(t, "MESSAGE_CREATE", raw(t, m)); e.Card != want || len(e.Files) != 0 {
+		t.Fatalf("message: %d files, card %q", len(e.Files), e.Card)
+	}
+	m.EditedTimestamp = "2026-12-28T18:00:00+00:00"
+	if e := streamed(t, "MESSAGE_UPDATE", raw(t, m)); e.Card != want {
+		t.Fatalf("edit: %q", e.Card)
+	}
+	if got := stickers(nil); len(got) != 0 {
+		t.Fatalf("%+v", got)
 	}
 }
 

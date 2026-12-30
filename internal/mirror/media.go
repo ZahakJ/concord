@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -53,6 +54,13 @@ const (
 	mib            = 1 << 20
 	sealedFileMode = 0o600
 )
+
+// fileLine is any one line that files writes, and the only thing heldFiles knows
+// them by: a new wording there needs a place here.
+var fileLine = regexp.MustCompile("^(?:" +
+	`!\[image\]\(concord://attach/v1/[^\s)]+\)|\[file\]\(concord://file/v1/[^\s)]+\)|` +
+	"\\*`[^`]+`(?: \\([0-9]+ MB\\))? was not mirrored(?: yet)?[.:].*\\*|" +
+	`\*[0-9]+ more files? (?:was|were) not mirrored: .*\*)$`)
 
 // files turns a message's attachments into tokens and lines, in order.
 func (r *Runner) files(ctx context.Context, rm *room, e Event) []string {

@@ -433,18 +433,18 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		if err != nil || u.GuildID != a.space || u.Content == nil {
 			return nil
 		}
+		show := shown{cards(*u.Content, u.Embeds), discord.Parts(u.Components), stickers(u.Stickers)}
 		// No edit time and a card: a link's preview, which Discord adds
-		// after the message. No edit time and no card (a pin, say) changes
-		// nothing a reader sees.
+		// after the message, or a bot's layout that grew. No edit time and
+		// no card (a pin, say) changes nothing a reader sees.
 		var at time.Time
 		if u.EditedTimestamp != "" {
 			if at, err = time.Parse(time.RFC3339Nano, u.EditedTimestamp); err != nil {
 				return nil
 			}
-		} else if len(u.Embeds) == 0 {
+		} else if len(u.Embeds) == 0 && len(show.parts) == 0 {
 			return nil
 		}
-		show := shown{cards(*u.Content, u.Embeds), discord.Parts(u.Components), u.Stickers}
 		return []mirror.Event{{
 			Kind: mirror.KindEdit, Room: mirror.RoomID(u.ChannelID), ID: u.ID,
 			Text: a.text(*u.Content, u.Mentions), Card: a.extras(show, u.Mentions), Edited: at, Parent: a.parent(u.ChannelID),
@@ -609,7 +609,7 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	if err != nil {
 		sent = snowflakeTime(m.ID)
 	}
-	show := shown{cards(m.Content, m.Embeds), discord.Parts(m.Components), m.Stickers}
+	show := shown{cards(m.Content, m.Embeds), discord.Parts(m.Components), stickers(m.Stickers)}
 	e := mirror.Event{
 		Kind: mirror.KindMessage, Room: mirror.RoomID(m.ChannelID), ID: m.ID,
 		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "", Picture: a.picture(m)},
