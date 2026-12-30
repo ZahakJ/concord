@@ -265,7 +265,15 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// forgery until it syncs. Closing that needs ops to commit to the log
 		// head they were built on, which is a protocol change, not a check (see
 		// docs/DESIGN.md).
-		if live && o.Seq <= s.highestSeqBySignerLocked(guildID, o.signerFpr()) {
+		//
+		// Gossip does not keep order, though: an owner who makes a role and
+		// assigns it publishes Seq 4 then 5, and a member that gets 5 first
+		// used to refuse 4 as backdated, so the role never arrived until a
+		// sync. So an op of the signer's latest burst that arrives late is
+		// taken when its Seq is above everything this device held as the
+		// burst began (reorderedLocked): it folds before nothing that was
+		// already here, which is what the guard protects.
+		if live && o.Seq <= s.highestSeqBySignerLocked(guildID, o.signerFpr()) && !s.reorderedLocked(guildID, o) {
 			continue
 		}
 		if s.govHashes[guildID] == nil {
@@ -285,6 +293,9 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 			continue
 		}
 		s.govHashes[guildID][hash] = true
+		if live {
+			s.noteLiveSeqLocked(guildID, o)
+		}
 		s.recordGovOpLocked(guildID, o)
 		added = append(added, fresh{o, hash})
 	}
@@ -394,6 +405,62 @@ func (s *Service) recordGovOpLocked(guildID string, o govOp) {
 	if o.Seq > s.govTopSeq[guildID] {
 		s.govTopSeq[guildID] = o.Seq
 	}
+}
+
+// reorderWindow is how long after a signer's live op raised its high an op
+// it published just before may still arrive out of order; reorderSlack is how
+// far past this device's top Seq that op may sit for its burst to count as
+// one an honest client made (an honest issuer takes its own top plus one, and
+// this device lags it only by the burst's ops still on the way).
+const (
+	reorderWindow = 15 * time.Second
+	reorderSlack  = 4
+)
+
+// govBurst is the guild's top Seq on this device when a signer's latest
+// burst of live ops began, and when that was.
+type govBurst struct {
+	floor uint64
+	at    time.Time
+	ok    bool
+}
+
+// noteLiveSeqLocked marks the start of a signer's burst when a live op
+// raises its high Seq. Callers hold s.mu and call it before recording o.
+func (s *Service) noteLiveSeqLocked(guildID string, o govOp) {
+	signer := o.signerFpr()
+	if o.Seq <= s.highestSeqBySignerLocked(guildID, signer) {
+		return
+	}
+	if s.govBursts == nil {
+		s.govBursts = map[string]map[string]govBurst{}
+	}
+	if s.govBursts[guildID] == nil {
+		s.govBursts[guildID] = map[string]govBurst{}
+	}
+	if b, ok := s.govBursts[guildID][signer]; !ok || time.Since(b.at) > reorderWindow {
+		top := s.govTopSeq[guildID]
+		s.govBursts[guildID][signer] = govBurst{floor: top, at: time.Now(), ok: o.Seq-top <= reorderSlack}
+	}
+}
+
+// reorderedLocked: o is at or below its signer's high only because ops the
+// signer published after it arrived first. Its Seq is above every op this
+// device held when that burst began, the burst is recent and honest-shaped,
+// and no op of the signer's already holds the Seq. So it can fold before
+// nothing this device had seen. Callers hold s.mu.
+func (s *Service) reorderedLocked(guildID string, o govOp) bool {
+	signer := o.signerFpr()
+	b, ok := s.govBursts[guildID][signer]
+	if !ok || !b.ok || time.Since(b.at) > reorderWindow || o.Seq <= b.floor {
+		return false
+	}
+	for _, h := range s.govOps[guildID] {
+		if h.Seq == o.Seq && h.signerFpr() == signer {
+			return false
+		}
+	}
+	return true
 }
 
 // highestSeqBySignerLocked is the highest Seq we already hold from one signer

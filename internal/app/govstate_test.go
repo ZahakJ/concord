@@ -482,6 +482,46 @@ func TestBackdatedGovOpRefusedOnLivePath(t *testing.T) {
 	}
 }
 
+// Gossip does not keep order: an owner's role (Seq 5) and its assignment
+// (Seq 6) can arrive as 6 then 5, and 5 must not be taken for backdated. A
+// late op is admitted only above everything held when the burst began, so a
+// signer still cannot slip one in behind an op this device already had.
+func TestReorderedGovOpsAcceptedOnLivePath(t *testing.T) {
+	alice := mustID(t)
+	victim := mustID(t)
+	victimFpr := identity.FingerprintOf(victim.PublicKey())
+	st, err := store.Open(filepath.Join(t.TempDir(), "concord.db"), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := &Service{store: st, govOps: map[string][]govOp{}, govState: map[string]GuildState{}, govHashes: map[string]map[string]bool{}, guilds: map[string]*domain.Guild{}}
+	sign := func(seq uint64, typ, target string) govOp {
+		o := govOp{Seq: seq, Signer: alice.PublicKey(), Type: typ, Target: target, Time: int64(seq)}
+		o.Sig = alice.Sign(o.signingBytes())
+		return o
+	}
+	for seq := uint64(1); seq <= 4; seq++ {
+		if !svc.ingestGovOp("g1", sign(seq, "mute", victimFpr), false) {
+			t.Fatalf("history op %d", seq)
+		}
+	}
+	if !svc.ingestGovOp("g1", sign(6, "ban", victimFpr), true) {
+		t.Fatal("the later op of the burst")
+	}
+	if !svc.ingestGovOp("g1", sign(5, "unban", victimFpr), true) {
+		t.Fatal("the earlier op of the burst, arriving second, was refused as backdated")
+	}
+	// Behind what was already held when the burst began: still refused.
+	if svc.ingestGovOp("g1", sign(3, "unban", victimFpr), true) {
+		t.Fatal("an op behind ops already held was admitted live")
+	}
+	// A Seq the signer already holds is not filled twice.
+	if svc.ingestGovOp("g1", sign(5, "mute", victimFpr), true) {
+		t.Fatal("a second op at a held Seq was admitted live")
+	}
+}
+
 // Retention folds like slow mode: guild-wide under the "" key, per-channel
 // overrides beside it, and the clamp applied during REPLAY so a hand-crafted op
 // cannot put a value in the state that the issuing UI would have refused. A

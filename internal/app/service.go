@@ -515,6 +515,9 @@ type Service struct {
 	// rather than re-derived by scanning the log — see recordGovOpLocked.
 	govHighSeq map[string]map[string]uint64
 	govTopSeq  map[string]uint64
+	// govBursts is each signer's high before its latest burst of live ops,
+	// so a burst that arrives out of order is not taken for backdating.
+	govBursts map[string]map[string]govBurst
 	// slowSeen tracks the last ACCEPTED message time per channel|sender for
 	// slow-mode enforcement, keyed on the AUTHOR's Sent stamp so every honest
 	// client agrees on which message was the too-soon one. In-memory only: an
