@@ -25,6 +25,40 @@ async function joinVoice(app, guild, channel) {
 
 export const SCENES = [
   {
+    version: "0.69.40",
+    name: "mirror-forwards",
+    async run(k) {
+      // #general in Night Owls is mirrored from Discord. Someone forwards a
+      // message from another channel and someone else starts a poll; both
+      // read as what they are, in the words the mirror writes for them.
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas, lina] });
+      const general = g.channels["general"];
+      await maya.rpc("SetBridgePolicy", g.id, JSON.stringify({
+        bridge: tomas.fingerprint, net: "discord", space: "1101234567890123456", spaceName: "Night Owls", state: "on", auto: "ask",
+        rooms: [{ channel: general, remote: "1101234567890999999", mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
+      }));
+      await k.waitFor(async () => (await lina.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "Lina to hold the policy" });
+      const said = [
+        ["Inés", "Is anyone still up for the reading group this week?"],
+        ["Kofi", "*Forwarded message*\nThe library has moved the late hours to Thursday, 7 to 11."],
+        ["Inés", "*Poll:* Which night suits everyone?\n- Wednesday\n- Thursday\n- Friday"],
+        ["Kofi", "Thursday works for me."],
+      ];
+      for (const [i, [name, text]] of said.entries()) {
+        await tomas.rpc("E2ESendMirrored", general, text, JSON.stringify({ net: "discord", mid: `120123456789012400${i}`, pid: String((i % 2) + 1).repeat(32).slice(0, 32), name, t: Date.now() - (4 - i) * 60000 }), `shot-fw-${i}`);
+      }
+      await k.waitFor(async () => (await lina.messages(general)).some((m) => m.content === said[3][1]), { timeout: 90000, message: "Lina to hold the mirrored rows" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(lina, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls", { readOnly: true });
+        await m.page.getByText(said[3][1]).first().waitFor({ timeout: 60000 });
+        await k.capture(m, "mirror-forwards", { x: 0, y: 0, width: 1280, height: 900 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.39",
     name: "member-history",
     async run(k) {
