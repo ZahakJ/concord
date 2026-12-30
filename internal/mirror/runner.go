@@ -18,8 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
@@ -1671,21 +1669,17 @@ func standIn(stand string) string {
 }
 
 // eventText is an event's words and card as they are sent, "" for neither.
-// Sanitised as one, so nothing forms at the seam between them. A code block the
-// words leave open is closed first, or it would take the card in. That is
-// counted on the sanitised words: an invisible character can hide a fence. A
-// card holds none (discordnet.unfence), so an odd one in the whole is a fence the
-// sanitiser made of the words' wide backticks: they are counted folded then.
+// Each is sanitised alone first: the sanitiser folds a whole text that spells a
+// protected form wide, and a page's preview must not have it rewrite the words
+// above. Then both as one, so nothing forms at the seam between them. A code block
+// the words leave open is closed, or it would take the card in. That is counted
+// on the sanitised words: an invisible character can hide a fence.
 func eventText(e Event) string {
-	text := shapeText(e.Text)
-	if e.Card == "" {
+	text, card := shapeText(e.Text), shapeText(e.Card)
+	if card == "" {
 		return text
 	}
-	body := shapeText(closeFence(text) + "\n" + e.Card)
-	if strings.Count(body, "```")%2 == 1 {
-		body = shapeText(closeFence(norm.NFKC.String(text)) + "\n" + e.Card)
-	}
-	return body
+	return shapeText(closeFence(text) + "\n" + card)
 }
 
 // closeFence ends a code block that s leaves open.

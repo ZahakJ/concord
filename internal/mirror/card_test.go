@@ -356,15 +356,18 @@ func TestNewSignatureIsNoEdit(t *testing.T) {
 	}
 }
 
-// Wide backticks are no fence until the sanitiser folds a body that spells a
-// protected form wide. A code block the words leave open is closed then too.
-func TestWideFenceDoesNotTakeTheCard(t *testing.T) {
-	wide := strings.Repeat("\uff40", 3)
+// The sanitiser folds a text that spells a protected form wide. A card that does
+// is folded alone, and the words above it stay as they were typed; words that do
+// are folded alone, and a code block that leaves open is closed before the card.
+func TestCardDoesNotRewriteTheWords(t *testing.T) {
+	const typed = "mc\u00b2 \u2460 x\u2122 \uff5e\uff5ea\uff5e\uff5e \uff40\uff40\uff40b"
 	for _, c := range []struct{ text, card, want string }{
-		{"a " + wide + "b", "> c", "a " + wide + "b\n> c"},
-		{"a " + wide + "b", "> \uff20everyone", "a ```b\n```\n> @ everyone"},
-		{"a " + wide + "b```", "> \uff20everyone", "a ```b```\n> @ everyone"},
+		{typed, "> c", typed + "\n> c"},
+		{typed, "> \uff20everyone", typed + "\n> @ everyone"},
+		{typed, "> \uff43oncord://x \u00b2", typed + "\n> concord-archived://x 2"},
 		{"a ```b", "> \uff20everyone", "a ```b\n```\n> @ everyone"},
+		{"\uff40\uff40\uff40b \uff20everyone", "> c\u00b2", "```b @ everyone\n```\n> c\u00b2"},
+		{"", "> \uff20everyone", "> @ everyone"},
 	} {
 		if got := eventText(withCard(msg(1, c.text), c.card)); got != c.want {
 			t.Errorf("%q, %q: %q, want %q", c.text, c.card, got, c.want)

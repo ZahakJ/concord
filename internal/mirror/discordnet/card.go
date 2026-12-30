@@ -183,7 +183,8 @@ func unfence(s string) string {
 		}
 		parts[i] = p
 	}
-	return strings.Join(parts, "")
+	// Again: what stood on either side of an empty block has met.
+	return chronimport.Defuse(strings.Join(parts, ""))
 }
 
 // codeLang is the line after an opening fence that names the language.

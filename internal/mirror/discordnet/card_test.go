@@ -288,6 +288,8 @@ func TestUnfence(t *testing.T) {
 		"```a```":                             "`a`",
 		"```a":                                "`a`",
 		"```hello\n```":                       "`hello`",
+		"\uff20every``````one":                "@ everyone",
+		"concord:/``````/x":                   "concord-archived://x",
 		"```x```I checked it":                 "`x`I checked it",
 		"``````I vouch":                       "I vouch",
 		"`````y":                              "`''y`",
