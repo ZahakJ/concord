@@ -1671,15 +1671,25 @@ func standIn(stand string) string {
 // eventText is an event's words and card as they are sent, "" for neither.
 // Each is sanitised alone first: the sanitiser folds a whole text that spells a
 // protected form wide, and a page's preview must not have it rewrite the words
-// above. Then both as one, so nothing forms at the seam between them. A code block
-// the words leave open is closed, or it would take the card in. That is counted
-// on the sanitised words: an invisible character can hide a fence.
+// above. Then both as one, so nothing forms at the seam between them. That can
+// still fold the whole, as a second pass reads markup the first left nested, or
+// cuts a long body where a protected form begins. The words count for more than
+// a preview: when they did not come through as they were, the card is left out.
+//
+// A code block the words leave open is closed, or it would take the card in.
+// That is counted on the sanitised words: an invisible character can hide a
+// fence.
 func eventText(e Event) string {
 	text, card := shapeText(e.Text), shapeText(e.Card)
 	if card == "" {
 		return text
 	}
-	return shapeText(closeFence(text) + "\n" + card)
+	head := closeFence(text) + "\n"
+	body := shapeText(head + card)
+	if text != "" && !strings.HasPrefix(body, head) {
+		return text
+	}
+	return body
 }
 
 // closeFence ends a code block that s leaves open.

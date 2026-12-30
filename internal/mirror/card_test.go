@@ -361,8 +361,17 @@ func TestNewSignatureIsNoEdit(t *testing.T) {
 // are folded alone, and a code block that leaves open is closed before the card.
 func TestCardDoesNotRewriteTheWords(t *testing.T) {
 	const typed = "mc\u00b2 \u2460 x\u2122 \uff5e\uff5ea\uff5e\uff5e \uff40\uff40\uff40b"
+	// Markup nested deeper than the sanitiser reads in one pass: the next one
+	// finds a protected form in what is left.
+	nest := "> " + strings.Repeat("<", 9) + ":concord:1>" + strings.Repeat("1>", 8) + "\uff0f\uff0fx"
+	// A cut at the length limit makes one too, right after "\uff20here".
+	long := "mc\u00b2" + strings.Repeat("a", 10499)
 	for _, c := range []struct{ text, card, want string }{
 		{typed, "> c", typed + "\n> c"},
+		{typed, nest, typed},
+		{"a", nest, "a\n> :concord-archived://x"},
+		{"", nest, "> :concord-archived://x"},
+		{long, "> " + strings.Repeat("\uff20here\uff41", 990), long},
 		{typed, "> \uff20everyone", typed + "\n> @ everyone"},
 		{typed, "> \uff43oncord://x \u00b2", typed + "\n> concord-archived://x 2"},
 		{"a ```b", "> \uff20everyone", "a ```b\n```\n> @ everyone"},
