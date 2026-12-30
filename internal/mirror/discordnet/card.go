@@ -1,6 +1,7 @@
 package discordnet
 
 import (
+	"encoding/json"
 	"net/url"
 	"path"
 	"slices"
@@ -30,6 +31,29 @@ type shown struct {
 	cards    []discord.Embed
 	parts    []discord.Part
 	stickers []discord.Sticker
+}
+
+// showing is what a message shows, and what the messages it forwards show,
+// within one message's limits.
+func showing(content string, embeds []discord.Embed, components json.RawMessage, sts []discord.Sticker, snaps []discord.MessageSnapshot) shown {
+	show := shown{cards(content, embeds), discord.Parts(components), sts}
+	for _, s := range snaps {
+		m := s.Message
+		show.cards = append(show.cards, cards(m.Content, m.Embeds)...)
+		show.parts = append(show.parts, discord.Parts(m.Components)...)
+		show.stickers = append(slices.Clip(show.stickers), m.Stickers...)
+	}
+	show.cards = show.cards[:min(len(show.cards), maxCards)]
+	show.stickers = stickers(show.stickers)
+	return show
+}
+
+// mentioned is everyone a message's cards may name.
+func mentioned(users []discord.User, snaps []discord.MessageSnapshot) []discord.User {
+	for _, s := range snaps {
+		users = append(slices.Clip(users), s.Message.Mentions...)
+	}
+	return users
 }
 
 // extras is what a message shows under its text, in Concord's markdown: its

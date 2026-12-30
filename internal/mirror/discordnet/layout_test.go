@@ -1,6 +1,8 @@
 package discordnet
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ZahakJ/concord/internal/discord"
@@ -33,7 +35,7 @@ const notesLayout = `> ### [Garden Club](https://garden.example/notes/)
 > [Open the \[map\]](https://garden.example/map)
 > -# via garden.example`
 
-// Without its components such a post would read "(no text)". New and edited alike.
+// Without its components such a post would read "(sticker or card)". New and edited alike.
 func TestLayoutOfComponentsOnlyMessage(t *testing.T) {
 	m := object(t, notesComponents)
 	e := streamed(t, "MESSAGE_CREATE", raw(t, m))
@@ -78,5 +80,53 @@ func TestLayoutHostile(t *testing.T) {
 	want := "> [a\\](https://b.example](https://c.example/)\n> https://d.example/\n> ```open\n> ```"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A forward of a bot's post has its words, its card and its picture in the
+// forwarded message. Read as the message's own, they are still nobody's words
+// here: no link code is taken from them.
+func TestForwardShowsTheCardInside(t *testing.T) {
+	m := object(t, `{"id":"1300000000000000120","channel_id":"`+room+`","guild_id":"`+space+`","type":0,"content":"",
+	  "author":{"id":"`+userID+`","username":"mira"},"timestamp":"2026-12-28T17:00:00+00:00",
+	  "message_reference":{"type":1,"message_id":"1300000000000000121","channel_id":"1300000000000000122"},
+	  "message_snapshots":[{"message":{"content":"Notes are up",
+	    "attachments":[{"id":"1300000000000000123","filename":"a.png","size":10,"url":"https://cdn.discordapp.com/attachments/1/2/a.png"}],
+	    "embeds":[{"type":"rich","title":"Garden notes","description":"By <@`+userID+`>",
+	      "image":{"url":"https://cdn.discordapp.com/attachments/1/3/b.png"}}],
+	    "mentions":[{"id":"`+userID+`","username":"mira"}],
+	    "sticker_items":[{"id":"13","name":"Wave","format_type":3}]}}]}`)
+	e := streamed(t, "MESSAGE_CREATE", raw(t, m))
+	const text, card = "*Forwarded message*\nNotes are up", "> **Garden notes**\n> By @mira\n[sticker: Wave]"
+	if e.Text != text || e.Card != card || e.Person {
+		t.Fatalf("%+v", e)
+	}
+	if len(e.Files) != 2 || e.Files[0].Name != "a.png" || e.Files[1].Name != "b.png" {
+		t.Fatalf("files %+v", e.Files)
+	}
+	// An update without an edit time replaces the body: the forwarded words
+	// must be in it.
+	if e := streamed(t, "MESSAGE_UPDATE", raw(t, m)); e.Kind != mirror.KindEdit || e.Text != text || e.Card != card {
+		t.Fatalf("update %+v", e)
+	}
+	// Four forwards of ten cards are still one message's worth.
+	in := m["message_snapshots"].([]any)[0]
+	in.(map[string]any)["message"].(map[string]any)["embeds"] = slices.Repeat([]any{map[string]any{"title": "A"}}, 10)
+	m["message_snapshots"] = []any{in, in, in, in}
+	if e := streamed(t, "MESSAGE_CREATE", raw(t, m)); strings.Count(e.Card, "> **A**") != maxCards || strings.Count(e.Card, "[sticker") != maxStickers {
+		t.Fatalf("card\n%s", e.Card)
+	}
+}
+
+// A preview that comes after a poll was posted keeps the poll.
+func TestLatePreviewKeepsThePoll(t *testing.T) {
+	m := object(t, `{"id":"1300000000000000130","channel_id":"`+room+`","guild_id":"`+space+`","type":0,"content":"see https://a.example/tea",
+	  "author":{"id":"`+userID+`","username":"mira"},"timestamp":"2026-12-28T17:00:00+00:00",
+	  "poll":{"question":{"text":"Tea?"},"answers":[{"poll_media":{"text":"Yes"}}]}}`)
+	sent := streamed(t, "MESSAGE_CREATE", raw(t, m))
+	m["embeds"] = []any{map[string]any{"type": "article", "title": "Tea", "url": "https://a.example/tea"}}
+	e := streamed(t, "MESSAGE_UPDATE", raw(t, m))
+	if e.Text != sent.Text || !strings.HasSuffix(e.Text, "*Poll:* Tea?\n- Yes") || e.Card != "> [**Tea**](https://a.example/tea)" {
+		t.Fatalf("%+v", e)
 	}
 }

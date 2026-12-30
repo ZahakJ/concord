@@ -311,6 +311,10 @@ type MessageSnapshot struct {
 		Content     string       `json:"content"`
 		Mentions    []User       `json:"mentions"`
 		Attachments []Attachment `json:"attachments"`
+		// What the forwarded message showed beside its text.
+		Embeds     Lenient[Embed]   `json:"embeds"`
+		Stickers   Lenient[Sticker] `json:"sticker_items"`
+		Components json.RawMessage  `json:"components"`
 	} `json:"message"`
 }
 
@@ -366,15 +370,21 @@ func (m *Message) validate() error {
 			return shapeErr("mentioned role")
 		}
 	}
-	if r := m.Reference; r != nil && (r.Type < 0 || r.Type > maxMessageType || !optSnowflake(r.MessageID) || !optSnowflake(r.ChannelID) || !optSnowflake(r.GuildID)) {
+	return validateCarried(m.Reference, m.Snapshots, m.Poll)
+}
+
+// validateCarried checks what a message carries beside its own words: what it
+// points at, the messages it forwards, a poll.
+func validateCarried(r *MessageReference, snaps []MessageSnapshot, p *Poll) error {
+	if r != nil && (r.Type < 0 || r.Type > maxMessageType || !optSnowflake(r.MessageID) || !optSnowflake(r.ChannelID) || !optSnowflake(r.GuildID)) {
 		return shapeErr("message reference")
 	}
-	if len(m.Snapshots) > maxSnapshots {
+	if len(snaps) > maxSnapshots {
 		return shapeErr("forwarded messages")
 	}
-	for i := range m.Snapshots {
-		sm := &m.Snapshots[i].Message
-		if !text(sm.Content, maxContent) || len(sm.Mentions) > maxMentions || len(sm.Attachments) > maxAttachments {
+	for i := range snaps {
+		sm := &snaps[i].Message
+		if !text(sm.Content, maxContent) || len(sm.Mentions) > maxMentions || len(sm.Attachments) > maxAttachments || len(sm.Embeds) > maxEmbeds {
 			return shapeErr("forwarded message")
 		}
 		for j := range sm.Mentions {
@@ -388,7 +398,7 @@ func (m *Message) validate() error {
 			}
 		}
 	}
-	if p := m.Poll; p != nil {
+	if p != nil {
 		if !text(p.Question.Text, maxPollText) || len(p.Answers) > maxPollAnswers {
 			return shapeErr("poll")
 		}
@@ -448,6 +458,11 @@ type MessageUpdate struct {
 	Embeds     Lenient[Embed]   `json:"embeds"`
 	Stickers   Lenient[Sticker] `json:"sticker_items"`
 	Components json.RawMessage  `json:"components"`
+	// The words a forward or a poll carries are not in Content, and would be
+	// erased the same way.
+	Reference *MessageReference `json:"message_reference"`
+	Snapshots []MessageSnapshot `json:"message_snapshots"`
+	Poll      *Poll             `json:"poll"`
 }
 
 func (u *MessageUpdate) validate() error {
@@ -461,7 +476,7 @@ func (u *MessageUpdate) validate() error {
 			return err
 		}
 	}
-	return nil
+	return validateCarried(u.Reference, u.Snapshots, u.Poll)
 }
 
 // DecodeMessageUpdate decodes MESSAGE_UPDATE's data, strictly.

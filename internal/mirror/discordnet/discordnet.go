@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -433,7 +434,7 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		if err != nil || u.GuildID != a.space || u.Content == nil {
 			return nil
 		}
-		show := shown{cards(*u.Content, u.Embeds), discord.Parts(u.Components), stickers(u.Stickers)}
+		show := showing(*u.Content, u.Embeds, u.Components, u.Stickers, u.Snapshots)
 		// No edit time and a card: a link's preview, which Discord adds
 		// after the message, or a bot's layout that grew. No edit time and
 		// no card (a pin, say) changes nothing a reader sees.
@@ -442,12 +443,13 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 			if at, err = time.Parse(time.RFC3339Nano, u.EditedTimestamp); err != nil {
 				return nil
 			}
-		} else if len(u.Embeds) == 0 && len(show.parts) == 0 {
+		} else if len(show.cards) == 0 && len(show.parts) == 0 {
 			return nil
 		}
 		return []mirror.Event{{
 			Kind: mirror.KindEdit, Room: mirror.RoomID(u.ChannelID), ID: u.ID,
-			Text: a.text(*u.Content, u.Mentions), Card: a.extras(show, u.Mentions), Edited: at, Parent: a.parent(u.ChannelID),
+			Text: a.words(*u.Content, u.Mentions, u.Reference, u.Snapshots, u.Poll),
+			Card: a.extras(show, mentioned(u.Mentions, u.Snapshots)), Edited: at, Parent: a.parent(u.ChannelID),
 		}}
 	case "MESSAGE_DELETE", "MESSAGE_DELETE_BULK":
 		d, err := discord.DecodeMessageDelete(e.Data)
@@ -609,31 +611,23 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	if err != nil {
 		sent = snowflakeTime(m.ID)
 	}
-	show := shown{cards(m.Content, m.Embeds), discord.Parts(m.Components), stickers(m.Stickers)}
+	show := showing(m.Content, m.Embeds, m.Components, m.Stickers, m.Snapshots)
 	e := mirror.Event{
 		Kind: mirror.KindMessage, Room: mirror.RoomID(m.ChannelID), ID: m.ID,
 		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "", Picture: a.picture(m)},
-		Text:   a.text(m.Content, m.Mentions),
-		Card:   a.extras(show, m.Mentions),
+		Text:   a.words(m.Content, m.Mentions, m.Reference, m.Snapshots, m.Poll),
+		Card:   a.extras(show, mentioned(m.Mentions, m.Snapshots)),
 		Sent:   sent,
 	}
-	for _, at := range m.Attachments {
+	attached := m.Attachments
+	for _, sn := range m.Snapshots {
+		attached = append(slices.Clip(attached), sn.Message.Attachments...)
+	}
+	for _, at := range attached {
 		e.Files = append(e.Files, mirror.MediaRef{ID: at.ID, Name: at.Filename, Size: at.Size, URL: at.URL})
 	}
-	forward := len(m.Snapshots) > 0 || (m.Reference != nil && m.Reference.Type == refForward)
-	if forward {
-		e.Text = a.forwarded(m)
-		for _, s := range m.Snapshots {
-			for _, at := range s.Message.Attachments {
-				e.Files = append(e.Files, mirror.MediaRef{ID: at.ID, Name: at.Filename, Size: at.Size, URL: at.URL})
-			}
-		}
-	}
-	if m.Poll != nil {
-		e.Text = joinLines(e.Text, pollText(m.Poll))
-	}
 	e.Stand = stand(m)
-	e.Files = append(e.Files, pictures(show, m.Attachments)...)
+	e.Files = append(e.Files, pictures(show, attached)...)
 	if m.EditedTimestamp != "" {
 		e.Edited, _ = time.Parse(time.RFC3339Nano, m.EditedTimestamp)
 	}
@@ -646,21 +640,33 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	// A message already edited when it is first read (a catch-up) is not
 	// counted either: rule 1 of 15.5 holds on every path.
 	// A forward's words are someone else's: they carry no link code.
-	e.Person = !e.Skip && !forward && !m.Author.Bot && m.WebhookID == "" && m.EditedTimestamp == ""
+	e.Person = !e.Skip && !isForward(m.Reference, m.Snapshots) && !m.Author.Bot && m.WebhookID == "" && m.EditedTimestamp == ""
 	return e
 }
 
 // refForward is the message reference type of a forward.
 const refForward = 1
 
-// forwarded is a forward's text: a line saying it is one, then the
-// forwarded message's own words.
-func (a *Adapter) forwarded(m *discord.Message) string {
-	out := "*Forwarded message*"
-	for _, s := range m.Snapshots {
-		out = joinLines(out, a.text(s.Message.Content, s.Message.Mentions))
+func isForward(ref *discord.MessageReference, snaps []discord.MessageSnapshot) bool {
+	return len(snaps) > 0 || (ref != nil && ref.Type == refForward)
+}
+
+// words is a message's text, with the words of what it forwards and of its
+// poll. A new message and an edit are read alike: an edit replaces the whole
+// body, and a late preview must not take a forward's words with it.
+func (a *Adapter) words(content string, mentions []discord.User, ref *discord.MessageReference, snaps []discord.MessageSnapshot, poll *discord.Poll) string {
+	out := a.text(content, mentions)
+	if isForward(ref, snaps) {
+		fwd := "*Forwarded message*"
+		for _, s := range snaps {
+			fwd = joinLines(fwd, a.text(s.Message.Content, s.Message.Mentions))
+		}
+		out = joinLines(fwd, out)
 	}
-	return joinLines(out, a.text(m.Content, m.Mentions))
+	if poll != nil {
+		out = joinLines(out, pollText(poll))
+	}
+	return out
 }
 
 // pollText is a poll as words: its question, then one line per answer.

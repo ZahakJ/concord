@@ -241,7 +241,7 @@ below the line where the archive ends.
 | An edit | An edit of that message; the row shows "(edited)" |
 | A delete, a bulk delete | The message is deleted. Deletes are always honoured |
 | A reply | A reply to the mirrored message; when the target is in the archive, a quote of it, as the import draws |
-| A forwarded message | A quote of the forwarded text and its files |
+| A forwarded message | A line saying it is one, the forwarded text and its files, and its embeds, layout and stickers as a message's own |
 | Reactions | A count per emoji on the row, kept current (3.4). Who reacted is not carried, as in the import |
 | A pin, an unpin | The message is pinned or unpinned in Concord |
 | A thread, a forum post | A thread under the mapped channel, opened when the first message arrives; forum tags carried |

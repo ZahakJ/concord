@@ -111,6 +111,42 @@ func TestPreviewArrivesLate(t *testing.T) {
 	}
 }
 
+// The word for what a message was gives way to its card, and an edit that says
+// nothing of what the message holds leaves both alone.
+func TestCardTakesTheLabelsPlace(t *testing.T) {
+	w := newWorld(t)
+	stop, _ := mirrored(t, w, 0)
+	defer stop()
+	bare := msg(1, "")
+	bare.Stand = "embed"
+	w.net.post(bare)
+	w.net.live(bare)
+	eventually(t, "the label", func() bool { m := w.core.find(mid(1)); return m != nil && m.content == "*(embed)*" })
+	send := func(card string, after time.Duration) {
+		e := withCard(msg(1, ""), card)
+		e.Kind = KindEdit
+		if after > 0 {
+			e.Edited = e.Sent.Add(after)
+		}
+		w.net.live(e)
+	}
+	send("", time.Minute)
+	send("\u200b", 0) // a card with nothing left of it once it is sanitised
+	send("> **A page**", 0)
+	eventually(t, "the card", func() bool { return w.core.find(mid(1)).content == "> **A page**" })
+	if got := w.core.find(mid(1)); len(got.edits) != 1 {
+		t.Fatalf("%d edits, want 1", len(got.edits))
+	}
+	send("", 2*time.Minute)
+	last := msg(2, "last")
+	w.net.post(last)
+	w.net.live(last)
+	eventually(t, "the last message", func() bool { return w.cursor(t) == mid(2) })
+	if got := w.core.find(mid(1)); got.content != "> **A page**" || len(got.edits) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 // The re-check does not go back over old messages for cards: only an edit on
 // Discord makes it touch one.
 func TestRecheckLeavesOldMessagesAlone(t *testing.T) {
