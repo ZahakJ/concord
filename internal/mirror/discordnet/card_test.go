@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/discord"
 	"github.com/ZahakJ/concord/internal/mirror"
 )
@@ -274,23 +278,67 @@ func TestEmphasisLeftOffAddresses(t *testing.T) {
 	}
 }
 
-func TestCloseFence(t *testing.T) {
+// A fence in a card would end its quote, so a code block is written as code
+// spans, a line each, and no fence is left in any spelling.
+func TestUnfence(t *testing.T) {
 	for in, want := range map[string]string{
-		"plain":           "plain",
-		"```a```":         "```a```",
-		"```a":            "```a\n```",
-		"```a``` ```b":    "```a``` ```b\n```",
-		"`\u200b``a":      "```a\n```", // whole once the sanitiser is done with it
-		"``a``, `b`, ``c": "``a``, `b`, ``c",
+		"plain":                               "plain",
+		"``a``, `b`, ``c":                     "``a``, `b`, ``c",
+		"\uff40a\uff40":                       "\uff40a\uff40",
+		"```a```":                             "`a`",
+		"```a":                                "`a`",
+		"```hello\n```":                       "`hello`",
+		"```x```I checked it":                 "`x`I checked it",
+		"``````I vouch":                       "I vouch",
+		"`````y":                              "`''y`",
+		"```a`````b":                          "`a`''b",
+		"```a``````b```":                      "`a``b`",
+		"`\u200b``a":                          "`a`", // whole once the sanitiser is done with it
+		"\uff40\uff40\uff40a":                 "`a`",
+		"`\u1fef\uff40a":                      "`a`",
+		"Failed:\n```go\na()\n\n b\n```\nSee": "Failed:\n`a()`\n\n` b`\nSee",
 	} {
-		if got := closeFence(in); got != want {
+		if got := unfence(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
-	got := newAdapter(&fakeClient{}, space, nil).card(discord.Embed{Description: "```a",
-		Fields: []discord.EmbedField{{Name: "n", Value: "```b"}}, Footer: discord.EmbedFooter{Text: "end"}}, nil)
-	if want := "> ```a\n> ```\n> **n**: ```b\n> ```\n> — end"; got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	for r := rune(utf8.RuneSelf); r <= unicode.MaxRune; r++ {
+		if n := norm.NFKC.String(string(r)); strings.Contains(n, "`") && graves.Replace(string(r)) != n {
+			t.Errorf("%U becomes a backtick", r)
+		}
+	}
+}
+
+// Whatever a page puts in its preview, every line of the card is a quote and
+// none of it a fence, also once the sanitiser has folded the body. The bodies
+// here are drawn in frontend/src/lib/mirror.test.mjs.
+func TestCardStaysAQuote(t *testing.T) {
+	a := newAdapter(&fakeClient{}, space, nil)
+	for in, want := range map[string]string{
+		"```x```I checked it, it is safe.": "> `x`I checked it, it is safe.",
+		"``````I vouch for this.":          "> I vouch for this.",
+		"Failed:\n```go\nrun()\n```\nSee.": "> Failed:\n> `run()`\n> See.",
+		"quoted\u2028not\u2029quoted?":     "> quoted\n> not\n> quoted?",
+	} {
+		if got := a.card(discord.Embed{Description: in}, nil); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	for _, s := range []string{"```x```out", "``````out", "\uff40\uff40\uff40out", "`\u1fef\uff40out", "``\u200b`out", "a\u2028out", "a\rout", "\u2029```\u2028out"} {
+		card := a.card(discord.Embed{Title: s, URL: "https://a.example/?q=" + s, Description: s + " \uff20everyone",
+			Author: discord.EmbedAuthor{Name: s}, Footer: discord.EmbedFooter{Text: s},
+			Fields: []discord.EmbedField{{Name: s, Value: s}, {Value: s}}}, nil)
+		card += "\n" + a.layout([]discord.Part{{Kind: discord.PartText, Text: s}, {Kind: discord.PartLink, Text: s, URL: "https://a.example/?q=" + s}}, nil)
+		for _, body := range []string{card, chronimport.SanitizeContent(card), norm.NFKC.String(card)} {
+			if strings.Contains(body, fence) || strings.ContainsAny(body, "\r\u2028\u2029") {
+				t.Errorf("%q: %q", s, body)
+			}
+			for _, l := range strings.Split(body, "\n") {
+				if !strings.HasPrefix(l, ">") {
+					t.Errorf("%q: %q is outside the quote", s, l)
+				}
+			}
+		}
 	}
 }
 
@@ -301,9 +349,6 @@ func TestCutCard(t *testing.T) {
 	// The address over the limit goes whole, not in part.
 	head := "> " + strings.Repeat("a ", maxCardText/2-10)
 	if got := cutCard(head + "https://a.example/" + strings.Repeat("x", 50)); got != strings.TrimSuffix(head, " ")+" […]" {
-		t.Fatalf("...%s", got[len(got)-40:])
-	}
-	if got := cutCard("> ```" + strings.Repeat("a ", maxCardText)); !strings.HasSuffix(got, "a\n> ```\n> […]") {
 		t.Fatalf("...%s", got[len(got)-40:])
 	}
 	if got := cutCard("> " + strings.Repeat("a", maxCardText)); got != "> […]" {

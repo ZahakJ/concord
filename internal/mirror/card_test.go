@@ -355,3 +355,40 @@ func TestNewSignatureIsNoEdit(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// Wide backticks are no fence until the sanitiser folds a body that spells a
+// protected form wide. A code block the words leave open is closed then too.
+func TestWideFenceDoesNotTakeTheCard(t *testing.T) {
+	wide := strings.Repeat("\uff40", 3)
+	for _, c := range []struct{ text, card, want string }{
+		{"a " + wide + "b", "> c", "a " + wide + "b\n> c"},
+		{"a " + wide + "b", "> \uff20everyone", "a ```b\n```\n> @ everyone"},
+		{"a " + wide + "b```", "> \uff20everyone", "a ```b```\n> @ everyone"},
+		{"a ```b", "> \uff20everyone", "a ```b\n```\n> @ everyone"},
+	} {
+		if got := eventText(withCard(msg(1, c.text), c.card)); got != c.want {
+			t.Errorf("%q, %q: %q, want %q", c.text, c.card, got, c.want)
+		}
+	}
+}
+
+// A preview that comes back after another is an edit of its own: the core
+// applies a send id once.
+func TestPreviewComesBack(t *testing.T) {
+	w := newWorld(t)
+	stop, _ := mirrored(t, w, 0)
+	defer stop()
+	link := msg(1, "look")
+	w.net.post(link)
+	w.net.live(link)
+	eventually(t, "the message", func() bool { return w.cursor(t) == mid(1) })
+	for i, card := range []string{"> **A**", "> **B**", "> **A**"} {
+		e := withCard(link, card)
+		e.Kind = KindEdit
+		w.net.live(e)
+		eventually(t, "preview "+card, func() bool {
+			m := w.core.find(mid(1))
+			return len(m.edits) == i+1 && m.content == "look\n"+card
+		})
+	}
+}

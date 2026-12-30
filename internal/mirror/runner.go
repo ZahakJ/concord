@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
@@ -1671,16 +1673,27 @@ func standIn(stand string) string {
 // eventText is an event's words and card as they are sent, "" for neither.
 // Sanitised as one, so nothing forms at the seam between them. A code block the
 // words leave open is closed first, or it would take the card in. That is
-// counted on the sanitised words: an invisible character can hide a fence.
+// counted on the sanitised words: an invisible character can hide a fence. A
+// card holds none (discordnet.unfence), so an odd one in the whole is a fence the
+// sanitiser made of the words' wide backticks: they are counted folded then.
 func eventText(e Event) string {
 	text := shapeText(e.Text)
 	if e.Card == "" {
 		return text
 	}
-	if strings.Count(text, "```")%2 == 1 {
-		text += "\n```"
+	body := shapeText(closeFence(text) + "\n" + e.Card)
+	if strings.Count(body, "```")%2 == 1 {
+		body = shapeText(closeFence(norm.NFKC.String(text)) + "\n" + e.Card)
 	}
-	return shapeText(text + "\n" + e.Card)
+	return body
+}
+
+// closeFence ends a code block that s leaves open.
+func closeFence(s string) string {
+	if strings.Count(s, "```")%2 == 1 {
+		return s + "\n```"
+	}
+	return s
 }
 
 // heldFiles is the file lines of a body that was sent: the lines at its end that
@@ -1768,8 +1781,10 @@ func (r *Runner) applyPreview(rm *room, e Event, row store.MirrorSentRow) error 
 	if !ok || held == "" || unsigned(held) == unsigned(body) {
 		return nil
 	}
-	// One preview, one edit: there is no edit time to tell two apart by.
-	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, unsigned(body))
+	// There is no edit time to tell two previews apart by, so an edit is named by
+	// the body it replaces and the one it writes. By the new one alone, a card
+	// that came back after another would pass for a repeat.
+	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, unsigned(held), unsigned(body))
 	if err := r.core.EditMessage(rm.channel, target, body, "", sendID); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
 		return err
 	}

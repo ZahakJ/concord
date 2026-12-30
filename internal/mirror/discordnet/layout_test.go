@@ -77,7 +77,7 @@ func TestLayoutHostile(t *testing.T) {
 		{Kind: discord.PartText, Text: " \u200b"},
 		{Kind: discord.PartText, Text: "```open"},
 	}, nil)
-	want := "> [a\\](https://b.example](https://c.example/)\n> https://d.example/\n> ```open\n> ```"
+	want := "> [a\\](https://b.example](https://c.example/)\n> https://d.example/\n> `open`"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

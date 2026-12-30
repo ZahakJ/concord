@@ -288,6 +288,7 @@ type fakeCore struct {
 	mu       sync.Mutex
 	key      []byte
 	byID     map[string]*sent // Concord message id -> message
+	edited   map[string]bool  // edit send ids applied
 	order    []string         // Concord ids in the order first sent
 	sends    int              // SendMirrored calls, repeats included
 	status   *app.BridgeStatus
@@ -442,7 +443,7 @@ func (c *fakeCore) MessageContent(id string) (string, bool) {
 func newFakeCore() *fakeCore {
 	return &fakeCore{
 		key:  bytes.Repeat([]byte{9}, 32),
-		byID: map[string]*sent{},
+		byID: map[string]*sent{}, edited: map[string]bool{},
 		policy: app.BridgePolicy{V: 1, Guild: tGuild, Net: "discord", Space: tSpace, State: "on",
 			Rooms: []app.BridgeRoom{{Channel: tChannel, Remote: string(tRemote), Mode: "mirror", Since: 1797120400}}},
 	}
@@ -480,6 +481,13 @@ func (c *fakeCore) SendMirrored(channelID, content, sendID string, in app.Mirror
 func (c *fakeCore) EditMessage(channelID, targetID, newContent, dir string, sendID ...string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Once per send id, as the core applies one.
+	if len(sendID) > 0 && sendID[0] != "" {
+		if c.edited[sendID[0]] {
+			return nil
+		}
+		c.edited[sendID[0]] = true
+	}
 	if m, ok := c.byID[targetID]; ok {
 		m.edits = append(m.edits, newContent)
 		m.content = newContent

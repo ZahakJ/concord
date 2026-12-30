@@ -2,8 +2,10 @@ package discordnet
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,8 +118,12 @@ func wordless(e discord.Embed) bool {
 // quote gathers the lines of a card.
 type quote []string
 
+// lineEnds are the characters that end a line for the reader's client: a quote
+// is one line, and what follows any of them would stand outside it.
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n")
+
 func (q *quote) add(s string) {
-	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(s))
+	s = lineEnds.Replace(strings.TrimSpace(s))
 	for _, l := range strings.Split(s, "\n") {
 		*q = append(*q, "> "+l)
 	}
@@ -144,16 +150,44 @@ func (q *quote) picture(raw string) {
 
 const fence = "```"
 
-// closeFence ends a code block that s leaves open, which would otherwise take
-// in the rest of the message. Invisible characters go first, as the sanitiser
-// will take them out: one could stand inside a fence and hide it from the count.
-func closeFence(s string) string {
+// graves folds the characters whose NFKC form is a backtick. The sanitiser
+// stores a whole body in that form when any part of it spells a protected one
+// wide ("＠everyone"), and three of them would be a fence then.
+var graves = strings.NewReplacer("\uff40", "`", "\u1fef", "`")
+
+// unfence writes the code blocks of a card's text as code spans, one a line.
+// The reader's client finds fences before it finds quotes, so a fence in a card
+// would end its quote, and what follows would stand there as the poster's own
+// words. Invisible characters go first, as the sanitiser will take them out: one
+// could stand inside a fence and hide it.
+func unfence(s string) string {
 	s = chronimport.Defuse(s)
-	if strings.Count(s, fence)%2 == 1 {
-		s += "\n" + fence
+	parts := strings.Split(graves.Replace(s), fence)
+	if len(parts) == 1 {
+		return s
 	}
-	return s
+	for i, p := range parts {
+		// No other backtick stays: beside a span's own it could make a fence.
+		p = strings.ReplaceAll(p, "`", "'")
+		if i%2 == 1 {
+			if code := codeLang.ReplaceAllString(p, ""); strings.TrimSpace(code) != "" {
+				p = code
+			}
+			lines := strings.Split(strings.Trim(p, "\n"), "\n")
+			for j, l := range lines {
+				if strings.TrimSpace(l) != "" {
+					lines[j] = "`" + l + "`"
+				}
+			}
+			p = strings.Join(lines, "\n")
+		}
+		parts[i] = p
+	}
+	return strings.Join(parts, "")
 }
+
+// codeLang is the line after an opening fence that names the language.
+var codeLang = regexp.MustCompile(`^[a-zA-Z0-9+-]*\n`)
 
 // cutCard holds quoted cards to maxCardText. The cut is made at a space, so
 // an address is kept whole or not at all.
@@ -162,11 +196,7 @@ func cutCard(s string) string {
 		return s
 	}
 	s = string([]rune(s)[:maxCardText])
-	s = s[:strings.LastIndexAny(s, " \n")] // every line starts with "> "
-	if strings.Count(s, fence)%2 == 1 {
-		s += "\n> " + fence + "\n>"
-	}
-	return s + " […]"
+	return s[:strings.LastIndexAny(s, " \n")] + " […]" // every line starts with "> "
 }
 
 // emphasis is s between marks, or s alone when it holds a web address: the
@@ -197,7 +227,7 @@ func (a *Adapter) card(e discord.Embed, mentions []discord.User) string {
 	case title != "":
 		q.add(emphasis("**", title))
 	}
-	if d := closeFence(text(e.Description)); oneLine(d) != "" {
+	if d := unfence(text(e.Description)); oneLine(d) != "" {
 		q.add(d)
 	}
 	for i, f := range e.Fields {
@@ -205,7 +235,7 @@ func (a *Adapter) card(e discord.Embed, mentions []discord.User) string {
 			break
 		}
 		// Bots leave a name or value blank with an invisible character.
-		n, v := plain(text(f.Name)), closeFence(text(f.Value))
+		n, v := plain(text(f.Name)), unfence(text(f.Value))
 		blank := oneLine(v) == ""
 		switch {
 		case n != "" && !blank:
@@ -232,7 +262,7 @@ func (a *Adapter) layout(parts []discord.Part, mentions []discord.User) string {
 	for _, p := range parts {
 		switch p.Kind {
 		case discord.PartText:
-			if s := closeFence(a.text(p.Text, mentions)); oneLine(s) != "" {
+			if s := unfence(a.text(p.Text, mentions)); oneLine(s) != "" {
 				q.add(s)
 			}
 		case discord.PartLink:
@@ -328,7 +358,17 @@ func webURL(raw string) string {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.Contains(u.Host, "[") {
 		return ""
 	}
-	return linkSafe.Replace(u.String())
+	// The query comes back as it was written. A wide space in it would end the
+	// link, so all but ASCII is spelled in percents, as in the path.
+	var b strings.Builder
+	for _, c := range []byte(linkSafe.Replace(u.String())) {
+		if c < utf8.RuneSelf {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
 }
 
 // oneLine is s on one line without invisible characters, "" when that
@@ -339,7 +379,7 @@ func oneLine(s string) string { return chronimport.SanitizeTopic(s) }
 // left: a custom emoji's name may hold one. The renderer has no escape for
 // a backtick.
 var mdSafe = strings.NewReplacer("\\", "\\\\", "*", "\\*", "~", "\\~", "|", "\\|",
-	"[", "\\[", "]", "\\]", "{", "\\{", "}", "\\}", "`", "'")
+	"[", "\\[", "]", "\\]", "{", "\\{", "}", "\\}", "`", "'", "\uff40", "'", "\u1fef", "'")
 
 // plain is a title or name as text on one line.
 func plain(s string) string { return mdSafe.Replace(oneLine(s)) }

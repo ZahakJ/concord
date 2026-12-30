@@ -88,6 +88,7 @@ console.log("mirror: ok");
 // is ever HTML or a link to anything but the web.
 {
   const { renderMarkdown } = await import("./markdown.js");
+  renderMarkdown("> *a* `b` [c](https://c.example/)"); // the first one compiles the rules, within a time limit
   const html = renderMarkdown(
     [
       "> [**Garden Club \\[Winter\\]**](https://garden.example/notes/Winter_%282026%29/)",
@@ -120,4 +121,18 @@ console.log("mirror: ok");
   assert.ok(!/<(script|svg|iframe)|<img src=x/i.test(hostile), hostile);
   assert.deepEqual([...hostile.matchAll(/href="([^"]*)"/g)].map((m) => m[1]), ["https://evil.example/login"]);
   assert.ok(!/<a [^>]*>(<strong>)?paypal\.com/.test(hostile), "a title naming another site is not the link's face");
+
+  // What a page puts in its preview stays in the quote: the bodies the bridge
+  // writes of a code block, of fences closed in mid-line and of other line ends
+  // (TestCardStaysAQuote in card_test.go).
+  const outside = (body) => renderMarkdown(body).replace(/<blockquote>.*?<\/blockquote>/gs, "").trim();
+  for (const card of [
+    "> `x`I checked it, it is safe.",
+    "> I vouch for this.",
+    "> Failed:\n> `run()`\n> See.",
+    "> quoted\n> not\n> quoted?",
+  ])
+    assert.equal(outside(`look\n${card}`), "look", card);
+  assert.match(renderMarkdown("> `run()`"), /<blockquote>.*<code>run\(\)<\/code>/);
+  assert.notEqual(outside("look\n> ```x```out"), "look", "a fence in a card would end the quote");
 }
