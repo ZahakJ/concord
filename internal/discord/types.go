@@ -37,6 +37,9 @@ const (
 	maxChannelType = 64       // channel and message types are small integers
 	maxMessageType = 64
 	maxPosition    = 1 << 20
+	maxSnapshots   = 4    // forwarded messages on one message (Discord: 1)
+	maxPollAnswers = 16   // Discord: 10
+	maxPollText    = 1024 // a question (Discord: 300 chars) or an answer (55)
 )
 
 var errShape = errors.New("discord: an object from Discord failed validation")
@@ -267,6 +270,7 @@ type Reaction struct {
 
 // MessageReference points at the message a reply answers.
 type MessageReference struct {
+	Type      int    `json:"type"` // 0 a reply, 1 a forward
 	MessageID string `json:"message_id"`
 	ChannelID string `json:"channel_id"`
 	GuildID   string `json:"guild_id"`
@@ -293,6 +297,31 @@ type Message struct {
 	Pinned          bool              `json:"pinned"`
 	WebhookID       string            `json:"webhook_id"`
 	Flags           int               `json:"flags"`
+	// A forward carries the forwarded message's text here, not in Content.
+	Snapshots []MessageSnapshot `json:"message_snapshots"`
+	Poll      *Poll             `json:"poll"`
+}
+
+// MessageSnapshot is a forwarded message as the forward carries it.
+type MessageSnapshot struct {
+	Message struct {
+		Content     string       `json:"content"`
+		Mentions    []User       `json:"mentions"`
+		Attachments []Attachment `json:"attachments"`
+	} `json:"message"`
+}
+
+// Poll is a poll's question and its answers' words.
+type Poll struct {
+	Question PollMedia `json:"question"`
+	Answers  []struct {
+		Media PollMedia `json:"poll_media"`
+	} `json:"answers"`
+}
+
+// PollMedia is a poll question's or answer's words.
+type PollMedia struct {
+	Text string `json:"text"`
 }
 
 func (m *Message) validate() error {
@@ -336,6 +365,35 @@ func (m *Message) validate() error {
 	}
 	if r := m.Reference; r != nil && (!optSnowflake(r.MessageID) || !optSnowflake(r.ChannelID) || !optSnowflake(r.GuildID)) {
 		return shapeErr("message reference")
+	}
+	if len(m.Snapshots) > maxSnapshots {
+		return shapeErr("forwarded messages")
+	}
+	for i := range m.Snapshots {
+		sm := &m.Snapshots[i].Message
+		if !text(sm.Content, maxContent) || len(sm.Mentions) > maxMentions || len(sm.Attachments) > maxAttachments {
+			return shapeErr("forwarded message")
+		}
+		for j := range sm.Mentions {
+			if err := sm.Mentions[j].validate(); err != nil {
+				return err
+			}
+		}
+		for j := range sm.Attachments {
+			if err := sm.Attachments[j].validate(); err != nil {
+				return err
+			}
+		}
+	}
+	if p := m.Poll; p != nil {
+		if !text(p.Question.Text, maxPollText) || len(p.Answers) > maxPollAnswers {
+			return shapeErr("poll")
+		}
+		for _, a := range p.Answers {
+			if !text(a.Media.Text, maxPollText) {
+				return shapeErr("poll answer")
+			}
+		}
 	}
 	return nil
 }

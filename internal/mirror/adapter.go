@@ -80,6 +80,9 @@ type Event struct {
 	// reply. Only such a message can carry a link code the bridge checks
 	// (DISCORD-BRIDGE 15.5).
 	Person bool
+	// Stand is the word shown for a message with no text and no file the
+	// mirror carries ("embed", "sticker"): what it was, in place of a body.
+	Stand string
 }
 
 // MsgState is a remote message's state that is not its text: the count of

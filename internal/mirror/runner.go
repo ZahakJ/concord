@@ -1597,7 +1597,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 			fileLines = strings.Join(lines, "\n")
 		}
 	}
-	body := joinBody(text, fileLines)
+	body := joinBody(text, fileLines, e.Stand)
 	if err := r.openThread(rm); err != nil {
 		return err
 	}
@@ -1642,8 +1642,9 @@ func (r *Runner) openThread(rm *room) error {
 	return nil
 }
 
-// joinBody is a message's text and its file lines, as sent and as edited.
-func joinBody(text, files string) string {
+// joinBody is a message's text and its file lines, as sent and as edited;
+// with neither, the word for what the message was (stand), in brackets.
+func joinBody(text, files, stand string) string {
 	body := text
 	switch {
 	case files == "":
@@ -1653,9 +1654,17 @@ func joinBody(text, files string) string {
 		body += "\n" + files
 	}
 	if strings.TrimSpace(body) == "" {
-		return "*(no text)*"
+		return standIn(stand)
 	}
 	return body
+}
+
+// standIn is the body shown for a message with nothing the mirror carries.
+func standIn(stand string) string {
+	if stand == "" {
+		stand = "nothing to show"
+	}
+	return "*(" + stand + ")*"
 }
 
 // editedMS is the event's edit time in unix milliseconds, 0 for none.
@@ -1689,7 +1698,7 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 		return err
 	}
 	// The files stay: an edit on Discord changes the text (review 22, F3).
-	if err := r.core.EditMessage(rm.channel, target, joinBody(shapeText(e.Text), row.Files), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
+	if err := r.core.EditMessage(rm.channel, target, joinBody(shapeText(e.Text), row.Files, e.Stand), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
 		!errors.Is(err, app.ErrTargetNotHeld) {
 		// Not held: the message was never mirrored (older than the mirror,
 		// passed over, or removed on Concord's side). Nothing to edit; done.
@@ -1842,7 +1851,7 @@ func Shape(text string) string {
 	if s := shapeText(text); s != "" {
 		return s
 	}
-	return "*(no text)*"
+	return standIn("")
 }
 
 // shapeText is Shape without the stand-in for an empty body.

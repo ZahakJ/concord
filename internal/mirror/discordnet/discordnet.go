@@ -610,6 +610,19 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	for _, at := range m.Attachments {
 		e.Files = append(e.Files, mirror.MediaRef{ID: at.ID, Name: at.Filename, Size: at.Size, URL: at.URL})
 	}
+	forward := m.Reference != nil && m.Reference.Type == refForward
+	if forward {
+		e.Text = a.forwarded(m)
+		for _, s := range m.Snapshots {
+			for _, at := range s.Message.Attachments {
+				e.Files = append(e.Files, mirror.MediaRef{ID: at.ID, Name: at.Filename, Size: at.Size, URL: at.URL})
+			}
+		}
+	}
+	if m.Poll != nil {
+		e.Text = joinLines(e.Text, pollText(m.Poll))
+	}
+	e.Stand = stand(m)
 	if m.EditedTimestamp != "" {
 		e.Edited, _ = time.Parse(time.RFC3339Nano, m.EditedTimestamp)
 	}
@@ -621,8 +634,53 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	}
 	// A message already edited when it is first read (a catch-up) is not
 	// counted either: rule 1 of 15.5 holds on every path.
-	e.Person = !e.Skip && !m.Author.Bot && m.WebhookID == "" && m.EditedTimestamp == ""
+	// A forward's words are someone else's: they carry no link code.
+	e.Person = !e.Skip && !forward && !m.Author.Bot && m.WebhookID == "" && m.EditedTimestamp == ""
 	return e
+}
+
+// refForward is the message reference type of a forward.
+const refForward = 1
+
+// forwarded is a forward's text: a line saying it is one, then the
+// forwarded message's own words.
+func (a *Adapter) forwarded(m *discord.Message) string {
+	out := "*Forwarded message*"
+	for _, s := range m.Snapshots {
+		out = joinLines(out, a.text(s.Message.Content, s.Message.Mentions))
+	}
+	return joinLines(out, a.text(m.Content, m.Mentions))
+}
+
+// pollText is a poll as words: its question, then one line per answer.
+func pollText(p *discord.Poll) string {
+	out := "*Poll:* " + p.Question.Text
+	for _, an := range p.Answers {
+		if an.Media.Text != "" {
+			out += "\n- " + an.Media.Text
+		}
+	}
+	return out
+}
+
+// stand is the word for what a message held when it has no words and no
+// file the mirror carries: an embed, or else something of Discord's own (a
+// sticker, a card of buttons) the mirror cannot show.
+func stand(m *discord.Message) string {
+	if len(m.Embeds) > 0 {
+		return "embed"
+	}
+	return "sticker or card"
+}
+
+func joinLines(a, b string) string {
+	switch {
+	case b == "":
+		return a
+	case a == "":
+		return b
+	}
+	return a + "\n" + b
 }
 
 // avatarHash is the shape of a Discord image hash: 32 hex digits, "a_" in
