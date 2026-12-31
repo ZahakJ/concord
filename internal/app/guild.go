@@ -2059,7 +2059,16 @@ func (s *Service) dropOutboxRow(sendID, msgID string) {
 		return
 	}
 	// A failure leaves the row to the page, which asks SentOnce about it.
-	_ = s.store.WritePageValues(nil, []string{key})
+	if s.store.WritePageValues(nil, []string{key}) != nil {
+		return
+	}
+	// A message still live is checkpointed by the sweep that expires it. One
+	// already gone (saveOwnLater stored it late, or a page asked after the
+	// timer) has had its sweep, and the words would wait in the write-ahead
+	// log for an ordinary checkpoint.
+	if m, ok, err := s.store.MessageByID(msgID); err == nil && (!ok || m.Deleted || m.Expired) {
+		s.store.CheckpointDeletes()
+	}
 }
 
 // sendOnceAs runs a send under a client's send id: send is called with the
