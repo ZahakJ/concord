@@ -25,6 +25,126 @@ async function joinVoice(app, guild, channel) {
 
 export const SCENES = [
   {
+    version: "0.69.41",
+    name: "mirror-cards",
+    async run(k) {
+      // #general in Night Owls is mirrored from Discord. A bot posts the
+      // meeting as an embed, and a link someone shared gets its preview:
+      // both read as cards, in the words the mirror writes for them
+      // (internal/mirror/discordnet/card.go).
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas, lina] });
+      const general = g.channels["general"];
+      await maya.rpc("SetBridgePolicy", g.id, JSON.stringify({
+        bridge: tomas.fingerprint, net: "discord", space: "1101234567890123456", spaceName: "Night Owls", state: "on", auto: "ask",
+        rooms: [{ channel: general, remote: "1101234567890999999", mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
+      }));
+      await k.waitFor(async () => (await lina.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "Lina to hold the policy" });
+      const said = [
+        ["Inés", "Who's coming on Thursday? I'll book the back room.", {}],
+        ["Shelfbot", "> [**Reading group: The Left Hand of Darkness**](https://shelf.example/events/412)\n> Thursday at 19:30, back room at Ferro's\n> \n> Chapters 1 to 7. Bring your copy and a question.\n> **Places**: 9/12\n> — via shelf.example", { bot: true }],
+        ["Kofi", "The map from the inside cover, if anyone wants it printed: https://maps.example/gethen\n> [**Gethen, the winter planet**](https://maps.example/gethen)\n> A hand-drawn map of Karhide and Orgoreyn, from the first edition.\n> — via maps.example", {}],
+        ["Inés", "Perfect, I'll print two.", {}],
+      ];
+      for (const [i, [name, text, extra]] of said.entries()) {
+        await tomas.rpc("E2ESendMirrored", general, text, JSON.stringify({ net: "discord", mid: `120123456789014400${i}`, pid: String((i % 3) + 1).repeat(32).slice(0, 32), name, t: Date.now() - (4 - i) * 60000, ...extra }), `shot-card-${i}`);
+      }
+      await k.waitFor(async () => (await lina.messages(general)).some((m) => m.content === said[3][1]), { timeout: 90000, message: "Lina to hold the mirrored rows" });
+      const sec = Math.floor(Date.now() / 1000);
+      await tomas.rpc("E2EPublishBridgeStatus", JSON.stringify({ guild: g.id, instance: "0123456789abcdef", at: sec, state: "live", last: sec - 5, rooms: { [general]: { state: "live", last: sec - 5 } } }));
+      await k.waitFor(async () => (await lina.rpc("BridgeStatus", g.id))?.at >= sec, { timeout: 60000, message: "Lina to hold the bridge status" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(lina, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls", { readOnly: true });
+        await m.page.getByText(said[3][1]).first().waitFor({ timeout: 60000 });
+        await k.capture(m, "mirror-cards", { x: 0, y: 0, width: 1280, height: 900 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.41",
+    name: "picture-walk",
+    async run(k) {
+      // Priya posts the ridge, the lake and the hut over an afternoon, with
+      // talk in between. Maya opens the last picture and steps back: the
+      // viewer walks on into the earlier messages' pictures.
+      const [maya, priya] = await k.cast(["maya", "priya"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, priya], channels: ["location-scout"] });
+      const ch = g.channels["location-scout"];
+      const m0 = await k.open(maya, { theme: k.THEMES[0], viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+      const paint = (seed) =>
+        m0.page.evaluate((seed) => {
+          const w = 1600, h = 1067;
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const x = c.getContext("2d");
+          const skies = [["#1f3b6e", "#e08a64", "#f6c97f"], ["#2a5d8a", "#8fc1d9", "#e8f1f2"], ["#3b2a5a", "#c76b8a", "#f2b880"], ["#24423a", "#7fb59a", "#e6efd8"], ["#47325e", "#e28d5e", "#ffd89a"], ["#183a52", "#5c9ec2", "#d5e9f0"]];
+          const [a, b, cc] = skies[seed % skies.length];
+          const sky = x.createLinearGradient(0, 0, 0, h * 0.7);
+          sky.addColorStop(0, a);
+          sky.addColorStop(0.6, b);
+          sky.addColorStop(1, cc);
+          x.fillStyle = sky;
+          x.fillRect(0, 0, w, h);
+          x.fillStyle = "rgba(255,240,200,.9)";
+          x.beginPath();
+          x.arc(w * (0.25 + 0.1 * seed), h * (0.35 + 0.04 * (seed % 3)), h * 0.06, 0, Math.PI * 2);
+          x.fill();
+          const ridge = (base, amp, s, color) => {
+            x.fillStyle = color;
+            x.beginPath();
+            x.moveTo(0, h);
+            for (let i = 0; i <= 80; i++) x.lineTo((i / 80) * w, base + Math.sin(i * 0.33 + s) * amp + Math.sin(i * 0.12 + s * 2) * amp * 1.7);
+            x.lineTo(w, h);
+            x.fill();
+          };
+          ridge(h * 0.58, h * 0.03, seed + 1, "rgba(60,50,80,.75)");
+          ridge(h * 0.68, h * 0.035, seed + 2.7, "rgba(40,36,60,.9)");
+          ridge(h * 0.8, h * 0.02, seed + 4.1, "#1d1b2b");
+          return c.toDataURL("image/jpeg", 0.85);
+        }, seed);
+      const shots = [
+        ["Ridge at noon", "First stop, the ridge. Wide open but very windy."],
+        ["Lower lake", "The lower lake, much calmer."],
+        ["Hut", "The hut is unlocked, we could store gear here."],
+        ["Pass", "From the pass on the way back."],
+        ["Ridge at dusk", "And the ridge again at dusk. This might be the poster."],
+      ];
+      const talk = ["The track up is fine for the van.", "Parking for maybe four cars.", "Light goes fast after five."];
+      for (const [i, [name, text]] of shots.entries()) {
+        await priya.rpc("SendAttachment", ch, await paint(i), 1600, 1067, "", false, `${name}.jpg`, name, text, "", "");
+        if (talk[i]) await priya.send(ch, talk[i]);
+      }
+      await m0.close();
+      await k.waitFor(async () => (await maya.rpc("MediaCounts", ch)).visual === shots.length, { timeout: 90000, message: "every picture at Maya" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        await m.openChannel("location-scout", "Northwind");
+        await m.waitForMessage(shots[4][1]);
+        const last = m.page.locator(".msg", { hasText: shots[4][1] }).last().locator(".frame.done").first();
+        await last.waitFor({ timeout: 30000 });
+        await last.click();
+        const dlg = m.page.locator('[role="dialog"][aria-label="Image viewer"]');
+        await dlg.waitFor();
+        // Step back one picture at a time, each step only once the last has
+        // landed, until the hut two messages up is on screen.
+        for (const want of [shots[3][0], shots[2][0]]) {
+          await k.waitFor(async () => {
+            const prev = dlg.getByRole("button", { name: "Previous" });
+            if (await prev.isEnabled()) await prev.click();
+            return (await dlg.locator(".mv-desc", { hasText: want }).count()) > 0;
+          }, { timeout: 30000, message: `the viewer to step back to ${want}` });
+          await m.page.waitForTimeout(400);
+        }
+        await dlg.locator("img.mv-media").waitFor({ timeout: 30000 });
+        await k.capture(m, "picture-walk", { x: 0, y: 0, width: 1280, height: 820 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.40",
     name: "mirror-forwards",
     async run(k) {
