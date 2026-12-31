@@ -457,6 +457,13 @@ func TestSanitizeContentDefusesTheRenderer(t *testing.T) {
 		if got := SanitizeContent("@everyoneelse said so"); !strings.Contains(got, "@everyoneelse") {
 			t.Fatalf("a non-broadcast mention was mangled: %q", got)
 		}
+		// The renderer sets markup and links aside before it looks after the
+		// word, so what they leave behind is a boundary to it.
+		for _, in := range []string{"__@everyone__", "> __@here__ sale", "@everyonehttps://x.example/", "@herewww.x.example", "_@Everyone_"} {
+			if got := SanitizeContent(in); rendererBroadcastRe.MatchString(strings.NewReplacer("_", " ", "https://", " ", "www.", " ").Replace(got)) {
+				t.Fatalf("%q kept a broadcast the renderer draws: %q", in, got)
+			}
+		}
 	})
 
 	t.Run("placeholder sentinels", func(t *testing.T) {

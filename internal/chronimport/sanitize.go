@@ -86,7 +86,10 @@ var (
 	// them (an ASCII word boundary after the word) so that neutralising one
 	// here neutralises it there — and without regard to case, because the
 	// inbox's mention scan ignores case even though the renderer does not.
-	broadcastMentionRe = regexp.MustCompile(`(?i)@(everyone|here)(?:\b|$)`)
+	// The renderer looks after the word only once its markup is set aside, so
+	// an underscore of __underline__ or an address it links ("@everyone_",
+	// "@everyonehttps://…") stands for a boundary too.
+	broadcastMentionRe = regexp.MustCompile(`(?i)@(everyone|here)(\b|_|https?://|www\.|$)`)
 
 	emojiNameStripRe = regexp.MustCompile(`[^a-z0-9_]+`)
 )
@@ -214,7 +217,7 @@ func Defuse(s string) string { return defuse(stripInvisible(s)) }
 
 func defuseASCII(s string) string {
 	s = concordSchemeRe.ReplaceAllString(s, "concord-archived://")
-	return broadcastMentionRe.ReplaceAllString(s, "@ $1")
+	return broadcastMentionRe.ReplaceAllString(s, "@ $1$2")
 }
 
 // stripInvisible drops control and invisible codepoints. Newlines survive (a
