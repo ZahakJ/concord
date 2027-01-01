@@ -811,17 +811,33 @@ const reconcileEvery = 3
 // backgroundBeat instead — anti-entropy this frequent through a phone radio is
 // most of what "Concord eats the battery" was — and the bgWake case runs a tick
 // immediately on return to foreground.
+//
+// That tick reads the mailbox and reconciles whatever its number. It used to
+// count like any other, and both ride every third, so two returns in three
+// found nothing for up to forty seconds more. The mailbox comes first, before
+// the healing, which waits for other people's devices. A reconcile asks every
+// guild, so a return does not add one within healRetryInterval of the last.
+// The wake channel is held across the tick, so a return that lands while one
+// is running is taken by the next instead of being missed.
 func (s *Service) runHealLoop() {
 	tick := 0
+	var reconciled time.Time
+	wake := s.bgWakeCh()
 	for {
+		back := false
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-s.bgWakeCh():
+		case <-wake:
 			// Foregrounded: catch up now rather than in up to a full beat.
+			back = true
+			wake = s.bgWakeCh()
 		case <-time.After(s.bgPace(healRetryInterval)):
 		}
 		tick++
+		if back {
+			s.sweepMailbox(true)
+		}
 		s.healStrandedGuilds()
 		s.retryPendingDMInvites()
 		s.retryOfferedInvites()
@@ -831,12 +847,16 @@ func (s *Service) runHealLoop() {
 		// invite re-push rides the same cadence: it is anti-entropy too (an
 		// invite the other side never received), not something that has to
 		// happen three times a minute.
-		if s.backgrounded() || tick%reconcileEvery == 0 {
+		if s.backgrounded() || tick%reconcileEvery == 0 ||
+			(back && time.Since(reconciled) >= healRetryInterval) {
+			reconciled = time.Now().Round(0) // wall time: the other clock stops in sleep
 			s.reconcilePendingMembers()
 			s.reconcileGuilds()
 			s.pruneCommitLogs()
 		}
-		s.sweepMailbox()
+		if !back {
+			s.sweepMailbox(false)
+		}
 	}
 }
 

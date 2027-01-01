@@ -298,7 +298,10 @@ func writeFrame(w io.Writer, data []byte) error {
 	return err
 }
 
-func readFrame(r io.Reader) ([]byte, error) {
+func readFrame(r io.Reader) ([]byte, error) { return readFrameSized(r, nil) }
+
+// readFrameSized tells sized, if given, the length before it reads the rest.
+func readFrameSized(r io.Reader, sized func(n int)) ([]byte, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
@@ -307,11 +310,22 @@ func readFrame(r io.Reader) ([]byte, error) {
 	if n > maxFrame {
 		return nil, io.ErrShortBuffer
 	}
+	if sized != nil {
+		sized(int(n))
+	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return nil, err
 	}
 	return buf, nil
+}
+
+// answerGrace is what an answer that has begun may take beyond its size.
+var answerGrace = 10 * time.Second
+
+// transferTime is how long n bytes may take, at 8 KiB a second.
+func transferTime(n int) time.Duration {
+	return time.Duration(n) * time.Second / (8 << 10)
 }
 
 // RequestOn opens a mailbox stream to a node and returns its response. Shared
@@ -327,6 +341,13 @@ func RequestOn(ctx context.Context, h host.Host, node peer.ID, req Request) (Res
 	}
 	defer s.Close()
 	body, _ := json.Marshal(req)
+	// ctx ends the opening of the stream and nothing after it: a node that took
+	// the request and never answered would hold the caller for good. What is on
+	// its way may take longer than ctx allows, by its size: a full mailbox on a
+	// weak link, cut off, would be asked for whole again and never arrive.
+	if d, ok := ctx.Deadline(); ok {
+		_ = s.SetDeadline(d.Add(transferTime(len(body))))
+	}
 	if err := writeFrame(s, body); err != nil {
 		return Response{}, err
 	}
@@ -335,7 +356,9 @@ func RequestOn(ctx context.Context, h host.Host, node peer.ID, req Request) (Res
 	// and CloseWrite then fails with the answer already waiting. The read
 	// decides (see sendRequest in internal/net).
 	_ = s.CloseWrite()
-	respBytes, err := readFrame(s)
+	respBytes, err := readFrameSized(s, func(n int) {
+		_ = s.SetReadDeadline(time.Now().Add(answerGrace + transferTime(n)))
+	})
 	if err != nil {
 		return Response{}, err
 	}

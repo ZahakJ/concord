@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -170,8 +171,13 @@ func (s *Service) mbxDeposit(node peer.ID, target string, env []byte) {
 
 // drainMailbox pulls our pending envelopes from a node, applies them through
 // the normal receive path, and acks the ones we processed so the node deletes
-// them.
+// them. One reader of a node at a time: an envelope is handed out until it is
+// acked, and MLS reads a message once, so a second reader would take its copy
+// for a message it cannot read and start a recovery.
 func (s *Service) drainMailbox(node peer.ID) {
+	mu := s.mbxDrainLock(node)
+	mu.Lock()
+	defer mu.Unlock()
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	defer cancel()
 	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{Op: "drain"})
@@ -189,6 +195,11 @@ func (s *Service) drainMailbox(node peer.ID) {
 	ackCtx, ackCancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer ackCancel()
 	_, _ = mailbox.RequestOn(ackCtx, s.host.Libp2p(), node, mailbox.Request{Op: "ack", AckIDs: acked})
+}
+
+func (s *Service) mbxDrainLock(node peer.ID) *sync.Mutex {
+	mu, _ := s.mbxDrains.LoadOrStore(node, &sync.Mutex{})
+	return mu.(*sync.Mutex)
 }
 
 // mailboxSweep is how often we drain even though nothing has reconnected.
@@ -210,15 +221,24 @@ const mailboxSweep = 3
 // minute rather than one every twenty seconds. Backgrounded, the heal tick
 // itself is already one slow beat (see background.go), so drain on every tick —
 // the mailbox is the delivery path of last resort and stretching it by another
-// factor of three would turn "a bit later" into "when I open the app".
-func (s *Service) sweepMailbox() {
+// factor of three would turn "a bit later" into "when I open the app". back is
+// the tick of somebody returning to the screen, which reads it at once.
+func (s *Service) sweepMailbox(back bool) {
 	s.mbxTick++
-	if !s.backgrounded() && s.mbxTick%mailboxSweep != 0 {
+	if !back && !s.backgrounded() && s.mbxTick%mailboxSweep != 0 {
 		return
 	}
+	s.eachMailboxNode(s.drainMailbox)
+}
+
+// eachMailboxNode runs f for every mailbox node side by side and waits, so one
+// that does not answer holds up no other.
+func (s *Service) eachMailboxNode(f func(node peer.ID)) {
+	var wg sync.WaitGroup
 	for _, node := range s.mailboxNodes() {
-		s.drainMailbox(node)
+		wg.Go(func() { f(node) })
 	}
+	wg.Wait()
 }
 
 // isMailboxNode reports whether a peer is one of our configured rendezvous

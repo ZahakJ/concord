@@ -791,6 +791,9 @@ type Service struct {
 	// mbxTick counts heal ticks so the mailbox sweep can run on a slower beat
 	// than the loop it rides (see sweepMailbox). Only touched from that loop.
 	mbxTick int
+	// mbxDrains holds a *sync.Mutex per mailbox node: one reader of it at a
+	// time (drainMailbox).
+	mbxDrains sync.Map
 	// bootstrap is read from several goroutines and can be REPLACED at runtime
 	// by SetBootstrapLive, so it is only ever touched through bootstrapPeers()
 	// and setBootstrapPeers() under this lock.
@@ -2371,10 +2374,10 @@ func (s *Service) Nudge() {
 			}
 		}
 		// Drain the mailbox on every reachable rendezvous node.
-		for _, node := range s.mailboxNodes() {
+		s.eachMailboxNode(func(node peer.ID) {
 			s.registerMailbox(node)
 			s.drainMailbox(node)
-		}
+		})
 		// Our own devices, by name rather than by search — the OS just told us
 		// we were asleep, which is exactly when one of them has moved.
 		s.reachOwnDevices()
