@@ -315,22 +315,24 @@ type mbxLane struct {
 
 // receiveMailboxEnvelope opens one drained envelope and passes its message to
 // the receive path. One that does not open is not ours, or forged: dropped.
-func (s *Service) receiveMailboxEnvelope(env []byte) {
+// It reports whether MLS read a message in it, which one made up, or read
+// before, does not hold. What is done with the message does not matter.
+func (s *Service) receiveMailboxEnvelope(env []byte) bool {
 	plain, version, err := s.mbxKeys.Open(env)
 	if err != nil {
-		return
+		return false
 	}
 	if mbxDebug && len(env) > 0 {
 		log.Printf("concord/app: mailbox debug: drained version %d envelope, %d bytes, first byte 0x%02x", version, len(env), env[0])
 	}
 	if version == 2 && s.mbxAdvert == nil {
-		return // the classical-only stand-in cannot read version 2
+		return false // the classical-only stand-in cannot read version 2
 	}
 	var p mbxPayload
 	if json.Unmarshal(plain, &p) != nil || len(p.GroupID) == 0 {
-		return
+		return false
 	}
-	s.receiveCiphertextVia(p.GroupID, p.CT, &mbxLane{version: version, advert: p.Q, env: env})
+	return s.receiveCiphertextVia(p.GroupID, p.CT, &mbxLane{version: version, advert: p.Q, env: env})
 }
 
 // mbxNudgeEvery bounds the profile announces admitMailbox triggers.

@@ -63,6 +63,9 @@ func (s *Service) SetBackground(bg bool) {
 	if wake != nil {
 		close(wake) // foreground again: run the throttled loops now
 	}
+	if !bg {
+		s.kickMailTalk() // a phone stopped reading a mailbox in use meanwhile
+	}
 }
 
 func (s *Service) backgrounded() bool {

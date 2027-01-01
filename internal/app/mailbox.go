@@ -91,6 +91,7 @@ func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channe
 		}
 	}
 
+	answer := s.answerComesByMail(guildID, creds, online)
 	payload := s.mbxPayloadFor(groupID, ct)
 	bare, _ := json.Marshal(mbxPayload{GroupID: groupID, CT: ct})
 	for _, cred := range creds {
@@ -112,8 +113,11 @@ func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channe
 			continue // we don't know their mailbox key yet
 		}
 		target := mailbox.MailboxID(mailboxKeyOf(cred))
+		own := accountFingerprintOf(cred) == s.id.Fingerprint() // no answer comes of that
 		for _, node := range nodes {
-			s.mbxDeposit(node, target, env)
+			if s.mbxDeposit(node, target, env) && answer && !own {
+				s.noteMailTalk(mailTalkAnswer)
+			}
 		}
 	}
 }
@@ -160,13 +164,15 @@ func (s *Service) UnregisterPush(token string) {
 	}
 }
 
-func (s *Service) mbxDeposit(node peer.ID, target string, env []byte) {
+// mbxDeposit leaves one envelope and reports whether the node took it.
+func (s *Service) mbxDeposit(node peer.ID, target string, env []byte) bool {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	_, _ = mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{
+	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{
 		Op: "deposit", Target: target, Envelope: env,
 		TTLSeconds: int64((14 * 24 * time.Hour).Seconds()),
 	})
+	return err == nil && resp.OK
 }
 
 // drainMailbox pulls our pending envelopes from a node, applies them through
@@ -178,6 +184,16 @@ func (s *Service) drainMailbox(node peer.ID) {
 	mu := s.mbxDrainLock(node)
 	mu.Lock()
 	defer mu.Unlock()
+	s.drainMailboxLocked(node)
+}
+
+func (s *Service) mbxDrainLock(node peer.ID) *sync.Mutex {
+	mu, _ := s.mbxDrains.LoadOrStore(node, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
+// drainMailboxLocked is drainMailbox for who holds the node's mbxDrainLock.
+func (s *Service) drainMailboxLocked(node peer.ID) {
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	defer cancel()
 	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{Op: "drain"})
@@ -185,21 +201,24 @@ func (s *Service) drainMailbox(node peer.ID) {
 		return
 	}
 	var acked []string
+	read := false // MLS read at least one of them
 	for _, e := range resp.Envelopes {
 		// Every envelope is acked: one that does not open is not ours or
 		// is forged, and one that opens is either delivered or, refused by
 		// policy, kept in the store (receiveMailboxEnvelope).
-		s.receiveMailboxEnvelope(e.Data)
+		if s.receiveMailboxEnvelope(e.Data) {
+			read = true
+		}
 		acked = append(acked, e.ID)
 	}
 	ackCtx, ackCancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer ackCancel()
-	_, _ = mailbox.RequestOn(ackCtx, s.host.Libp2p(), node, mailbox.Request{Op: "ack", AckIDs: acked})
-}
-
-func (s *Service) mbxDrainLock(node peer.ID) *sync.Mutex {
-	mu, _ := s.mbxDrains.LoadOrStore(node, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+	_, err = mailbox.RequestOn(ackCtx, s.host.Libp2p(), node, mailbox.Request{Op: "ack", AckIDs: acked})
+	// What could not be acked comes again, and reading it more often would only
+	// have the same messages refused more often.
+	if read && err == nil {
+		s.noteMailTalk(mailTalkFor)
+	}
 }
 
 // mailboxSweep is how often we drain even though nothing has reconnected.

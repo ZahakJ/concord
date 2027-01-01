@@ -131,6 +131,16 @@ Beyond what it sees as a relay:
 - **Envelope sizes and times.** Sizes are exact, for the reason above.
 - **When a phone was woken**, and through it, so does the push provider: a
   contentless wake per deposit, at most one per box per 30 seconds.
+- **When a device is looked at, and when its mailbox is in use.** A device
+  reads its box when it connects, each time somebody comes back to the screen,
+  and otherwise once a minute, or every three with the app off the screen. It
+  reads every five seconds while messages come out of it, or for a minute after
+  it left a direct message there for somebody it has no connection to
+  (`internal/app/mailtalk.go`); a phone off the screen does not. So the pace of
+  the reads tells the node when the app was left and come back to, that a
+  deposit was a direct message and not a guild's and that no device of the other
+  person was connected to this one, and whether an envelope it handed out held a
+  message this device could read.
 
 ### 1.5 An internet provider, and an observer of the whole network
 
@@ -140,7 +150,8 @@ address whenever the connection is direct, which is the ordinary case: the 1:1
 is visible as a flow between two home connections. The provider also sees that
 the traffic is libp2p (port 4001 or QUIC) unless the device is using the
 HTTPS door on port 443 (`cmd/rendezvous/p2pws.go`), where it looks like a
-WebSocket to a web host.
+WebSocket to a web host. A short exchange with the node every five seconds marks
+a conversation that runs through the mailbox.
 
 An observer who can watch many links needs no cryptography at all. Direct
 connections give the pair away outright. Relayed ones are matched by timing and

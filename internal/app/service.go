@@ -794,6 +794,14 @@ type Service struct {
 	// mbxDrains holds a *sync.Mutex per mailbox node: one reader of it at a
 	// time (drainMailbox).
 	mbxDrains sync.Map
+	// mailTalkUntil (guarded by mailTalkMu) is how long the mailbox counts as
+	// in use, and mailTalkKick wakes the loop that then reads it (mailtalk.go).
+	mailTalkMu    sync.Mutex
+	mailTalkUntil time.Time
+	mailTalkKick  chan struct{}
+	// For the tests, and guarded likewise: another pace, and a phone.
+	mailTalkPace  time.Duration
+	mailTalkPhone bool
 	// bootstrap is read from several goroutines and can be REPLACED at runtime
 	// by SetBootstrapLive, so it is only ever touched through bootstrapPeers()
 	// and setBootstrapPeers() under this lock.
@@ -1697,6 +1705,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	ps.SetPublishTee(offgrid.Send)
 
 	s := &Service{
+		mailTalkKick:     make(chan struct{}, 1),
 		releaseProfile:   releaseProfile,
 		linkedDevice:     linked,
 		started:          time.Now(),
@@ -2165,6 +2174,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 
 	// Background recovery: periodically re-attempt re-add for any stranded guild.
 	go s.runHealLoop()
+	go s.runMailTalkLoop()
 	go s.runContactLoop()
 
 	// Channel-located calendar events: post the one in-channel "it's starting"
