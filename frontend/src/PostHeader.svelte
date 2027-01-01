@@ -345,7 +345,7 @@
     padding: 4px 10px;
     font-size: var(--fs-small);
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .op {
       padding: 10px var(--sp-3) 8px;
     }

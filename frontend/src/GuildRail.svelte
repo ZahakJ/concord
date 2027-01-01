@@ -1696,7 +1696,7 @@
     background: var(--hairline);
     flex-shrink: 0;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .pill {
       width: 44px;
       height: 44px;
@@ -1782,7 +1782,7 @@
     color: var(--text);
     border-bottom-color: var(--accent-hover);
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .folder.open {
       width: 60px;
     }

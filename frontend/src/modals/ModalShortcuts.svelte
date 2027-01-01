@@ -243,7 +243,7 @@
       background: var(--bg-2);
     }
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .sc {
       grid-template-columns: 1fr;
     }

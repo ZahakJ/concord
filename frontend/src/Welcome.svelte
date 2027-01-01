@@ -94,7 +94,7 @@
     outline: var(--focus-ring);
     outline-offset: -2px;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .welcome {
       justify-content: flex-start;
       padding-top: var(--sp-5);

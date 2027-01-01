@@ -3886,7 +3886,7 @@
     background: transparent;
     color: var(--text);
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .lock-gate {
       place-items: stretch;
     }
@@ -3894,7 +3894,9 @@
       width: 100%;
       box-sizing: border-box;
       justify-content: space-between;
-      padding: calc(var(--safe-top) + 22vh) 24px calc(var(--safe-bottom) + 16px);
+      /* On its side the screen is short: the room over the lock goes first. */
+      padding: calc(var(--safe-top) + min(22vh, max(16px, 100vh - 480px))) calc(24px + var(--safe-right))
+        calc(var(--safe-bottom) + 16px) calc(24px + var(--safe-left));
     }
     /* A call keeps its controls at the very bottom; the action sits above. */
     .lock-gate:has(.lock-call) .lock-inner {
@@ -4717,7 +4719,7 @@
   }
   /* Touch: a full-width banner rather than a centred card that has to squeeze
      name, status line and both buttons into whatever the text doesn't claim. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* The update banner's × sat ~6px from "Update now", both about 22px tall —
        so dismissing it regularly started a 200MB download instead. Give them
        real targets and put a gap between them, and let the sentence wrap rather

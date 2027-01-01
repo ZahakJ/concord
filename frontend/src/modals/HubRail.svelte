@@ -20,6 +20,7 @@
   import { isGuildArchived } from "../lib/chatlist.js";
   import { guildInitials } from "../lib/rail.js";
   import { tooltip } from "../lib/tooltip.js";
+  import { PHONE_QUERY } from "../lib/phonequery.js";
 
   let { here = "" } = $props();
 
@@ -38,7 +39,7 @@
   // "Members" appeared twice, once in the row and once as a chip over the pane.
   let collapsed = $state(false);
   $effect(() => {
-    const mq = window.matchMedia("(max-width: 768px)");
+    const mq = window.matchMedia(PHONE_QUERY);
     const sync = () => (collapsed = mq.matches);
     sync();
     mq.addEventListener("change", sync);
@@ -245,7 +246,7 @@
   /* Narrow windows: the rail keeps its icons and drops its words, and the
      tooltip is what identifies a glyph then. The group hairlines stay — they
      cost 1px and they are the whole information architecture. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .rail {
       align-items: center;
       padding: var(--sp-3) 7px var(--sp-4);

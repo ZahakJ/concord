@@ -1171,7 +1171,7 @@
      row so the thumb cannot miss the door. */
   /* On a phone the answers are one control the width of the card, so Going,
      Maybe, No and Who share a row instead of wrapping one per line. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* Going, Maybe, No and Who on one row: the answers take the room and Who
        sits at the end of it, rather than alone on a line of its own. */
     .ctarow:not(:has(.gjoin, .gtag, .gend)) {

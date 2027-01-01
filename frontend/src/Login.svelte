@@ -2032,7 +2032,7 @@
       display: none;
     }
   }
-  @media (max-width: 860px) {
+  @media (max-width: 860px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .login {
       grid-template-columns: minmax(0, 1fr);
       grid-template-areas: "form";
@@ -2573,7 +2573,7 @@
   }
   /* Too narrow for the hero beside the panel: one column, the hero compact
      and centred above. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* One column 14px from the edges, under the safe area; it scrolls when a
        step and the keyboard need it. */
     /* Material's rhythm: 24px from the edges, content from the top third
@@ -2581,7 +2581,8 @@
     .stage {
       max-width: none;
       justify-content: flex-start;
-      padding: calc(var(--safe-top) + 28px) 24px calc(16px + var(--safe-bottom) + var(--kb, 0px));
+      padding: calc(var(--safe-top) + 28px) calc(24px + var(--safe-right))
+        calc(16px + var(--safe-bottom) + var(--kb, 0px)) calc(24px + var(--safe-left));
     }
     .brand {
       margin-bottom: 36px;

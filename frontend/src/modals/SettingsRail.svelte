@@ -18,6 +18,7 @@
   import { SETTINGS_GROUPS } from "../lib/settingsnav.js";
   import { S, switchPanel } from "../lib/state.svelte.js";
   import { tooltip } from "../lib/tooltip.js";
+  import { PHONE_QUERY } from "../lib/phonequery.js";
 
   let { here = "" } = $props();
   // The words stay for every desktop and tablet width: an 820px window has
@@ -38,7 +39,7 @@
   const railTip = { side: "right", delay: 80 };
   let collapsed = $state(false);
   $effect(() => {
-    const mq = window.matchMedia("(max-width: 768px)");
+    const mq = window.matchMedia(PHONE_QUERY);
     const sync = () => (collapsed = mq.matches);
     sync();
     mq.addEventListener("change", sync);
@@ -252,7 +253,7 @@
   /* Narrow windows: the rail keeps its tiles and drops its words, and the
      tooltip is what identifies a glyph then. A guard more than a layout — a
      phone gets the stacked list instead. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .rail {
       align-items: center;
       padding: var(--sp-3) 7px var(--sp-4);

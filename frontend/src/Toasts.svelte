@@ -245,7 +245,7 @@
 
   /* ---- touch adjustments: top-center, below the mobile top bar, so toasts
      never cover the composer or hide behind the keyboard. ---- */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .toasts {
       bottom: auto;
       /* Anchored to the shell's chrome, not to a number. The hardcoded 62px was

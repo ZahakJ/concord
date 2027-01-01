@@ -351,7 +351,7 @@
     font-size: var(--fs-small);
     color: var(--text);
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .notes {
       max-height: calc(56 * var(--dvh));
     }

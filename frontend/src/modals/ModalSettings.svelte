@@ -373,7 +373,7 @@
   }
   /* The phone: one list. A heading, then its pages as 48px rows with the
      chevron that says each opens a page; the Agents row carries its faces. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .home,
     .doors {
       gap: var(--sp-3);

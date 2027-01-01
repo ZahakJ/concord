@@ -1889,7 +1889,7 @@
      composer's two-row tray already claim half. Trim the chrome rather than
      leave two messages visible. (The app doesn't lock orientation — people
      rotate to read a wide code block or watch a shared screen.) */
-  @media (max-width: 768px) and (max-height: 500px) {
+  @media (max-height: 500px) {
     .mtopbar {
       height: 44px;
     }

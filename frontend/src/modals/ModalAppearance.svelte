@@ -964,7 +964,7 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* The phone's tap floor (Modal.svelte) makes every button --tap-min tall;
        a 32px-wide swatch under it was a lozenge. Square it to the floor. */
     .swatches {

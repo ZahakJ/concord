@@ -780,7 +780,7 @@
   }
   /* Touch: "Add a game" is an 18px pill in a tight card header, so the tap area
      is padded out to 44px rather than the chip itself. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .g-add {
       position: relative;
     }

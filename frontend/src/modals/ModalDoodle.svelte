@@ -449,7 +449,7 @@
     margin-top: var(--sp-4);
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* Fingers, not a pointer: the swatches and nibs have to clear the tap
        floor, and the row wraps rather than shrinking them. */
     .ink,

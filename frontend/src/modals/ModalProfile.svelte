@@ -867,7 +867,7 @@
      thirteen targets sat with their centres 36px apart on the one axis that
      has neighbours — picking 🦊 and getting 🐸. The row already wraps, so the
      width costs a line, not a layout. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .emoji-row {
       gap: var(--sp-2);
     }

@@ -132,7 +132,7 @@
     max-width: 60ch;
     margin: 0 auto;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .pd {
       padding: var(--sp-1) 0 var(--sp-3);
     }
