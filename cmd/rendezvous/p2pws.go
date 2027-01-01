@@ -170,14 +170,22 @@ var door = &doorLimit{by: map[string]int{}}
 
 // take reserves a connection for caller, or reports false at a cap.
 func (d *doorLimit) take(caller string) bool {
+	return d.takeUpTo(caller, doorPerCaller, doorTotal) == nil
+}
+
+// takeUpTo is take with caps of its own, and says which one was met.
+func (d *doorLimit) takeUpTo(caller string, perCaller, total int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.total >= doorTotal || d.by[caller] >= doorPerCaller {
-		return false
+	if d.total >= total {
+		return errEdgeFull
+	}
+	if d.by[caller] >= perCaller {
+		return errEdgeCaller
 	}
 	d.total++
 	d.by[caller]++
-	return true
+	return nil
 }
 
 func (d *doorLimit) give(caller string) {
