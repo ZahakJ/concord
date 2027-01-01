@@ -137,7 +137,14 @@ func TestAMuteNodeDoesNotHoldUpAnother(t *testing.T) {
 		r.put("while talking")
 		r.waitRead(t, 3*time.Second, "a node that does not answer held up the other")
 	}
-	r.svc.SetBackground(false)
+	// Nor on a return, and the one after it: the tick does not wait for a read.
+	for i := 0; i < 2; i++ {
+		r.svc.SetBackground(true)
+		endMailTalk(r.svc)
+		r.put("while away")
+		r.svc.SetBackground(false)
+		r.waitRead(t, 4*time.Second, "a node that does not answer held up a return to the screen")
+	}
 	select {
 	case <-asked:
 	default:

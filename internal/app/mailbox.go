@@ -94,6 +94,12 @@ func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channe
 	answer := s.answerComesByMail(guildID, creds, online)
 	payload := s.mbxPayloadFor(groupID, ct)
 	bare, _ := json.Marshal(mbxPayload{GroupID: groupID, CT: ct})
+	type left struct {
+		target string
+		env    []byte
+		own    bool // for a device of ours: no answer comes of that
+	}
+	var all []left
 	for _, cred := range creds {
 		if online[string(mailboxKeyOf(cred))] {
 			continue
@@ -112,13 +118,18 @@ func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channe
 		if !ok {
 			continue // we don't know their mailbox key yet
 		}
-		target := mailbox.MailboxID(mailboxKeyOf(cred))
-		own := accountFingerprintOf(cred) == s.id.Fingerprint() // no answer comes of that
-		for _, node := range nodes {
-			if s.mbxDeposit(node, target, env) && answer && !own {
-				s.noteMailTalk(mailTalkAnswer)
+		all = append(all, left{mailbox.MailboxID(mailboxKeyOf(cred)), env, accountFingerprintOf(cred) == s.id.Fingerprint()})
+	}
+	// Each node on its own, so one that does not answer keeps nobody's copy
+	// from another.
+	for _, node := range nodes {
+		go func() {
+			for _, l := range all {
+				if s.mbxDeposit(node, l.target, l.env) && answer && !l.own {
+					s.noteMailTalk(mailTalkAnswer)
+				}
 			}
-		}
+		}()
 	}
 }
 
@@ -164,9 +175,10 @@ func (s *Service) UnregisterPush(token string) {
 	}
 }
 
-// mbxDeposit leaves one envelope and reports whether the node took it.
+// mbxDeposit leaves one envelope and reports whether the node took it. There is
+// no second try, so a link that stalls is given longer than a question is.
 func (s *Service) mbxDeposit(node peer.ID, target string, env []byte) bool {
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{
 		Op: "deposit", Target: target, Envelope: env,
@@ -187,6 +199,17 @@ func (s *Service) drainMailbox(node peer.ID) {
 	s.drainMailboxLocked(node)
 }
 
+// drainMailboxIfFree is drainMailbox in the background, and nothing if the
+// node is being read: one that does not answer gathers no readers.
+func (s *Service) drainMailboxIfFree(node peer.ID) {
+	if mu := s.mbxDrainLock(node); mu.TryLock() {
+		go func() {
+			defer mu.Unlock()
+			s.drainMailboxLocked(node)
+		}()
+	}
+}
+
 func (s *Service) mbxDrainLock(node peer.ID) *sync.Mutex {
 	mu, _ := s.mbxDrains.LoadOrStore(node, &sync.Mutex{})
 	return mu.(*sync.Mutex)
@@ -200,16 +223,9 @@ func (s *Service) drainMailboxLocked(node peer.ID) {
 	if err != nil || len(resp.Envelopes) == 0 {
 		return
 	}
-	var acked []string
-	read := false // MLS read at least one of them
-	for _, e := range resp.Envelopes {
-		// Every envelope is acked: one that does not open is not ours or
-		// is forged, and one that opens is either delivered or, refused by
-		// policy, kept in the store (receiveMailboxEnvelope).
-		if s.receiveMailboxEnvelope(e.Data) {
-			read = true
-		}
-		acked = append(acked, e.ID)
+	acked, read := s.receiveMailboxBatch(resp.Envelopes)
+	if s.ctx.Err() != nil {
+		return // closing: what failed for that reason is still to be read
 	}
 	ackCtx, ackCancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer ackCancel()
@@ -219,6 +235,25 @@ func (s *Service) drainMailboxLocked(node peer.ID) {
 	if read && err == nil {
 		s.noteMailTalk(mailTalkFor)
 	}
+}
+
+// receiveMailboxBatch applies what a node handed out, and returns what to ack
+// and whether MLS read any of it. One batch at a time: every node has a copy of
+// each message, and two batches applied at once overtake each other, so that a
+// delete can come before the message it is for and be dropped.
+func (s *Service) receiveMailboxBatch(envs []mailbox.EnvelopeMsg) (acked []string, read bool) {
+	s.mbxApplyMu.Lock()
+	defer s.mbxApplyMu.Unlock()
+	for _, e := range envs {
+		// Every envelope is acked: one that does not open is not ours or
+		// is forged, and one that opens is either delivered or, refused by
+		// policy, kept in the store (receiveMailboxEnvelope).
+		if s.receiveMailboxEnvelope(e.Data) {
+			read = true
+		}
+		acked = append(acked, e.ID)
+	}
+	return acked, read
 }
 
 // mailboxSweep is how often we drain even though nothing has reconnected.
@@ -241,23 +276,21 @@ const mailboxSweep = 3
 // itself is already one slow beat (see background.go), so drain on every tick —
 // the mailbox is the delivery path of last resort and stretching it by another
 // factor of three would turn "a bit later" into "when I open the app". back is
-// the tick of somebody returning to the screen, which reads it at once.
+// the tick of somebody returning to the screen, which reads it at once, and
+// again if a read was under way. It waits for no node: one can take minutes
+// over an answer, and the healing runs on the same tick.
 func (s *Service) sweepMailbox(back bool) {
 	s.mbxTick++
 	if !back && !s.backgrounded() && s.mbxTick%mailboxSweep != 0 {
 		return
 	}
-	s.eachMailboxNode(s.drainMailbox)
-}
-
-// eachMailboxNode runs f for every mailbox node side by side and waits, so one
-// that does not answer holds up no other.
-func (s *Service) eachMailboxNode(f func(node peer.ID)) {
-	var wg sync.WaitGroup
 	for _, node := range s.mailboxNodes() {
-		wg.Go(func() { f(node) })
+		if back {
+			go s.drainMailbox(node)
+		} else {
+			s.drainMailboxIfFree(node)
+		}
 	}
-	wg.Wait()
 }
 
 // isMailboxNode reports whether a peer is one of our configured rendezvous

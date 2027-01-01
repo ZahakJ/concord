@@ -815,10 +815,11 @@ const reconcileEvery = 3
 // That tick reads the mailbox and reconciles whatever its number. It used to
 // count like any other, and both ride every third, so two returns in three
 // found nothing for up to forty seconds more. The mailbox comes first, before
-// the healing, which waits for other people's devices. A reconcile asks every
-// guild, so a return does not add one within healRetryInterval of the last.
-// The wake channel is held across the tick, so a return that lands while one
-// is running is taken by the next instead of being missed.
+// the healing, which waits for other people's devices, and is not waited for.
+// A reconcile asks every guild, so a return does not add one within
+// healRetryInterval of the last. The wake channel is held across the tick, so a
+// return that lands while one is running is taken by the next instead of being
+// missed.
 func (s *Service) runHealLoop() {
 	tick := 0
 	var reconciled time.Time
@@ -847,8 +848,9 @@ func (s *Service) runHealLoop() {
 		// invite re-push rides the same cadence: it is anti-entropy too (an
 		// invite the other side never received), not something that has to
 		// happen three times a minute.
+		since := time.Since(reconciled) // below zero: the clock was set back
 		if s.backgrounded() || tick%reconcileEvery == 0 ||
-			(back && time.Since(reconciled) >= healRetryInterval) {
+			(back && (since < 0 || since >= healRetryInterval)) {
 			reconciled = time.Now().Round(0) // wall time: the other clock stops in sleep
 			s.reconcilePendingMembers()
 			s.reconcileGuilds()

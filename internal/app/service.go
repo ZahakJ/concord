@@ -794,6 +794,8 @@ type Service struct {
 	// mbxDrains holds a *sync.Mutex per mailbox node: one reader of it at a
 	// time (drainMailbox).
 	mbxDrains sync.Map
+	// mbxApplyMu: one node's messages are applied at a time (receiveMailboxBatch).
+	mbxApplyMu sync.Mutex
 	// mailTalkUntil (guarded by mailTalkMu) is how long the mailbox counts as
 	// in use, and mailTalkKick wakes the loop that then reads it (mailtalk.go).
 	mailTalkMu    sync.Mutex
@@ -2383,11 +2385,14 @@ func (s *Service) Nudge() {
 				cancel()
 			}
 		}
-		// Drain the mailbox on every reachable rendezvous node.
-		s.eachMailboxNode(func(node peer.ID) {
-			s.registerMailbox(node)
-			s.drainMailbox(node)
-		})
+		// Drain the mailbox on every reachable rendezvous node, and do not wait
+		// for one that is slow.
+		for _, node := range s.mailboxNodes() {
+			go func() {
+				s.registerMailbox(node)
+				s.drainMailbox(node)
+			}()
+		}
 		// Our own devices, by name rather than by search — the OS just told us
 		// we were asleep, which is exactly when one of them has moved.
 		s.reachOwnDevices()

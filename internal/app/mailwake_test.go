@@ -57,6 +57,46 @@ func (r *mailRig) waitRead(t *testing.T, within time.Duration, why string) {
 	waitUntil(t, within, func() bool { return len(r.box.Drain(r.id())) == 0 }, why)
 }
 
+// readFirst takes newMailRig's own envelope out of the way. It can land just
+// after the read that comes with connecting, and the next sweep is a minute off.
+func (r *mailRig) readFirst(t *testing.T) {
+	t.Helper()
+	r.svc.drainMailbox(r.svc.mailboxNodes()[0])
+	r.waitRead(t, 5*time.Second, "the first envelope is still there")
+}
+
+// What two nodes hand out is applied one batch after the other: both have a
+// copy of every message, and a delete must not overtake its message.
+func TestMailFromTwoNodesIsAppliedInTurn(t *testing.T) {
+	r := newMailRig(t)
+	r.readFirst(t)
+	r.svc.mbxApplyMu.Lock() // another node's batch
+	r.put("the same from this node")
+	go r.svc.drainMailbox(r.svc.mailboxNodes()[0])
+	time.Sleep(time.Second)
+	still := len(r.box.Drain(r.id())) > 0
+	r.svc.mbxApplyMu.Unlock()
+	if !still {
+		t.Fatal("a second batch was applied beside the first")
+	}
+	r.waitRead(t, 5*time.Second, "the second batch was never applied")
+}
+
+// A return while a node is being read has it read once more: the mail may have
+// come after that read was answered.
+func TestComingBackDuringAReadReadsAgain(t *testing.T) {
+	r := newMailRig(t)
+	r.readFirst(t)
+	mu := r.svc.mbxDrainLock(r.svc.mailboxNodes()[0])
+	mu.Lock()
+	r.svc.SetBackground(true)
+	r.put("while away")
+	r.svc.SetBackground(false)
+	time.Sleep(time.Second)
+	mu.Unlock()
+	r.waitRead(t, 4*time.Second, "a return during a read left the mailbox unread")
+}
+
 // Three returns in a row, because the fault was one in three.
 func TestComingBackToTheScreenReadsTheMailEveryTime(t *testing.T) {
 	r := newMailRig(t)

@@ -131,12 +131,7 @@ func (s *Service) runMailTalkLoop() {
 				break
 			}
 			for _, node := range s.mailboxNodes() {
-				if mu := s.mbxDrainLock(node); mu.TryLock() {
-					go func() {
-						defer mu.Unlock()
-						s.drainMailboxLocked(node)
-					}()
-				}
+				s.drainMailboxIfFree(node)
 			}
 		}
 	}
