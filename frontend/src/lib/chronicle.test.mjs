@@ -197,6 +197,13 @@ ok(tied[0].name === "alpha", "a tie breaks on the name, so the order never jitte
   ok(imposter.files.length === 0, "a line that only looks like one is not one");
   ok(imposter.text.includes("nice try"), "so it renders as the text somebody wrote");
 
+  // A name with brackets in it is still the stub, name whole (walkthrough of
+  // 0.69.42, item 3: it stood in the body as raw text).
+  const bracket = splitPlaceholders("look\n[attachment not exported: scan [2].pdf]\n[attachment not exported: a [b] c.png, 3 KB]");
+  ok(bracket.files.length === 2 && bracket.text === "look", "bracketed names are stubs, not text");
+  ok(bracket.files[0].name === "scan [2].pdf" && bracket.files[0].size === "", "the bracketed name is whole");
+  ok(bracket.files[1].name === "a [b] c.png" && bracket.files[1].size === "3 KB", "and sized when it has a size");
+
   ok(splitPlaceholders("").text === "", "empty content is safe");
   ok(splitPlaceholders(null).files.length === 0, "missing content is safe");
   ok(splitPlaceholders("plain words").text === "plain words", "ordinary text is untouched");

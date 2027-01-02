@@ -349,7 +349,12 @@ export function sortRows(rows, key, dir = -1) {
 // A line that does not match is left exactly where it was. Somebody typing
 // "[attachment not exported: nice try]" gets it rendered as the text they wrote
 // — the stub is a rendering of a known line, not a claim about the world.
-const PLACEHOLDER_RE = /^\[attachment not exported: ([^\]]+?)(?:, ((?:\d+(?:\.\d+)? (?:bytes|KB|MB|GB))))?\]$/;
+//
+// A file's own name may hold square brackets ("scan [2].pdf", the way a
+// browser numbers a second download). The name ran up to the first "]" and
+// such a line matched nothing, so it stood in the body as raw brackets where
+// the stub should be: the name is now anything up to the size, or the end.
+const PLACEHOLDER_RE = /^\[attachment not exported: (.+?)(?:, ((?:\d+(?:\.\d+)? (?:bytes|KB|MB|GB))))?\]$/;
 
 export function splitPlaceholders(content) {
   const files = [];
