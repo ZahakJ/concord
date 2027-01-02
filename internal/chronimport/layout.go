@@ -86,6 +86,9 @@ type exportEmbed struct {
 	Image *struct {
 		URL string `json:"url"`
 	} `json:"image"`
+	Thumbnail *struct {
+		URL string `json:"url"`
+	} `json:"thumbnail"`
 	Fields []struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
@@ -95,7 +98,17 @@ type exportEmbed struct {
 // maxEmbedsRendered bounds how many embeds of one message become text.
 const maxEmbedsRendered = 10
 
-// EmbedText is the message's embeds as quoted text, or "".
+// maxCardFields is how many fields of one embed are written: Discord's own
+// limit.
+const maxCardFields = 25
+
+// EmbedText is the message's embeds as quoted cards, with no names for the
+// ids they mention (EmbedCards).
+func (m Message) EmbedText() string { return m.EmbedCards(Refs{}) }
+
+// EmbedCards is the message's embeds as quoted cards, or "", written as the
+// live mirror writes them (card.go): the import of an archive and the mirror
+// that carries the channel on show one card the same way.
 //
 // An embed is what a bot says (a rich card with a title, a description and
 // fields) or what Discord drew under a link. The second kind repeats a URL the
@@ -103,7 +116,11 @@ const maxEmbedsRendered = 10
 // and the link in the body still links. The first kind is often the WHOLE
 // message, and without it a bot's every answer imported as nothing and was
 // dropped as empty.
-func (m Message) EmbedText() string {
+//
+// The export writes a card's text as the bot sent it, with Discord's raw
+// references in it ("<@1234…>", "<#5678…>"). refs names them; one it does
+// not know reads "@someone" or "#channel".
+func (m Message) EmbedCards(refs Refs) string {
 	if len(m.Embeds) == 0 || m.Embeds[0] != '[' {
 		return ""
 	}
@@ -120,61 +137,80 @@ func (m Message) EmbedText() string {
 		if json.Unmarshal(raw, &e) != nil {
 			continue
 		}
-		if b := e.text(m.Content); b != "" {
+		if b := e.card(m.Content, refs); b != "" {
 			blocks = append(blocks, b)
 		}
 	}
-	return strings.Join(blocks, "\n")
-}
-
-func (e exportEmbed) text(body string) string {
-	url := strings.TrimSpace(e.URL)
-	if url != "" && strings.Contains(body, url) {
-		return "" // a link preview of a link the body already holds
-	}
-	var lines []string
-	add := func(s string) {
-		for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
-			lines = append(lines, l)
-		}
-	}
-	if e.Author != nil && strings.TrimSpace(e.Author.Name) != "" {
-		add("*" + strings.TrimSpace(e.Author.Name) + "*")
-	}
-	if t := strings.TrimSpace(e.Title); t != "" {
-		add("**" + t + "**")
-	}
-	if d := strings.TrimSpace(e.Description); d != "" {
-		add(d)
-	}
-	for _, f := range e.Fields {
-		n, v := strings.TrimSpace(f.Name), strings.TrimSpace(f.Value)
-		switch {
-		case n != "" && v != "":
-			add("**" + n + "**: " + v)
-		case n != "" || v != "":
-			add(n + v)
-		}
-	}
-	text := len(lines) > 0
-	if url != "" && text {
-		add(url)
-	}
-	if e.Image != nil && strings.TrimSpace(e.Image.URL) != "" && !strings.Contains(body, e.Image.URL) {
-		add(strings.TrimSpace(e.Image.URL))
-	} else if !text && url != "" {
-		add(url) // a bare link card the body does not mention
-	}
-	if e.Footer != nil && strings.TrimSpace(e.Footer.Text) != "" && text {
-		add("— " + strings.TrimSpace(e.Footer.Text))
-	}
-	if len(lines) == 0 {
+	if len(blocks) == 0 {
 		return ""
 	}
-	for i, l := range lines {
-		lines[i] = "> " + l
+	return CutCard(strings.Join(blocks, "\n"))
+}
+
+func (e exportEmbed) card(body string, refs Refs) string {
+	if u := strings.TrimSpace(e.URL); u != "" && strings.Contains(body, u) {
+		return "" // a link preview of a link the body already holds
 	}
-	return strings.Join(lines, "\n")
+	text := refs.Readable
+	var q Quote
+	if e.Author != nil {
+		if n := Plain(text(e.Author.Name)); n != "" {
+			q.Add(Emphasis("*", n))
+		}
+	}
+	title, link := Plain(text(e.Title)), WebURL(e.URL)
+	switch {
+	case title != "" && link != "":
+		// Bold inside the link: outside it, the closing ** would be read as
+		// part of the address.
+		q.Link(Emphasis("**", title), link)
+	case title != "":
+		q.Add(Emphasis("**", title))
+	}
+	if d := Unfence(text(e.Description)); OneLine(d) != "" {
+		q.Add(d)
+	}
+	for i, f := range e.Fields {
+		if i == maxCardFields {
+			break
+		}
+		// Bots leave a name or value blank with an invisible character.
+		n, v := Plain(text(f.Name)), Unfence(text(f.Value))
+		blank := OneLine(v) == ""
+		switch {
+		case n != "" && !blank:
+			q.Add(Emphasis("**", n) + ": " + v)
+		case n != "":
+			q.Add(Emphasis("**", n))
+		case !blank:
+			q.Add(v)
+		}
+	}
+	if title == "" && link != "" {
+		q.Link("", link)
+	}
+	if pic := e.picture(); pic != "" && !strings.Contains(body, pic) {
+		if p := WebURL(pic); p != "" {
+			q.Link("Picture", p)
+		}
+	}
+	if e.Footer != nil {
+		if f := Plain(text(e.Footer.Text)); f != "" {
+			q.Add("— " + f)
+		}
+	}
+	return q.String()
+}
+
+// picture is the one picture of a card that is named.
+func (e exportEmbed) picture() string {
+	if e.Image != nil && strings.TrimSpace(e.Image.URL) != "" {
+		return strings.TrimSpace(e.Image.URL)
+	}
+	if e.Thumbnail != nil {
+		return strings.TrimSpace(e.Thumbnail.URL)
+	}
+	return ""
 }
 
 // StickerNames are the names of the stickers the message carried. The

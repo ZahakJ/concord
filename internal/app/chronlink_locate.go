@@ -182,7 +182,7 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func(
 				if !ok || nano < sp.lo || nano > sp.hi {
 					return nil
 				}
-				if len(msg.Attachments) == 0 && importedBody(messageText(msg, nil), nil) == "" {
+				if len(msg.Attachments) == 0 && importedBody(messageText(msg, nil, chronimport.Refs{}), nil) == "" {
 					return nil
 				}
 				before := len(acc.authors)

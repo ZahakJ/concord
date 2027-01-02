@@ -1030,6 +1030,54 @@ type importAccumulator struct {
 	sealed          int
 	sealedBytes     int64
 	placeholders    int64
+	// refs names the people and channels of the source community that the
+	// cards of its bots mention (cardRefs).
+	refs *chronimport.Refs
+}
+
+// maxCardRefs bounds the names kept to read cards by.
+const maxCardRefs = 100000
+
+// cardRefs is what the import knows to name the ids in a card: every channel
+// the export holds, the sidecar's members, and everyone met so far as an author
+// or in a message's mentions.
+func (a *importAccumulator) cardRefs(m *chronimport.Message) chronimport.Refs {
+	if a.refs == nil {
+		a.refs = &chronimport.Refs{Users: map[string]string{}, Channels: map[string]string{}}
+		if a.plan != nil {
+			for _, pc := range a.plan.channels {
+				a.refs.Channels[pc.source.ID] = pc.source.Name
+			}
+		}
+		if a.clone != nil && a.clone.sc != nil {
+			for _, c := range a.clone.sc.Channels {
+				if _, ok := a.refs.Channels[c.ID]; !ok {
+					a.refs.Channels[c.ID] = c.Name
+				}
+			}
+			for _, mb := range a.clone.sc.Members {
+				for _, n := range []string{mb.Nickname, mb.GlobalName, mb.Username} {
+					if n != "" {
+						a.refs.Users[mb.ID] = n
+						break
+					}
+				}
+			}
+		}
+	}
+	note := func(au chronimport.Author) {
+		if au.ID == "" || len(a.refs.Users) >= maxCardRefs {
+			return
+		}
+		if _, ok := a.refs.Users[au.ID]; !ok {
+			a.refs.Users[au.ID] = au.Display()
+		}
+	}
+	note(m.Author)
+	for _, au := range m.Mentioned() {
+		note(au)
+	}
+	return *a.refs
 }
 
 func (a *importAccumulator) imported64() int64 { return a.count }
@@ -1165,7 +1213,7 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 			shown[st.Name] = true
 		}
 	}
-	content := importedBody(messageText(m, shown), notes)
+	content := importedBody(messageText(m, shown, acc.cardRefs(m)), notes)
 	// A message with no text, no picture and no reaction is a message the export
 	// recorded and nobody wrote — an embed-only row, a deleted body. Dropping it
 	// keeps a decade of history from being a third empty.
@@ -1219,12 +1267,12 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 // and be dropped.
 //
 // shown names the stickers carried as pictures, which need no line.
-func messageText(m *chronimport.Message, shown map[string]bool) string {
+func messageText(m *chronimport.Message, shown map[string]bool, refs chronimport.Refs) string {
 	parts := []string{}
 	if strings.TrimSpace(m.Content) != "" {
 		parts = append(parts, m.Content)
 	}
-	if et := m.EmbedText(); et != "" {
+	if et := m.EmbedCards(refs); et != "" {
 		parts = append(parts, et)
 	}
 	for _, name := range m.StickerNames() {

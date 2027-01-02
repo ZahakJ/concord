@@ -310,3 +310,60 @@ func TestChatImportPlacesThreadsAndTopics(t *testing.T) {
 		t.Fatalf("the thread's channel does not say where it came from: %q", topic["Laptops"])
 	}
 }
+
+// A bot's card came into the archive with Discord's raw references in it
+// ("<@702980023145201724>", "<#826480266070982666>") and with marks the live
+// mirror's cards do not leave: a fence that ended the quote, a title's own
+// asterisks, a bare picture address. It now reads as the mirror's card does,
+// and what a page or a bot wrote still links nowhere but the web.
+func TestImportedCardsReadLikeMirroredOnes(t *testing.T) {
+	s := importTestService(t)
+	dir := t.TempDir()
+	at := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	ada := dceAuthor("702980023145201724", "Ada", false)
+	bot := dceAuthor("b1", "Dank", true)
+
+	hello := dceMsg("1", "Default", at, "hello", ada)
+	card := dceMsg("2", "Default", at.Add(time.Second), "", bot)
+	card["mentions"] = []any{dceAuthor("555", "Grace", false), "odd"}
+	card["embeds"] = []any{map[string]any{
+		"title": "Rich *list*", "url": "javascript:alert(1)",
+		"description": "<@702980023145201724> paid <@555> in <#826480266070982666>\n```\ncode\n```\nafter <@999> <@&42> <#1>",
+		"fields": []any{
+			map[string]any{"name": "Balance", "value": "<:coin:123456789> 5"},
+			map[string]any{"name": "Seen", "value": "<t:1700000000:R>"},
+		},
+		"thumbnail": map[string]any{"url": "https://cdn.example/t.png"},
+		"footer":    map[string]any{"text": "page 1"},
+	}, map[string]any{"description": strings.Repeat("long words ", 2000)}}
+
+	writeDCE(t, dir, "chan.json", map[string]any{"id": "826480266070982666", "type": "GuildTextChat", "name": "tell_us"},
+		[]map[string]any{hello, card})
+
+	_, acc := runImportOffline(t, s, dir, chronimport.DefaultPolicy())
+	var got string
+	for _, m := range acc.byChannel["826480266070982666"] {
+		if m.ID == "2" {
+			got = m.Content
+		}
+	}
+	for _, want := range []string{"> **Rich \\*list\\***", "@Ada paid @Grace in #tell_us", "> `code`", "after @someone @role #channel",
+		"**Balance**: :coin: 5", "**Seen**: 2023-11-14", "> [Picture](https://cdn.example/t.png)", "> — page 1"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the card reads\n%s\nmissing %q", got, want)
+		}
+	}
+	for _, bad := range []string{"<@", "<#", "702980023145201724", "826480266070982666", "javascript:", "```"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("the card still holds %q:\n%s", bad, got)
+		}
+	}
+	for _, l := range strings.Split(got, "\n") {
+		if !strings.HasPrefix(l, "> ") {
+			t.Errorf("line %q stands outside the card's quote", l)
+		}
+	}
+	if n := len([]rune(got)); n > chronimport.MaxCardText+20 {
+		t.Errorf("the cards of one message came to %d characters", n)
+	}
+}

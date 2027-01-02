@@ -265,6 +265,32 @@ type Message struct {
 	// odd embed into a malformed MESSAGE, losing its body with it.
 	Embeds   json.RawMessage `json:"embeds"`
 	Stickers json.RawMessage `json:"stickers"`
+	// Mentions are the people the message named, raw for the same reason:
+	// what they are called is only a help to read its cards by.
+	Mentions json.RawMessage `json:"mentions"`
+}
+
+// Mentioned is everyone the message names that the export wrote with an id,
+// at most maxEmbedsRendered*5; an entry of another shape is passed over.
+func (m Message) Mentioned() []Author {
+	if len(m.Mentions) == 0 || m.Mentions[0] != '[' {
+		return nil
+	}
+	var raws []json.RawMessage
+	if json.Unmarshal(m.Mentions, &raws) != nil {
+		return nil
+	}
+	var out []Author
+	for _, raw := range raws {
+		var a Author
+		if json.Unmarshal(raw, &a) == nil && a.ID != "" {
+			out = append(out, a)
+		}
+		if len(out) == maxEmbedsRendered*5 {
+			break
+		}
+	}
+	return out
 }
 
 // UnmarshalJSON reads a message the way the package doc promises: tolerantly.
