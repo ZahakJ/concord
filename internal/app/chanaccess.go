@@ -449,8 +449,8 @@ func (st GuildState) BotOwner(fpr string) string {
 // again. A former owner can still sign ops dated inside their own reign; this
 // is why those can no longer decide anything. Thread bindings stay: they only
 // ever narrow, and the new owner can unbind.
-func (st *GuildState) cutReign(o govOp) {
-	st.handovers = append(st.handovers, o)
+func (st *GuildState) cutReign(o govOp, from string) {
+	st.handovers = append(st.handovers, handover{op: o, from: from})
 	for c, a := range st.ChanAccess {
 		st.Held[c] = a
 	}

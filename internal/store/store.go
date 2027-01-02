@@ -1462,6 +1462,13 @@ func (s *Store) SaveGuildOp(guildID, opHash string, opJSON []byte) error {
 	return nil
 }
 
+// DeleteGuildOp drops one stored governance op: the repair of a log that
+// took a rewrite of a pinned handover before this build refused it.
+func (s *Store) DeleteGuildOp(guildID, opHash string) error {
+	_, err := s.db.Exec(`DELETE FROM guild_ops WHERE guild_id = ? AND op_hash = ?`, guildID, opHash)
+	return err
+}
+
 // GuildOps returns the raw op encodings for a guild (unordered; the caller
 // replays them in canonical order).
 func (s *Store) GuildOps(guildID string) ([][]byte, error) {

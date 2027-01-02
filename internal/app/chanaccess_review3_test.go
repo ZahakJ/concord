@@ -165,7 +165,7 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 	// From the store, as after a restart.
 	member.mu.Lock()
 	member.ownerPins = nil
-	refused, _ := member.rewritesPinLocked(guildID, back)
+	refused, _ := member.rewritesPinLocked(guildID, back, false)
 	member.mu.Unlock()
 	if !refused {
 		t.Fatal("the stored pin did not refuse the backdated handover")
