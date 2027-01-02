@@ -22,6 +22,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { layer } from "../lib/navstack.svelte.js";
   import { Z } from "../lib/layers.js";
+  import { PHONE_QUERY } from "../lib/phonequery.js";
   import { markOpen, markClosed } from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import ReleaseHero from "./ReleaseHero.svelte";
@@ -323,7 +324,7 @@
                     <div class="pool" aria-hidden="true"></div>
                     <picture>
                       {#if slide.f.shot.phone}
-                        <source media="(max-width: 768px)" srcset={shotURL(slide.f.shot, true)} type="image/webp" />
+                        <source media={PHONE_QUERY} srcset={shotURL(slide.f.shot, true)} type="image/webp" />
                       {/if}
                       <img
                         class="shot"
@@ -1022,7 +1023,7 @@
   }
   /* A wide shot takes the stage, the words under it in one row: the headline
      on the leading side, its sentence and the way to the details beside it. */
-  @media (min-width: 769px) {
+  @media (min-width: 769px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 769px) and (pointer: fine), (min-width: 769px) and (pointer: none) {
     .slide.feature.wide {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr) auto;
@@ -1332,7 +1333,7 @@
   }
 
   /* ---- phone: the stage owns the screen ------------------------------------ */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .wn-overlay {
       place-items: stretch;
     }

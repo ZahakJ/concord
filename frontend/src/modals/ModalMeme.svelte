@@ -1759,7 +1759,7 @@
   /* Phone: one column with the picture on top and the controls scrolling under
      it. The template gallery keeps its grid — on a 390px screen that is two
      named columns, which still beats a nameless strip. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* The bottom sheet is the scroll container here, and it has no height of
        its own, so nothing inside may claim a share of it: `flex: 1` against an
        auto-height parent resolves to nothing and collapses the picture to a

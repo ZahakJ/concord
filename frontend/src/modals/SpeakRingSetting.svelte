@@ -237,7 +237,7 @@
     outline: 2px solid var(--accent);
     outline-offset: 3px;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .ring-body {
       grid-template-columns: minmax(0, 1fr);
     }

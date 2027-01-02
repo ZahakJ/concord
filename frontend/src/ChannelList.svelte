@@ -3498,7 +3498,7 @@
   /* Touch: taller rows (44px+ targets), slightly larger type, and the
      hover-revealed affordances (category +/trash, channel menu, mute bell)
      always visible at reduced opacity — hover doesn't exist on a phone. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* Messages with no conversations yet. The block had no rules at all, so
        its face sat flush against the Notes row above it, a loose glyph with
        the sentence a line further down. */
@@ -4565,7 +4565,7 @@
 
   /* Phone (§2.6): 44px visible rows inside 48px hit areas, a 40px jump field,
      32px section labels. Last in the sheet so it wins over the desktop rows. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .channel {
       min-height: 44px;
       font-size: var(--fs-body);

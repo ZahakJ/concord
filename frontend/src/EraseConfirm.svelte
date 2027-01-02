@@ -57,7 +57,7 @@
     white-space: normal;
     text-align: center;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .erase-go {
       min-height: 48px;
     }

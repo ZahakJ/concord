@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { contrast, colorsIn, over } from "./contrast.mjs";
 import { PACKS as PACKS_TABLE } from "./packs.js";
+import { PHONE_QUERY, PHONE_SIDEWAYS, NOT_PHONE_QUERY } from "./phonequery.js";
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -206,8 +207,32 @@ for (const [rel, raw] of FILES) {
   }
 }
 
-// 5b. A coarse pointer is not a layout. Layout is chosen by width alone
-// (detectMobile is `(max-width: 768px)`), and a tablet or touchscreen laptop at
+// 5a. The phone query is written out in full, every time. Width alone decided
+// once, and a phone turned on its side was handed the desktop layout: the shell
+// was rebuilt around whatever was playing. So a rule on the 768px contract is
+// PHONE_QUERY itself, its complement, or a target-size rule that already names
+// every coarse pointer.
+{
+  // ModalAccount's three-column phrase: a middling width, its own tier. It
+  // also holds on a phone on its side, where three columns fit.
+  const LOCAL = new Set(["(min-width: 769px) and (max-width: 1050px)"]);
+  const OK = new Set([PHONE_QUERY, NOT_PHONE_QUERY, "(pointer: coarse), (max-width: 768px)", ...LOCAL]);
+  let phoneRules = 0;
+  for (const [rel, raw] of FILES) {
+    for (const m of strip(raw).matchAll(/@media([^{]*\b76[89]px[^{]*)\{/g)) {
+      const q = m[1].replace(/\s+/g, " ").trim();
+      if (q === PHONE_QUERY) phoneRules++;
+      if (!OK.has(q)) fail(`${rel}: @media ${q} is not the phone query (lib/phonequery.js); a phone turned on its side would leave it`);
+    }
+  }
+  if (phoneRules < 50) fail(`only ${phoneRules} rules carry the phone query; the scan has stopped seeing them`);
+  for (const f of ["lib/state.svelte.js", "modals/SettingsRail.svelte", "modals/HubRail.svelte"]) {
+    if (!/matchMedia(?:\?\.)?\(PHONE_QUERY\)/.test(strip(fs.readFileSync(path.join(SRC, f), "utf8")))) fail(`${f}: does not ask PHONE_QUERY`);
+  }
+}
+
+// 5b. A coarse pointer by itself is not a layout (PHONE_QUERY names one only
+// together with a phone's short side), and a tablet or touchscreen laptop at
 // a desktop width keeps the desktop layout with bigger targets. So a query
 // that names `pointer: coarse` may enlarge targets and reveal hover-only
 // controls, but may not change display, grid-template*, flex-direction or
@@ -223,6 +248,7 @@ for (const [rel, raw] of FILES) {
     if (COARSE_EXEMPT.has(rel)) continue;
     const css = strip(raw);
     for (const m of css.matchAll(/@media([^{]*pointer:\s*coarse[^{]*)\{/g)) {
+      if (!/pointer:\s*coarse/.test(m[1].replace(PHONE_SIDEWAYS, ""))) continue; // the phone layout itself
       let depth = 1;
       let j = m.index + m[0].length;
       for (; j < css.length && depth; j++) {
@@ -234,7 +260,7 @@ for (const [rel, raw] of FILES) {
         const [prop, val] = [d[1], d[2].trim()];
         if (prop === "display" && val === "none") continue;
         if (prop === "width" && val === "var(--tap-min)") continue;
-        fail(`${rel}: @media${m[1].trimEnd()} sets ${prop}: ${val} — a coarse pointer may size targets, not change layout; the phone layout query is (max-width: 768px)`);
+        fail(`${rel}: @media${m[1].trimEnd()} sets ${prop}: ${val} — a coarse pointer may size targets, not change layout; the phone layout query is PHONE_QUERY (lib/phonequery.js)`);
       }
     }
   }

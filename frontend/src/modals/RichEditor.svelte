@@ -1391,11 +1391,11 @@
      `bottom: 54px; right: 12px` — correct above a bottom-docked composer, a
      row too high over the field's corner button. Re-anchor it just above.
      Scoped to exactly the case where the picker is a floating card: its own
-     mobile rule (`@media (max-width: 768px)`) turns it into a fixed bottom
+     mobile rule (the phone query) turns it into a fixed bottom
      sheet, and this override has the higher specificity, so applying it
      unconditionally would drag that sheet back into the middle of the
      toolbar. The condition below is the complement of that rule. */
-  @media (min-width: 769px) {
+  @media (min-width: 769px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 769px) and (pointer: fine), (min-width: 769px) and (pointer: none) {
     .epwrap :global(.picker) {
       top: auto;
       bottom: calc(100% + 6px);
@@ -1517,7 +1517,7 @@
      2px between them puts their centres 21px apart, half a fingertip, and one
      of the three permanently removes a staged attachment. Under the chip they
      get a full row each, and the chip grows to give them one. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .tray .chip {
       display: flex;
       flex-direction: column;
@@ -2015,7 +2015,7 @@
   }
 
   /* ---- phone ------------------------------------------------------------ */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* Two columns at 390px is a lie: a stored "split" stacks its panes, sized
        by their content so the sheet scrolls instead of the panes fighting
        over a fixed height. */

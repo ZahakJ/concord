@@ -616,7 +616,7 @@
     flex-direction: column;
     min-height: min(420px, calc(56 * var(--vh)));
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .inboxbody {
       min-height: calc(60 * var(--dvh));
     }

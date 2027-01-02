@@ -156,7 +156,7 @@
      typo in, so this toggle carries real weight on the one screen a phone user
      may never get past. It stretches to the field's height already; the width
      was 38px, just under the target. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .peek {
       width: 46px;
     }

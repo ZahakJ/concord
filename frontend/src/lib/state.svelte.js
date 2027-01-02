@@ -3,6 +3,7 @@
 // api.js stays the only transport layer underneath.
 import { gridShown, setTimeline } from "./dashview.svelte.js";
 import { insets } from "./kbinset.js";
+import { PHONE_QUERY } from "./phonequery.js";
 import { releasePhonePick } from "./phonepick.js";
 import { tick, untrack } from "svelte";
 import { buildForward, canJump } from "./forward.js";
@@ -934,19 +935,19 @@ const nameTable = $derived(
 );
 export const mentionNames = () => nameTable;
 
-// detectMobile reports whether to use the phone layout, and it asks about
-// width alone. A coarse pointer used to count too, which put a landscape tablet
-// or a touchscreen laptop on the one-column phone shell with a desktop's worth
-// of room around it; a coarse pointer now only enlarges targets (app.css).
+// detectMobile reports whether to use the phone layout: a narrow screen, or a
+// phone turned on its side (lib/phonequery.js). A coarse pointer alone is not
+// enough: that once put a landscape tablet or a touchscreen laptop on the
+// one-column phone shell with a desktop's worth of room around it.
 // Re-evaluated on resize/orientation via the listener below.
 //
 // A media query, not innerWidth divided by the app's zoom like detectNarrow:
-// every phone rule in the stylesheets is `@media (max-width: 768px)`, which
+// every phone rule in the stylesheets is written as exactly this query, which
 // cannot see that zoom, and the shell must flip at exactly the width the CSS
 // does or the two disagree about which layout this is.
 function detectMobile() {
   if (typeof window === "undefined") return false;
-  return !!window.matchMedia?.("(max-width: 768px)")?.matches;
+  return !!window.matchMedia?.(PHONE_QUERY)?.matches;
 }
 
 // detectNarrow reports the squeezed-desktop band. The number is measured, not
@@ -992,6 +993,8 @@ if (typeof window !== "undefined") {
   };
   window.addEventListener("resize", sync);
   window.matchMedia?.("(orientation: portrait)")?.addEventListener?.("change", sync);
+  // The pointer can change with no resize (a mouse plugged in, a 2-in-1 folded).
+  window.matchMedia?.(PHONE_QUERY)?.addEventListener?.("change", sync);
 }
 
 // modalNav carries the direction of the last modal navigation to the panel

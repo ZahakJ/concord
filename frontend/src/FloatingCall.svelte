@@ -676,7 +676,7 @@
   .share-chip:active {
     transform: scale(var(--press-scale));
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .share-btn {
       width: 36px;
       height: 36px;
@@ -846,7 +846,7 @@
     animation: none;
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .callbtn {
       width: var(--tap-min);
       height: var(--tap-min);

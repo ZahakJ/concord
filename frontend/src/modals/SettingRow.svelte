@@ -219,7 +219,7 @@
   /* A row hosting a wide control (a select, a slider, a port field) cannot
      share one line on a phone: the control took 40% and the description broke
      three ways in ~110px. The control drops below the label at full width. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .row {
       min-height: 56px;
     }

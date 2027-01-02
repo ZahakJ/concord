@@ -2912,7 +2912,7 @@
   }
   /* A narrow window that is not a phone still edits in the row (a phone
      edits in the composer): a finger-sized emoji button and room for it. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .edit-emoji {
       top: 5px;
       width: 40px;

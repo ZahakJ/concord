@@ -633,7 +633,7 @@
   }
 
 
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* 56px for the emoji, not 48: the sheet forces 16px type into this field and
        it accepts up to TAG_LIMITS.emojiChars characters — at 48px minus 18px of
        padding a single emoji filled it and a second one clipped. */

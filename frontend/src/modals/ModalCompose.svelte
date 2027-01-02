@@ -710,7 +710,7 @@
   }
   /* On a phone the four controls plus two inputs cannot share 320px, so the
      row becomes name / value / a control strip beneath them. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .frow {
       flex-wrap: wrap;
       row-gap: 6px;
@@ -830,7 +830,7 @@
      under that query, which a component rule cannot outrank — and the button's
      own "Sending…"/"Posting…" label is what carries the meaning anyway. */
 
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .eb {
       max-height: none;
     }

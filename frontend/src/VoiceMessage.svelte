@@ -323,7 +323,7 @@
   /* The primary control of the component was 34px, and the scrub strip 30px.
      The bars keep their pixel heights (see WAVE_PX), so the strip grows into a
      finger-sized target without the waveform growing with it. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .vm-play {
       width: var(--tap-min);
       height: var(--tap-min);

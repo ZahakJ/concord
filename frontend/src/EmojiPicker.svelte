@@ -650,7 +650,7 @@
   }
   /* Mobile: a full-width bottom panel with finger-sized cells and tabs,
      instead of the small anchored popover. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .ep-scrim {
       display: block;
       position: fixed;
@@ -668,8 +668,8 @@
     }
     .picker {
       position: fixed;
-      left: 0;
-      right: 0;
+      left: var(--safe-left);
+      right: var(--safe-right);
       /* Clears the software keyboard when the platform draws it over the page
          instead of resizing the layout viewport. Composer.svelte maintains it. */
       bottom: var(--kb-inset, 0px);

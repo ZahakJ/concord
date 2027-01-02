@@ -95,8 +95,8 @@
   }
   .bs-sheet {
     position: fixed;
-    left: 0;
-    right: 0;
+    left: var(--safe-left);
+    right: var(--safe-right);
     /* Rest on the keyboard's top edge when there is one. */
     bottom: var(--kb, 0px);
     z-index: 401;

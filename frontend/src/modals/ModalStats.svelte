@@ -1249,7 +1249,7 @@
   /* One stat per row on a phone, as a plain list: the name on the left, the
      number on the right, a hairline between, no card around each. Two
      columns left each cell ~148px, and "↓ 12.4 KB/s ↑ 3.1 KB/s" does not fit. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .grid {
       grid-template-columns: 1fr;
       gap: 0;

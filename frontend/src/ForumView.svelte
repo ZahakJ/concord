@@ -2197,7 +2197,7 @@
      from 768px down while its clearance lived at 620px, which left every
      viewport in between (a phone in landscape, a 768px tablet) with an opaque
      54px circle parked on the last card's ⋯ button. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .board {
       /* The FAB's own offset is 18px + the home indicator, and it is 54px tall,
          so a flat 88px left it sitting ~18px over the last card on any

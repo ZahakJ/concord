@@ -1369,7 +1369,7 @@
 /* Phones: keep the front sheet and the near field, drop the two behind. Depth
    is the first thing to go when the device is running on a battery, and one
    sheet plus per-speck particles still reads as weather. */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
   .fx-overlay .fo-1,
   .fx-overlay .fo-2 {
     display: none;
@@ -1559,7 +1559,7 @@ button.iconbtn {
     min-height: 40px;
   }
 }
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
   button.iconbtn {
     min-width: 44px;
     min-height: 44px;
@@ -2158,7 +2158,7 @@ textarea[aria-invalid="true"] {
 }
 /* Phones: modal footers become stacked full-width buttons, primary on top —
    the side-by-side desktop row is cramped and back-to-front under a thumb. */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
   .actions {
     flex-direction: column-reverse;
     gap: 10px;
@@ -2328,27 +2328,33 @@ textarea[aria-invalid="true"] {
 
 
 /* ---- THE PHONE BREAKPOINT ----------------------------------------------
-   ONE query, used everywhere, and it is about WIDTH only. It is deliberately
-   identical to detectMobile() in lib/state.svelte.js — `(max-width: 768px)` —
-   so CSS and JS can never disagree about whether this is a phone. A layout
-   that styles itself as a phone while S.isMobile is false (or the reverse) is
-   the bug this contract exists to prevent.
+   ONE query, used everywhere: a narrow screen, or a phone turned on its side
+   (a wide window on a screen with a phone's short side, worked with a finger;
+   the screen, because a keyboard shortens a tablet's window too). It is deliberately identical to
+   PHONE_QUERY in lib/phonequery.js, which detectMobile() asks, so CSS and JS
+   can never disagree about whether this is a phone. A layout that styles
+   itself as a phone while S.isMobile is false (or the reverse) is the bug this
+   contract exists to prevent.
 
-   Write it exactly as:  @media (max-width: 768px)
+   Write it exactly as PHONE_QUERY is written there.
 
-   A coarse pointer used to select the phone layout too, which put a 1180px
-   tablet in landscape — or a touchscreen laptop — on a one-column phone shell
-   with a wide desktop's worth of room around it. Layout is now chosen by the
-   room alone, and `(pointer: coarse)` only ever enlarges targets and turns
-   hover-only reveals on (tokens.test.mjs rule 5 holds a coarse query to that:
-   it may not change display, grid-template*, flex-direction or width). A
-   target-size rule may still be written `(pointer: coarse), (max-width:
-   768px)`, so a phone and a touch tablet both get it.
+   The sideways half is there because the two shells are two component trees:
+   when width alone decided, turning a phone replaced one with the other and
+   stopped the video playing in it.
+
+   A coarse pointer by itself never selects the phone layout: that once put a
+   1180px tablet in landscape, or a touchscreen laptop, on a one-column phone
+   shell with a wide desktop's worth of room around it. `(pointer: coarse)` on
+   its own only ever enlarges targets and turns hover-only reveals on
+   (tokens.test.mjs rule 5 holds a coarse query to that: it may not change
+   display, grid-template*, flex-direction or width). A target-size rule may
+   still be written `(pointer: coarse), (max-width: 768px)`, so a phone and a
+   touch tablet both get it; that one holds on a sideways phone already.
 
    The codebase previously used 480/560/600/620/700/760/768/900 interchangeably.
    When you move one of these, move its complement in the same commit: the
    emoji picker's mobile rule has an inverse in RichEditor written as
-   (min-width: 769px), and an off-by-one there opens a band
+   NOT_PHONE_QUERY, and an off-by-one there opens a band
    where both branches apply.
 
    Only three other tiers are legitimate:
@@ -2384,7 +2390,7 @@ textarea[aria-invalid="true"] {
     --tap-min: 44px;
   }
 }
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
   :root {
     /* Grow the small end of the type scale; leave the top alone. */
     --fs-micro: 11px;
@@ -3460,7 +3466,7 @@ textarea {
    pan inside the chat pane), so there is no edge to fade — and a hover button is
    not an affordance a finger can reach. "Copy Code" in the long-press sheet is
    the touch path, and always was. */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
   .body .codeblock::after,
   .md .codeblock::after,
   .body .code-copy,

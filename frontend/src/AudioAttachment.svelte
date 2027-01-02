@@ -371,7 +371,7 @@
   }
   /* A phone: finger-sized targets, and the total time goes (elapsed is what
      a glance needs; the total is on the row before it plays). */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .ap-play {
       width: var(--tap-min);
       height: var(--tap-min);

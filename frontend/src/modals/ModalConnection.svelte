@@ -387,7 +387,7 @@
   }
   /* SettingRow drops the control onto its own line at this width — spend that
      line, rather than clipping "e.g. 4001" to "e.g. 400" in a 92px box. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .port {
       width: 100%;
     }

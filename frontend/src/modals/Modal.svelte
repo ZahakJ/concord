@@ -592,7 +592,7 @@
   }
   /* The rail keeps its words at every desktop and tablet width; at the phone
      contract the railed dialog is a page with no rail. See SettingsRail. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .dialog.railed:not(.solo) {
       grid-template-columns: auto minmax(0, 1fr);
     }
@@ -786,13 +786,16 @@
   /* ---- phone: every size is a sheet ------------------------------------------
      Full width from the bottom edge, thumb-reachable, with a grip; a railed
      dialog (Settings, the guild hub) is a full page instead. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .overlay {
       background: var(--scrim-sheet);
       place-items: end stretch;
       /* The bottom edge is the KEYBOARD's top edge, not the screen's. See the
          max-height note below for why dvh cannot answer this. */
       padding-bottom: var(--kb, 0px);
+      /* A phone on its side has its notch and its system bar at the sides. */
+      padding-left: var(--safe-left);
+      padding-right: var(--safe-right);
     }
     /* Every size collapses to the sheet; the size classes are listed so none
        of them can pin a desktop width. */
@@ -833,6 +836,10 @@
       max-height: none;
       border-radius: 0;
       padding-top: var(--safe-top);
+      /* The whole screen: its ground runs on beside the notch. */
+      box-shadow:
+        calc(-1 * var(--safe-left)) 0 0 var(--bg-elevated),
+        var(--safe-right) 0 0 var(--bg-elevated);
     }
     .dialog.page .grip {
       display: none;

@@ -786,7 +786,7 @@
   }
 
   /* A phone: the whole screen, the bars inside the safe areas. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .pe-scrim {
       padding: 0;
     }

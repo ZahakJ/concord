@@ -691,7 +691,7 @@
   }
   /* Touch: roomier hit rows and more of the (full-screen) column for results;
      drop the scope pill to keep the top bar to one clean line. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .sp-hit {
       padding: 10px 8px;
       min-height: var(--tap-min);

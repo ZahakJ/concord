@@ -2263,7 +2263,7 @@
      person, is a landmine under a thumb. It moves to the long-press sheet
      (tileMenu), which is where every other destructive action on this app's
      phone UI already lives. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .evict {
       display: none;
     }
@@ -3278,7 +3278,7 @@
   }
 
   /* ---- touch adjustments: call controls you can't fat-finger. ---- */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     /* On a phone the call IS the screen — 46vh is a desktop-derived slice that
        left two rows of tiles scrolling under an empty chat placeholder. */
     .voice-panel {
@@ -3408,7 +3408,7 @@
      138px ones at 320. The 560px cap keeps the wide edge of this tier (a 768px
      window, or a tablet) from drawing two enormous tiles instead of a grid;
      landscape overrides the whole thing below. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .stage {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       max-width: 560px;

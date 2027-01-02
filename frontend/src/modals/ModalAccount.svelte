@@ -520,7 +520,7 @@
     font-size: var(--fs-compact);
     color: var(--text-muted);
   }
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .upd-chan {
       padding-inline-start: 0;
       justify-content: space-between;
@@ -782,7 +782,7 @@
 
   /* Phone: the word grid drops to two columns so long mnemonic words never
      collide. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .who {
       padding: 0 0 var(--sp-3);
       gap: var(--sp-3);

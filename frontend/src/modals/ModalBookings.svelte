@@ -392,7 +392,7 @@
     white-space: nowrap;
   }
   /* Phone: time controls get room; rows may wrap rather than shrink taps. */
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-device-width: 599px) and (pointer: coarse), (max-device-height: 599px) and (pointer: coarse) {
     .winrow {
       flex-wrap: wrap;
     }
