@@ -187,6 +187,8 @@ func TestEmojiSequencesSurvive(t *testing.T) {
 		"\U0001F3F3\ufe0f\u200d\U0001F308",           // 🏳️‍🌈
 		"\u2764\ufe0f\u200d\U0001F525",               // ❤️‍🔥
 		"\U0001F468\u200d\U0001F469\u200d\U0001F467", // 👨‍👩‍👧
+		"\U0001F642\u200d\u2195\ufe0f",               // 🙂‍↕️
+		"\U0001F642\u200d\u2194\ufe0f",               // 🙂‍↔️
 	} {
 		in := "look " + e + " here"
 		if got := SanitizeContent(in); got != in {

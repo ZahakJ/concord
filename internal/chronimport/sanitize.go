@@ -321,6 +321,8 @@ func pictograph(r rune) bool {
 		return true
 	case r >= 0x2300 && r <= 0x23ff, r >= 0x2b00 && r <= 0x2bff:
 		return true
+	case r == 0x2194, r == 0x2195: // the arrows of 🙂‍↔️ and 🙂‍↕️
+		return true
 	case r == 0x00a9, r == 0x00ae, r == 0x203c, r == 0x2049, r == 0x2122,
 		r == 0x2139, r == 0x3030, r == 0x303d, r == 0x3297, r == 0x3299:
 		return true
