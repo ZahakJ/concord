@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sort"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -107,6 +108,94 @@ func (s *Service) linkChronicle(guildID string) (chronicleManifest, string, bool
 		m.Authors = v.Authors
 	}
 	return m, id, true
+}
+
+// personGroups is the author slots the table names under one persona id,
+// each group keyed by its lowest index, for groups of two or more. A persona
+// the mirror added as an author before the owner's map matched it to an
+// archive name keeps that slot (mirror authors only grow), so the same
+// Discord account stood in the list under its old name and its mirror name.
+// A group holds at most one archive author: a persona id the table gives two
+// archive names is a conflict, shown as it is, never folded.
+func (t linkTable) personGroups(n, total int) map[int][]int {
+	byPid := map[string]map[int]bool{}
+	add := func(pid string, ix int) {
+		if !pidRe.MatchString(pid) || ix < 0 || ix >= total {
+			return
+		}
+		if byPid[pid] == nil {
+			byPid[pid] = map[int]bool{}
+		}
+		byPid[pid][ix] = true
+	}
+	for _, x := range t.IDs {
+		if validLinkID(x, n) {
+			add(x.Pid, x.Author)
+		}
+	}
+	for _, p := range t.Personas {
+		if p.Author < n {
+			add(p.Pid, p.Author)
+		}
+	}
+	for i, a := range t.MirrorAuthors {
+		if validMirrorName(a.Name) {
+			add(a.Pid, n+i)
+		}
+	}
+	parent := map[int]int{}
+	var find func(int) int
+	find = func(i int) int {
+		p, ok := parent[i]
+		if !ok || p == i {
+			return i
+		}
+		r := find(p)
+		parent[i] = r
+		return r
+	}
+	// A mirror slot has one persona id, so no chain of shared slots joins two
+	// archive authors.
+	for _, set := range byPid {
+		if len(set) < 2 {
+			continue
+		}
+		archives := 0
+		var ixs []int
+		for ix := range set {
+			if ix < n {
+				archives++
+			}
+			ixs = append(ixs, ix)
+		}
+		if archives > 1 {
+			continue
+		}
+		sort.Ints(ixs)
+		for _, ix := range ixs[1:] {
+			a, b := find(ixs[0]), find(ix)
+			if a == b {
+				continue
+			}
+			if b < a {
+				a, b = b, a
+			}
+			parent[b] = a
+		}
+	}
+	out := map[int][]int{}
+	for ix := range parent {
+		r := find(ix)
+		if r != ix {
+			out[r] = append(out[r], ix)
+		}
+	}
+	for r, ms := range out {
+		ms = append(ms, r)
+		sort.Ints(ms)
+		out[r] = ms
+	}
+	return out
 }
 
 // mirrorAuthorFor is the author a mirrored persona is drawn as, if the table

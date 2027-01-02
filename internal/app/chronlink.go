@@ -1531,6 +1531,10 @@ type ChronicleAuthorView struct {
 	// Closed: the register closes the name to this viewer's request (held,
 	// retired, or offered): the card has nothing to press.
 	Closed bool `json:"closed,omitempty"`
+	// AKA: the other names the same account stands under in the list (an
+	// archive name and the mirror's name for it, personGroups). Name is the
+	// latest of them; Index is the archive's slot, where its messages are.
+	AKA []string `json:"aka,omitempty"`
 }
 
 // ChronicleLinkView is one persona's link as every member is shown it.
@@ -1621,21 +1625,67 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 	q := strings.ToLower(strings.TrimSpace(query))
 	v := s.guildLinkView(guildID)
 	self := s.id.Fingerprint()
+	// One row an account (personGroups): the group's lowest slot, under the
+	// latest name, with the others as AKA.
+	groups := map[int][]int{}
+	folded := map[int]bool{}
+	if v.HasTable {
+		if arch, chronID, ok := s.guildChronicle(guildID); ok && v.Table.Chronicle == chronID {
+			groups = v.Table.personGroups(len(arch.Authors), len(m.Authors))
+		}
+	}
+	for r, ms := range groups {
+		for _, ix := range ms {
+			if ix != r {
+				folded[ix] = true
+			}
+		}
+	}
+	shown := func(i int) (string, []string) {
+		ms := groups[i]
+		if len(ms) == 0 {
+			return m.Authors[i].Name, nil
+		}
+		name := ""
+		for j := len(ms) - 1; j >= 0 && name == ""; j-- {
+			name = m.Authors[ms[j]].Name
+		}
+		var aka []string
+		seen := map[string]bool{name: true}
+		for _, ix := range ms {
+			if n := m.Authors[ix].Name; n != "" && !seen[n] {
+				seen[n] = true
+				aka = append(aka, n)
+			}
+		}
+		return name, aka
+	}
 	idx := make([]int, 0, len(m.Authors))
-	for i, a := range m.Authors {
-		if q == "" || strings.Contains(strings.ToLower(a.Name), q) {
+	for i := range m.Authors {
+		if folded[i] {
+			continue
+		}
+		name, aka := shown(i)
+		hit := q == "" || strings.Contains(strings.ToLower(name), q)
+		for _, n := range aka {
+			hit = hit || strings.Contains(strings.ToLower(n), q)
+		}
+		if hit {
 			idx = append(idx, i)
 		}
 	}
 	sort.SliceStable(idx, func(i, j int) bool {
-		return strings.ToLower(m.Authors[idx[i]].Name) < strings.ToLower(m.Authors[idx[j]].Name)
+		a, _ := shown(idx[i])
+		b, _ := shown(idx[j])
+		return strings.ToLower(a) < strings.ToLower(b)
 	})
 	for _, i := range idx {
 		if len(out) >= limit {
 			break
 		}
 		a := m.Authors[i]
-		av := ChronicleAuthorView{Index: i, Name: a.Name, Avatar: a.Avatar, Conflict: v.Conflicts[i]}
+		name, aka := shown(i)
+		av := ChronicleAuthorView{Index: i, Name: name, AKA: aka, Avatar: a.Avatar, Conflict: v.Conflicts[i]}
 		av.Closed = s.custodyClosed(guildID, v, i, v.pid(i), self)
 		if l, ok := v.Links[i]; ok {
 			av.Link = s.linkViewFor(guildID, m, v, l)

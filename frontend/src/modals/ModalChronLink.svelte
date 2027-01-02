@@ -146,7 +146,10 @@
         {@const st = rowState(a)}
         <button type="button" class="row" onclick={() => open(a)}>
           <Avatar name={a.name || "?"} image={a.avatar || ""} color={tintFor(a.name || "?")} size={32} />
-          <span class="nm">{a.name}</span>
+          <span class="nm">
+            {a.name}
+            {#if a.aka?.length}<span class="aka">also known as {a.aka.join(", ")}</span>{/if}
+          </span>
           {#if st}<span class="state" class:mine={st.tone === "accent"}>{st.label}</span>{/if}
           <Icon name="chevron" size={12} />
         </button>
@@ -271,6 +274,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
+  }
+  .aka {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-faint);
+    font-size: var(--fs-compact);
+    font-weight: 400;
   }
   /* A row's state is a word at its end, not a pill. */
   .state {
