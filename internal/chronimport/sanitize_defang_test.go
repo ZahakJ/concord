@@ -115,6 +115,7 @@ func FuzzSanitizeContentLeavesNothingLive(f *testing.F) {
 		"<<<<<<<<<<@1>1>1>1>1>1>1>1>1>1>",
 		"\uff1c@1\uff1e \uff20everyone",
 		"@Everyone @HERE",
+		"\U0001F926\u200d\u2642\ufe0f @every\u200done \u200d\U0001F525",
 	} {
 		f.Add(s)
 	}
@@ -126,7 +127,11 @@ func FuzzSanitizeContentLeavesNothingLive(f *testing.F) {
 		if f := liveForm(out); f != "" {
 			t.Fatalf("SanitizeContent(%q) = %q: %q is live", s, out, f)
 		}
-		for _, r := range out {
+		outRunes := []rune(out)
+		for i, r := range outRunes {
+			if r == zwj && joinsEmoji(outRunes, i) {
+				continue // the one format character kept: inside an emoji sequence
+			}
 			if (unicode.IsControl(r) && r != '\n') || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar {
 				t.Fatalf("SanitizeContent(%q) left %U", s, r)
 			}
@@ -169,5 +174,58 @@ func TestSanitizeNameDefuses(t *testing.T) {
 		if len(out) > maxImportedNameBytes || utf8.RuneCountInString(out) > maxImportedNameRunes {
 			t.Errorf("SanitizeName(%.60q) over its bounds: %d bytes", in, len(out))
 		}
+	}
+}
+
+// TestEmojiSequencesSurvive: the zero-width joiner is kept inside an emoji
+// sequence, so 🤦🏽‍♂️ does not come out as 🤦🏽 and ♂️, and dropped everywhere
+// else, as every other format character is.
+func TestEmojiSequencesSurvive(t *testing.T) {
+	for _, e := range []string{
+		"\U0001F926\U0001F3FD\u200d\u2642\ufe0f",     // 🤦🏽‍♂️
+		"\U0001F926\u200d\u2642\ufe0f",               // 🤦‍♂️
+		"\U0001F3F3\ufe0f\u200d\U0001F308",           // 🏳️‍🌈
+		"\u2764\ufe0f\u200d\U0001F525",               // ❤️‍🔥
+		"\U0001F468\u200d\U0001F469\u200d\U0001F467", // 👨‍👩‍👧
+	} {
+		in := "look " + e + " here"
+		if got := SanitizeContent(in); got != in {
+			t.Errorf("SanitizeContent(%+q) = %+q", in, got)
+		}
+		if got := SanitizeName(e); got != e {
+			t.Errorf("SanitizeName(%+q) = %+q", e, got)
+		}
+		if got := SanitizeTopic(in); got != in {
+			t.Errorf("SanitizeTopic(%+q) = %+q", in, got)
+		}
+	}
+	for in, want := range map[string]string{
+		"\u200d":                           "",
+		"\u200d\U0001F525":                 "\U0001F525",
+		"\U0001F525\u200d":                 "\U0001F525",
+		"a\u200db":                         "ab",
+		"@every\u200done":                  "@ everyone",
+		"\U0001F525\u200da":                "\U0001F525a",
+		"a\u200d\U0001F525":                "a\U0001F525",
+		"\U0001F525\u200d\u200d\U0001F525": "\U0001F525\U0001F525",
+		"\U0001F525\u200d\u200b\U0001F525": "\U0001F525\U0001F525",
+		"\U0001F1FA\u200d\U0001F1F8":       "\U0001F1FA\U0001F1F8", // regional indicators are not joined
+		"1\ufe0f\u200d\U0001F525":          "1\ufe0f\U0001F525",
+	} {
+		if got := SanitizeContent(in); got != want {
+			t.Errorf("SanitizeContent(%+q) = %+q, want %+q", in, got, want)
+		}
+		if got := SanitizeName(in); got != want {
+			t.Errorf("SanitizeName(%+q) = %+q, want %+q", in, got, want)
+		}
+	}
+	// A cut through a sequence leaves no joiner at the end.
+	long := strings.Repeat("a", maxImportedNameRunes-2) + "\U0001F926\u200d\u2642"
+	if got := SanitizeName(long); strings.HasSuffix(got, "\u200d") {
+		t.Errorf("a cut name ends in a joiner: %+q", got)
+	}
+	body := strings.Repeat("a", maxImportedContentRunes-2) + "\U0001F926\u200d\u2642"
+	if got := SanitizeContent(body); strings.Contains(got, "\u200d") {
+		t.Errorf("a cut body keeps a joiner that joins nothing: %+q", got[len(got)-20:])
 	}
 }

@@ -1443,6 +1443,10 @@ func (r *Runner) reconcileFrom(ctx context.Context, rm *room, from Cursor, max i
 			if err := r.try(rm, e, r.applyEdit); err != nil {
 				return err
 			}
+		} else if e.Kind == KindMessage && !e.Skip && editedMS(e) == row.Edited {
+			if err := r.restoreJoiners(rm, e, row); err != nil {
+				r.logf("mirror: room %s: joiners of %s: %v", rm.id, row.Mid, err)
+			}
 		}
 		if e.HasState {
 			if err := r.applyState(ctx, rm, row.Mid, &MsgState{Counts: e.Counts, Pinned: e.Pinned}); err != nil {
@@ -1789,6 +1793,32 @@ func (r *Runner) applyPreview(rm *room, e Event, row store.MirrorSentRow) error 
 	// the body it replaces and the one it writes. By the new one alone, a card
 	// that came back after another would pass for a repeat.
 	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, unsigned(held), unsigned(body))
+	if err := r.core.EditMessage(rm.channel, target, body, "", sendID); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
+		return err
+	}
+	return nil
+}
+
+// restoreJoiners puts back the zero-width joiners of emoji sequences in a
+// message mirrored before the sanitizer kept them (0.69.42): 🤦‍♂️ was stored
+// as 🤦 and ♂️. Only a body that is the one it would send now with its joiners
+// taken out is edited, so nothing else about a message changes, and the send
+// id is the message's own, so it is done once. It reaches what the re-check
+// reads: the last week's after a start, or the range the owner re-checks.
+func (r *Runner) restoreJoiners(rm *room, e Event, row store.MirrorSentRow) error {
+	body := joinBody(eventText(e), row.Files, e.Stand)
+	if !strings.Contains(body, "\u200d") {
+		return nil
+	}
+	target, err := r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ID, 0))
+	if err != nil {
+		return err
+	}
+	held, ok := r.core.MessageContent(target)
+	if !ok || held == "" || unsigned(held) != strings.ReplaceAll(unsigned(body), "\u200d", "") {
+		return nil
+	}
+	sendID := keyed(r.kID, "concord-bridge-joiners/v1", r.guild, r.net, string(rm.id), e.ID)
 	if err := r.core.EditMessage(rm.channel, target, body, "", sendID); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
 		return err
 	}

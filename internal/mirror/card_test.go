@@ -404,3 +404,46 @@ func TestPreviewComesBack(t *testing.T) {
 		})
 	}
 }
+
+// A message mirrored while the sanitizer dropped every zero-width joiner lost
+// its emoji sequences (🤦‍♂️ as 🤦 and ♂️). The re-check after a start puts the
+// joiners back, once, and leaves a message that differs in anything else alone.
+func TestRecheckRestoresEmojiJoiners(t *testing.T) {
+	const facepalm = "\U0001F926\u200d\u2642\ufe0f"
+	w := newWorld(t)
+	stop, r := mirrored(t, w, 0)
+	for i, text := range []string{"oops " + facepalm, "other " + facepalm, "plain"} {
+		w.net.post(msg(i+1, text))
+		w.net.live(msg(i+1, text))
+	}
+	eventually(t, "the messages", func() bool { return w.cursor(t) == mid(3) })
+	_ = stop()
+	// As the older sanitizer stored them: 1 without its joiner, 2 changed here
+	// in more than its joiner.
+	w.core.mu.Lock()
+	for _, m := range w.core.byID {
+		switch m.in.Mid {
+		case mid(1):
+			m.content = strings.ReplaceAll(m.content, "\u200d", "")
+		case mid(2):
+			m.content = "something else"
+		}
+	}
+	w.core.mu.Unlock()
+	for round := 0; round < 2; round++ {
+		w.net.ready = make(chan struct{})
+		r2 := w.runner(t)
+		r2.now = r.now
+		stop2 := start(t, r2)
+		eventually(t, "the joiner back", func() bool { return w.core.find(mid(1)).content == "oops "+facepalm })
+		_ = stop2()
+	}
+	if got := w.core.find(mid(1)); len(got.edits) != 1 {
+		t.Fatalf("%d edits of the repaired message, want 1", len(got.edits))
+	}
+	for _, n := range []int{2, 3} {
+		if got := w.core.find(mid(n)); len(got.edits) != 0 {
+			t.Fatalf("message %d was edited: %+v", n, got)
+		}
+	}
+}
