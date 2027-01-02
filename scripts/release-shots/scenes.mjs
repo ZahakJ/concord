@@ -25,6 +25,41 @@ async function joinVoice(app, guild, channel) {
 
 export const SCENES = [
   {
+    version: "0.69.42",
+    name: "mirror-emoji",
+    async run(k) {
+      // #general in Night Owls is mirrored from Discord, and the talk there
+      // is full of emoji built from several joined together: a facepalm with
+      // a skin tone, a family, a flag, a heart on fire. Each reads as one
+      // picture, as it did on Discord.
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas, lina] });
+      const general = g.channels["general"];
+      await maya.rpc("SetBridgePolicy", g.id, JSON.stringify({
+        bridge: tomas.fingerprint, net: "discord", space: "1101234567890123456", spaceName: "Night Owls", state: "on", auto: "ask",
+        rooms: [{ channel: general, remote: "1101234567890999999", mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
+      }));
+      await k.waitFor(async () => (await lina.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "Lina to hold the policy" });
+      const said = [
+        ["Inés", "I left the book on the bus. Again. \u{1F926}\u{1F3FD}\u200D\u2642\uFE0F"],
+        ["Kofi", "Bring the whole crew on Saturday \u{1F468}\u200D\u{1F469}\u200D\u{1F467} there's room for everyone"],
+        ["Inés", "The parade goes past Ferro's at noon \u{1F3F3}\uFE0F\u200D\u{1F308}"],
+        ["Kofi", "That last chapter though \u2764\uFE0F\u200D\u{1F525}"],
+      ];
+      for (const [i, [name, text]] of said.entries()) {
+        await tomas.rpc("E2ESendMirrored", general, text, JSON.stringify({ net: "discord", mid: `120123456789015500${i}`, pid: String((i % 2) + 1).repeat(32).slice(0, 32), name, t: Date.now() - (4 - i) * 60000 }), `shot-emoji-${i}`);
+      }
+      await k.waitFor(async () => (await lina.messages(general)).some((m) => m.content === said[3][1]), { timeout: 90000, message: "Lina to hold the mirrored rows" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(lina, { theme, viewport: { width: 1280, height: 760 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls", { readOnly: true });
+        await m.page.getByText("That last chapter though").first().waitFor({ timeout: 60000 });
+        await k.capture(m, "mirror-emoji", { x: 280, y: 320, width: 680, height: 360 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.41",
     name: "mirror-cards",
     async run(k) {
