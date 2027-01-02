@@ -187,16 +187,35 @@ func TestMessagesCrossWhenOnlyTheRelayConnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	start := time.Now()
 	boot := productionRendezvous(t, ctx)
 	desk, phone, textCh, _ := relayOnlyPair(t, ctx, boot)
+	t.Logf("relay-only pair up after %v", time.Since(start).Round(time.Millisecond))
+
+	// "relay reserved on both", as the report said: each device advertises a
+	// circuit address, i.e. holds a reservation on the rendezvous.
+	for name, s := range map[string]*Service{"desk": desk, "phone": phone} {
+		if !s.NetworkStats().RelayReserved {
+			t.Fatalf("the %s holds no relay reservation", name)
+		}
+	}
+	// What crosses must cross live over the circuit, not through the
+	// mailbox: a deposit means the sender saw no connection, and the mailbox
+	// sweep would then deliver it within a minute and pass for the relay.
+	deposits := func() int64 {
+		return desk.LinkDiagnostics(1).Counts[linkDeposited] + phone.LinkDiagnostics(1).Counts[linkDeposited]
+	}
+	before := deposits()
 
 	const fromPhone = "sent from the phone behind its NAT"
+	sent := time.Now()
 	if _, err := phone.SendMessage(textCh, fromPhone, "", ""); err != nil {
 		t.Fatalf("phone SendMessage: %v", err)
 	}
 	waitUntil(t, 90*time.Second, func() bool {
 		return hasMessage(desk, textCh, fromPhone)
 	}, "the desktop never received a message the phone sent over the relay")
+	t.Logf("phone -> desk in %v", time.Since(sent).Round(time.Millisecond))
 	dumpConns(t, "after phone->desk", desk, phone)
 
 	const fromDesk = "sent from the desktop behind its NAT"
@@ -207,6 +226,9 @@ func TestMessagesCrossWhenOnlyTheRelayConnects(t *testing.T) {
 		return hasMessage(phone, textCh, fromDesk)
 	}, "the phone never received a message the desktop sent over the relay")
 	dumpConns(t, "after desk->phone", phone, desk)
+	if d := deposits() - before; d != 0 {
+		t.Fatalf("%d mailbox deposits while the pair was connected: the messages may not have crossed over the circuit", d)
+	}
 }
 
 // TestMessagesSurviveALimitMeteredRelay stands up the rendezvous as it was

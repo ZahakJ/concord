@@ -72,7 +72,7 @@ func newEdgeRig(t *testing.T, header func(n int) []byte) *edgeRig {
 	pub, loop := edgeEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	node, _, err := newNode(ctx)
+	node, _, err := newNode(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestOneCallerBehindTheEdgeKeepsOneCallersLimit(t *testing.T) {
 func TestANodeThatCannotReadTheHeaderDoesNotStart(t *testing.T) {
 	_, loop := edgeEnv(t)
 	t.Setenv("CONCORD_TCP_PROXY_PROTO", "true")
-	if h, _, err := newNode(context.Background()); err == nil {
+	if h, _, err := newNode(context.Background(), nil); err == nil {
 		h.Close()
 		t.Error("it started with CONCORD_TCP_PROXY_PROTO=true, and the header is not read")
 	}
@@ -218,7 +218,7 @@ func TestANodeThatCannotReadTheHeaderDoesNotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	if h, _, err := newNode(context.Background()); err == nil {
+	if h, _, err := newNode(context.Background(), nil); err == nil {
 		h.Close()
 		t.Error("it started without its own listener")
 	}

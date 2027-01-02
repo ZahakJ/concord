@@ -106,6 +106,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"LargeFileStatus":             {{"token", "string"}},
 	"LeaveGuild":                  {{"guildID", "string"}},
 	"LinkCard":                    {{"url", "string"}, {"withThumb", "bool"}},
+	"LinkDiagnostics":             {{"limit", "int"}},
 	"MarkBot":                     {{"guildID", "string"}, {"fingerprint", "string"}, {"bot", "bool"}},
 	"MarkInboxRead":               {{"atMs", "int64"}},
 	"MarkRead":                    {{"channelID", "string"}, {"at", "int64"}},

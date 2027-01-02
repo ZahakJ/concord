@@ -285,6 +285,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `LeaveGuild` | `leave` |
 | `LeaveVoice` | human only: calls and voice need a media stack the headless binary does not have |
 | `LinkCard` | `call` |
+| `LinkDiagnostics` | `call` |
 | `LinkedDevices` | human only: linking and unlinking this account's devices; one bot is one device |
 | `LinkOffer` | human only: linking and unlinking this account's devices; one bot is one device |
 | `LinkStatus` | human only: linking and unlinking this account's devices; one bot is one device |

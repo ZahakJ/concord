@@ -118,6 +118,7 @@ func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channe
 		if !ok {
 			continue // we don't know their mailbox key yet
 		}
+		s.noteDepositFor(cred) // link journal hook; changes nothing here
 		all = append(all, left{mailbox.MailboxID(mailboxKeyOf(cred)), env, accountFingerprintOf(cred) == s.id.Fingerprint()})
 	}
 	// Each node on its own, so one that does not answer keeps nobody's copy
@@ -184,6 +185,7 @@ func (s *Service) mbxDeposit(node peer.ID, target string, env []byte) bool {
 		Op: "deposit", Target: target, Envelope: env,
 		TTLSeconds: int64((14 * 24 * time.Hour).Seconds()),
 	})
+	s.noteMailboxDeposit(resp, err) // link journal hook; changes nothing here
 	return err == nil && resp.OK
 }
 
@@ -220,6 +222,7 @@ func (s *Service) drainMailboxLocked(node peer.ID) {
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	defer cancel()
 	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{Op: "drain"})
+	s.noteMailboxDrain(resp, err) // link journal hook; changes nothing here
 	if err != nil || len(resp.Envelopes) == 0 {
 		return
 	}

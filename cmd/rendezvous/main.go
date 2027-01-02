@@ -104,7 +104,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	h, port, err := newNode(ctx)
+	// The relay's reservation counts, for the census line (census.go).
+	rc := newRelayCensus(relay.NewMetricsTracer())
+	h, port, err := newNode(ctx, rc)
 	if err != nil {
 		return err
 	}
@@ -124,7 +126,7 @@ func run() error {
 	// are offline, so a message reaches them on reconnect even when no other
 	// peer is online. The node sees only opaque ciphertext + a 16-byte tag.
 	// Bounded and in-memory (no disk, no storage cost to grow).
-	mbox := mailbox.NewService(mailbox.New())
+	mbox := mailbox.NewService(mailbox.New()).OnCensus(censusPrinter(os.Stdout, h, rc))
 	// Optional push wake bridge: if APNs/FCM credentials are configured, register
 	// a persistent token store (survives restarts, unlike envelopes) and a
 	// notifier that sends contentless wakes on deposit. With no credentials this
@@ -193,8 +195,9 @@ func run() error {
 }
 
 // newNode starts the libp2p host the environment describes, and the front of
-// its TCP port when there is one, and returns it with its public port.
-func newNode(ctx context.Context) (host.Host, string, error) {
+// its TCP port when there is one, and returns it with its public port. A
+// non-nil tracer is given the relay's metrics (the census line's counts).
+func newNode(ctx context.Context, tracer relay.MetricsTracer) (host.Host, string, error) {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "4001"
@@ -240,12 +243,16 @@ func newNode(ctx context.Context) (host.Host, string, error) {
 		fmt.Printf("Relay circuits capped at %d bytes and %s each (CONCORD_RELAY_CIRCUIT_*).\n", l.Data, l.Duration)
 	}
 
+	relayOpts := []relay.Option{relay.WithResources(relayRes)}
+	if tracer != nil {
+		relayOpts = append(relayOpts, relay.WithMetricsTracer(tracer))
+	}
 	h, err := libp2p.New(
 		libp2p.Identity(priv),
 		libp2p.ListenAddrStrings(listen...),
 		libp2p.AddrsFactory(announce),
 		libp2p.Security(noise.ID, noise.New),
-		libp2p.EnableRelayService(relay.WithResources(relayRes)),
+		libp2p.EnableRelayService(relayOpts...),
 		libp2p.EnableNATService(),
 		// WITHOUT THIS THE RELAY NEVER STARTS, and nothing else in Concord works
 		// for anyone behind a NAT.
