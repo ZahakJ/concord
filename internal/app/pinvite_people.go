@@ -46,6 +46,10 @@ type InviteHandLine struct {
 	IID     string `json:"iid"`
 	URL     string `json:"url"`
 	Expires string `json:"expires"`
+	// ExpiresAt is the same moment in Unix seconds, for the page to write in
+	// the reader's own time zone as it does everywhere else (Expires is the
+	// UTC date the outbox carries).
+	ExpiresAt int64 `json:"expiresAt"`
 }
 
 // InviteHandBatch is Invite all's answer.
@@ -310,7 +314,7 @@ func (s *Service) mintHand(guildID string, author int, v linkView) (InviteHandLi
 	if err != nil {
 		return InviteHandLine{}, err
 	}
-	return InviteHandLine{Author: author, Name: line.Display, IID: line.IID, URL: line.URL, Expires: line.Expires}, nil
+	return InviteHandLine{Author: author, Name: line.Display, IID: line.IID, URL: line.URL, Expires: line.Expires, ExpiresAt: line.expiresAt}, nil
 }
 
 // InvitesNewLink is New link, and Unlink and send a new link (unlink): a
@@ -334,7 +338,7 @@ func (s *Service) InvitesNewLink(guildID string, author int, unlink bool) (Invit
 	if err != nil && line.IID == "" {
 		return InviteHandLine{}, err
 	}
-	return InviteHandLine{Author: author, Name: line.Display, IID: line.IID, URL: line.URL, Expires: line.Expires}, err
+	return InviteHandLine{Author: author, Name: line.Display, IID: line.IID, URL: line.URL, Expires: line.Expires, ExpiresAt: line.expiresAt}, err
 }
 
 // InvitesConfirmCode is the owner's check of a link he handed out (13.2):

@@ -103,6 +103,9 @@ type InviteOutboxLine struct {
 	Since       string `json:"since,omitempty"`
 	Expires     string `json:"expires"`
 	URL         string `json:"url"`
+	// expiresAt is Expires in Unix seconds, for InviteHandLine. Not in the
+	// outbox: Binary reads the date.
+	expiresAt int64
 }
 
 // InvitesMint mints one invite per spec. A person who already holds a live
@@ -243,8 +246,8 @@ func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration,
 	}
 	line := InviteOutboxLine{
 		IID: iid, DiscordUser: sp.DiscordUser, Display: display, Messages: entry.Messages,
-		Expires: time.Unix(expires, 0).UTC().Format("2006-01-02"),
-		URL:     personalLink(linkBase, encodePersonalCode(personalCode{Invite: ic, Seed: seed, Expires: expires})),
+		Expires: time.Unix(expires, 0).UTC().Format("2006-01-02"), expiresAt: expires,
+		URL: personalLink(linkBase, encodePersonalCode(personalCode{Invite: ic, Seed: seed, Expires: expires})),
 	}
 	if entry.First > 0 {
 		line.Since = time.Unix(entry.First, 0).UTC().Format("January 2006")

@@ -19,6 +19,17 @@ export function count(n, locale) {
   return n ? Number(n).toLocaleString(locale || "en-GB") : "";
 }
 
+// botsLine is the line about the bots from the history: left out of the list,
+// or shown in it once asked. Either way they are not people to link or invite.
+export function botsLine(n, shown) {
+  if (!n) return "";
+  const bots = plural(n, "bot");
+  const are = n === 1 ? "is" : "are";
+  return shown
+    ? `${bots} from the history ${are} shown below, but bots are not people to link or invite.`
+    : `${bots} from the history ${are} left out: bots are not people to link or invite.`;
+}
+
 // askers names the people asking, as a sentence: "Layla", "Layla and Omar",
 // "Layla, Omar and 2 others".
 export function askers(asks) {

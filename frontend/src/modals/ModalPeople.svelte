@@ -639,7 +639,7 @@
             <li class="all-row">
               <span class="nm">{l.name}</span>
               <span class="mono url faint">{l.url}</span>
-              <button type="button" class="text strong" onclick={() => copy(H.message(l, guildName), `Message for ${l.name} copied`)}
+              <button type="button" class="text strong" onclick={() => copy(H.message(l, guildName, locale), `Message for ${l.name} copied`)}
                 ><Icon name="copy" size={12} /> Copy</button
               >
             </li>
@@ -661,7 +661,7 @@
     {/if}
     {#if view.bots}
       <p class="faint" data-testid="people-bots">
-        {plural(view.bots, "bot")} from the history {view.bots === 1 ? "is" : "are"} left out: bots are not people to link or invite.
+        {P.botsLine(view.bots, showBots)}
         <button type="button" class="text" onclick={() => (showBots = !showBots)} data-testid="people-bots-toggle">{showBots ? "Hide them" : "Show them"}</button>
       </p>
     {/if}

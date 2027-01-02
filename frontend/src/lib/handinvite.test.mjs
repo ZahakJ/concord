@@ -40,6 +40,17 @@ eq(
   "Ada, this is your personal invite to Benzene on Concord. It works once, until 2027-01-19; don't pass it on. https://x/j#c=CP1abc",
   "a list line names the person",
 );
+// With the moment, the date is written as the sheet writes it, in the
+// reader's own zone: 23:30 UTC on 18 January is already the 19th east of it
+// and still the 18th west of it, and the message says what the sheet says.
+{
+  const at = Date.UTC(2027, 0, 18, 23, 30) / 1000;
+  const l = { name: "Ada", expires: "2027-01-18", expiresAt: at, url: "https://x/j#c=CP1abc" };
+  const sheet = line({ status: "minted", expires: at }, "Ada", "en-GB");
+  const local = new Date(at * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  eq(message(l, "Benzene", "en-GB").includes(`until ${local};`), true, "the message date is local");
+  eq(sheet.includes(local), true, "the sheet date is local");
+}
 
 // Every reason the core gives has its own plain sentence, naming the person.
 for (const code of ["noexport", "searching", "noserver", "mirror", "bot", "deleted", "noid", "linked", "retired", "offered"]) {

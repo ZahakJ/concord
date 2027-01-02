@@ -11,6 +11,7 @@ import {
   VIEW_AHEAD,
   mergePage,
   withoutMessage,
+  onHidden,
   liveItems,
   nextExpiry,
   columnsFor,
@@ -238,6 +239,19 @@ assert(fileSub({ kind: 3, mime: "application/pdf", name: "a.pdf", size: 1258291 
   assert(states["gone:0"] === "missing", "a blob nobody holds is missing");
   assert(states["bad:0"] === "missing", "a blob that will not draw is missing, not local and blank");
   assert(q.active === 0 && globalThis.__concordMediaFetches === 0, "nothing left in flight");
+}
+
+// A hide drops the message's items and links and asks for the counts again,
+// which used to stay as they were; an unhide fetches again.
+{
+  const its = [item("a", at(2026, 1, 1)), item("b", at(2026, 1, 2))];
+  const links = [{ messageId: "a", url: "https://x" }];
+  const r = onHidden(its, links, { messageId: "a", hidden: true });
+  eq(r.items.map((i) => i.messageId), ["b"], "hide drops its items");
+  eq(r.links, [], "hide drops its links");
+  eq([r.recount, r.refresh], [true, false], "hide recounts");
+  const u = onHidden(its, links, { messageId: "a", hidden: false });
+  eq([u.items === its, u.recount, u.refresh], [true, false, true], "unhide fetches again");
 }
 
 if (failures) {

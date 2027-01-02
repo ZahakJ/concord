@@ -80,6 +80,13 @@ func TestPinvHandMintFromPeople(t *testing.T) {
 	if c.row(t, lines[0].IID).State != pinvRevoked || c.row(t, nl.IID).Delivery != pinvDeliveryHand {
 		t.Fatal("New link did not cancel the old link, or the new one is not handed out by the owner")
 	}
+	// The expiry goes to the page as a moment too, for it to write in the
+	// reader's own time zone like the sheet's line (not the UTC date).
+	for _, l := range []InviteHandLine{lines[0], all.Lines[0], nl} {
+		if l.ExpiresAt != c.row(t, l.IID).ExpiresAt || l.ExpiresAt == 0 {
+			t.Fatalf("%s: expiresAt %d, the invite's %d", l.Name, l.ExpiresAt, c.row(t, l.IID).ExpiresAt)
+		}
+	}
 	// Not the owner: refused.
 	if _, err := c.a.InvitesMintFor("g1", []int{1}); err == nil {
 		t.Fatal("a member minted a personal link")

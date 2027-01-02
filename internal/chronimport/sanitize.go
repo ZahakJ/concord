@@ -122,7 +122,7 @@ func SanitizeContent(s string) string {
 	cut := false
 	for i := 0; i < 8 && utf8.RuneCountInString(s) > maxImportedContentRunes; i++ {
 		runes := []rune(s)
-		s = defuse(strings.TrimRight(string(runes[:maxImportedContentRunes]), " \n"))
+		s = defuse(strings.TrimRight(string(runes[:maxImportedContentRunes]), " \n\u200d"))
 		cut = true
 	}
 	if cut {
@@ -231,7 +231,8 @@ func stripInvisible(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	prevCR := false
-	for _, r := range s {
+	rs := []rune(s)
+	for i, r := range rs {
 		cr := false
 		switch {
 		case r == '\r':
@@ -249,6 +250,8 @@ func stripInvisible(s string) string {
 			// Invalid UTF-8 in the source. Dropped rather than kept as U+FFFD:
 			// a row of replacement characters is not information.
 		case unicode.IsControl(r): // C0, DEL and C1
+		case r == zwj && joinsEmoji(rs, i):
+			b.WriteRune(r)
 		case unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r):
 		default:
 			b.WriteRune(r)
@@ -256,6 +259,73 @@ func stripInvisible(s string) string {
 		prevCR = cr
 	}
 	return b.String()
+}
+
+// StickerLine is the line naming a sticker that has no picture here. A name
+// is plain text, but one that holds a web address would be drawn as a link by
+// the reader's client, which takes everything up to the next space as the
+// address. So the colons and dots of such a name are escaped: the renderer
+// prints an escaped character as itself, and no link pattern matches.
+func StickerLine(name string) string {
+	if l := strings.ToLower(name); strings.Contains(l, "://") || strings.Contains(l, "www.") {
+		name = linkEscaper.Replace(name)
+	}
+	return "[sticker: " + name + "]"
+}
+
+var linkEscaper = strings.NewReplacer(":", "\\:", ".", "\\.")
+
+// zwj is the zero-width joiner. It is a format character like the others
+// stripInvisible drops, but it is also what an emoji sequence is made of:
+// 🤦🏽‍♂️, 🏳️‍🌈 and 👨‍👩‍👧 fall apart into their pieces without it. It is kept
+// between two emoji only (joinsEmoji), where it cannot hide a letter inside a
+// word ("@every‍one") or stand alone as an invisible mark.
+const zwj = '\u200d'
+
+// joinsEmoji reports whether the joiner at rs[i] stands between two emoji:
+// the rune before it is a pictograph, or one followed by a skin tone or the
+// emoji presentation selector (U+FE0F), and the rune after it is a pictograph.
+// Both neighbours are judged in the input, so a joiner next to anything that
+// is itself dropped, another joiner included, goes too.
+func joinsEmoji(rs []rune, i int) bool {
+	if i+1 >= len(rs) || !pictograph(rs[i+1]) {
+		return false
+	}
+	j := i - 1
+	if j >= 0 && rs[j] == 0xfe0f {
+		j--
+	}
+	if j >= 0 && rs[j] >= 0x1f3fb && rs[j] <= 0x1f3ff {
+		j--
+	}
+	return j >= 0 && pictograph(rs[j])
+}
+
+// pictograph: the blocks the emoji in a joined sequence come from (Unicode's
+// Extended_Pictographic, which Go's unicode package does not carry, taken by
+// block). None of them holds a letter, digit or mark, so a joiner between two
+// of them cannot splice a word.
+func pictograph(r rune) bool {
+	// Nor one that compatibility folding turns into something else: the
+	// squared and enclosed letters (🄴, 🅅), ™ and ℹ fold to letters, and a
+	// joiner kept between them would hide "@everyone" from the folded check
+	// in defuse while a consumer that folds and drops format characters
+	// reads it live. No joined emoji sequence uses them.
+	if norm.NFKC.String(string(r)) != string(r) {
+		return false
+	}
+	switch {
+	case r >= 0x1f000 && r <= 0x1faff: // pictographs, emoticons, transport, symbols
+		return r < 0x1f1e6 || r > 0x1f1ff // not the regional indicators
+	case r >= 0x2600 && r <= 0x27bf: // miscellaneous symbols, dingbats
+		return true
+	case r >= 0x2300 && r <= 0x23ff, r >= 0x2b00 && r <= 0x2bff:
+		return true
+	case r == 0x00a9, r == 0x00ae, r == 0x203c, r == 0x2049, r == 0x2122,
+		r == 0x2139, r == 0x3030, r == 0x303d, r == 0x3297, r == 0x3299:
+		return true
+	}
+	return false
 }
 
 // SanitizeEmojiName folds an exported emoji name into the guild-emoji charset —
@@ -332,27 +402,35 @@ func ManifestTopic(s string) string {
 }
 
 func sanitizeLine(s string, maxRunes, maxBytes int) string {
-	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' {
-			return ' '
+	rs := []rune(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range rs {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteRune(' ')
+		case unicode.IsControl(r) || r == utf8.RuneError ||
+			unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r):
+		default:
+			b.WriteRune(r)
 		}
-		if unicode.IsControl(r) || r == utf8.RuneError ||
-			unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) {
-			return -1
-		}
-		return r
-	}, s)
+	}
+	// Names and topics keep no joiner, even inside an emoji: they land in
+	// fields (sticker and event names, tags) whose own checks refuse every
+	// format character, and an emoji that falls apart in a name costs less
+	// than the name refused. Bodies keep it (stripInvisible).
+	s = b.String()
 	// Defused like a body. A name is not rendered as markdown where it is a
 	// name, but it is carried into bodies: an attachment's file name goes into
 	// the "[attachment not exported: …]" line, and "@everyone.png" there is a
 	// broadcast.
-	s = strings.Join(strings.Fields(defuse(s)), " ")
+	s = strings.Join(strings.Fields(strings.ReplaceAll(defuse(s), string(zwj), "")), " ")
 	// Bounded, and defused again after every cut, for the reason
 	// SanitizeContent gives. Converges in two rounds; a name that has not by
 	// the bound is dropped rather than returned over its size or live.
 	for i := 0; ; i++ {
 		s = boundRunes(s, maxRunes, maxBytes)
-		d := defuse(s)
+		d := strings.ReplaceAll(defuse(s), string(zwj), "")
 		if d == s {
 			break
 		}
@@ -375,7 +453,9 @@ func boundRunes(s string, maxRunes, maxBytes int) string {
 		r := []rune(s)
 		s = string(r[:len(r)-1])
 	}
-	return s
+	// A cut through an emoji sequence must not leave its joiner at the end,
+	// where it joins nothing.
+	return strings.TrimRight(s, "\u200d")
 }
 
 // ChannelTypeOf maps an export's channel-type string onto the types this

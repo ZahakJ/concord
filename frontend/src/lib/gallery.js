@@ -64,6 +64,21 @@ export function withoutMessage(items, messageId) {
   return out.length === items.length ? items : out;
 }
 
+// onHidden is what a hide or an unhide of one message does to an open
+// gallery. A hide drops its items and links at once, and the counts in the
+// header are asked for again: the core leaves hidden messages out of them.
+// An unhide can bring items back anywhere, so it fetches again (refresh),
+// which asks for the counts too.
+export function onHidden(items, links, h) {
+  if (!h.hidden) return { items, links, recount: false, refresh: true };
+  return {
+    items: withoutMessage(items, h.messageId),
+    links: links.filter((l) => l.messageId !== h.messageId),
+    recount: true,
+    refresh: false,
+  };
+}
+
 // liveItems drops items whose disappearing deadline (unix seconds) has
 // passed: the core stops listing them, and a grid left open must too.
 export function liveItems(items, nowSec) {

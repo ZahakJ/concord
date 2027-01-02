@@ -1,5 +1,5 @@
 // Run with: node src/lib/people.test.mjs
-import { askers, phrase, linkedTo, stateWord, phraseTip, waiting, waitLine, modeSentence, sheet, historyLine, changeLine, disagreeLine, forkLine, matches, windowOf, count } from "./people.js";
+import { askers, phrase, linkedTo, stateWord, phraseTip, waiting, waitLine, modeSentence, sheet, historyLine, changeLine, disagreeLine, forkLine, matches, windowOf, count, botsLine } from "./people.js";
 import { cardState } from "./chronlink.js";
 
 let fails = 0;
@@ -115,6 +115,11 @@ eq(count(12345, "en-GB"), "12,345", "grouped");
 eq(cardState({ authorIx: 1, links: {}, mine: [], viewer: "ME", closed: true }).canClaim, false, "closed");
 eq(cardState({ authorIx: 1, links: {}, mine: [], viewer: "ME" }).canClaim, true, "open");
 eq(cardState({ authorIx: 1, links: {}, mine: [{ author: 1, state: "other", claimId: "c" }], viewer: "ME" }).note, "other", "linked to someone else");
+
+// The bots line says what the list does: it shows them once asked.
+eq(botsLine(0, false), "", "no bots, no line");
+eq(botsLine(1, false), "1 bot from the history is left out: bots are not people to link or invite.", "one bot hidden");
+eq(botsLine(3, true), "3 bots from the history are shown below, but bots are not people to link or invite.", "bots shown");
 
 if (fails) {
   console.error(`people.test.mjs: ${fails} failed`);

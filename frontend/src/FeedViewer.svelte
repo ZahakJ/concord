@@ -15,7 +15,7 @@
   import { loadAttachment, cachedAttachment, parseAttachTokens, copyImageToClipboard, saveImageSrc, unavailableNote } from "./lib/attachments.js";
   import { dataUrlBytes } from "./lib/attachopts.js";
   import { PAGE, TAB_VISUAL, itemKey, liveItems, nextExpiry, unsignedItem } from "./lib/gallery.js";
-  import { photosOf, walkList, asNow, placeIn, wants, frameItem } from "./lib/feedwalk.js";
+  import { photosOf, walkList, asNow, placeIn, wants, frameItem, archiveSources, archiveWants, edgeNote, olderThan } from "./lib/feedwalk.js";
   import { frameEntry, whenLabel } from "./lib/viewerset.js";
   import { UNSIGNED_LABEL, UNSIGNED_TIP } from "./lib/unsigned.js";
   import { S, flash, openContextMenu, nameFor, fmtClock, jumpToMessage, jumpToArchived } from "./lib/state.svelte.js";
@@ -110,7 +110,60 @@
     if (busy || paused || at < 0) return;
     const w = wants(at, list.length, olderNext, newerNext);
     if (w.older || w.newer) untrack(() => more(w.older));
+    else if (homeId && archiveWants(at, list.length, olderNext, archiveLeft, archiveState)) untrack(moreArchive);
   });
+
+  // ---- past the gallery's end: the archive pages not on this device ----
+  // Read when the viewer opens; a source leaves once the archive says it has
+  // nothing older. One page per step, and only at the oldest end.
+  const archiveGuild = untrack(() => S.activeGuildId);
+  let archiveLeft = $state.raw(untrack(() => (S.activeChannelId === channelId ? archiveSources(S.chronicle, channelId) : [])));
+  let archiveState = $state(""); // "" | "loading" | "away" | "done"
+  const archiveBefore = new Map(); // source -> cursor
+  const nanoOf = (it) => (it?.nano ? Number(it.nano) : (Date.parse(it?.sent) || 0) * 1e6);
+  async function moreArchive() {
+    const src = archiveLeft[0];
+    if (!src || !list.length) return;
+    busy = true;
+    archiveState = "loading";
+    try {
+      const before = archiveBefore.get(src) || olderThan(nanoOf(list[0]));
+      const page = await api.chronicleMessages(archiveGuild, src, before, 100, true);
+      if (closed) return;
+      const msgs = page?.messages || [];
+      if (!msgs.length) {
+        if (page?.unavailable) {
+          archiveState = "away"; // nobody connected holds the page
+          return;
+        }
+        archiveLeft = archiveLeft.slice(1);
+        archiveState = archiveLeft.length ? "" : "done";
+        return;
+      }
+      archiveBefore.set(src, olderThan(msgs[0].nano));
+      // The page is held now, so the gallery has it: page on from the oldest
+      // picture in the walk.
+      const o = list[0];
+      const at0 = await api.mediaFind(channelId, o.archived ? "" : o.messageId, o.archived ? o.archiveId : "", o.blobId);
+      if (closed) return;
+      if (at0?.cursor) {
+        const p = await api.mediaPage(channelId, TAB_VISUAL, at0.cursor, PAGE);
+        if (closed) return;
+        const old = new Set(list.map(itemKey));
+        list = asNow(photosOf(p), changed)
+          .filter((it) => !old.has(itemKey(it)))
+          .reverse()
+          .concat(list);
+        olderNext = p?.next || "";
+      }
+      archiveState = page?.unavailable ? "away" : "";
+    } catch {
+      archiveState = "away";
+    } finally {
+      busy = false;
+    }
+  }
+  const edge = $derived(edgeNote(at, archiveLeft, archiveState));
 
   // ---- staying true while open ----
   let nowSec = $state(Math.floor(Date.now() / 1000));
@@ -196,10 +249,12 @@
 
   // "2 of 4" inside a message of several; between messages the name and the
   // time below the picture say where one is.
+  // At the oldest picture, while the archive has more, the end says so.
   const place = $derived.by(() => {
     if (!item) return "";
     const set = list.filter((it) => it.messageId === item.messageId);
-    return set.length > 1 ? `${set.indexOf(item) + 1} of ${set.length}` : "";
+    const own = set.length > 1 ? `${set.indexOf(item) + 1} of ${set.length}` : "";
+    return [own, edge].filter(Boolean).join(" · ");
   });
 
   const view = $derived(
