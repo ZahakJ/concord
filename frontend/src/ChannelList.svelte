@@ -118,6 +118,7 @@
   import { isChannelPinned, dropPinned, marksGuilds } from "./lib/channelpins.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
   import { api } from "./lib/api.js";
+  import { emptyLine, localPeerRows } from "./lib/localpeers.js";
   import { tooltip } from "./lib/tooltip.js";
   import { stateLine } from "./lib/bridgechip.js";
   import { RADAR, liveChannelSet } from "./lib/radar.svelte.js";
@@ -234,12 +235,23 @@
   // of people; it belongs with "who can this device reach".
   // Contacts come one per account; this list is of devices, so it spreads each
   // account back out over the devices seen for it.
-  const localPeers = $derived(
-    S.contacts
-      .filter((c) => c.fingerprint !== S.identity.fingerprint)
-      .flatMap((c) => (c.devices?.length ? c.devices : [c.peerId]).map((peerId) => ({ ...c, peerId }))),
-  );
+  const localPeers = $derived(localPeerRows(S.contacts, S.identity.fingerprint));
   let showPeers = $state(false);
+  // The contact book was read when the guild opened; opening the list reads it
+  // again, so devices met since then are in it (lib/localpeers.js).
+  let peersLoading = $state(false);
+  async function togglePeers() {
+    showPeers = !showPeers;
+    if (!showPeers) return;
+    peersLoading = !localPeers.length;
+    try {
+      S.contacts = (await api.contacts()) || [];
+    } catch {
+      /* the list stays as it was */
+    } finally {
+      peersLoading = false;
+    }
+  }
 
   // "N reachable" is the second line of the place header, under the guild's
   // name, so it no longer competes with the name for one line's width. It
@@ -2771,7 +2783,7 @@
         else if (!S.prefs.memberPanel) setPref("memberPanel", true);
       }}>See who</button
     >
-    <button class="peers-toggle" aria-expanded={showPeers} onclick={() => (showPeers = !showPeers)}>
+    <button class="peers-toggle" aria-expanded={showPeers} onclick={togglePeers}>
       <span>Local peers · {localPeers.length}</span>
       <span class="chev" class:open={showPeers} aria-hidden="true"><Icon name="chevron" size={12} /></span>
     </button>
@@ -2787,7 +2799,7 @@
             {#if c.verified}<span class="peer-ok">Verified</span>{/if}
           </li>
         {:else}
-          <li class="none">No peers seen yet.</li>
+          <li class="none">{emptyLine({ connected: S.netStatus?.peers || 0, reachable, loading: peersLoading })}</li>
         {/each}
       </ul>
     {/if}
