@@ -854,6 +854,13 @@ type Service struct {
 	// unsavedRow is the send id of such a message whose words the page wrote
 	// down: they go once it is stored (dropOutboxRow). Under unsavedMu.
 	unsavedRow map[string]string
+	// settledSends holds the send ids whose message is stored here and whose
+	// written-down words dropOutboxRow has let go. A page that dies after the
+	// send can still have a write of the row in flight; WritePageValues drops
+	// it, so the words of a disappearing message do not come back. In memory
+	// alone, like filesSent: a row is written only by a page of this session.
+	settledMu    sync.Mutex
+	settledSends map[string]struct{}
 	// filesSent holds the ids of messages that went out with files under a send
 	// id, for when one is deleted and its body no longer says so (wordsAlone).
 	// In memory alone: a disappeared message must not leave on disk that it had

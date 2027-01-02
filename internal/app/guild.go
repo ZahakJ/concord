@@ -2054,6 +2054,14 @@ func (s *Service) dropOutboxRow(sendID, msgID string) {
 			return
 		}
 	}
+	// Settled before the row goes: a page write that has not yet checked the
+	// set lands before the delete below, and any later one is dropped.
+	s.settledMu.Lock()
+	if s.settledSends == nil {
+		s.settledSends = map[string]struct{}{}
+	}
+	s.settledSends[sendID] = struct{}{}
+	s.settledMu.Unlock()
 	key := outboxRowKey + sendID
 	if _, there, err := s.store.PageValue(key); err == nil && !there {
 		return

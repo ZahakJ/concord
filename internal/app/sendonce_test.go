@@ -473,19 +473,23 @@ func TestSentMessageDropsItsOutboxRow(t *testing.T) {
 	there("text", false)
 	there("other", true)
 
-	// Written again after the send: a repeat, which sends nothing, clears it.
+	// Written again after the send: the words went, and the write is dropped
+	// (TestLatePageWriteOfASettledSendIsDropped). A repeat sends nothing.
 	write("text")
+	there("text", false)
 	if _, err := s.SendMessageOnce(ch, "look", "", "", "text"); err != nil {
 		t.Fatal(err)
 	}
 	there("text", false)
 
-	// Files refused because the words went alone: they are still to be sent.
+	// Files refused because the words went alone: the words row is not written
+	// again, since they went; the page re-keys the files (lib/outbox.js
+	// withoutWords), which carry no words.
 	write("text")
 	if _, err := s.SendAttachment(ch, pic, 8, 6, "", false, "", "", "look", "", "text"); err == nil {
 		t.Fatal("the words answered for the picture")
 	}
-	there("text", true)
+	there("text", false)
 	// A send that failed keeps its words.
 	if _, err := s.SendMessageOnce("nowhere", "look", "", "", "unsent"); err == nil {
 		t.Fatal("sent to no channel")
@@ -656,5 +660,43 @@ func TestWordsOnly(t *testing.T) {
 	}
 	if wordsOnly(domain.Message{Content: "look", Deleted: true}) {
 		t.Error("a deleted message is not known to be words only")
+	}
+}
+
+// A page that dies after the core has settled its send can still have a write
+// of the row in flight: it lands after dropOutboxRow and would leave the words
+// of a disappearing message on the device. A write for a settled send id is
+// dropped, and the other pages are not told of it.
+func TestLatePageWriteOfASettledSendIsDropped(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	const row = "concord.outbox.late-pic"
+	if err := s.WritePageValues(map[string]string{row: `{"body":"look"}`}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SendAttachment(ch, pngURL(t, 8, 6), 8, 6, "", false, "", "", "look", "", "late-pic"); err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]string{row: `{"body":"look"}`, "concord.draft.x": "kept"}
+	if err := s.WritePageValues(set, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.store.PageValue(row); err != nil || ok {
+		t.Fatalf("the late row of a settled send is there: %v %v", ok, err)
+	}
+	if _, ok := set[row]; ok {
+		t.Fatal("the dropped row is still in the batch the other pages are told of")
+	}
+	if v, ok, err := s.store.PageValue("concord.draft.x"); err != nil || !ok || v != "kept" {
+		t.Fatalf("another value in the same batch: %q %v %v", v, ok, err)
+	}
+	// A send id not settled keeps its row.
+	if err := s.WritePageValues(map[string]string{"concord.outbox.other": "{}"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.store.PageValue("concord.outbox.other"); !ok {
+		t.Fatal("the row of a send not settled was dropped")
 	}
 }
