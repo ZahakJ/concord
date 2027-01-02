@@ -253,6 +253,12 @@ type Config struct {
 	// ever had — two devices behind different NATs whose only path to each
 	// other is a relay circuit. Production leaves it empty.
 	BlockedIPs []string
+
+	// testOpts are extra libp2p options appended after all of the above, so a
+	// test can put the real Host on a simulated network (directlink_test.go
+	// swaps the UDP sockets for simnet ones). Unexported: production cannot
+	// set it.
+	testOpts []libp2p.Option
 }
 
 // Host is Concord's networking node.
@@ -500,7 +506,8 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 			return nil, fmt.Errorf("resource manager: %w", err)
 		}
 		// See peerConnCap.
-		return libp2p.New(append(opts, libp2p.ResourceManager(rm), libp2p.ListenAddrStrings(listen...))...)
+		all := append(append(opts, cfg.testOpts...), libp2p.ResourceManager(rm), libp2p.ListenAddrStrings(listen...))
+		return libp2p.New(all...)
 	}
 	h, err := newHost(listen)
 	if fixedPort > 0 {
