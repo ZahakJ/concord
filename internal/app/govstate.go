@@ -842,6 +842,11 @@ func removeStr(s []string, v string) []string {
 var boundMembershipOps = map[string]bool{
 	"ban": true, "unban": true, "readmit": true, "remove_member": true, "role_assign": true,
 	"door": true,
+	// The ownership ops, likewise: an owner's set_heir for one of his guilds,
+	// lifted into another where the heir is also a member, named the heir
+	// there too. Bound from this build on; an unbound one from an older
+	// build is still accepted, as for the rest.
+	"transfer_owner": true, "set_heir": true, "claim_heir": true,
 }
 
 // membershipBinding is what a membership op issued in guildID carries in

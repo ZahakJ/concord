@@ -147,9 +147,12 @@ func (s *Service) pinHandoversLocked(guildID string, st GuildState) {
 // A pinned claim was applied when it was pinned. An op by the owner who named
 // the heir, dated after his last naming of the heir and before the claim, that
 // is a transfer, another set_heir, or a ban of the heir, voids the claim
-// wherever it folds; so none of those was held when the pin was made, they all
-// came after, and they are exactly what this build refuses at ingest. They are
-// dropped from the log. A claim voided some other way (a ban dated before the
+// wherever it folds (a ban the owner lifted again before the claim aside, and
+// dropping that one changes nothing but the roles the heir kept); so those
+// came after the pin, and they are exactly what this build refuses at ingest.
+// They are dropped from the log, and the guild raises the ownership conflict,
+// since the owner changes here: an older build may equally have settled on
+// the old owner after an honest revocation that raced the claim. A claim voided some other way (a ban dated before the
 // naming, say) is not guessed at: the guild raises the ownership conflict.
 // A transfer pin's rewrites are other authority ops (roles, bans) that do not
 // void it and cannot be told from honest ones after the fact; they stay.
@@ -184,7 +187,9 @@ func (s *Service) backfillDethronedLocked(guildID string) bool {
 			if named, drop := s.legacyClaimRepairLocked(guildID, g, o, p); named != "" {
 				d = named
 				if len(drop) > 0 {
-					s.dropGovOpsLocked(guildID, drop)
+					s.dropGovOpsLocked(guildID, drop, nil)
+					// The owner changes here: say so, as for a refusal.
+					s.raiseConflictLocked(guildID)
 					changed = true
 					log.Printf("concord/app: guild %s: dropped %d governance ops dated before a pinned handover by the owner it replaced", guildID, len(drop))
 				}
@@ -259,16 +264,22 @@ func (s *Service) legacyClaimRepairLocked(guildID string, g *domain.Guild, claim
 	return from, nil
 }
 
-// dropGovOpsLocked takes ops out of a guild's log, in memory and on disk.
+// dropGovOpsLocked takes ops out of a guild's log, in memory, and on disk
+// for those named in stored (ops recorded but not yet saved are in mem only).
 // Caller holds s.mu (write).
-func (s *Service) dropGovOpsLocked(guildID string, hashes []string) {
-	gone := make(map[string]bool, len(hashes))
-	for _, h := range hashes {
+func (s *Service) dropGovOpsLocked(guildID string, stored []string, mem map[string]bool) {
+	gone := make(map[string]bool, len(stored)+len(mem))
+	for h := range mem {
 		gone[h] = true
-		delete(s.govHashes[guildID], h)
+	}
+	for _, h := range stored {
+		gone[h] = true
 		if s.store != nil {
 			_ = s.store.DeleteGuildOp(guildID, h)
 		}
+	}
+	for h := range gone {
+		delete(s.govHashes[guildID], h)
 	}
 	kept := s.govOps[guildID][:0:0]
 	for _, o := range s.govOps[guildID] {
@@ -277,6 +288,159 @@ func (s *Service) dropGovOpsLocked(guildID string, hashes []string) {
 		}
 	}
 	s.govOps[guildID] = kept
+}
+
+// breaksPinsLocked is the state-based half of the pin guard (the signer-
+// based half is rewritesPinLocked): of news, just recorded in the log, the
+// ops without which every pinned handover the current fold applies would
+// still apply. Any signer can void a claim by dating an op before it (a
+// moderator's ban of the heir, say), not only the owner it dethroned, so
+// what is checked is the outcome: a pinned handover that applied must still
+// apply. Only ops dated before such a pin can void it, so a batch with none
+// costs nothing; otherwise one trial fold, and one per op only when that
+// fold loses a pin. quiet: every pin it would break is settled. Caller holds
+// s.mu (write).
+func (s *Service) breaksPinsLocked(guildID string, news []govOp) (bad map[string]bool, quiet bool) {
+	g := s.guilds[guildID]
+	if g == nil || s.ownerUnverified[guildID] {
+		return nil, false
+	}
+	s.loadOwnerPinsLocked()
+	pinned := map[string]store.OwnerPin{}
+	for _, p := range s.ownerPins[guildID] {
+		pinned[p.Hash] = p
+	}
+	var live []store.OwnerPin
+	for _, ho := range s.govState[guildID].handovers {
+		if p, ok := pinned[ho.op.hash()]; ok {
+			live = append(live, p)
+		}
+	}
+	if len(live) == 0 {
+		return nil, false
+	}
+	early := false
+	for _, o := range news {
+		h := o.hash()
+		for _, p := range live {
+			if sortsBefore(o, h, p) {
+				early = true
+			}
+		}
+	}
+	if !early {
+		return nil, false
+	}
+	fold := func(ops []govOp) []store.OwnerPin {
+		st, _ := replayGuildFold(guildID, accessFoldable(g), s.foldAnchorLocked(g), ops, false, s.govSigs.verify)
+		have := map[string]bool{}
+		for _, ho := range st.handovers {
+			have[ho.op.hash()] = true
+		}
+		var lost []store.OwnerPin
+		for _, p := range live {
+			if !have[p.Hash] {
+				lost = append(lost, p)
+			}
+		}
+		return lost
+	}
+	if len(fold(s.govOps[guildID])) == 0 {
+		return nil, false
+	}
+	isNew := make(map[string]bool, len(news))
+	for _, o := range news {
+		isNew[o.hash()] = true
+	}
+	base := make([]govOp, 0, len(s.govOps[guildID]))
+	for _, o := range s.govOps[guildID] {
+		if !isNew[o.hash()] {
+			base = append(base, o)
+		}
+	}
+	bad = map[string]bool{}
+	quiet = true
+	for _, o := range canonicalOps(news) {
+		if lost := fold(append(base[:len(base):len(base)], o)); len(lost) > 0 {
+			bad[o.hash()] = true
+			for _, p := range lost {
+				quiet = quiet && p.Settled
+			}
+			continue
+		}
+		base = append(base, o)
+	}
+	return bad, quiet
+}
+
+// undoneByHandover are the op types whose standing a late handover may not
+// take away (handoverUndoesLocked): a revocation or change of the heir, a
+// ban or kick, and the ownership ops themselves.
+var undoneByHandover = map[string]bool{
+	"set_heir": true, "transfer_owner": true, "claim_heir": true, "ban": true, "remove_member": true,
+}
+
+// handoverUndoesLocked: of news, just recorded in the log, the handovers
+// (claim_heir, transfer_owner) that, folded, would make an op this device
+// already held and applied stop applying. A claim is valid whenever the heir
+// uses it, so an heir the owner has since revoked or banned could date a
+// claim before the revocation and take the guild anyway; the fold cannot see
+// that the revocation came first, this device can. Only once the log is
+// caught up, as for pins. An honest claim that reaches a device only after
+// the owner's later ops is refused there as well: the split the pins accept.
+// Caller holds s.mu (write).
+func (s *Service) handoverUndoesLocked(guildID string, news []govOp) map[string]bool {
+	g := s.guilds[guildID]
+	if g == nil || s.ownerUnverified[guildID] || !s.govCaughtUp[guildID] {
+		return nil
+	}
+	has := false
+	isNew := make(map[string]bool, len(news))
+	for _, o := range news {
+		isNew[o.hash()] = true
+		has = has || o.Type == "claim_heir" || o.Type == "transfer_owner"
+	}
+	if !has {
+		return nil
+	}
+	base := make([]govOp, 0, len(s.govOps[guildID]))
+	for _, o := range s.govOps[guildID] {
+		if !isNew[o.hash()] {
+			base = append(base, o)
+		}
+	}
+	access := accessFoldable(g)
+	anchor := s.foldAnchorLocked(g)
+	_, before := replayGuildFold(guildID, access, anchor, base, true, s.govSigs.verify)
+	held := base[:len(base):len(base)]
+	var bad map[string]bool
+	for _, o := range canonicalOps(news) {
+		if o.Type != "claim_heir" && o.Type != "transfer_owner" {
+			held = append(held, o)
+			continue
+		}
+		_, after := replayGuildFold(guildID, access, anchor, append(held[:len(held):len(held)], o), true, s.govSigs.verify)
+		undone := false
+		for _, b := range base {
+			if !undoneByHandover[b.Type] {
+				continue
+			}
+			h := b.hash()
+			if before[h].Applied && !after[h].Applied {
+				undone = true
+				break
+			}
+		}
+		if undone {
+			if bad == nil {
+				bad = map[string]bool{}
+			}
+			bad[o.hash()] = true
+			continue
+		}
+		held = append(held, o)
+	}
+	return bad
 }
 
 // raiseConflictLocked records an ownership conflict for the guild. Caller

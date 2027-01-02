@@ -311,6 +311,36 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		s.recordGovOpLocked(guildID, o)
 		added = append(added, fresh{o, hash})
 	}
+	// Whoever signed them: new ops that would void a pinned handover this
+	// device's fold applies are refused (ownerpin.go, breaksPinsLocked).
+	if len(added) > 0 {
+		news := make([]govOp, len(added))
+		for i, a := range added {
+			news[i] = a.o
+		}
+		bad, quiet := s.breaksPinsLocked(guildID, news)
+		if late := s.handoverUndoesLocked(guildID, news); len(late) > 0 {
+			if bad == nil {
+				bad, quiet = map[string]bool{}, true
+			}
+			for h := range late {
+				bad[h] = true
+			}
+			quiet = false
+		}
+		if len(bad) > 0 {
+			s.dropGovOpsLocked(guildID, nil, bad)
+			kept := added[:0]
+			for _, a := range added {
+				if !bad[a.hash] {
+					kept = append(kept, a)
+				} else if !quiet && s.firstRefusalLocked(guildID, a.hash) {
+					rewrote = true
+				}
+			}
+			added = kept
+		}
+	}
 	if len(added) > 0 {
 		s.rebuildGovStateLocked(guildID)
 	}
@@ -332,6 +362,14 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 
 	removesUs := false
 	for _, a := range added {
+		// An op the fold's one-time repair took out again meanwhile
+		// (backfillDethronedLocked) is not written back.
+		s.mu.RLock()
+		held := s.govHashes[guildID][a.hash]
+		s.mu.RUnlock()
+		if !held {
+			continue
+		}
 		raw, _ := json.Marshal(a.o)
 		_ = s.store.SaveGuildOp(guildID, a.hash, raw)
 		if s.id != nil && (a.o.Type == "remove_member" || a.o.Type == "ban") && a.o.Target == s.id.Fingerprint() {

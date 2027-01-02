@@ -69,12 +69,12 @@ func timedOp(id *identity.Identity, seq uint64, at int64, typ, target string) go
 	return o
 }
 
-// TestDethronedOwnerCannotUndoClaim: after the heir's claim is folded and
+// TestClaimPinRefusesEarlierOps: after the heir's claim is folded and
 // pinned on a device, the founder it dethroned signs an owner-authority op
 // dated before the claim. The fold alone would void the claim (the ban veto,
 // the revocation, the earlier transfer), so the device must refuse it at
 // ingest, by the live path and by sync alike, and say so.
-func TestDethronedOwnerCannotUndoClaim(t *testing.T) {
+func TestClaimPinRefusesEarlierOps(t *testing.T) {
 	attacks := []struct {
 		name string
 		op   func(r *heirRig) govOp
@@ -211,6 +211,9 @@ func TestLegacyPinRepair(t *testing.T) {
 	if got := r.s.effectiveOwner(r.gid); got != r.heirF {
 		t.Fatalf("after repair the owner is %q, want the heir", got)
 	}
+	if r.s.OwnerConflict(r.gid) == 0 {
+		t.Fatal("the repair changed the owner without saying so")
+	}
 	if r.s.isBanned(r.gid, r.heirF) {
 		t.Fatal("the heir is still banned")
 	}
@@ -242,5 +245,98 @@ func TestLegacyPinRepair(t *testing.T) {
 	}
 	if ps := r.pins(); len(ps) != 1 || ps[0].Dethroned != r.founderF {
 		t.Fatalf("unrepairable pin %+v", ps)
+	}
+}
+
+// TestClaimPinHoldsAgainstAnySigner: the same op from someone else who could
+// ban at that point in the log, a moderator, voids the claim just as well,
+// so what is refused is the outcome, whoever signed it.
+func TestClaimPinHoldsAgainstAnySigner(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		r := newHeirRig(t)
+		role := govOp{Seq: r.base, Signer: r.founder.PublicKey(), Type: "role_upsert", RoleID: "mod", Name: "Mod", Perms: uint32(PermManageMembers), Position: 1, Time: int64(r.base)}
+		role.Sig = r.founder.Sign(role.signingBytes())
+		assign := govOp{Seq: r.base + 1, Signer: r.founder.PublicKey(), Type: "role_assign", RoleID: "mod", Target: r.otherF, Add: true, Time: int64(r.base + 1)}
+		assign.Sig = r.founder.Sign(assign.signingBytes())
+		r.hold(role, assign, setHeirOp(r.founder, r.base+2, r.heirF), claimHeirOp(r.heir, r.base+4))
+		r.s.markGovCaughtUp(r.gid)
+		if r.s.effectiveOwner(r.gid) != r.heirF || len(r.pins()) == 0 {
+			t.Fatalf("live=%v: setup: the claim did not move the guild or was not pinned", live)
+		}
+		keep := banOp(r.other, r.base+5, "ban", r.founderF)
+		if n := r.s.ingestGovOps(r.gid, []govOp{banOp(r.other, r.base+3, "ban", r.heirF), keep}, live); n != 1 {
+			t.Errorf("live=%v: took %d of the moderator's two ops, want only the later one", live, n)
+		}
+		if got := r.s.effectiveOwner(r.gid); got != r.heirF || r.s.isBanned(r.gid, r.heirF) {
+			t.Errorf("live=%v: owner %q, heir banned %v", live, got, r.s.isBanned(r.gid, r.heirF))
+		}
+		if r.s.OwnerConflict(r.gid) == 0 {
+			t.Errorf("live=%v: no ownership conflict raised", live)
+		}
+	}
+}
+
+// TestLateClaimAfterRevocation: the owner named an heir, then revoked the
+// naming (or banned the heir). The heir signs a claim dated between the two.
+// The fold alone would take it, since the claim sorts first; a caught-up
+// device that already holds the revocation refuses it, by either path.
+func TestLateClaimAfterRevocation(t *testing.T) {
+	for _, revoke := range []string{"set_heir", "ban"} {
+		for _, live := range []bool{true, false} {
+			r := newHeirRig(t)
+			rev := setHeirOp(r.founder, r.base+2, "")
+			if revoke == "ban" {
+				rev = banOp(r.founder, r.base+2, "ban", r.heirF)
+			}
+			r.hold(setHeirOp(r.founder, r.base, r.heirF), rev)
+			r.s.markGovCaughtUp(r.gid)
+			if n := r.s.ingestGovOps(r.gid, []govOp{claimHeirOp(r.heir, r.base+1)}, live); n != 0 {
+				t.Errorf("%s live=%v: the late claim was taken", revoke, live)
+			}
+			if got := r.s.effectiveOwner(r.gid); got != r.founderF {
+				t.Errorf("%s live=%v: owner %q, want the founder", revoke, live, got)
+			}
+		}
+	}
+	// Not revoked: a claim that undoes nothing is taken.
+	r := newHeirRig(t)
+	r.hold(setHeirOp(r.founder, r.base, r.heirF))
+	r.s.markGovCaughtUp(r.gid)
+	if n := r.s.ingestGovOps(r.gid, []govOp{claimHeirOp(r.heir, r.base+1)}, false); n != 1 || r.s.effectiveOwner(r.gid) != r.heirF {
+		t.Fatal("an honest claim was refused")
+	}
+}
+
+// TestOwnershipOpsBoundToTheirGuild: a naming the founder signed for one of
+// his guilds does not name the heir in another.
+func TestOwnershipOpsBoundToTheirGuild(t *testing.T) {
+	r := newHeirRig(t)
+	g2, err := r.s.CreateGuild("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := govOp{Seq: r.base, Signer: r.founder.PublicKey(), Type: "set_heir", Target: r.heirF, Time: int64(r.base), Color: guildBinding(r.gid)}
+	o.Sig = r.founder.Sign(o.signingBytes())
+	r.s.mu.Lock()
+	r.s.recordGovOpLocked(g2.ID, o)
+	r.s.rebuildGovStateLocked(g2.ID)
+	r.s.mu.Unlock()
+	if r.s.GuildHeir(g2.ID) != "" {
+		t.Fatal("a naming bound to another guild named the heir")
+	}
+	r.hold(o)
+	if r.s.GuildHeir(r.gid) != r.heirF {
+		t.Fatal("the naming does not hold in its own guild")
+	}
+	// And the issuing side binds it.
+	if err := r.s.SetHeir(r.gid, r.heirF); err != nil {
+		t.Skipf("SetHeir: %v", err)
+	}
+	r.s.mu.RLock()
+	ops := r.s.govOps[r.gid]
+	last := ops[len(ops)-1]
+	r.s.mu.RUnlock()
+	if last.Type != "set_heir" || last.Color != guildBinding(r.gid) {
+		t.Fatalf("issued set_heir carries %q", last.Color)
 	}
 }
