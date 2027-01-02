@@ -17,6 +17,11 @@ primary_region = "iad"
 
 [env]
   PORT = "4001"
+  # Goes with handlers = ["proxy_proto"] on the tcp/4001 service below and a
+  # build that knows it: all or none, in one deploy, and the same when going
+  # back. Otherwise every device on tcp/4001 is refused, and the node may not
+  # say so. docs/RENDEZVOUS.md has the check to run after a deploy.
+  CONCORD_TCP_PROXY_PROTO = "1"
   # Guest gateway (browser guests joining a meeting — see cmd/rendezvous/guest.go).
   CONCORD_GUEST_PORT = "8080"
   # Call relay (TURN over TCP, cmd/rendezvous/turn.go, docs/CALL-RELAY.md):
@@ -60,6 +65,12 @@ primary_region = "iad"
 
 # libp2p needs both TCP and UDP (QUIC) on the same port, exposed directly
 # (no HTTP handler / TLS termination — this is a raw libp2p endpoint).
+#
+# Over TCP the edge is the socket peer of every connection, so it opens each
+# with a PROXY header naming the device, and the node charges that device's
+# address for it (cmd/rendezvous/tcpedge.go). Without it everybody here counts
+# as one address and shares one address's eight connections. The node
+# reads the header because of CONCORD_TCP_PROXY_PROTO above.
 [[services]]
   internal_port = 4001
   protocol = "tcp"
@@ -67,6 +78,8 @@ primary_region = "iad"
   min_machines_running = 1
   [[services.ports]]
     port = 4001
+    handlers = ["proxy_proto"]
+    proxy_proto_options = { version = "v2" }
 
 [[services]]
   internal_port = 4001

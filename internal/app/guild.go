@@ -5405,7 +5405,7 @@ func (s *Service) retryPendingCiphertexts(groupID []byte) {
 		// deliverCiphertext, not receiveCiphertext: a still-unreadable entry
 		// must be re-queued by age here, not re-stashed as brand new (which
 		// would also re-kick recovery and make the stash immortal).
-		if !s.deliverCiphertextVia(groupID, p.ct, p.lane) && time.Since(p.added) < pendingCipherTTL {
+		if done, _ := s.deliverCiphertextVia(groupID, p.ct, p.lane); !done && time.Since(p.added) < pendingCipherTTL {
 			keep = append(keep, p)
 		}
 	}
@@ -5436,16 +5436,17 @@ func (s *Service) receiveCiphertext(groupID, ct []byte) {
 
 // receiveCiphertextVia is receiveCiphertext for a ciphertext that may have
 // come in a mailbox envelope (lane non-nil), whose downgrade check must run
-// after decryption, now or on a retry from the stash.
-func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) {
+// after decryption, now or on a retry from the stash. It reports whether the
+// message was read now.
+func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 	// A copy already taken, here or off a link, is dropped before MLS: its
 	// generation is spent, and failing it would stash it and start a
 	// recovery for a message that is already in. Only while a link is on.
 	if s.offgrid.Seen(ct) {
-		return
+		return false
 	}
-	if s.deliverCiphertextVia(groupID, ct, lane) {
-		return
+	if done, read := s.deliverCiphertextVia(groupID, ct, lane); done {
+		return read
 	}
 	// A message arrived, was addressed to a group we are in, and we could not
 	// read it. Dropping that silently is how a conversation becomes a black
@@ -5465,6 +5466,7 @@ func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) {
 	// two-millisecond race.
 	s.stashCiphertextVia(groupID, ct, lane)
 	s.flagUndecryptable(groupID)
+	return false
 }
 
 // deliverCiphertext decrypts and delivers one channel message, reporting
@@ -5472,20 +5474,23 @@ func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) {
 // channel, mutes, duplicates) still counts as delivered — those messages are
 // finished, not pending.
 func (s *Service) deliverCiphertext(groupID, ct []byte) bool {
-	return s.deliverCiphertextVia(groupID, ct, nil)
+	done, _ := s.deliverCiphertextVia(groupID, ct, nil)
+	return done
 }
 
-func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
+// deliverCiphertextVia also reports whether MLS read the message: a frame that
+// can never be read is done with too.
+func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) (done, read bool) {
 	msg, err := s.mls.Decrypt(s.ctx, groupID, ct)
 	if err != nil {
 		// A frame naming a generation far past its sender's (secrettree) can
 		// never be read: it is consumed here, so neither the stash nor its
 		// retries pay for it again.
-		return errors.Is(err, secrettree.ErrGenerationTooFar)
+		return errors.Is(err, secrettree.ErrGenerationTooFar), false
 	}
 	s.offgrid.Accepted(ct)
 	s.deliverDecrypted(groupID, msg, lane)
-	return true
+	return true, true
 }
 
 // deliverDecrypted is the rest of deliverCiphertextVia once MLS has decrypted
