@@ -214,8 +214,9 @@ type GuildState struct {
 	HeldBotAccess    *BotAccessRec
 	heldBotAccessVer int64
 	// handovers are the transfer_owner and claim_heir ops the fold applied,
-	// in order: what the service pins on first sight (review O2).
-	handovers []govOp
+	// in order, each with the owner it dethroned: what the service pins on
+	// first sight (review O2).
+	handovers []handover
 	// accessOff refuses every access op: a guild whose owner is not pinned
 	// by its group id (review L1).
 	accessOff bool
@@ -640,7 +641,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		// checked against the old owner's devices, never the new owner's.
 		// The new owner shuts it again from his own client.
 		st.Door = ""
-		st.cutReign(o)
+		st.cutReign(o, cur)
 	case "set_heir":
 		// Only the reigning owner pre-authorizes a successor (or revokes
 		// the designation with an empty Target). This is the involuntary-
@@ -664,18 +665,23 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		//
 		// The ban veto STAYS here, unlike transfer_owner: "named an heir,
 		// then banned them" is an in-order revocation by the same owner and
-		// blocking the claim is the honest reading of it. The backdating
-		// attack that made the veto dangerous on transfer_owner is stopped
-		// upstream at ingest (see ingestGovOp), which is where an
-		// out-of-order op belongs — not in a rule that would also throw away
-		// a legitimate revocation.
+		// blocking the claim is the honest reading of it. The fold cannot
+		// tell that revocation from the dethroned owner signing the same ban
+		// AFTER the claim and dating it before (Seq and Time are his to
+		// pick). That is stopped outside the fold, on a device that has
+		// pinned the claim: the pin names the owner it dethroned, and that
+		// account's authority ops dated before it are refused at ingest, by
+		// the live path and by sync alike (rewritesPinLocked). A device that
+		// has not pinned the claim yet (not caught up, or the ban reached it
+		// first) still folds the ban and keeps the old owner; see
+		// docs/DESIGN.md for that split.
 		if st.heir == "" || signer != st.heir || st.Banned[signer] {
 			return false
 		}
 		*curp = signer
 		st.heir = ""
 		st.Door = "" // as for transfer_owner
-		st.cutReign(o)
+		st.cutReign(o, cur)
 	case "category_create", "category_rename", "category_delete":
 		// AUDIT ONLY, and the same shape as the channel ops below: the category
 		// travels on the guild-meta lane, this records who decided it. It names

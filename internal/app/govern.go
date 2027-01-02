@@ -33,7 +33,12 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 		// No anchor: nobody is owner, and no fingerprint stands in for one.
 		st.owner = ""
 	} else {
+		s.loadOwnerPinsLocked()
 		s.pinHandoversLocked(guildID, st)
+		if s.backfillDethronedLocked(guildID) {
+			st, _ = replayGuildFold(guildID, accessFoldable(g), s.foldAnchorLocked(g), s.govOps[guildID], false, s.govSigs.verify)
+			s.pinHandoversLocked(guildID, st)
+		}
 		s.loadOwnerPinsLocked()
 		if s.ownerConflicts[guildID] != 0 {
 			st.disputeAccess(s.govOps[guildID], s.govSigs.verify)
@@ -106,7 +111,7 @@ func (st GuildState) copy() GuildState {
 	}
 	out.BotAccess, out.BotAccessVer = st.BotAccess, st.BotAccessVer
 	out.HeldBotAccess, out.heldBotAccessVer = st.HeldBotAccess, st.heldBotAccessVer
-	out.handovers = append([]govOp(nil), st.handovers...)
+	out.handovers = append([]handover(nil), st.handovers...)
 	out.accessOff = st.accessOff
 	out.accessDisputed = st.accessDisputed
 	for k, v := range st.Roles {
@@ -249,8 +254,11 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// a new op carrying a Seq from before they lost it, and replay would
 		// fold it while they still had the power to issue it: a former
 		// moderator's backdated ban, or a former owner's backdated
-		// set_heir/claim_heir pair taking the guild back (ownership ops are
-		// also refused on every path by rewritesPinLocked).
+		// set_heir/claim_heir pair taking the guild back. This compares the
+		// signer's OWN ops only, so it says nothing about a dethroned owner
+		// dating an op before a handover someone else signed (an heir's
+		// claim): that, and every ownership rewrite, is refused on every
+		// path by rewritesPinLocked.
 		//
 		// A signer's own ops only ever move forward, so an op arriving LIVE
 		// that claims a Seq at or below one we already hold from that same
@@ -272,8 +280,12 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// taken when its Seq is above everything this device held as the
 		// burst began (reorderedLocked): it folds before nothing held when
 		// the burst began, only before the signer's own ops of the burst.
-		if live && o.Seq <= s.highestSeqBySignerLocked(guildID, o.signerFpr()) && !s.reorderedLocked(guildID, o) {
-			continue
+		reordered := false
+		if live && o.Seq <= s.highestSeqBySignerLocked(guildID, o.signerFpr()) {
+			if !s.reorderedLocked(guildID, o) {
+				continue
+			}
+			reordered = true
 		}
 		if s.govHashes[guildID] == nil {
 			s.govHashes[guildID] = map[string]bool{}
@@ -283,9 +295,10 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 			continue
 		}
 		// The same guard for every path, for the ops that move or use
-		// ownership: dated before a handover its signer made (ownerpin.go).
-		// After the dedup: an op already held is no rewrite.
-		if refused, quiet := s.rewritesPinLocked(guildID, o); refused {
+		// ownership: dated before a handover its signer made, or an
+		// authority op dated before a handover that dethroned its signer
+		// (ownerpin.go). After the dedup: an op already held is no rewrite.
+		if refused, quiet := s.rewritesPinLocked(guildID, o, reordered); refused {
 			if !quiet && s.firstRefusalLocked(guildID, hash) {
 				rewrote = true
 			}
