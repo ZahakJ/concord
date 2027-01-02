@@ -72,7 +72,7 @@
   import { mirrorEnded, startedAt } from "./lib/bridgechip.js";
   import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
-  import { untrack, tick } from "svelte";
+  import { untrack, tick, onDestroy } from "svelte";
   import { pointOf } from "./lib/place.js";
   import { atRest, noScrollAnchor } from "./lib/scrollrest.js";
   import { continuesGroup } from "./lib/grouping.js";
@@ -1045,6 +1045,7 @@
   // straight back and unmount the row the jump was for.
   let revealHold = 0;
   let heldTimer = 0;
+  onDestroy(() => clearTimeout(heldTimer));
   const revealPending = () => performance.now() < revealHold;
 
   function updateWindow() {

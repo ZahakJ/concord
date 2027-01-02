@@ -148,8 +148,8 @@ func (s *Service) sayProfile(p peer.ID) {
 			// An edit made while this push was on its way found it sending
 			// and started none of its own (tellOwnDevices): the newer stamp
 			// goes now, not on the next beat, which is half a minute off.
-			if s.profileStamp() > at {
-				attempt, wait = -1, time.Second/2
+			if s.profileStamp() > at && s.ownDevice(p) {
+				attempt, wait = -1, time.Second/2 // the loop's step makes these 0 and 1 s
 				continue
 			}
 			return
