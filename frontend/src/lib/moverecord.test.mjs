@@ -31,6 +31,7 @@ try {
   assert.match(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2027, 1, 2) }), /^13 December 2026 to 2 January 2027$/);
   Date.now = () => ms(2027, 1, 5);
   assert.equal(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2027, 1, 2) }), "13 December 2026 to 2 January");
+  assert.equal(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2026, 12, 13) }), "13 December 2026");
 } finally {
   Date.now = realNow;
 }
