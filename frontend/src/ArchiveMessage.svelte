@@ -411,8 +411,9 @@
      "there was something here" rather than "something went wrong". */
   .ghost-file {
     display: flex;
+    flex-wrap: wrap; /* on a phone the note goes under a long name, not over it */
     align-items: center;
-    gap: var(--sp-2);
+    gap: 2px var(--sp-2);
     max-width: 420px;
     margin-top: var(--sp-1);
     padding: 6px var(--sp-2);

@@ -484,6 +484,11 @@
     width: min(340px, 100%);
     padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
     border-inline-start: 1px solid var(--border-strong, var(--border));
+    /* Brought into view clear of the feed's faded bottom edge and the strip
+       kept for the typing line: on a phone at 360 px the card's last line
+       (its one action) opened under the fade, and read as cut off. */
+    scroll-margin-bottom: calc(var(--feed-pad, 16px) + var(--typing-h, 24px) + 40px);
+    scroll-margin-top: 24px;
   }
   .head {
     display: flex;
