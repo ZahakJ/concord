@@ -86,3 +86,34 @@ export function frameItem(channelId, messageId, e) {
     sent: e.sent,
   };
 }
+
+// ---- the archive past the gallery's end ----
+// On a device that did not import the archive, the gallery holds only the
+// archive pages this device has read. The walk fetches the next older page
+// when it reaches the oldest picture there is, one page at a time, and the
+// counter says more exists while it does.
+
+// archiveSources are the archive channels above this one that still have
+// pages this device does not hold (chronicle is S.chronicle).
+export function archiveSources(chronicle, channelId) {
+  return (chronicle?.channels || []).filter((c) => c.mapped === channelId && c.chunks > (c.chunksCached || 0)).map((c) => c.id);
+}
+
+// archiveWants: fetch the next archive page now. Only at the oldest end, once
+// the gallery has nothing older to page, and not while one is on its way or
+// after the archive said it had no more ("done") or could not be reached
+// ("away").
+export function archiveWants(at, count, olderNext, sources, state) {
+  return state === "" && sources.length > 0 && !olderNext && at >= 0 && wants(at, count, "more", "").older;
+}
+
+// edgeNote is the counter's words at the oldest picture while the archive
+// has more than the walk holds.
+export function edgeNote(at, sources, state) {
+  if (at !== 0 || !sources.length || state === "done") return "";
+  return state === "away" ? "More pictures exist, not loaded on this device" : "More pictures exist, loading…";
+}
+
+// olderThan is an archive cursor strictly older than nano, which has been
+// through a JSON number and may have gained a few hundred nanoseconds.
+export const olderThan = (nano) => Math.max(1, Number(nano) - 1000);

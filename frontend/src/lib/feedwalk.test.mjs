@@ -1,6 +1,6 @@
 // The chat viewer's list (lib/feedwalk.js): order, the seat of the picture on
 // screen when the list changes, and which end needs its next page.
-import { photosOf, walkList, asNow, placeIn, wants, frameItem } from "./feedwalk.js";
+import { photosOf, walkList, asNow, placeIn, wants, frameItem, archiveSources, archiveWants, edgeNote, olderThan } from "./feedwalk.js";
 import { VIEW_AHEAD } from "./gallery.js";
 import { parseAttachTokens } from "./attachments.js";
 
@@ -52,6 +52,29 @@ eq(wants(0, 1, "o", "n"), { older: true, newer: true }, "a single picture asks b
 
 const f = frameItem("c", "m", { tok: { blobId: "B", keys: "K", subtype: "png", w: 1, h: 2, spoiler: 1 }, sender: "s", sent: "t" });
 eq([f.messageId, f.blobId, f.spoiler, f.kind], ["m", "B", true, 1], "a drawn picture in an item's shape");
+
+// Past the gallery's end: the archive pages this device has not read.
+{
+  const chron = {
+    channels: [
+      { id: "src1", mapped: "c", chunks: 9, chunksCached: 2 },
+      { id: "src2", mapped: "c", chunks: 3, chunksCached: 3 },
+      { id: "src3", mapped: "other", chunks: 4, chunksCached: 0 },
+    ],
+  };
+  eq(archiveSources(chron, "c"), ["src1"], "only this channel's sources with pages not held");
+  eq(archiveSources(null, "c"), [], "no archive");
+  eq(archiveWants(0, 40, "", ["src1"], ""), true, "at the oldest picture with nothing older in the gallery: fetch");
+  eq(archiveWants(0, 40, "cur", ["src1"], ""), false, "the gallery still has older pages: page those first");
+  eq(archiveWants(250, 500, "", ["src1"], ""), false, "far from the oldest end: nothing");
+  eq(archiveWants(0, 40, "", ["src1"], "loading"), false, "one page at a time");
+  eq(archiveWants(0, 40, "", ["src1"], "away"), false, "not asked again and again when nobody holds it");
+  eq(archiveWants(0, 40, "", [], ""), false, "every page held");
+  eq(edgeNote(0, ["src1"], ""), "More pictures exist, loading…", "the end is not the end");
+  eq(edgeNote(0, ["src1"], "away"), "More pictures exist, not loaded on this device", "and says so when it cannot load them");
+  eq([edgeNote(1, ["src1"], ""), edgeNote(0, [], ""), edgeNote(0, ["src1"], "done")], ["", "", ""], "nowhere else");
+  eq(olderThan("1700000000000000000") < 1700000000000000000 - 500, true, "strictly older, past JSON rounding");
+}
 
 if (failures) process.exit(1);
 console.log("feedwalk: ok");
