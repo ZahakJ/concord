@@ -114,6 +114,12 @@ check("onGuildTrail ignores a plain Events dialog", onGuildTrail({ kind: "events
   check("the owner is offered the history page", ownerKinds.includes("chronicle"));
   check("the owner with no archive is told the page imports", guildField(guildItem("chronicle").sub, owner, {}) === "Bring a community's exported history in");
   check("a plain member is not offered Roles", !memberKinds.includes("roles"));
+  // People (walkthrough of 0.69.42, item 9): a member who did not import has
+  // a read-only People page once the guild has an archive, and none without.
+  const withArchive = { chronicle: { messages: 10 } };
+  check("a plain member is offered People when there is an archive",
+    guildGroupsFor(member, withArchive).flatMap((g) => g.items.map((i) => i.kind)).includes("people"));
+  check("nobody is offered People without an archive", !memberKinds.includes("people") && !ownerKinds.includes("people"));
   check("a plain member still sees the moderation log", memberKinds.includes("modLog"));
   // Discord (DISCORD-BRIDGE 9.1): the owner's way in to the wizard; a member
   // sees the mirror's page only once there is a mirror.

@@ -198,7 +198,8 @@ export const GUILD_GROUPS = [
           const n = (S?.chronQueue || []).filter((q) => !q.mine).length;
           return n ? `${plural(n, "request")} waiting` : "Who wrote the old messages, and who may have them";
         },
-        gate: (g, S) => !!g?.isOwner && !!S?.chronicle,
+        // Members read it too, read-only (PeopleMember.svelte).
+        gate: (g, S) => !!g && !!S?.chronicle,
       },
       {
         // Mirroring a Discord guild (DISCORD-BRIDGE 9.1): the owner's way in

@@ -18,6 +18,7 @@
   import EmptyState from "../EmptyState.svelte";
   import PeopleMirror from "./PeopleMirror.svelte";
   import PeopleGive from "./PeopleGive.svelte";
+  import PeopleMember from "./PeopleMember.svelte";
   import { S, appLocale, dismissToast, flashSlot, refreshChronLinks, refreshChronicle, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { codeMatch, parseMessageLink } from "../lib/chronlink.js";
@@ -29,6 +30,9 @@
   let { onClose } = $props();
 
   const gid = S.activeGuildId;
+  // A member who is not the owner reads the same names, read-only, from what
+  // the guild shares (PeopleMember.svelte): no requests, invites or register.
+  const owner = !!S.guilds.find((g) => g.id === gid)?.isOwner;
   const locale = appLocale();
   const ROW = 44;
 
@@ -77,7 +81,7 @@
   }
   $effect(() => {
     if (!S.chronicle) refreshChronicle(gid);
-    load();
+    if (owner) load();
   });
 
   // Bots are listed apart by the core; shown among the names only when the
@@ -353,6 +357,9 @@
   {#each parts as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
 {/snippet}
 
+{#if !owner}
+  <PeopleMember {onClose} />
+{:else}
 <RailShell title="People" wide {onClose}>
   {#if !S.chronicle}
     <div class="empty-wrap"><EmptyState icon="members" headline="No history here" sub="Import the old guild's history first." /></div>
@@ -701,6 +708,7 @@
     {/if}
   {/if}
 </RailShell>
+{/if}
 
 <style>
   .empty-wrap {
