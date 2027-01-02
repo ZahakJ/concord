@@ -149,6 +149,15 @@
     refresh({ quiet: true });
   });
 
+  // An imported post whose first page this device does not hold yet: the core
+  // is asking the members for it (ForumPost.archiveFetching), and the board
+  // asks again until the card has its words or nobody had the page.
+  $effect(() => {
+    if (!board?.posts?.some((p) => p.archiveFetching)) return;
+    const t = setTimeout(() => refresh({ quiet: true }), 1500);
+    return () => clearTimeout(t);
+  });
+
   // Switching forums is a different board: drop the old one so its cards never
   // flash under the new header, and pick up that forum's own layout choice.
   let lastForumId = "";
@@ -913,6 +922,8 @@
                 <p class="excerpt faint">
                   {pv.kind === "image" ? "Image post" : pv.kind === "file" ? "File" : "Poll"}
                 </p>
+              {:else if p.archiveFetching}
+                <p class="excerpt faint">Fetching the first post…</p>
               {:else}
                 <p class="excerpt faint">No preview available</p>
               {/if}

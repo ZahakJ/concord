@@ -20,21 +20,39 @@ type archiveForumIndex struct {
 	mu      sync.Mutex
 	archive string
 	opener  map[string]*chronicleMessage // page id -> its first message (nil: none)
+	// fetching is each first page being asked of the guild's members, and
+	// tried each one that no member served (archiveForumFetchCap a kick).
+	fetching map[string]bool
+	tried    map[string]bool
+	// local and fetch are seams for tests: nil reads the store and asks the
+	// members (chronicleChunk).
+	local func(id string) ([]byte, bool, error)
+	fetch func(guildID, id string) ([]byte, error)
 }
+
+// archiveForumFetchCap is how many first pages one board asks the members
+// for at a time, one after another.
+const archiveForumFetchCap = 24
 
 // archivePostStats is PostStats for the posts among ids whose history is in
 // the archive (mapped there by the import), with any live replies added.
-func (s *Service) archivePostStats(guildID string, ids []string, live map[string]store.PostStats) map[string]store.PostStats {
+//
+// A device that does not hold a post's first page (a member who did not make
+// the import, and has not read the post) showed the card blank. The page is
+// asked of the guild's members in the background, a few at a time, and the
+// post is returned in fetching until it lands or no member has it; the board
+// asks again while any post is (ForumPost.ArchiveFetching).
+func (s *Service) archivePostStats(guildID string, ids []string, live map[string]store.PostStats) (map[string]store.PostStats, map[string]bool) {
 	m, archive, ok := s.guildChronicle(guildID)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[id] = true
 	}
 	if len(want) == 0 {
-		return nil
+		return nil, nil
 	}
 	src := map[string]string{} // source channel id -> post id
 	for _, c := range m.Channels {
@@ -43,7 +61,7 @@ func (s *Service) archivePostStats(guildID string, ids []string, live map[string
 		}
 	}
 	if len(src) == 0 {
-		return nil
+		return nil, nil
 	}
 	type agg struct {
 		first     chronicleChunkRef
@@ -73,23 +91,40 @@ func (s *Service) archivePostStats(guildID string, ids []string, live map[string
 	defer ix.mu.Unlock()
 	if ix.archive != archive {
 		ix.archive, ix.opener = archive, map[string]*chronicleMessage{}
+		ix.fetching, ix.tried = map[string]bool{}, map[string]bool{}
+	}
+	local := ix.local
+	if local == nil {
+		local = s.store.ChronicleChunkStale
 	}
 	out := make(map[string]store.PostStats, len(by))
+	fetching := map[string]bool{}
+	var missing []string
 	for post, a := range by {
 		st := store.PostStats{Created: a.first.FirstNano, Replies: max(a.count-1, 0), LastAt: a.last}
 		op, seen := ix.opener[a.first.ID]
 		if !seen {
-			if ct, held, err := s.store.ChronicleChunkStale(a.first.ID); err == nil && held {
+			if ct, held, err := local(a.first.ID); err == nil && held {
 				if msgs, err := openChronicleChunk(ct, a.first.Keys); err == nil && len(msgs) > 0 {
 					first := msgs[0]
 					op = &first
 				}
 				ix.opener[a.first.ID] = op // a page that will not open is not retried
+				seen = true
+			}
+		}
+		if !seen && !ix.tried[a.first.ID] {
+			if !ix.fetching[a.first.ID] && len(missing) < archiveForumFetchCap {
+				ix.fetching[a.first.ID] = true
+				missing = append(missing, a.first.ID)
+			}
+			if ix.fetching[a.first.ID] {
+				fetching[post] = true
 			}
 		}
 		if op != nil {
 			st.Created = op.Nano
-			st.Opening = op.Content
+			st.Opening = openingLine(op.Content)
 			if op.Author >= 0 && op.Author < len(m.Authors) {
 				st.AuthorName = m.Authors[op.Author].Name
 			}
@@ -111,5 +146,46 @@ func (s *Service) archivePostStats(guildID string, ids []string, live map[string
 		}
 		out[post] = st
 	}
-	return out
+	if len(missing) > 0 {
+		fetch := ix.fetch
+		if fetch == nil {
+			fetch = func(g, id string) ([]byte, error) { return s.chronicleChunk(g, id, false) }
+		}
+		go s.fetchForumOpeners(guildID, archive, missing, fetch)
+	}
+	return out, fetching
+}
+
+// fetchForumOpeners asks the members for first pages, one at a time. A page
+// no member serves is not asked for again in this run.
+func (s *Service) fetchForumOpeners(guildID, archive string, ids []string, fetch func(string, string) ([]byte, error)) {
+	for _, id := range ids {
+		_, err := fetch(guildID, id)
+		ix := &s.forumIx
+		ix.mu.Lock()
+		if ix.archive == archive {
+			delete(ix.fetching, id)
+			if err != nil {
+				ix.tried[id] = true
+			}
+		}
+		ix.mu.Unlock()
+	}
+}
+
+// openingLine is what a card shows of an archived opening message: its first
+// line with words in it, out of a bot's card quote too, and never the line
+// that stands for a file the export did not hold (that shows as the file).
+func openingLine(content string) string {
+	for _, l := range strings.Split(content, "\n") {
+		l = strings.TrimSpace(l)
+		for strings.HasPrefix(l, ">") {
+			l = strings.TrimSpace(strings.TrimPrefix(l, ">"))
+		}
+		if l == "" || (strings.HasPrefix(l, "[attachment not exported: ") && strings.HasSuffix(l, "]")) {
+			continue
+		}
+		return l
+	}
+	return ""
 }

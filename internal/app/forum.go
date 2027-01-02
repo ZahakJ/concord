@@ -806,6 +806,9 @@ type ForumPost struct {
 	// Excerpt is the opening message as one line of plain text, whitespace
 	// collapsed and cut at 240 characters. Not markdown: it is a card preview.
 	Excerpt string `json:"excerpt"`
+	// ArchiveFetching: an imported post whose first page this device does
+	// not hold and is asking the members for; the board asks again shortly.
+	ArchiveFetching bool `json:"archiveFetching,omitempty"`
 	// Media is the post's picture: the first image attachment token in the post
 	// itself, meaning the opening message or the attachment-only messages the
 	// composer sends with it. Empty when the post has no picture — which is a
@@ -888,7 +891,8 @@ func (s *Service) ForumBoard(guildID, forumID string) (ForumBoard, error) {
 	if stats == nil {
 		stats = map[string]store.PostStats{}
 	}
-	for id, st := range s.archivePostStats(guildID, ids, stats) {
+	arch, fetching := s.archivePostStats(guildID, ids, stats)
+	for id, st := range arch {
 		stats[id] = st
 	}
 
@@ -900,6 +904,7 @@ func (s *Service) ForumBoard(guildID, forumID string) (ForumBoard, error) {
 			AuthorName: st.AuthorName, Excerpt: postExcerpt(st.Opening),
 			Replies: st.Replies, Created: st.Created, LastActivity: st.LastAt,
 			Media: st.Media, Locked: p.Locked, LockedBy: p.LockedBy,
+			ArchiveFetching: fetching[p.ID],
 		}
 		if fp.LockedBy != "" {
 			fp.LockedName = s.govActorName(guildID, fp.LockedBy)
