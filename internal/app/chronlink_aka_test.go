@@ -56,3 +56,29 @@ func TestFindMyNameShowsAnAccountOnce(t *testing.T) {
 		t.Fatalf("searching the old name: %+v", hits)
 	}
 }
+
+// Review: two different accounts must never fold into one row. A pid on two
+// mirror slots, or an archive name two personas claim, is a conflict and is
+// shown as it is; a mirror slot with its own link keeps its row.
+func TestFindMyNameFoldsOnlyWhatTheTableMaps(t *testing.T) {
+	two := linkTable{
+		MirrorAuthors: []mirrorAuthor{{Pid: strings.Repeat("9a", 16), Name: "x"}, {Pid: strings.Repeat("9a", 16), Name: "y"}},
+	}
+	if g := two.personGroups(3, 5); len(g) != 0 {
+		t.Fatalf("a pid on two mirror slots folded: %v", g)
+	}
+	claimed := linkTable{
+		Personas:      []linkPersona{{Pid: strings.Repeat("9a", 16), Author: 1}, {Pid: strings.Repeat("b2", 16), Author: 1}},
+		MirrorAuthors: []mirrorAuthor{{Pid: strings.Repeat("9a", 16), Name: "x"}},
+	}
+	if g := claimed.personGroups(3, 4); len(g) != 0 {
+		t.Fatalf("an archive name two personas claim folded: %v", g)
+	}
+	ok := linkTable{
+		Personas:      []linkPersona{{Pid: strings.Repeat("9a", 16), Author: 1}},
+		MirrorAuthors: []mirrorAuthor{{Pid: strings.Repeat("9a", 16), Name: "x"}},
+	}
+	if g := ok.personGroups(3, 4); len(g[1]) != 2 {
+		t.Fatalf("the plain case did not fold: %v", g)
+	}
+}

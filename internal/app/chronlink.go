@@ -1635,6 +1635,18 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 		}
 	}
 	for r, ms := range groups {
+		// A slot that carries a link or a conflict of its own keeps its row:
+		// folding it would hide that state under the archive name's.
+		keep := true
+		for _, ix := range ms {
+			if _, linked := v.Links[ix]; ix != r && (linked || v.Conflicts[ix]) {
+				keep = false
+			}
+		}
+		if !keep {
+			delete(groups, r)
+			continue
+		}
 		for _, ix := range ms {
 			if ix != r {
 				folded[ix] = true

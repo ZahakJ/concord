@@ -1,7 +1,6 @@
 package app
 
 import (
-	"sort"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -133,13 +133,24 @@ func (t linkTable) personGroups(n, total int) map[int][]int {
 			add(x.Pid, x.Author)
 		}
 	}
+	// Only what mirrorIndex would map: a persona named twice, an archive
+	// author two personas claim, or a pid on two mirror slots is a conflict
+	// in the table, and two different accounts must not become one row.
+	pidCount, authorCount, slotCount := map[string]int{}, map[int]int{}, map[string]int{}
 	for _, p := range t.Personas {
-		if p.Author < n {
+		pidCount[p.Pid]++
+		authorCount[p.Author]++
+	}
+	for _, a := range t.MirrorAuthors {
+		slotCount[a.Pid]++
+	}
+	for _, p := range t.Personas {
+		if p.Author < n && pidCount[p.Pid] == 1 && authorCount[p.Author] == 1 {
 			add(p.Pid, p.Author)
 		}
 	}
 	for i, a := range t.MirrorAuthors {
-		if validMirrorName(a.Name) {
+		if validMirrorName(a.Name) && slotCount[a.Pid] == 1 {
 			add(a.Pid, n+i)
 		}
 	}
