@@ -1535,6 +1535,9 @@ type ChronicleAuthorView struct {
 	// archive name and the mirror's name for it, personGroups). Name is the
 	// latest of them; Index is the archive's slot, where its messages are.
 	AKA []string `json:"aka,omitempty"`
+	// Bot: the register holds the name as a bot and no member is linked to
+	// it. Find my name leaves it out, and People lists it apart.
+	Bot bool `json:"bot,omitempty"`
 }
 
 // ChronicleLinkView is one persona's link as every member is shown it.
@@ -1701,6 +1704,9 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 		av.Closed = s.custodyClosed(guildID, v, i, v.pid(i), self)
 		if l, ok := v.Links[i]; ok {
 			av.Link = s.linkViewFor(guildID, m, v, l)
+		} else if v.HasTable {
+			_, kind, _, _ := v.stateOf(i, v.pid(i))
+			av.Bot = kind == custodyKindBot
 		}
 		out = append(out, av)
 	}

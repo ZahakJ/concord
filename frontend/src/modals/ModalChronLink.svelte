@@ -34,7 +34,8 @@
   async function load(q) {
     try {
       const list = await api.chronicleAuthors(S.activeGuildId, q, 200);
-      authors = list || [];
+      // A bot's name is nobody's to claim (the register holds it).
+      authors = (list || []).filter((a) => !a.bot);
     } catch (e) {
       flash(e);
     } finally {

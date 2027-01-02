@@ -14,6 +14,7 @@
   import { S, appLocale, faceFor, refreshChronicle, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
+  import { botsLine } from "../lib/people.js";
 
   let { onClose } = $props();
 
@@ -55,8 +56,12 @@
   });
 
   // Most written first, then by name: the names people remember.
+  // A bot is not a person: left out, with a line saying so, as the owner's
+  // People does.
+  const people = $derived(rows.filter((r) => !r.bot));
+  const bots = $derived(rows.length - people.length);
   const ordered = $derived(
-    [...rows].sort((a, b) => (stats[b.index]?.messages || 0) - (stats[a.index]?.messages || 0) || a.name.localeCompare(b.name, locale)),
+    [...people].sort((a, b) => (stats[b.index]?.messages || 0) - (stats[a.index]?.messages || 0) || a.name.localeCompare(b.name, locale)),
   );
   const linked = $derived(rows.filter((r) => r.link).length);
 
@@ -101,6 +106,7 @@
       <li class="empty">{loading ? "Reading the archive…" : q ? `No name like “${q}”.` : "This archive names no one."}</li>
     {/each}
   </ul>
+  {#if bots}<p class="foot">{botsLine(bots, false)}</p>{/if}
   {#if !complete && Object.keys(stats).length}
     <p class="foot">Message counts are from the pages on this device.</p>
   {/if}

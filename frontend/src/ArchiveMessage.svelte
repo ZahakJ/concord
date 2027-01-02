@@ -259,7 +259,7 @@
         <span class="gf-ic"><Icon name="attach" size={13} /></span>
         <span class="gf-name">{f.name}</span>
         {#if f.size}<span class="gf-size">{f.size}</span>{/if}
-        <span class="gf-note">file not in the export</span>
+        <span class="gf-note">file not imported</span>
       </div>
     {/each}
 

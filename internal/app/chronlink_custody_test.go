@@ -395,6 +395,17 @@ func TestCustodyDefaultsHoldBotsAndDeletedAccounts(t *testing.T) {
 	if err != nil || len(pv.Names) != 2 || pv.Bots != 1 || pv.Names[0].Author != 1 || !pv.Names[0].Twin {
 		t.Fatalf("People: %+v %v", pv.Names, err)
 	}
+	// The member's People and Find my name read ChronicleAuthors: the bot
+	// is marked there, from the register every member holds (0.69.43).
+	au, err := c.o.ChronicleAuthors("g1", "", 10)
+	if err != nil || len(au) != 3 {
+		t.Fatalf("authors: %+v %v", au, err)
+	}
+	for _, a := range au {
+		if a.Bot != (a.Index == 0) {
+			t.Fatalf("author %d (%s) bot=%v", a.Index, a.Name, a.Bot)
+		}
+	}
 }
 
 // A link made with no pid is bound by its member's re-consent: the owner's

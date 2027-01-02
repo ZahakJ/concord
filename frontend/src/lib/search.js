@@ -224,7 +224,7 @@ export async function searchTheRest() {
   const want = lastArchive;
   S.archiveFetch = { done: 0, target: 0 };
   try {
-    await fetchRest({
+    const got = await fetchRest({
       fetchPage: () => api.chronicleFetchPages(guildId, 1),
       onProgress: (p) => {
         if (my === seq) S.archiveFetch = p;
@@ -232,6 +232,12 @@ export async function searchTheRest() {
       stop: () => fetchStop || my !== seq || S.activeGuildId !== guildId,
       missing: Math.max(0, (arc.pages || 0) - (arc.pagesHeld || 0)),
     });
+    // Nothing came in and nobody pressed Stop: no member online served a
+    // page, or the pages were asked for a moment ago. Say so rather than
+    // flash the counter and go quiet.
+    if (my === seq && !got?.done && !got?.stopped) {
+      flash("No one online has the other pages right now. Try again in a few minutes.");
+    }
   } catch (err) {
     flash(err);
   } finally {
