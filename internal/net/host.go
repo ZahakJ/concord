@@ -417,6 +417,8 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		libp2p.Identity(priv),
 		// Encrypt every connection with the Noise protocol.
 		libp2p.Security(noise.ID, noise.New),
+		// Find a connection that has gone dark in seconds; see keepalive.go.
+		muxerOption(onMobile),
 		// Spelled out rather than inherited — see peerConnLimits. The host owns
 		// it from here: basic host closes the manager as part of Close.
 		libp2p.ConnectionManager(cm),
