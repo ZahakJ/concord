@@ -1231,7 +1231,7 @@ func messageText(m *chronimport.Message, shown map[string]bool) string {
 		if shown[name] {
 			continue
 		}
-		parts = append(parts, "[sticker: "+name+"]")
+		parts = append(parts, chronimport.StickerLine(name))
 	}
 	return strings.Join(parts, "\n")
 }

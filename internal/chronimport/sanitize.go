@@ -261,6 +261,20 @@ func stripInvisible(s string) string {
 	return b.String()
 }
 
+// StickerLine is the line naming a sticker that has no picture here. A name
+// is plain text, but one that holds a web address would be drawn as a link by
+// the reader's client, which takes everything up to the next space as the
+// address. So the colons and dots of such a name are escaped: the renderer
+// prints an escaped character as itself, and no link pattern matches.
+func StickerLine(name string) string {
+	if l := strings.ToLower(name); strings.Contains(l, "://") || strings.Contains(l, "www.") {
+		name = linkEscaper.Replace(name)
+	}
+	return "[sticker: " + name + "]"
+}
+
+var linkEscaper = strings.NewReplacer(":", "\\:", ".", "\\.")
+
 // zwj is the zero-width joiner. It is a format character like the others
 // stripInvisible drops, but it is also what an emoji sequence is made of:
 // 🤦🏽‍♂️, 🏳️‍🌈 and 👨‍👩‍👧 fall apart into their pieces without it. It is kept

@@ -527,6 +527,16 @@ assert(renderMarkdown({ a: 1 }) === "[object Object]" && renderMarkdown(["**a**"
 out = renderMarkdown("{#abc|hi} ||@color|| :ab:", ["color"], { ab: "data:image/png;base64,AAAA" }, { channels: [{ id: "c2", name: "abc" }], roles: [{ name: "ab" }] });
 assert(!/<[^>]*<span/.test(out) && out.includes('<span style="color:#abc">hi</span>'), `no span inside a tag: ${out}`);
 
+// A sticker named like a web address arrives with its colons and dots escaped
+// (chronimport.StickerLine): it reads as the name and is not a link.
+for (const [src, text] of [
+  ["[sticker: https\\://evil\\.example/x]", "[sticker: https://evil.example/x]"],
+  ["[sticker: www\\.evil\\.example]", "[sticker: www.evil.example]"],
+]) {
+  const html = renderMarkdown(src);
+  assert(!html.includes("<a") && html === text, `sticker name as text: ${html}`);
+}
+
 if (failures) {
   console.error(`${failures} failure(s)`);
   process.exit(1);

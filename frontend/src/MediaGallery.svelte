@@ -61,6 +61,7 @@
     mergeHead,
     unsignedItem,
     withoutMessage,
+    onHidden,
     liveItems,
     nextExpiry,
     columnsFor,
@@ -313,10 +314,11 @@
     });
     const offHide = on("message-hidden", (h) => {
       if (!h || h.channelId !== channelId) return;
-      if (h.hidden) {
-        items = withoutMessage(items, h.messageId);
-        linkItems = linkItems.filter((l) => l.messageId !== h.messageId);
-      } else refreshSoon(true);
+      const r = onHidden(items, linkItems, h);
+      items = r.items;
+      linkItems = r.links;
+      if (r.recount) loadCounts();
+      if (r.refresh) refreshSoon(true);
     });
     // A picture the feed (or the viewer) has just decrypted: its tile can
     // draw it now. Batched to one redraw per frame.

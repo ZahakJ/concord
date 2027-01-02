@@ -403,3 +403,18 @@ func TestPictureAttachedOnce(t *testing.T) {
 		t.Fatalf("%+v", e.Files)
 	}
 }
+
+// A sticker's name that is a web address is a name, not a link: its colons
+// and dots are escaped, which the reader's client prints as they are.
+func TestStickerNameThatIsAnAddressIsNotALink(t *testing.T) {
+	m := dmsg("1300000000000000109", typeDefault, userID, "")
+	m.Stickers = []discord.Sticker{
+		{ID: "14", Name: "https://evil.example/x", Format: discord.StickerLottie},
+		{ID: "15", Name: "www.evil.example", Format: discord.StickerLottie},
+		{ID: "16", Name: "Mr. Bean", Format: discord.StickerLottie},
+	}
+	want := "[sticker: https\\://evil\\.example/x]\n[sticker: www\\.evil\\.example]\n[sticker: Mr. Bean]"
+	if e := streamed(t, "MESSAGE_CREATE", raw(t, m)); e.Card != want {
+		t.Fatalf("card %q, want %q", e.Card, want)
+	}
+}

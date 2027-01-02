@@ -229,3 +229,18 @@ func TestEmojiSequencesSurvive(t *testing.T) {
 		t.Errorf("a cut body keeps a joiner that joins nothing: %+q", got[len(got)-20:])
 	}
 }
+
+// TestStickerLineIsNotALink: an imported sticker whose name is a web address
+// is named as text (the escapes are what the renderer prints as themselves),
+// and still so after the body is sanitized.
+func TestStickerLineIsNotALink(t *testing.T) {
+	for in, want := range map[string]string{
+		"Dance":                  "[sticker: Dance]",
+		"https://evil.example/x": "[sticker: https\\://evil\\.example/x]",
+		"WWW.evil.example":       "[sticker: WWW\\.evil\\.example]",
+	} {
+		if got := SanitizeContent(StickerLine(in)); got != want {
+			t.Errorf("StickerLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -73,8 +73,12 @@ export function triesLine(inv) {
 
 // message is one line of the Invite all list: a message ready to send,
 // naming the person, so a link pasted into the wrong chat says whose it is.
-export function message(l, guild) {
-  return `${l.name}, this is your personal invite to ${guild} on Concord. It works once, until ${l.expires}; don't pass it on. ${l.url}`;
+//
+// The date is the reader's own, as on the sheet (line): the core's expires
+// string is a UTC date, a day off for half the world near midnight.
+export function message(l, guild, locale) {
+  const until = l.expiresAt ? dateOf(l.expiresAt, locale) : l.expires;
+  return `${l.name}, this is your personal invite to ${guild} on Concord. It works once, until ${until}; don't pass it on. ${l.url}`;
 }
 
 // whyNot says, in words, why the core will not mint a name a personal link:

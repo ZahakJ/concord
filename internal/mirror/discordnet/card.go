@@ -76,7 +76,7 @@ func (a *Adapter) extras(show shown, mentions []discord.User) string {
 	}
 	for _, s := range show.stickers {
 		if name := plain(s.Name); s.PictureURL() == "" && name != "" {
-			parts = append(parts, "[sticker: "+name+"]")
+			parts = append(parts, chronimport.StickerLine(name))
 		}
 	}
 	return strings.Join(parts, "\n")
