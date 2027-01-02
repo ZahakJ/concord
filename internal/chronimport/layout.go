@@ -154,11 +154,11 @@ func (e exportEmbed) card(body string, refs Refs) string {
 	text := refs.Readable
 	var q Quote
 	if e.Author != nil {
-		if n := Plain(text(e.Author.Name)); n != "" {
+		if n := Unmarked(text(e.Author.Name)); n != "" {
 			q.Add(Emphasis("*", n))
 		}
 	}
-	title, link := Plain(text(e.Title)), WebURL(e.URL)
+	title, link := Unmarked(text(e.Title)), WebURL(e.URL)
 	switch {
 	case title != "" && link != "":
 		// Bold inside the link: outside it, the closing ** would be read as
@@ -175,7 +175,7 @@ func (e exportEmbed) card(body string, refs Refs) string {
 			break
 		}
 		// Bots leave a name or value blank with an invisible character.
-		n, v := Plain(text(f.Name)), Unfence(text(f.Value))
+		n, v := Unmarked(text(f.Name)), Unfence(text(f.Value))
 		blank := OneLine(v) == ""
 		switch {
 		case n != "" && !blank:
@@ -195,7 +195,7 @@ func (e exportEmbed) card(body string, refs Refs) string {
 		}
 	}
 	if e.Footer != nil {
-		if f := Plain(text(e.Footer.Text)); f != "" {
+		if f := Unmarked(text(e.Footer.Text)); f != "" {
 			q.Add("— " + f)
 		}
 	}

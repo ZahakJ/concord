@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -155,6 +156,43 @@ var mdSafe = strings.NewReplacer("\\", "\\\\", "*", "\\*", "~", "\\~", "|", "\\|
 
 // Plain is a title or name as text on one line.
 func Plain(s string) string { return mdSafe.Replace(OneLine(s)) }
+
+// emphasisMarks are a bot's own emphasis around words in a title or a name:
+// "Weekly *leaderboard*" is a word in italics, not two asterisks to show.
+var emphasisMarks = regexp.MustCompile(`(\*\*|__|~~|\*|_)([^*_~\n]+?)(\*\*|__|~~|\*|_)`)
+
+// Unmarked is Plain with a bot's paired emphasis marks taken off first, so a
+// title reads as words, not as escaped asterisks. A mark with no partner,
+// or one inside a word ("snake_case_name"), stays and is escaped.
+func Unmarked(s string) string {
+	s = OneLine(s)
+	var b strings.Builder
+	last := 0
+	for _, ix := range emphasisMarks.FindAllStringSubmatchIndex(s, -1) {
+		open, words, closing := s[ix[2]:ix[3]], s[ix[4]:ix[5]], s[ix[6]:ix[7]]
+		if open != closing || strings.TrimSpace(words) != words || wordAt(s, ix[0]-1) || wordAt(s, ix[1]) {
+			continue
+		}
+		b.WriteString(s[last:ix[0]])
+		b.WriteString(words)
+		last = ix[1]
+	}
+	b.WriteString(s[last:])
+	s = b.String()
+	return Plain(s)
+}
+
+// wordAt reports whether s has a letter or digit at byte i.
+func wordAt(s string, i int) bool {
+	if i < 0 || i >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError {
+		r, _ = utf8.DecodeLastRuneInString(s[:i+1])
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
 
 // Refs names what a card's raw references point at: user and channel ids of
 // the community it came from. An id it does not know is written as a word

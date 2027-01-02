@@ -347,7 +347,7 @@ func TestImportedCardsReadLikeMirroredOnes(t *testing.T) {
 			got = m.Content
 		}
 	}
-	for _, want := range []string{"> **Rich \\*list\\***", "@Ada paid @Grace in #tell_us", "> `code`", "after @someone @role #channel",
+	for _, want := range []string{"> **Rich list**", "@Ada paid @Grace in #tell_us", "> `code`", "after @someone @role #channel",
 		"**Balance**: :coin: 5", "**Seen**: 2023-11-14", "> [Picture](https://cdn.example/t.png)", "> — page 1"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the card reads\n%s\nmissing %q", got, want)
