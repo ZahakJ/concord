@@ -1695,10 +1695,11 @@ const maxChronicleFetchPages = 4
 // device does not hold, newest first (the order search reads them in), one
 // after another. It is the reader's own ask ("search the rest"), so a metered
 // connection does not refuse it. A page no member serves is not asked for
-// again in this run, so a loop over this call ends.
+// again for pageRetryAfter, so a loop over this call ends, and a later press
+// finds what a member who came online since holds.
 func (s *Service) ChronicleFetchPages(guildID string, n int) (ChronicleFetchResult, error) {
 	var out ChronicleFetchResult
-	m, chronID, ok := s.guildChronicle(guildID)
+	m, _, ok := s.guildChronicle(guildID)
 	if !ok {
 		return out, nil
 	}
@@ -1715,7 +1716,7 @@ func (s *Service) ChronicleFetchPages(guildID string, n int) (ChronicleFetchResu
 	}
 	out.Pages = len(refs)
 	for _, id := range ids {
-		if held[id] || s.chronFetchFailed(chronID, id, false) {
+		if held[id] || s.chronFetchFailed(id, false) {
 			continue
 		}
 		if out.Fetched+out.Failed >= n {
@@ -1723,7 +1724,7 @@ func (s *Service) ChronicleFetchPages(guildID string, n int) (ChronicleFetchResu
 			continue
 		}
 		if _, err := s.chronicleChunk(guildID, id, true); err != nil {
-			s.chronFetchFailed(chronID, id, true)
+			s.chronFetchFailed(id, true)
 			out.Failed++
 			continue
 		}
@@ -1732,18 +1733,25 @@ func (s *Service) ChronicleFetchPages(guildID string, n int) (ChronicleFetchResu
 	return out, nil
 }
 
-// chronFetchFailed reports whether page id of archive chronID failed to come
-// in this run, and with mark records that it did.
-func (s *Service) chronFetchFailed(chronID, id string, mark bool) bool {
+// chronFetchFailed reports whether page id failed to come in less than
+// pageRetryAfter ago, and with mark records that it just did. Keyed by page
+// id, which names one page in any archive.
+func (s *Service) chronFetchFailed(id string, mark bool) bool {
 	s.chronFetchMu.Lock()
 	defer s.chronFetchMu.Unlock()
-	if s.chronFetchArchive != chronID {
-		s.chronFetchArchive, s.chronFetchTried = chronID, map[string]bool{}
+	if s.chronFetchTried == nil {
+		s.chronFetchTried = map[string]time.Time{}
 	}
 	if mark {
-		s.chronFetchTried[id] = true
+		s.chronFetchTried[id] = time.Now()
+		return true
 	}
-	return s.chronFetchTried[id]
+	at, ok := s.chronFetchTried[id]
+	if ok && time.Since(at) > pageRetryAfter {
+		delete(s.chronFetchTried, id)
+		return false
+	}
+	return ok
 }
 
 // SearchChronicle scans the archive pages this device already holds.

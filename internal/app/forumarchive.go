@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/store"
 )
@@ -20,18 +21,20 @@ type archiveForumIndex struct {
 	mu      sync.Mutex
 	archive string
 	opener  map[string]*chronicleMessage // page id -> its first message (nil: none)
-	// fetching is each first page being asked of the guild's members, and
-	// tried each one that no member served (archiveForumFetchCap a kick).
+	// fetching is each first page being asked of the members (at most
+	// archiveForumFetchCap at once, in one chain), and tried when each one
+	// no member served was asked, so it is asked again only after
+	// pageRetryAfter. Keyed by page id, which names one page in any archive.
 	fetching map[string]bool
-	tried    map[string]bool
+	tried    map[string]time.Time
 	// local and fetch are seams for tests: nil reads the store and asks the
 	// members (chronicleChunk).
 	local func(id string) ([]byte, bool, error)
 	fetch func(guildID, id string) ([]byte, error)
 }
 
-// archiveForumFetchCap is how many first pages one board asks the members
-// for at a time, one after another.
+// archiveForumFetchCap is how many first pages may be waiting to be asked
+// of the members at once, across every board.
 const archiveForumFetchCap = 24
 
 // archivePostStats is PostStats for the posts among ids whose history is in
@@ -91,7 +94,9 @@ func (s *Service) archivePostStats(guildID string, ids []string, live map[string
 	defer ix.mu.Unlock()
 	if ix.archive != archive {
 		ix.archive, ix.opener = archive, map[string]*chronicleMessage{}
-		ix.fetching, ix.tried = map[string]bool{}, map[string]bool{}
+	}
+	if ix.fetching == nil {
+		ix.fetching, ix.tried = map[string]bool{}, map[string]time.Time{}
 	}
 	local := ix.local
 	if local == nil {
@@ -113,8 +118,8 @@ func (s *Service) archivePostStats(guildID string, ids []string, live map[string
 				seen = true
 			}
 		}
-		if !seen && !ix.tried[a.first.ID] {
-			if !ix.fetching[a.first.ID] && len(missing) < archiveForumFetchCap {
+		if !seen && time.Since(ix.tried[a.first.ID]) > pageRetryAfter {
+			if !ix.fetching[a.first.ID] && len(ix.fetching) < archiveForumFetchCap {
 				ix.fetching[a.first.ID] = true
 				missing = append(missing, a.first.ID)
 			}
@@ -151,27 +156,39 @@ func (s *Service) archivePostStats(guildID string, ids []string, live map[string
 		if fetch == nil {
 			fetch = func(g, id string) ([]byte, error) { return s.chronicleChunk(g, id, false) }
 		}
-		go s.fetchForumOpeners(guildID, archive, missing, fetch)
+		go s.fetchForumOpeners(guildID, missing, fetch)
 	}
 	return out, fetching
 }
 
 // fetchForumOpeners asks the members for first pages, one at a time. A page
-// no member serves is not asked for again in this run.
-func (s *Service) fetchForumOpeners(guildID, archive string, ids []string, fetch func(string, string) ([]byte, error)) {
-	for _, id := range ids {
-		_, err := fetch(guildID, id)
+// no member serves is asked for again only after pageRetryAfter.
+func (s *Service) fetchForumOpeners(guildID string, ids []string, fetch func(string, string) ([]byte, error)) {
+	for i, id := range ids {
+		var err error
+		if s.ctx.Err() == nil {
+			_, err = fetch(guildID, id)
+		}
 		ix := &s.forumIx
 		ix.mu.Lock()
-		if ix.archive == archive {
-			delete(ix.fetching, id)
-			if err != nil {
-				ix.tried[id] = true
+		delete(ix.fetching, id)
+		if err != nil || s.ctx.Err() != nil {
+			ix.tried[id] = time.Now()
+		}
+		if s.ctx.Err() != nil {
+			for _, rest := range ids[i+1:] {
+				delete(ix.fetching, rest)
 			}
+			ix.mu.Unlock()
+			return
 		}
 		ix.mu.Unlock()
 	}
 }
+
+// pageRetryAfter is how long an archive page no member served waits before
+// it is asked for again: the member who holds it may come online.
+const pageRetryAfter = 2 * time.Minute
 
 // openingLine is what a card shows of an archived opening message: its first
 // line with words in it, out of a bot's card quote too, and never the line
