@@ -25,6 +25,93 @@ async function joinVoice(app, guild, channel) {
 
 export const SCENES = [
   {
+    version: "0.69.43",
+    name: "archive-gaps",
+    async run(k) {
+      // Maya imports the studio's old Discord channel. A bot posted the
+      // week's reading list as a card, Inés ran a poll, Kofi forwarded
+      // something, one message came out empty and a file was never saved
+      // with the export. Each reads as what it was, or says plainly what the
+      // export left out, instead of raw ids or nothing at all.
+      const [maya, lina] = await k.cast(["maya", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, lina] });
+      const INES = { id: "111111111111111111", name: "ines", nickname: "Inés", isBot: false, avatarUrl: "" };
+      const KOFI = { id: "333333333333333333", name: "kofi", nickname: "Kofi", isBot: false, avatarUrl: "" };
+      const BOT = { id: "222222222222222222", name: "shelfbot", nickname: "Shelfbot", isBot: true, avatarUrl: "" };
+      const msg = (id, at, content, author, extra = {}) => ({
+        id, type: "Default", timestamp: at, timestampEdited: null, isPinned: false, content, author,
+        attachments: [], embeds: [], stickers: [], reactions: [], mentions: [], ...extra,
+      });
+      const at = (m) => `2023-05-01T10:0${m}:00.000+00:00`;
+      const body = {
+        guild: { id: "g1", name: "Northwind", iconUrl: "" },
+        channel: { id: "1100000000000000120", type: "GuildTextChat", categoryId: "k2", category: "Chat", name: "reading-room", topic: "" },
+        messages: [
+          msg("1200000000000000001", at(0), "who's keeping score this week?", INES),
+          msg("1200000000000000002", at(1), "", BOT, {
+            mentions: [KOFI],
+            embeds: [{
+              title: "This week's *reading* board", url: "", color: "#ffcc00",
+              description: "<@111111111111111111> passed <@333333333333333333> in <#1100000000000000120>\nwith 212 pages",
+              fields: [{ name: "Next reset", value: "<t:1683600000:R>", isInline: false }, { name: "Prize", value: "picks the next book", isInline: true }],
+              footer: { text: "page 1 of 3" },
+            }],
+          }),
+          msg("1200000000000000003", at(2), "", INES, { poll: { question: { text: "Thursday or Friday?" } } }),
+          msg("1200000000000000004", at(3), "", KOFI, { reference: { messageId: "9", channelId: "8", guildId: "7", type: "Forward" } }),
+          msg("1200000000000000005", at(4), "", INES),
+          msg("1200000000000000006", at(5), "the map from the inside cover", KOFI, {
+            attachments: [{ id: "56", url: "https://cdn.discordapp.com/attachments/1/56/map%20%5B2%5D.png", fileName: "map [2].png", fileSizeBytes: 0 }],
+          }),
+          msg("1200000000000000007", at(6), "printing two copies", INES),
+        ],
+      };
+      const dir = path.join(maya.home, "..", "shot-export");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "Northwind - Chat - reading-room [1100000000000000120].json"), JSON.stringify(body));
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+      await k.waitFor(async () => {
+        const st = await maya.rpc("ChronicleImportStatus", job);
+        if (st && !st.running && st.error) throw new Error(`import: ${st.error}`);
+        return st && !st.running && st.finished;
+      }, { timeout: 120000, message: "the import to finish" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        await m.openChannel("reading-room", "Northwind");
+        const last = m.page.locator(".msg.arc .body", { hasText: "printing two copies" }).first();
+        await last.waitFor({ timeout: 60000 });
+        const first = m.page.locator(".msg.arc", { hasText: "who's keeping score" }).first();
+        await first.scrollIntoViewIfNeeded();
+        const a = await first.boundingBox();
+        const b = await m.page.locator(".msg.arc", { hasText: "printing two copies" }).first().boundingBox();
+        await k.capture(m, "archive-gaps", { x: a.x - 8, y: a.y - 8, width: 640, height: b.y + b.height - a.y + 16 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.43",
+    name: "link-journal",
+    async run(k) {
+      // Maya and Tomás share a guild. Stats & diagnostics now keeps a journal
+      // of every link: when it came up, how it travels, when it changed.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas] });
+      await k.sleep(4000);
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Northwind");
+        await m.page.keyboard.press("Control+Shift+Comma");
+        const head = m.page.locator("section", { has: m.page.locator("strong.label", { hasText: /^Links$/ }) }).first();
+        await head.waitFor({ timeout: 30000 });
+        await head.locator(".pushrow").first().waitFor({ timeout: 30000 });
+        await head.scrollIntoViewIfNeeded();
+        await k.capture(m, "link-journal", head, { pad: 16, settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
     version: "0.69.42",
     name: "mirror-emoji",
     async run(k) {
