@@ -340,7 +340,14 @@
     count={list.length}
     {place}
     {origin}
-    onStep={list.length > 1 ? (d) => (cur = list[Math.max(0, Math.min(list.length - 1, at + d))]) : null}
+    onStep={list.length > 1
+      ? (d) => {
+          // Another step back at the oldest picture asks the archive again:
+          // the member who holds the page may be back by now.
+          if (d < 0 && at === 0 && archiveState === "away") archiveState = "";
+          cur = list[Math.max(0, Math.min(list.length - 1, at + d))];
+        }
+      : null}
     onClose={() => close()}
     onGoto={mine ? null : goTo}
     onSave={save}
