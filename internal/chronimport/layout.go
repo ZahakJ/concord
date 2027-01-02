@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // The parts of an export that are not the body: where a channel sat in its
@@ -151,7 +152,10 @@ func (e exportEmbed) card(body string, refs Refs) string {
 	if u := strings.TrimSpace(e.URL); u != "" && strings.Contains(body, u) {
 		return "" // a link preview of a link the body already holds
 	}
-	text := refs.Readable
+	// Cut before the names go in: a name is longer than the reference it
+	// stands for, and a card of nothing but references would otherwise grow
+	// many times over before CutCard ever saw it.
+	text := func(s string) string { return refs.Readable(capRunes(s, MaxCardText)) }
 	var q Quote
 	if e.Author != nil {
 		if n := Unmarked(text(e.Author.Name)); n != "" {
@@ -200,6 +204,14 @@ func (e exportEmbed) card(body string, refs Refs) string {
 		}
 	}
 	return q.String()
+}
+
+// capRunes is s cut to n runes.
+func capRunes(s string, n int) string {
+	if len(s) <= n || utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
 }
 
 // picture is the one picture of a card that is named.

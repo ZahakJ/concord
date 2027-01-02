@@ -202,6 +202,9 @@ type Refs struct {
 	Channels map[string]string
 }
 
+// maxRefName is how long a name a reference becomes may be.
+const maxRefName = 64
+
 var (
 	cardUserRe    = regexp.MustCompile(`<@!?([0-9]{1,32})>`)
 	cardRoleRe    = regexp.MustCompile(`<@&([0-9]{1,32})>`)
@@ -213,14 +216,14 @@ var (
 // same way in a body and in a card.
 func (r Refs) Readable(s string) string {
 	s = cardUserRe.ReplaceAllStringFunc(s, func(m string) string {
-		if n := Plain(r.Users[cardUserRe.FindStringSubmatch(m)[1]]); n != "" {
+		if n := Plain(capRunes(r.Users[cardUserRe.FindStringSubmatch(m)[1]], maxRefName)); n != "" {
 			return "@" + n
 		}
 		return "@someone"
 	})
 	s = cardRoleRe.ReplaceAllString(s, "@role")
 	return cardChannelRe.ReplaceAllStringFunc(s, func(m string) string {
-		if n := Plain(r.Channels[cardChannelRe.FindStringSubmatch(m)[1]]); n != "" {
+		if n := Plain(capRunes(r.Channels[cardChannelRe.FindStringSubmatch(m)[1]], maxRefName)); n != "" {
 			return "#" + n
 		}
 		return "#channel"

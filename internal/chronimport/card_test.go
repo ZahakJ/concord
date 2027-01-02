@@ -19,3 +19,21 @@ func TestUnmarkedTitles(t *testing.T) {
 		}
 	}
 }
+
+// Review: a card of nothing but references is cut before the names go in.
+func TestCardReferencesAreCutBeforeTheyGrow(t *testing.T) {
+	m := Message{Content: "", Embeds: []byte(`[{"description":"` + repeat("<@1>", 50000) + `"}]`)}
+	long := repeat("N", 500)
+	got := m.EmbedCards(Refs{Users: map[string]string{"1": long}})
+	if n := len([]rune(got)); n > MaxCardText+10 {
+		t.Fatalf("the card came to %d runes", n)
+	}
+}
+
+func repeat(s string, n int) string {
+	b := make([]byte, 0, len(s)*n)
+	for i := 0; i < n; i++ {
+		b = append(b, s...)
+	}
+	return string(b)
+}
