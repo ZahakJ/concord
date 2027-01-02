@@ -138,6 +138,9 @@ type Service struct {
 	// the notifier's own store; here it's the in-memory lookup for deposits.
 	pushes *PushStore
 
+	// onCensus hears the store's census after each GC (OnCensus).
+	onCensus func(Census)
+
 	mu      sync.Mutex
 	buckets map[peer.ID]*bucket
 	// globalBytes is the whole node's deposit allowance, drawn on by every
@@ -191,10 +194,20 @@ func (svc *Service) pruneBuckets() {
 	}
 }
 
+// OnCensus registers f to be handed the store's census (Store.GCCensus) once
+// when Attach starts the GC loop and after every GC. Call before Attach.
+func (svc *Service) OnCensus(f func(Census)) *Service {
+	svc.onCensus = f
+	return svc
+}
+
 // Attach registers the mailbox handler on a host and starts periodic GC.
 func (svc *Service) Attach(ctx context.Context, h host.Host) {
 	h.SetStreamHandler(Protocol, svc.handle)
 	go func() {
+		if svc.onCensus != nil {
+			svc.onCensus(svc.store.GCCensus())
+		}
 		t := time.NewTicker(10 * time.Minute)
 		defer t.Stop()
 		for {
@@ -202,7 +215,11 @@ func (svc *Service) Attach(ctx context.Context, h host.Host) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				svc.store.GC()
+				if svc.onCensus != nil {
+					svc.onCensus(svc.store.GCCensus())
+				} else {
+					svc.store.GC()
+				}
 				svc.pruneBuckets()
 			}
 		}

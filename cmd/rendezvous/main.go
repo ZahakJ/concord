@@ -128,12 +128,14 @@ func run() error {
 		fmt.Printf("Relay circuits capped at %d bytes and %s each (CONCORD_RELAY_CIRCUIT_*).\n", l.Data, l.Duration)
 	}
 
+	// The relay's reservation counts, for the census line (census.go).
+	rc := newRelayCensus(relay.NewMetricsTracer())
 	h, err := libp2p.New(
 		libp2p.Identity(priv),
 		libp2p.ListenAddrStrings(listen...),
 		libp2p.AddrsFactory(p2pWSAddrs(p2pWSPublic(os.Getenv("CONCORD_PUBLIC_HOST")))),
 		libp2p.Security(noise.ID, noise.New),
-		libp2p.EnableRelayService(relay.WithResources(relayRes)),
+		libp2p.EnableRelayService(relay.WithResources(relayRes), relay.WithMetricsTracer(rc)),
 		libp2p.EnableNATService(),
 		// WITHOUT THIS THE RELAY NEVER STARTS, and nothing else in Concord works
 		// for anyone behind a NAT.
@@ -173,7 +175,7 @@ func run() error {
 	// are offline, so a message reaches them on reconnect even when no other
 	// peer is online. The node sees only opaque ciphertext + a 16-byte tag.
 	// Bounded and in-memory (no disk, no storage cost to grow).
-	mbox := mailbox.NewService(mailbox.New())
+	mbox := mailbox.NewService(mailbox.New()).OnCensus(censusPrinter(os.Stdout, h, rc))
 	// Optional push wake bridge: if APNs/FCM credentials are configured, register
 	// a persistent token store (survives restarts, unlike envelopes) and a
 	// notifier that sends contentless wakes on deposit. With no credentials this

@@ -194,6 +194,57 @@ func (s *Store) GC() {
 	s.gcLocked()
 }
 
+// Census is the store's occupancy in counts alone, for the node's log: no
+// mailbox tag, envelope id or size of any one box is in it.
+type Census struct {
+	Mailboxes int
+	Envelopes int
+	Bytes     int
+	// Crowded counts boxes holding more than CrowdedEnvelopes envelopes;
+	// Heavy, boxes holding more than HeavyBytes. Either is a box whose drain
+	// answer may not fit a client's read frame.
+	Crowded int
+	Heavy   int
+	// Registered48h counts mailboxes registered or drained in the last 48
+	// hours: distinct devices that used this node.
+	Registered48h int
+}
+
+// Census thresholds.
+const (
+	CrowdedEnvelopes = 170
+	HeavyBytes       = 750 << 10
+)
+
+// GCCensus is GC, and the census taken in the same hold of the lock, so the
+// count costs no walk of its own.
+func (s *Store) GCCensus() Census {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gcLocked()
+	c := Census{Mailboxes: len(s.boxes), Bytes: s.total}
+	for _, box := range s.boxes {
+		c.Envelopes += len(box)
+		if len(box) > CrowdedEnvelopes {
+			c.Crowded++
+		}
+		n := 0
+		for _, e := range box {
+			n += len(e.Data)
+		}
+		if n > HeavyBytes {
+			c.Heavy++
+		}
+	}
+	since := time.Now().Add(-48 * time.Hour)
+	for _, seen := range s.registered {
+		if seen.After(since) {
+			c.Registered48h++
+		}
+	}
+	return c
+}
+
 // Stats reports current occupancy (for logging).
 func (s *Store) Stats() (mailboxes, envelopes, bytes int) {
 	s.mu.Lock()
