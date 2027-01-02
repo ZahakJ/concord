@@ -514,6 +514,31 @@ func TestPanelCellsSurviveAFork(t *testing.T) {
 	}
 	waitTitles(t, all, ch, anchorID, "before the fork", "setup")
 	time.Sleep(12 * time.Second) // let the connect tails settle, as TestForkedGuildConverges does
+	// And past any membership commit still on its way: the fork below is made
+	// by losing commits on two nodes, and a late commit of the friends' joins
+	// landing after that (a loaded machine stretches the tails past twelve
+	// seconds) moved a node onto the other branch or healed the split before
+	// the test had made it. Every node on one epoch, holding it for three
+	// seconds, is what settled means.
+	sameEpoch := func() bool {
+		want, err := desk.mls.Epoch(ctx, groupID)
+		if err != nil {
+			return false
+		}
+		for _, s := range all[1:] {
+			if e, err := s.mls.Epoch(ctx, groupID); err != nil || e != want {
+				return false
+			}
+		}
+		return true
+	}
+	waitUntil(t, 90*time.Second, func() bool {
+		if !sameEpoch() {
+			return false
+		}
+		time.Sleep(3 * time.Second)
+		return sameEpoch()
+	}, "the four nodes never settled on one epoch before the fork")
 
 	loseOneCommit(t, ctx, desk, gid)
 	loseOneCommit(t, ctx, phone, gid)
