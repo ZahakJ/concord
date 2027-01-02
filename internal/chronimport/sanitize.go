@@ -306,6 +306,14 @@ func joinsEmoji(rs []rune, i int) bool {
 // block). None of them holds a letter, digit or mark, so a joiner between two
 // of them cannot splice a word.
 func pictograph(r rune) bool {
+	// Nor one that compatibility folding turns into something else: the
+	// squared and enclosed letters (🄴, 🅅), ™ and ℹ fold to letters, and a
+	// joiner kept between them would hide "@everyone" from the folded check
+	// in defuse while a consumer that folds and drops format characters
+	// reads it live. No joined emoji sequence uses them.
+	if norm.NFKC.String(string(r)) != string(r) {
+		return false
+	}
 	switch {
 	case r >= 0x1f000 && r <= 0x1faff: // pictographs, emoticons, transport, symbols
 		return r < 0x1f1e6 || r > 0x1f1ff // not the regional indicators
@@ -397,30 +405,32 @@ func sanitizeLine(s string, maxRunes, maxBytes int) string {
 	rs := []rune(s)
 	var b strings.Builder
 	b.Grow(len(s))
-	for i, r := range rs {
+	for _, r := range rs {
 		switch {
 		case r == '\n' || r == '\r' || r == '\t':
 			b.WriteRune(' ')
-		case r == zwj && joinsEmoji(rs, i):
-			b.WriteRune(r)
 		case unicode.IsControl(r) || r == utf8.RuneError ||
 			unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r):
 		default:
 			b.WriteRune(r)
 		}
 	}
+	// Names and topics keep no joiner, even inside an emoji: they land in
+	// fields (sticker and event names, tags) whose own checks refuse every
+	// format character, and an emoji that falls apart in a name costs less
+	// than the name refused. Bodies keep it (stripInvisible).
 	s = b.String()
 	// Defused like a body. A name is not rendered as markdown where it is a
 	// name, but it is carried into bodies: an attachment's file name goes into
 	// the "[attachment not exported: …]" line, and "@everyone.png" there is a
 	// broadcast.
-	s = strings.Join(strings.Fields(defuse(s)), " ")
+	s = strings.Join(strings.Fields(strings.ReplaceAll(defuse(s), string(zwj), "")), " ")
 	// Bounded, and defused again after every cut, for the reason
 	// SanitizeContent gives. Converges in two rounds; a name that has not by
 	// the bound is dropped rather than returned over its size or live.
 	for i := 0; ; i++ {
 		s = boundRunes(s, maxRunes, maxBytes)
-		d := defuse(s)
+		d := strings.ReplaceAll(defuse(s), string(zwj), "")
 		if d == s {
 			break
 		}

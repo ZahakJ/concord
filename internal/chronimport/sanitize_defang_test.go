@@ -192,11 +192,9 @@ func TestEmojiSequencesSurvive(t *testing.T) {
 		if got := SanitizeContent(in); got != in {
 			t.Errorf("SanitizeContent(%+q) = %+q", in, got)
 		}
-		if got := SanitizeName(e); got != e {
+		// Names and topics keep none: their fields refuse format characters.
+		if got := SanitizeName(e); got != strings.ReplaceAll(e, "\u200d", "") {
 			t.Errorf("SanitizeName(%+q) = %+q", e, got)
-		}
-		if got := SanitizeTopic(in); got != in {
-			t.Errorf("SanitizeTopic(%+q) = %+q", in, got)
 		}
 	}
 	for in, want := range map[string]string{
@@ -215,8 +213,19 @@ func TestEmojiSequencesSurvive(t *testing.T) {
 		if got := SanitizeContent(in); got != want {
 			t.Errorf("SanitizeContent(%+q) = %+q, want %+q", in, got, want)
 		}
-		if got := SanitizeName(in); got != want {
-			t.Errorf("SanitizeName(%+q) = %+q, want %+q", in, got, want)
+		if got := SanitizeName(in); strings.Contains(got, "\u200d") {
+			t.Errorf("SanitizeName(%+q) = %+q keeps a joiner", in, got)
+		}
+	}
+	// Letters that fold to letters are no emoji, however they look: a joiner
+	// between them would hide "@everyone" from the folded check (review).
+	for _, in := range []string{
+		"@\U0001F134\u200d\U0001F145\u200d\U0001F134\u200d\U0001F141\u200d\U0001F148\u200d\U0001F13E\u200d\U0001F13D\u200d\U0001F134",
+		"\U0001F132\u200d\U0001F13E\u200d\U0001F13D\u200d\U0001F132\u200d\U0001F13E\u200d\U0001F141\u200d\U0001F133://x",
+		"\u2122\u200d\u2139",
+	} {
+		if got := SanitizeContent(in); strings.Contains(got, "\u200d") || liveForm(got) != "" {
+			t.Errorf("SanitizeContent(%+q) = %+q", in, got)
 		}
 	}
 	// A cut through a sequence leaves no joiner at the end.
