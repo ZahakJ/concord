@@ -145,6 +145,13 @@ func (s *Service) sayProfile(p peer.ID) {
 		if err == nil {
 			s.ownProfile.holds(p, at)
 			s.ingestHello(p, resp)
+			// An edit made while this push was on its way found it sending
+			// and started none of its own (tellOwnDevices): the newer stamp
+			// goes now, not on the next beat, which is half a minute off.
+			if s.profileStamp() > at {
+				attempt, wait = -1, time.Second/2
+				continue
+			}
 			return
 		}
 	}
