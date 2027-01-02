@@ -11,6 +11,9 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // RTT is measured lazily and cached: pinging every peer on every 2s poll would
@@ -302,6 +305,65 @@ type InsightPerson struct {
 	Fingerprint string `json:"fingerprint"`
 	Name        string `json:"name"`
 	Messages    int64  `json:"messages"`
+	// Mirrored: some or all of these came through the mirror. A person known
+	// only on the other side has no account here: Fingerprint is then
+	// "mirror:<net>:<persona id>", a key and never a fingerprint.
+	Mirrored bool `json:"mirrored,omitempty"`
+}
+
+// mirroredAuthors takes the mirrored rows in the window off the bridge
+// accounts' counts in senders and returns them credited as they are drawn
+// (MirrorViews): to the linked member when a link is drawn, else to the
+// persona, by its name here. A row drawn as the bridge's own (unattributed)
+// stays the bridge's. Batched, since each row's origin is checked.
+func (s *Service) mirroredAuthors(guildID string, channelIDs []string, sinceNano int64, senders map[string]int64) []InsightPerson {
+	var batch []domain.Message
+	credit := map[string]*InsightPerson{}
+	flush := func() {
+		views := s.MirrorViews(batch)
+		for _, m := range batch {
+			mv := views[m.ID]
+			if mv == nil || mv.Unattributed {
+				continue
+			}
+			var key, name string
+			switch {
+			case mv.Link != nil && mv.Link.Look && mv.Link.Member != "":
+				key, name = mv.Link.Member, s.govActorName(guildID, mv.Link.Member)
+			case mv.Pid != "":
+				key, name = "mirror:"+mv.Net+":"+mv.Pid, mv.Name
+			default:
+				continue
+			}
+			senders[hex.EncodeToString(m.Sender)]--
+			p := credit[key]
+			if p == nil {
+				p = &InsightPerson{Fingerprint: key, Name: name, Mirrored: true}
+				credit[key] = p
+			}
+			p.Messages++
+		}
+		batch = batch[:0]
+	}
+	_ = s.store.OriginRowsSince(channelIDs, sinceNano, func(r store.OriginRow) {
+		if senders[hex.EncodeToString(r.Sender)] <= 0 {
+			return
+		}
+		batch = append(batch, domain.Message{ID: r.ID, ChannelID: r.ChannelID, Sender: r.Sender,
+			Sent: time.Unix(0, r.Sent), Origin: r.Origin})
+	})
+	for len(batch) > 0 {
+		n := min(len(batch), 512)
+		rest := append([]domain.Message(nil), batch[n:]...)
+		batch = batch[:n]
+		flush()
+		batch = rest
+	}
+	out := make([]InsightPerson, 0, len(credit))
+	for _, p := range credit {
+		out = append(out, *p)
+	}
+	return out
 }
 
 // GuildInsightsView is the Insights half of the panel.
@@ -375,9 +437,12 @@ func (s *Service) GuildInsights(guildID string) (GuildInsightsView, error) {
 		return v.Channels[i].Name < v.Channels[j].Name
 	})
 
+	// A mirrored row is the bridge's key on the store, but somebody on the
+	// other side wrote it: credited to them where the row is drawn as theirs.
+	mirroredTo := s.mirroredAuthors(guildID, ids, start.UnixNano(), act.Senders)
 	for keyHex, n := range act.Senders {
 		raw, err := hex.DecodeString(keyHex)
-		if err != nil || len(raw) == 0 {
+		if err != nil || len(raw) == 0 || n <= 0 {
 			continue
 		}
 		fpr := accountFingerprintOf(raw)
@@ -385,12 +450,16 @@ func (s *Service) GuildInsights(guildID string) (GuildInsightsView, error) {
 			Fingerprint: fpr, Name: s.govActorName(guildID, fpr), Messages: n,
 		})
 	}
+	v.People = append(v.People, mirroredTo...)
 	// One person, one row: a member with linked devices signs from several
 	// keys and would otherwise appear once per device.
 	merged := map[string]InsightPerson{}
 	for _, p := range v.People {
 		e := merged[p.Fingerprint]
-		e.Fingerprint, e.Name = p.Fingerprint, p.Name
+		e.Fingerprint, e.Mirrored = p.Fingerprint, e.Mirrored || p.Mirrored
+		if e.Name == "" || !p.Mirrored {
+			e.Name = p.Name
+		}
 		e.Messages += p.Messages
 		merged[p.Fingerprint] = e
 	}

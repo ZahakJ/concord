@@ -985,17 +985,28 @@ type OriginRow struct {
 // origin, oldest first. A row whose origin does not open is left out. fn must
 // not use the store: the query is open while it runs.
 func (s *Store) OriginRows(channelIDs []string, fn func(OriginRow)) error {
+	return s.originRows(channelIDs, "", nil, fn)
+}
+
+// OriginRowsSince is OriginRows for the chat rows (kind ”) sent at or after
+// sinceNano, the rows GuildActivitySince counts.
+func (s *Store) OriginRowsSince(channelIDs []string, sinceNano int64, fn func(OriginRow)) error {
+	return s.originRows(channelIDs, " AND m.kind = '' AND m.sent >= ?", []any{sinceNano}, fn)
+}
+
+func (s *Store) originRows(channelIDs []string, cond string, condArgs []any, fn func(OriginRow)) error {
 	for len(channelIDs) > 0 {
 		n := min(len(channelIDs), 200)
 		batch := channelIDs[:n]
 		channelIDs = channelIDs[n:]
-		args := make([]any, len(batch))
+		args := make([]any, len(batch), len(batch)+len(condArgs))
 		for i, id := range batch {
 			args[i] = id
 		}
+		args = append(args, condArgs...)
 		rows, err := s.db.Query(`SELECT m.id, m.channel_id, m.sender, m.sent, o.enc
 			FROM messages m JOIN message_origins o ON o.id = m.id
-			WHERE m.deleted = 0 AND m.channel_id IN (?`+strings.Repeat(",?", len(batch)-1)+`)
+			WHERE m.deleted = 0 AND m.channel_id IN (?`+strings.Repeat(",?", len(batch)-1)+`)`+cond+`
 			ORDER BY m.sent, m.id`, args...)
 		if err != nil {
 			return err
