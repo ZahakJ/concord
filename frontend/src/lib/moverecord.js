@@ -39,9 +39,9 @@ export function spanLine(c) {
   if (!c?.messages) return "none on this device";
   const a = Math.floor(c.first / 1000);
   const b = Math.floor(c.last / 1000);
-  const da = day(a, b);
-  const db = day(b);
-  return da === db ? db : `${da} to ${db}`;
+  // The same day or not is asked with one reference for both: against today,
+  // a day of last year carries its year and would never match.
+  return day(a, b) === day(b, b) ? day(b) : `${day(a, b)} to ${day(b)}`;
 }
 
 // What was brought over, as one line: the archive's messages and the
