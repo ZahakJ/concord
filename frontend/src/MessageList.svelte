@@ -1044,6 +1044,7 @@
   // agree with yet. Recomputing from scrollTop in that gap would snap the window
   // straight back and unmount the row the jump was for.
   let revealHold = 0;
+  let heldTimer = 0;
   const revealPending = () => performance.now() < revealHold;
 
   function updateWindow() {
@@ -1054,7 +1055,15 @@
       }
       return;
     }
-    if (performance.now() < revealHold) return;
+    if (performance.now() < revealHold) {
+      // Asked again when the hold ends. Rows that arrived during it (the
+      // reader's own message sent straight after landing on the NEW divider)
+      // were otherwise never drawn: nothing else asks, and the feed stayed as
+      // it was until the chat was opened again.
+      clearTimeout(heldTimer);
+      heldTimer = setTimeout(scheduleWindow, revealHold - performance.now() + 16);
+      return;
+    }
     // Whether we were following the newest message when this pass STARTED. The
     // re-pin below happens a tick later, by which time the growing content can
     // have put the scroller a screen short of the bottom — and a scroll event in
@@ -1193,6 +1202,8 @@
     // inferred from geometry a frame later, because the window is still
     // settling its measurements at that point and the geometry lies.
     if (key === "bottom") {
+      // A jump to the newest message ends a reveal's hold too.
+      revealHold = 0;
       atBottom = true;
       lastScrollTop = feedEl?.scrollTop ?? 0;
       scheduleWindow();
