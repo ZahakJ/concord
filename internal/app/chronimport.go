@@ -1213,13 +1213,18 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 			shown[st.Name] = true
 		}
 	}
-	content := importedBody(messageText(m, shown, acc.cardRefs(m)), notes)
-	// A message with no text, no picture and no reaction is a message the export
-	// recorded and nobody wrote — an embed-only row, a deleted body. Dropping it
-	// keeps a decade of history from being a third empty.
+	text := messageText(m, shown, acc.cardRefs(m))
+	// A poll or a forward the export marks, and keeps no words of, says what
+	// it was; before, it imported as nothing and was dropped.
+	if line := m.Unexported(); line != "" {
+		text = strings.TrimSpace(line + "\n" + text)
+	}
+	content := importedBody(text, notes)
+	// A message with no text, no card, no picture and no file: the export
+	// recorded it and kept nothing of it. It says so rather than vanish (a
+	// poll or a forward the export tool does not mark comes out like this).
 	if content == "" && len(tokens) == 0 {
-		acc.skippedPolicy++
-		return
+		content = chronimport.EmptyLine
 	}
 
 	author := acc.authorIndex(m.Author, func() string { return s.importedAvatar(acc.assets, m.Author) })

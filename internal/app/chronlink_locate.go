@@ -115,12 +115,15 @@ var errLocateStopped = errors.New("app: stopped")
 // the channels are the manifest's, in its order (which is the scan's), and
 // each channel's span is its pages' first and last instants. A message
 // outside a channel's span was left out by the date range; one inside it was
-// not. What the import dropped for having nothing in it (no text, no file)
-// minted no author, and is dropped here by the same test.
+
+
 //
 // stop, when not nil, is asked between messages; once it says true the
 // rebuild ends with errLocateStopped.
-func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func() bool) ([]chronicleAuthor, []authorMapEntry, string, error) {
+// legacy rebuilds the table of an archive imported before 0.69.43, which
+// dropped a message with nothing in it (legacyEmpty); later imports keep
+// every message, with a line saying what the export left out.
+func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func() bool, legacy bool) ([]chronicleAuthor, []authorMapEntry, string, error) {
 	stopped := func() bool { return stop != nil && stop() }
 	stats, err := s.ScanChatExport(dir)
 	if err != nil {
@@ -182,7 +185,7 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func(
 				if !ok || nano < sp.lo || nano > sp.hi {
 					return nil
 				}
-				if len(msg.Attachments) == 0 && importedBody(messageText(msg, nil, chronimport.Refs{}), nil) == "" {
+				if legacy && legacyEmpty(msg) {
 					return nil
 				}
 				before := len(acc.authors)
@@ -265,20 +268,50 @@ func (s *Service) ChronicleLocateExport(guildID, dir string) (LocateExportResult
 // when it is the archive's own table, name for name and portrait for
 // portrait; any other folder is refused.
 func (s *Service) verifiedAuthorMap(dir string, m chronicleManifest, chronID string, stop func() bool) (*authorMap, error) {
-	authors, entries, server, err := s.rebuildAuthorTable(dir, m, stop)
-	if err != nil {
-		return nil, err
-	}
 	notIt := fmt.Errorf("app: that folder is not the export this archive was made from: its authors differ")
+	// The rule of this build first, then the one archives imported before
+	// 0.69.43 were made by.
+	for _, legacy := range []bool{false, true} {
+		authors, entries, server, err := s.rebuildAuthorTable(dir, m, stop, legacy)
+		if err != nil {
+			return nil, err
+		}
+		if sameAuthors(authors, entries, m) {
+			return &authorMap{Chronicle: chronID, DiscordServer: server, Dir: dir, Authors: entries}, nil
+		}
+	}
+	return nil, notIt
+}
+
+func sameAuthors(authors []chronicleAuthor, entries []authorMapEntry, m chronicleManifest) bool {
 	if len(authors) != len(m.Authors) || len(entries) != len(authors) {
-		return nil, notIt
+		return false
 	}
 	for i, a := range authors {
 		if a.Name != m.Authors[i].Name || portraitHash(a.Avatar) != portraitHash(m.Authors[i].Avatar) {
-			return nil, notIt
+			return false
 		}
 	}
-	return &authorMap{Chronicle: chronID, DiscordServer: server, Dir: dir, Authors: entries}, nil
+	return true
+}
+
+// legacyEmpty is what imports before 0.69.43 dropped: a message with no file
+// and nothing to say once its body, embeds and stickers were written out.
+func legacyEmpty(msg *chronimport.Message) bool {
+	if len(msg.Attachments) > 0 {
+		return false
+	}
+	parts := []string{}
+	if strings.TrimSpace(msg.Content) != "" {
+		parts = append(parts, msg.Content)
+	}
+	if et := msg.LegacyEmbedText(); et != "" {
+		parts = append(parts, et)
+	}
+	for _, name := range msg.StickerNames() {
+		parts = append(parts, chronimport.StickerLine(name))
+	}
+	return importedBody(strings.Join(parts, "\n"), nil) == ""
 }
 
 func locateResult(amap *authorMap) LocateExportResult {

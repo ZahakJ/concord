@@ -240,9 +240,12 @@ func plainWord(s string) bool {
 	return true
 }
 
-// Reference is a reply's pointer at what it answers.
+// Reference is a reply's pointer at what it answers. Type is raw: an export
+// that records the kind of a reference (a forward, not a reply) writes it as a
+// word or a number.
 type Reference struct {
-	MessageID string `json:"messageId"`
+	MessageID string          `json:"messageId"`
+	Type      json.RawMessage `json:"type"`
 }
 
 // Message is one exported message. Timestamps stay strings here and are parsed
@@ -268,6 +271,71 @@ type Message struct {
 	// Mentions are the people the message named, raw for the same reason:
 	// what they are called is only a help to read its cards by.
 	Mentions json.RawMessage `json:"mentions"`
+	// Poll, MessageSnapshots and ForwardedMessage are only looked at for
+	// whether they are there (Unexported).
+	Poll             json.RawMessage `json:"poll"`
+	MessageSnapshots json.RawMessage `json:"messageSnapshots"`
+	ForwardedMessage json.RawMessage `json:"forwardedMessage"`
+}
+
+// The lines for what an export marks and does not hold.
+const (
+	PollLine    = "poll (not in the export)"
+	ForwardLine = "forwarded message (not in the export)"
+	// EmptyLine stands for a message the export kept nothing of and does not
+	// say what it was. Polls and forwards are what export tools leave out
+	// this way, but a message from before either existed can come out the
+	// same, so it does not guess.
+	EmptyLine = "message not in the export"
+)
+
+// present is whether a raw field holds something: not absent, null, or empty.
+func present(raw json.RawMessage) bool {
+	t := strings.TrimSpace(string(raw))
+	return t != "" && t != "null" && t != "{}" && t != "[]" && t != `""`
+}
+
+// IsPoll reports whether the export marks the message as a poll or a poll's
+// result.
+func (m Message) IsPoll() bool {
+	switch m.Type {
+	case "Poll", "PollResult", "46":
+		return true
+	}
+	return present(m.Poll)
+}
+
+// IsForward reports whether the export marks the message as a forward: by its
+// type, by the forwarded message it carries, or by a reference of the forward
+// kind (Discord's message reference type 1).
+func (m Message) IsForward() bool {
+	if m.Type == "Forward" || present(m.MessageSnapshots) || present(m.ForwardedMessage) {
+		return true
+	}
+	if m.Reference == nil {
+		return false
+	}
+	switch k := strings.Trim(strings.TrimSpace(string(m.Reference.Type)), `"`); strings.ToLower(k) {
+	case "1", "forward":
+		return true
+	}
+	return false
+}
+
+// Unexported is the line for what the message was when the export holds no
+// words of it: a poll or a forward where the export marks one, "" when the
+// message has words of its own or is not marked.
+func (m Message) Unexported() string {
+	if strings.TrimSpace(m.Content) != "" {
+		return ""
+	}
+	switch {
+	case m.IsPoll():
+		return PollLine
+	case m.IsForward():
+		return ForwardLine
+	}
+	return ""
 }
 
 // Mentioned is everyone the message names that the export wrote with an id,
@@ -414,7 +482,10 @@ func (m Message) At() (int64, bool) {
 func (m Message) Skippable() bool {
 	switch m.Type {
 	case "", "Default", "Reply", "ThreadStarterMessage",
-		"20", "23", "ChatInputCommand", "ContextMenuCommand", "ApplicationCommand":
+		"20", "23", "ChatInputCommand", "ContextMenuCommand", "ApplicationCommand",
+		// A poll and a forward are what someone posted; the export keeps
+		// nothing of them but the mark (Unexported).
+		"Poll", "PollResult", "46", "Forward":
 		return false
 	}
 	return true

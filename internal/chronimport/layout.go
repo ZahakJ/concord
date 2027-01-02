@@ -213,6 +213,84 @@ func (e exportEmbed) picture() string {
 	return ""
 }
 
+// LegacyEmbedText is the message's embeds as imports before 0.69.43 wrote
+// them. Only whether it is empty matters: those imports dropped a message with
+// nothing in it, and locating the export of such an archive must drop the same
+// messages to rebuild the same author table.
+func (m Message) LegacyEmbedText() string {
+	if len(m.Embeds) == 0 || m.Embeds[0] != '[' {
+		return ""
+	}
+	var raws []json.RawMessage
+	if json.Unmarshal(m.Embeds, &raws) != nil {
+		return ""
+	}
+	var blocks []string
+	for _, raw := range raws {
+		if len(blocks) == maxEmbedsRendered {
+			break
+		}
+		var e exportEmbed
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if b := e.legacyText(m.Content); b != "" {
+			blocks = append(blocks, b)
+		}
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func (e exportEmbed) legacyText(body string) string {
+	url := strings.TrimSpace(e.URL)
+	if url != "" && strings.Contains(body, url) {
+		return "" // a link preview of a link the body already holds
+	}
+	var lines []string
+	add := func(s string) {
+		for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
+			lines = append(lines, l)
+		}
+	}
+	if e.Author != nil && strings.TrimSpace(e.Author.Name) != "" {
+		add("*" + strings.TrimSpace(e.Author.Name) + "*")
+	}
+	if t := strings.TrimSpace(e.Title); t != "" {
+		add("**" + t + "**")
+	}
+	if d := strings.TrimSpace(e.Description); d != "" {
+		add(d)
+	}
+	for _, f := range e.Fields {
+		n, v := strings.TrimSpace(f.Name), strings.TrimSpace(f.Value)
+		switch {
+		case n != "" && v != "":
+			add("**" + n + "**: " + v)
+		case n != "" || v != "":
+			add(n + v)
+		}
+	}
+	text := len(lines) > 0
+	if url != "" && text {
+		add(url)
+	}
+	if e.Image != nil && strings.TrimSpace(e.Image.URL) != "" && !strings.Contains(body, e.Image.URL) {
+		add(strings.TrimSpace(e.Image.URL))
+	} else if !text && url != "" {
+		add(url) // a bare link card the body does not mention
+	}
+	if e.Footer != nil && strings.TrimSpace(e.Footer.Text) != "" && text {
+		add("— " + strings.TrimSpace(e.Footer.Text))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	for i, l := range lines {
+		lines[i] = "> " + l
+	}
+	return strings.Join(lines, "\n")
+}
+
 // StickerNames are the names of the stickers the message carried. The
 // stickers themselves are pictures on Discord's servers, which the importer
 // never fetches; the name says what was sent.

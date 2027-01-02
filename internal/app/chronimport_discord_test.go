@@ -367,3 +367,48 @@ func TestImportedCardsReadLikeMirroredOnes(t *testing.T) {
 		t.Errorf("the cards of one message came to %d characters", n)
 	}
 }
+
+// A poll or a forward comes out of an export as a message with no words. It
+// was dropped as empty, so the archive lost that anyone posted it. Where the
+// export marks what it was, the row says so; where it marks nothing (the
+// export this was found in marks neither), the row says the export kept
+// nothing of it, and does not guess.
+func TestImportSaysWhatTheExportLeftOut(t *testing.T) {
+	s := importTestService(t)
+	dir := t.TempDir()
+	at := time.Date(2025, 12, 5, 1, 0, 0, 0, time.UTC)
+	ada := dceAuthor("u1", "Ada", false)
+
+	poll := dceMsg("1", "Default", at, "", ada)
+	poll["poll"] = map[string]any{"question": map[string]any{"text": "lunch?"}}
+	pollEnd := dceMsg("2", "46", at.Add(time.Second), "", ada)
+	fwd := dceMsg("3", "Default", at.Add(2*time.Second), "", ada)
+	fwd["reference"] = map[string]any{"messageId": "99", "channelId": "c9", "type": "Forward"}
+	fwdNum := dceMsg("4", "Default", at.Add(3*time.Second), "", ada)
+	fwdNum["reference"] = map[string]any{"messageId": "98", "type": 1}
+	bare := dceMsg("5", "Default", at.Add(4*time.Second), "", ada)
+	reply := dceMsg("6", "Reply", at.Add(5*time.Second), "words", ada)
+	reply["reference"] = map[string]any{"messageId": "1"}
+
+	writeDCE(t, dir, "chan.json", map[string]any{"id": "c1", "type": "GuildTextChat", "name": "salon"},
+		[]map[string]any{poll, pollEnd, fwd, fwdNum, bare, reply})
+
+	_, acc := runImportOffline(t, s, dir, chronimport.DefaultPolicy())
+	got := map[string]string{}
+	for _, m := range acc.byChannel["c1"] {
+		got[m.ID] = m.Content
+	}
+	want := map[string]string{
+		"1": "poll (not in the export)",
+		"2": "poll (not in the export)",
+		"3": "forwarded message (not in the export)",
+		"4": "forwarded message (not in the export)",
+		"5": "message not in the export",
+		"6": "words",
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("message %s reads %q, want %q", id, got[id], w)
+		}
+	}
+}
