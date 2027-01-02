@@ -199,6 +199,8 @@
         })),
         { sep: true },
         { label: "Mark as read", icon: "check", onClick: () => g.channels.forEach((c) => markRead(c.id)) },
+        // Who wrote the imported history, read-only for a member (PeopleMember).
+        S.chronicle && { label: "People", icon: "members", onClick: () => (S.modal = { kind: "people", guildId: g.id }) },
         !g.evicted && g.canManage && { label: "Invite people", icon: "personPlus", onClick: invitePeople },
         { sep: true },
         { label: leaveGuildLabel(g), icon: g.isOwner ? "trash" : "door", danger: true, onClick: () => confirmLeaveGuild(g) },
