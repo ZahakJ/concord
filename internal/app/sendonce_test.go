@@ -700,3 +700,34 @@ func TestLatePageWriteOfASettledSendIsDropped(t *testing.T) {
 		t.Fatal("the row of a send not settled was dropped")
 	}
 }
+
+// The settled ids are held in two generations, so a device that sends a
+// great deal keeps a bounded set: an id is dropped only two generations on.
+func TestSettledSendsStayBounded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	m, err := s.SendMessageOnce(ch, "first", "", "", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < settledGeneration; i++ {
+		s.dropOutboxRow(fmt.Sprintf("s%d", i), m.ID)
+	}
+	if err := s.WritePageValues(map[string]string{"concord.outbox.first": "{}"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.store.PageValue("concord.outbox.first"); ok {
+		t.Fatal("an id one generation back was forgotten")
+	}
+	for i := 0; i < settledGeneration; i++ {
+		s.dropOutboxRow(fmt.Sprintf("t%d", i), m.ID)
+	}
+	s.settledMu.Lock()
+	n := len(s.settledSends) + len(s.settledOld)
+	s.settledMu.Unlock()
+	if n > 2*settledGeneration {
+		t.Fatalf("%d settled ids held", n)
+	}
+}

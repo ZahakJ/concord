@@ -2029,6 +2029,10 @@ func (s *Service) SendMessageOnce(channelID, content, replyTo, dir, sendID strin
 // gone out yet (frontend lib/outbox.js rowKey).
 const outboxRowKey = "concord.outbox."
 
+// settledGeneration is how many settled send ids one generation holds
+// (Service.settledSends).
+const settledGeneration = 4096
+
 // dropOutboxRow deletes the words the page wrote down for a message that is
 // now held here. The page does it too, once it has its answer. But one that
 // was closed right after Send never gets it, and the words of a disappearing
@@ -2057,8 +2061,8 @@ func (s *Service) dropOutboxRow(sendID, msgID string) {
 	// Settled before the row goes: a page write that has not yet checked the
 	// set lands before the delete below, and any later one is dropped.
 	s.settledMu.Lock()
-	if s.settledSends == nil {
-		s.settledSends = map[string]struct{}{}
+	if s.settledSends == nil || len(s.settledSends) >= settledGeneration {
+		s.settledOld, s.settledSends = s.settledSends, map[string]struct{}{}
 	}
 	s.settledSends[sendID] = struct{}{}
 	s.settledMu.Unlock()

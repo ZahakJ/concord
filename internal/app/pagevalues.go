@@ -19,7 +19,8 @@ func (s *Service) WritePageValues(set map[string]string, del []string) error {
 	defer s.settledMu.Unlock()
 	for k := range set {
 		if id, ok := strings.CutPrefix(k, outboxRowKey); ok {
-			if _, settled := s.settledSends[id]; settled {
+			_, settled := s.settledSends[id]
+			if _, old := s.settledOld[id]; settled || old {
 				delete(set, k)
 			}
 		}

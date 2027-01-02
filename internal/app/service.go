@@ -859,8 +859,12 @@ type Service struct {
 	// send can still have a write of the row in flight; WritePageValues drops
 	// it, so the words of a disappearing message do not come back. In memory
 	// alone, like filesSent: a row is written only by a page of this session.
+	// Two generations, so it stays bounded on a device that sends a great
+	// deal (a bridge): the newer is started afresh once it holds
+	// settledGeneration ids, and a late write arrives within seconds.
 	settledMu    sync.Mutex
 	settledSends map[string]struct{}
+	settledOld   map[string]struct{}
 	// filesSent holds the ids of messages that went out with files under a send
 	// id, for when one is deleted and its body no longer says so (wordsAlone).
 	// In memory alone: a disappeared message must not leave on disk that it had
