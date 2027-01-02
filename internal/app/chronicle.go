@@ -1668,8 +1668,82 @@ type ChronicleSearchResult struct {
 	Hits     []ChronicleSearchHit `json:"hits"`
 	Searched int64                `json:"searched"`
 	Total    int64                `json:"total"`
+	// Pages is the archive's page count and PagesHeld how many of them this
+	// device holds, which is what was searched ("searched N of M pages on
+	// this device"); ChronicleFetchPages brings the rest.
+	Pages     int `json:"pages"`
+	PagesHeld int `json:"pagesHeld"`
 	// Truncated: the budget ran out before the archive did.
 	Truncated bool `json:"truncated"`
+}
+
+// ChronicleFetchResult is what one ChronicleFetchPages call did. Missing is
+// how many pages are still not on this device and have not failed to come in
+// this run: zero ends a "search the rest".
+type ChronicleFetchResult struct {
+	Fetched int `json:"fetched"`
+	Failed  int `json:"failed"`
+	Missing int `json:"missing"`
+	Pages   int `json:"pages"`
+}
+
+// maxChronicleFetchPages is the most pages one ChronicleFetchPages call asks
+// for: the caller loops, one call a page, so it can show progress and stop.
+const maxChronicleFetchPages = 4
+
+// ChronicleFetchPages asks the guild's members for up to n archive pages this
+// device does not hold, newest first (the order search reads them in), one
+// after another. It is the reader's own ask ("search the rest"), so a metered
+// connection does not refuse it. A page no member serves is not asked for
+// again in this run, so a loop over this call ends.
+func (s *Service) ChronicleFetchPages(guildID string, n int) (ChronicleFetchResult, error) {
+	var out ChronicleFetchResult
+	m, chronID, ok := s.guildChronicle(guildID)
+	if !ok {
+		return out, nil
+	}
+	n = min(max(n, 1), maxChronicleFetchPages)
+	refs := append([]chronicleChunkRef(nil), m.Chunks...)
+	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
+	ids := make([]string, 0, len(refs))
+	for _, r := range refs {
+		ids = append(ids, r.ID)
+	}
+	held, _, _, err := s.store.ChronicleChunkPresence(ids)
+	if err != nil {
+		return out, err
+	}
+	out.Pages = len(refs)
+	for _, id := range ids {
+		if held[id] || s.chronFetchFailed(chronID, id, false) {
+			continue
+		}
+		if out.Fetched+out.Failed >= n {
+			out.Missing++
+			continue
+		}
+		if _, err := s.chronicleChunk(guildID, id, true); err != nil {
+			s.chronFetchFailed(chronID, id, true)
+			out.Failed++
+			continue
+		}
+		out.Fetched++
+	}
+	return out, nil
+}
+
+// chronFetchFailed reports whether page id of archive chronID failed to come
+// in this run, and with mark records that it did.
+func (s *Service) chronFetchFailed(chronID, id string, mark bool) bool {
+	s.chronFetchMu.Lock()
+	defer s.chronFetchMu.Unlock()
+	if s.chronFetchArchive != chronID {
+		s.chronFetchArchive, s.chronFetchTried = chronID, map[string]bool{}
+	}
+	if mark {
+		s.chronFetchTried[id] = true
+	}
+	return s.chronFetchTried[id]
 }
 
 // SearchChronicle scans the archive pages this device already holds.
@@ -1735,6 +1809,12 @@ func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe b
 	held, _, _, err := s.store.ChronicleChunkPresence(ids)
 	if err != nil {
 		return out, err
+	}
+	out.Pages = len(refs)
+	for _, r := range refs {
+		if held[r.ID] {
+			out.PagesHeld++
+		}
 	}
 
 	// The held pages, newest first, are opened and scanned a batch at a

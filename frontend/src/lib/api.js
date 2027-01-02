@@ -1108,6 +1108,9 @@ export const api = {
     call("SearchMessages", query, from, inChannel),
   // The archive is a separate store and a separate pass — see SearchChronicle.
   searchChronicle: (guildID, query) => call("SearchChronicle", guildID, query),
+  // Brings up to n archive pages this device lacks (one is usual): "search the
+  // rest" in the search panel, a page a call so it can show progress and stop.
+  chronicleFetchPages: (guildID, n = 1) => call("ChronicleFetchPages", guildID, n),
   // The archived messages the source had pinned in this channel, newest first.
   chroniclePins: (guildID, channelID) => call("ChroniclePins", guildID, channelID),
   // Archive links (docs/MIGRATION-DISCORD.md 2): a member claims an archived

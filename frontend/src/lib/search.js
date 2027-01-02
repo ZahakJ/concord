@@ -8,6 +8,7 @@
 //   from:name  in:#channel  has:link|image|file  before:YYYY-MM-DD  after:…
 import { S, flash, focusComposer } from "./state.svelte.js";
 import { api } from "./api.js";
+import { fetchRest } from "./archivefetch.js";
 
 // parseQuery splits a raw query into free text, structured filters, and the
 // chip list (one per recognised operator, keeping the raw token so removing
@@ -190,8 +191,11 @@ export async function runSearch(e) {
 // searchArchive runs the archive pass for the guild on screen. Scoped to that
 // guild because an archive belongs to one — and because that is the guild whose
 // history the reader can see behind the panel and is asking about.
+let lastArchive = null; // { text, fromMe } of the archive pass on screen
+let fetchStop = false;
 async function searchArchive(text, my, fromMe = false) {
   const guildId = S.activeGuildId;
+  lastArchive = { text, fromMe };
   S.searchArchive = null;
   if (!guildId || !S.chronicle?.messages) return;
   S.searchArchiveLoading = true;
@@ -208,6 +212,38 @@ async function searchArchive(text, my, fromMe = false) {
   }
 }
 
+// searchTheRest brings the archive pages this device lacks, one at a time,
+// then searches again (lib/archivefetch.js). cancelSearchTheRest stops it
+// before the next page; what came in stays and is searched.
+export async function searchTheRest() {
+  const guildId = S.activeGuildId;
+  const arc = S.searchArchive;
+  if (!guildId || !arc || S.archiveFetch || !lastArchive) return;
+  fetchStop = false;
+  const my = seq;
+  const want = lastArchive;
+  S.archiveFetch = { done: 0, target: 0 };
+  try {
+    await fetchRest({
+      fetchPage: () => api.chronicleFetchPages(guildId, 1),
+      onProgress: (p) => {
+        if (my === seq) S.archiveFetch = p;
+      },
+      stop: () => fetchStop || my !== seq || S.activeGuildId !== guildId,
+      missing: Math.max(0, (arc.pages || 0) - (arc.pagesHeld || 0)),
+    });
+  } catch (err) {
+    flash(err);
+  } finally {
+    S.archiveFetch = null;
+  }
+  if (my === seq && S.activeGuildId === guildId) searchArchive(want.text, my, want.fromMe);
+}
+
+export function cancelSearchTheRest() {
+  fetchStop = true;
+}
+
 // removeChip drops one operator token from the query and re-runs the search;
 // with nothing left to search for, it closes instead.
 export function removeChip(chip) {
@@ -222,6 +258,7 @@ export function closeSearch({ home = true } = {}) {
   clearTimeout(typeTimer);
   S.searchArchive = null;
   S.searchArchiveLoading = false;
+  fetchStop = true;
   S.searchResults = null;
   S.searchQuery = "";
   S.searchChips = [];

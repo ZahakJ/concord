@@ -72,6 +72,11 @@ type Service struct {
 	chunkIx chronicleChunkIndex
 	// forumIx is the opening messages of imported forum posts (forumarchive.go).
 	forumIx archiveForumIndex
+	// chronFetch* are the archive pages no member served in this run, for
+	// "search the rest" (ChronicleFetchPages).
+	chronFetchMu      sync.Mutex
+	chronFetchArchive string
+	chronFetchTried   map[string]bool
 	// medIx is the archive's pictures and files for the Media tab
 	// (chronmedia.go).
 	medIx archiveMediaIndex

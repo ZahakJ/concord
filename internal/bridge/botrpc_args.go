@@ -30,6 +30,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"ChronicleAuthorStats":        {{"guildID", "string"}},
 	"ChronicleAuthors":            {{"guildID", "string"}, {"query", "string"}, {"limit", "int"}},
 	"ChronicleClosedNames":        {{"guildID", "string"}},
+	"ChronicleFetchPages":         {{"guildID", "string"}, {"n", "int"}},
 	"ChronicleImportStatus":       {{"jobID", "string"}},
 	"ChronicleInfo":               {{"guildID", "string"}},
 	"ChronicleLinkAttachPictures": {{"guildID", "string"}},

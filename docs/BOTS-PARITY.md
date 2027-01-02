@@ -165,6 +165,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLocateExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChronicleMessages` | `call` |
 | `ChronicleMessagesAfter` | `call` |
+| `ChronicleFetchPages` | `call` |
 | `ChronicleNameHistory` | `call` |
 | `ChroniclePeople` | `call` |
 | `ChronicleMyOffers` | `call` |

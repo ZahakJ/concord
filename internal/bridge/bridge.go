@@ -3554,6 +3554,16 @@ func (b *Bridge) SearchChronicle(guildID, query string) (appsvc.ChronicleSearchR
 	return svc.SearchChronicle(guildID, query, 50)
 }
 
+// ChronicleFetchPages brings up to n archive pages this device lacks, for
+// "search the rest".
+func (b *Bridge) ChronicleFetchPages(guildID string, n int) (appsvc.ChronicleFetchResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChronicleFetchResult{}, err
+	}
+	return svc.ChronicleFetchPages(guildID, n)
+}
+
 // ChroniclePins lists the archived messages pinned in the source channels
 // under a live channel, for the Pins tab.
 func (b *Bridge) ChroniclePins(guildID, channelID string) ([]appsvc.ChronicleMessageView, error) {
@@ -6344,6 +6354,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleMessagesAfter(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argInt(args, 3), argBool(args, 4))
 	case "SearchChronicle":
 		return b.SearchChronicle(argStr(args, 0), argStr(args, 1))
+	case "ChronicleFetchPages":
+		return b.ChronicleFetchPages(argStr(args, 0), argInt(args, 1))
 	case "ChroniclePins":
 		return b.ChroniclePins(argStr(args, 0), argStr(args, 1))
 	case "SetChroniclePinned":

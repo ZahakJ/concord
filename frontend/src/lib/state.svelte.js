@@ -651,6 +651,8 @@ export const S = $state({
   // coverage, and the panel has to be able to say so — see SearchChronicle.
   searchArchive: null,
   searchArchiveLoading: false,
+  // "Search the rest" while it runs: { done, target } pages, or null.
+  archiveFetch: null,
   // A channel whose ARCHIVE the reader has asked to be taken to (a hit in the
   // search panel's archived section). MessageList consumes it by scrolling to
   // the top, where the existing backwards paging takes over and walks into the

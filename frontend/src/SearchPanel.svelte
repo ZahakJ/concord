@@ -19,7 +19,8 @@
     appLocale,
     nameFor,
   } from "./lib/state.svelte.js";
-  import { removeChip, closeSearch, insertFilter, FILTERS } from "./lib/search.js";
+  import { removeChip, closeSearch, insertFilter, FILTERS, searchTheRest, cancelSearchTheRest } from "./lib/search.js";
+  import { coverage } from "./lib/archivefetch.js";
   import { drawnName, isMirrored } from "./lib/mirror.js";
   import { BYLINE_ARCHIVE, BYLINE_MIRROR } from "./lib/provenance.js";
   import { plainSnippet } from "./lib/snippet.js";
@@ -308,17 +309,28 @@
               {#if arcHits.length}· {arcHits.length} match{arcHits.length === 1 ? "" : "es"}{/if}
             </span>
           </div>
-          {#if unsearched > 0}
+          {#if unsearched > 0 || (arc.pages && arc.pagesHeld < arc.pages)}
             <!-- The coverage sentence. An archive arrives page by page as
                  people scroll to it and is evicted under a cache cap, so on
                  every device except the one that imported it this number is
                  large — and saying nothing about it would be the old lie in a
-                 new place. -->
-            <p class="sp-arc-note">
-              {unsearched.toLocaleString(appLocale())} of {(arc.total || 0).toLocaleString(appLocale())} archived messages
-              aren't on this device, so they weren't searched.
+                 new place. "Search the rest" brings the missing pages, one at
+                 a time, bounded and cancelable (lib/archivefetch.js). -->
+            <p class="sp-arc-note" data-testid="arc-coverage">
+              {#if arc.pages}{coverage(arc)}{:else}{unsearched.toLocaleString(appLocale())} of {(arc.total || 0).toLocaleString(appLocale())} archived messages
+              aren't on this device, so they weren't searched.{/if}
               {#if arc.truncated}The search stopped early on this one.{/if}
             </p>
+            {#if arc.pages && arc.pagesHeld < arc.pages}
+              <div class="sp-arc-rest">
+                {#if S.archiveFetch}
+                  <span class="sp-arc-prog" role="status">Fetching pages… {S.archiveFetch.done} of {S.archiveFetch.target}</span>
+                  <button class="ghost sm" onclick={cancelSearchTheRest}>Stop</button>
+                {:else}
+                  <button class="ghost sm" onclick={searchTheRest}>Search the rest</button>
+                {/if}
+              </div>
+            {/if}
           {/if}
           {#each arcHits as h, i (h.channelId + ":" + h.nano + ":" + i)}
             {@const hf = archiveFace(h.authorIx ?? -1, h.author, h.avatar)}
@@ -537,6 +549,18 @@
     color: var(--text-faint);
     font-size: var(--fs-compact);
     line-height: 1.45;
+  }
+  .sp-arc-rest {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-2);
+    padding: 0 2px;
+  }
+  .sp-arc-prog {
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
+    font-variant-numeric: tabular-nums;
   }
   /* A hairline down the left of an archived hit, the same signal the feed uses
      for the stretch of history that came from outside this guild. */
