@@ -164,6 +164,23 @@ fly deploy -c infra/rendezvous/fly.rendezvous.toml
 fly logs                      # read the printed /dns/… address
 ```
 
+fly's edge is the socket peer of every TCP connection, so the file has it name
+each caller in a PROXY header (`handlers = ["proxy_proto"]` on tcp/4001) and has
+the node read it (`CONCORD_TCP_PROXY_PROTO = "1"`). The two and a build that
+knows them belong together: any one without the others refuses every device on
+tcp/4001, while UDP and the HTTPS door go on working and hide it. So:
+
+- A node deployed from an older copy of the file gets both lines and the new
+  build in one deploy.
+- Going back to an older build means going back to its `fly.rendezvous.toml` as
+  well. `fly deploy --image` with the current file leaves the header in front of
+  a node that cannot read it, and such a node logs nothing.
+- After either, ask the port from outside. It must answer `/noise`:
+
+```bash
+printf '\023/multistream/1.0.0\n\007/noise\n' | nc -w 5 <your-app>.fly.dev 4001 | grep -a noise
+```
+
 **The call relay on fly.io.** The relay carries a call between two clients
 that both allocate on this node, and it does so inside the process: an
 allocation's relayed address is a queue in memory (198.18.0.0/15, reachable
@@ -246,6 +263,8 @@ Everything is an environment variable, and none is required. `rendezvous --help`
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `4001` | libp2p listen port, TCP and UDP. |
+| `CONCORD_TCP_PROXY_PROTO` | off | Set to `1` when what stands in front of the TCP port opens every connection with a PROXY v2 header naming the caller (fly's `proxy_proto` handler, HAProxy's `send-proxy-v2`). The node then counts connections and relay reservations by that caller (an IPv6 caller is its /56), 16 of each; without it everybody behind the front shares the limits of one address, 8 connections in all. A connection without a header is refused, and any value but `1` or `0` stops the node. Never set it on a port that can be reached without passing the front: a caller could write the header and name any address. The node takes that port on every IPv4 interface, so a front on the same machine or beside it needs a firewall that lets only the front in. |
+| `CONCORD_P2P_TCP_PORT` | `4003` | Loopback port the node's own TCP listener moves to when the line above is set. |
 | `CONCORD_RELAY_SEED` | random | 32-byte hex seed fixing the node's identity. Set it, keep it. |
 | `CONCORD_PUBLIC_HOST` | — | DNS name to advertise, so the printed address survives an IP change. |
 | `CONCORD_GUEST_PORT` | `8080` | Plain-HTTP port of the gateway for browser guests joining a meeting with no install, and for the TURN credentials. It always runs. Guest links point at `https://` plus the DNS name in the rendezvous address, so something must terminate TLS on port 443 of that name and forward here. |
@@ -291,6 +310,9 @@ The legacy `CONCORD_TENOR_KEY`, `CONCORD_TENOR_BASE` and
 | Symptom | Likely cause |
 |---|---|
 | Peers never see each other, node looks healthy | UDP is blocked, or only TCP is forwarded. Open both on the same port. |
+| A few devices connect over TCP and the rest are refused, more of them the more people use the node | The node is behind a proxy that hides the callers' addresses, so all of them share one address's 8 connections. Have the proxy write a PROXY v2 header and set `CONCORD_TCP_PROXY_PROTO=1`. |
+| Nobody connects over TCP, UDP and the HTTPS door work, and the log says nothing | The front writes a PROXY header and the node does not read it: `CONCORD_TCP_PROXY_PROTO` is unset, or the build is older than it. |
+| The log says `libp2p: REFUSING CLIENTS` | The rest of the line is the reason. `it came without a PROXY header`: `CONCORD_TCP_PROXY_PROTO=1` is set and the front does not write one; on fly.io the TCP 4001 service is declared without `handlers = ["proxy_proto"]`. `its caller holds as many as one may` or `opens them faster than one may`: one address is at its limit, and the number in the line says how often. `as many as this port takes are open or waiting`: the port is full; the line at the start says how many connections the machine holds (64 up to 1 GB of memory). |
 | The address stopped working after a restart | No `CONCORD_RELAY_SEED`, so the identity — and the PeerID in the address — was regenerated. |
 | The address stopped working after a rebuild | It was an `/ip4/…` address and the IP changed. Set `CONCORD_PUBLIC_HOST` and hand out the `/dns/…` form. |
 | Works on the LAN, not across the internet | mDNS is doing the work locally. Set `CONCORD_DISABLE_MDNS=1` on a peer to test the real path. |

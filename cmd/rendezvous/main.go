@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	p2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 
@@ -53,6 +55,13 @@ Environment:
   CONCORD_PUBLIC_HOST        public hostname; prints the address to share and
                              names the TURN realm and guest gateway origin
   CONCORD_GUEST_PORT         guest gateway HTTP port (default 8080)
+  CONCORD_TCP_PROXY_PROTO    set to 1 when the front of the libp2p TCP port opens
+                             every connection with a PROXY v2 header (fly's
+                             proxy_proto handler): per-address limits then count
+                             the caller it names, not the front. Never without
+                             such a front: a caller could name any address
+  CONCORD_P2P_TCP_PORT       loopback port of the node's own TCP listener then
+                             (default 4003)
   CONCORD_P2P_WS_PORT        loopback port of the libp2p WebSocket listener
                              the guest gateway hands "/" upgrades to, for
                              HTTPS-only networks (default 4002)
@@ -95,67 +104,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "4001"
-	}
-	listen := []string{
-		"/ip4/0.0.0.0/tcp/" + port,
-		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
-		// libp2p over the guest gateway's HTTPS port (p2pws.go).
-		p2pWSListen(p2pWSPort()),
-	}
-
-	id, err := relayIdentity()
+	h, port, err := newNode(ctx)
 	if err != nil {
 		return err
-	}
-	priv, err := p2pcrypto.UnmarshalEd25519PrivateKey(id.PrivateKey())
-	if err != nil {
-		return err
-	}
-
-	// Relay service for NAT'd peers. The resource numbers live in internal/net
-	// (RendezvousRelayResources) so the tests that stand in for this node run
-	// the same relay this node does. CONCORD_RELAY_* can tighten them for a
-	// node that relays only signaling (see RendezvousRelayResourcesFromEnv);
-	// unset, they are exactly Concord's.
-	relayRes, err := cnet.RendezvousRelayResourcesFromEnv(os.Getenv)
-	if err != nil {
-		return err
-	}
-	if l := relayRes.Limit; l != nil {
-		fmt.Printf("Relay circuits capped at %d bytes and %s each (CONCORD_RELAY_CIRCUIT_*).\n", l.Data, l.Duration)
-	}
-
-	h, err := libp2p.New(
-		libp2p.Identity(priv),
-		libp2p.ListenAddrStrings(listen...),
-		libp2p.AddrsFactory(p2pWSAddrs(p2pWSPublic(os.Getenv("CONCORD_PUBLIC_HOST")))),
-		libp2p.Security(noise.ID, noise.New),
-		libp2p.EnableRelayService(relay.WithResources(relayRes)),
-		libp2p.EnableNATService(),
-		// WITHOUT THIS THE RELAY NEVER STARTS, and nothing else in Concord works
-		// for anyone behind a NAT.
-		//
-		// EnableRelayService does not start the relay; it hands it to a manager
-		// that waits for AutoNAT to announce EvtLocalReachabilityChanged(Public)
-		// — see go-libp2p p2p/host/relaysvc/relay.go. AutoNAT reaches that verdict
-		// only when other peers dial us back unsolicited, and on a fly.io machine
-		// that verdict may never arrive. Until it does, the node does not speak
-		// circuit v2 at all: AutoRelay on every client rejects it with "doesn't
-		// speak circuit v2", no client ever gets a reservation, and every NAT'd
-		// device ends up advertising nothing but LAN addresses. Two people behind
-		// two different routers then cannot reach each other, which presents as
-		// "my phone shows no peers" and "my other device never comes online".
-		//
-		// A rendezvous is a public server by definition — it is deployed at a
-		// known hostname precisely so it can be dialled. It has no business
-		// inferring its own reachability, so it is told.
-		libp2p.ForceReachabilityPublic(),
-	)
-	if err != nil {
-		return fmt.Errorf("start host: %w", err)
 	}
 	defer h.Close()
 
@@ -239,6 +190,106 @@ func run() error {
 	<-ctx.Done()
 	fmt.Println("\nShutting down.")
 	return nil
+}
+
+// newNode starts the libp2p host the environment describes, and the front of
+// its TCP port when there is one, and returns it with its public port.
+func newNode(ctx context.Context) (host.Host, string, error) {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "4001"
+	}
+	// Behind a front that hides who is calling, the public TCP port is ours and
+	// the node's own listener is on loopback (tcpedge.go).
+	tcpListen := "/ip4/0.0.0.0/tcp/" + port
+	edge, err := tcpEdgeOn()
+	if err != nil {
+		return nil, "", err
+	}
+	announce := p2pWSAddrs(p2pWSPublic(os.Getenv("CONCORD_PUBLIC_HOST")))
+	if edge {
+		tcpListen = "/ip4/127.0.0.1/tcp/" + p2pTCPPort()
+		announce = tcpEdgeAddrs(os.Getenv("CONCORD_PUBLIC_HOST"), port, p2pTCPPort(), announce)
+	}
+	listen := []string{
+		tcpListen,
+		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
+		// libp2p over the guest gateway's HTTPS port (p2pws.go).
+		p2pWSListen(p2pWSPort()),
+	}
+
+	id, err := relayIdentity()
+	if err != nil {
+		return nil, "", err
+	}
+	priv, err := p2pcrypto.UnmarshalEd25519PrivateKey(id.PrivateKey())
+	if err != nil {
+		return nil, "", err
+	}
+
+	// Relay service for NAT'd peers. The resource numbers live in internal/net
+	// (RendezvousRelayResources) so the tests that stand in for this node run
+	// the same relay this node does. CONCORD_RELAY_* can tighten them for a
+	// node that relays only signaling (see RendezvousRelayResourcesFromEnv);
+	// unset, they are exactly Concord's.
+	relayRes, err := cnet.RendezvousRelayResourcesFromEnv(os.Getenv)
+	if err != nil {
+		return nil, "", err
+	}
+	if l := relayRes.Limit; l != nil {
+		fmt.Printf("Relay circuits capped at %d bytes and %s each (CONCORD_RELAY_CIRCUIT_*).\n", l.Data, l.Duration)
+	}
+
+	h, err := libp2p.New(
+		libp2p.Identity(priv),
+		libp2p.ListenAddrStrings(listen...),
+		libp2p.AddrsFactory(announce),
+		libp2p.Security(noise.ID, noise.New),
+		libp2p.EnableRelayService(relay.WithResources(relayRes)),
+		libp2p.EnableNATService(),
+		// WITHOUT THIS THE RELAY NEVER STARTS, and nothing else in Concord works
+		// for anyone behind a NAT.
+		//
+		// EnableRelayService does not start the relay; it hands it to a manager
+		// that waits for AutoNAT to announce EvtLocalReachabilityChanged(Public)
+		// — see go-libp2p p2p/host/relaysvc/relay.go. AutoNAT reaches that verdict
+		// only when other peers dial us back unsolicited, and on a fly.io machine
+		// that verdict may never arrive. Until it does, the node does not speak
+		// circuit v2 at all: AutoRelay on every client rejects it with "doesn't
+		// speak circuit v2", no client ever gets a reservation, and every NAT'd
+		// device ends up advertising nothing but LAN addresses. Two people behind
+		// two different routers then cannot reach each other, which presents as
+		// "my phone shows no peers" and "my other device never comes online".
+		//
+		// A rendezvous is a public server by definition — it is deployed at a
+		// known hostname precisely so it can be dialled. It has no business
+		// inferring its own reachability, so it is told.
+		libp2p.ForceReachabilityPublic(),
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("start host: %w", err)
+	}
+	if edge {
+		if !listening(h, p2pTCPPort()) {
+			h.Close()
+			return nil, "", fmt.Errorf("127.0.0.1:%s is taken: set CONCORD_P2P_TCP_PORT to a free port", p2pTCPPort())
+		}
+		ln, err := net.Listen("tcp4", "0.0.0.0:"+port)
+		if err != nil {
+			h.Close()
+			return nil, "", fmt.Errorf("listen on tcp/%s: %w", port, err)
+		}
+		inbound := nodeInbound()
+		go newTCPEdge("127.0.0.1:"+p2pTCPPort(), edgeTotalOf(inbound)).serve(ctx, ln)
+		fmt.Printf("libp2p on tcp/%s takes each caller's address from the PROXY header. This machine holds %d incoming connections, %d of them on that port.\n", port, inbound, edgeTotalOf(inbound))
+		if os.Getenv("FLY_APP_NAME") == "" {
+			fmt.Fprintf(os.Stderr, "warning: whoever reaches tcp/%s without passing the front can name any address: close it to everything else (CONCORD_TCP_PROXY_PROTO)\n", port)
+		}
+		if os.Getenv("CONCORD_PUBLIC_HOST") == "" {
+			fmt.Fprintln(os.Stderr, "warning: CONCORD_PUBLIC_HOST unset: devices are not told the node's tcp address, and can be reached through it only by others who know it")
+		}
+	}
+	return h, port, nil
 }
 
 // relayIdentity returns a stable identity from CONCORD_RELAY_SEED (32-byte hex),
