@@ -299,6 +299,10 @@ type Host struct {
 	// relaySvc is the circuit relay we run for guild members once something has
 	// reached us from the internet; nil otherwise.
 	relaySvc interface{ Close() error }
+	// connChange and relayTrace feed the app's link journal (linkwatch.go).
+	// relayTrace is nil on a host without AutoRelay.
+	connChange atomic.Pointer[func(peer.ID)]
+	relayTrace *relayTracer
 	// inbound is the evidence that anything out there can reach us: see
 	// reachproof.go. Recorded on every node, because the reachability panel
 	// reads it, and acted on only where relayWatching is set.
@@ -406,6 +410,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		known: append([]peer.AddrInfo{}, cfg.RememberedPeers...),
 	}
 
+	var relayTrace *relayTracer
 	limits := peerConnLimits(onMobile)
 	cm, err := connmgr.NewConnManager(limits.low, limits.high, connmgr.WithGracePeriod(limits.grace))
 	if err != nil {
@@ -463,6 +468,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 	if cfg.EnableDHT {
 		opts = append(opts, libp2p.EnableHolePunching())
 		if len(cfg.BootstrapPeers) > 0 || len(cfg.RememberedPeers) > 0 {
+			relayTrace = newRelayTracer()
 			opts = append(opts,
 				// A peer source rather than WithStaticRelays: static relays pin
 				// us to the rendezvous for the life of the process, so when it
@@ -470,6 +476,9 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 				// keeps offering the rendezvous first, then falls back to
 				// friends who happen to have a public address.
 				libp2p.EnableAutoRelayWithPeerSource(relays.candidates,
+					// The library's own tracer, with the reservation events
+					// also told to the link journal (linkwatch.go).
+					autorelay.WithMetricsTracer(relayTrace),
 					// WithStaticRelays set this implicitly. Without it AutoRelay
 					// sits out a 3-minute boot delay collecting four candidates
 					// before reserving anything, which would leave the
@@ -535,6 +544,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		bwc:        bwc,
 		pinger:     ping.NewPingService(h),
 		relays:     relays,
+		relayTrace: relayTrace,
 		portTaken:  portTaken,
 		ctx:        hctx,
 		cancel:     cancel,
@@ -618,9 +628,11 @@ func (n *Host) registerConnEvents() {
 			if first {
 				n.fire(cbs, p)
 			}
+			n.fireConnChange(p)
 		},
 		DisconnectedF: func(net network.Network, c network.Conn) {
 			p := c.RemotePeer()
+			n.fireConnChange(p)
 			if n.connClosed(p, func() int { return len(net.ConnsToPeer(p)) }) {
 				n.fire(n.disconnectedCallbacks(), p)
 			}

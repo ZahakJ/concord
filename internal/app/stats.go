@@ -119,6 +119,43 @@ type PeerStatView struct {
 	Relayed   bool   `json:"relayed"`
 	Direction string `json:"direction"` // inbound | outbound
 	RTTms     int64  `json:"rttMs"`     // 0 until first measured
+	// Conns is every connection open to the peer. The fields above describe
+	// the one new streams prefer; a direct link beside a relayed one used to
+	// show as whichever libp2p happened to list first.
+	Conns []ConnView `json:"conns,omitempty"`
+}
+
+// ConnView is one open connection, as the peer and device lists show it.
+type ConnView struct {
+	Transport string `json:"transport"` // quic | tcp | relay | p2p
+	Relayed   bool   `json:"relayed"`
+	Direction string `json:"direction"` // inbound | outbound
+	Limited   bool   `json:"limited,omitempty"`
+}
+
+// connViews describes each of conns.
+func connViews(conns []network.Conn) []ConnView {
+	out := make([]ConnView, 0, len(conns))
+	for _, c := range conns {
+		addr := c.RemoteMultiaddr().String()
+		out = append(out, ConnView{
+			Transport: transportOf(addr), Relayed: isRelayed(addr),
+			Direction: directionOf(c), Limited: c.Stat().Limited,
+		})
+	}
+	return out
+}
+
+// primaryConn is the connection new streams prefer: libp2p picks a direct
+// connection over a relayed one, and an unlimited one over a limited one.
+func primaryConn(all []ConnView) ConnView {
+	best := all[0]
+	for _, c := range all[1:] {
+		if (best.Relayed && !c.Relayed) || (best.Relayed == c.Relayed && best.Limited && !c.Limited) {
+			best = c
+		}
+	}
+	return best
 }
 
 // NetworkStatsView is a whole-device network + storage snapshot.
@@ -188,8 +225,6 @@ func (s *Service) NetworkStats() NetworkStatsView {
 		if len(conns) == 0 {
 			continue
 		}
-		c := conns[0]
-		addr := c.RemoteMultiaddr().String()
 		pv := PeerStatView{ID: p.String(), Direction: "outbound", Role: "peer"}
 		if infra[p] {
 			pv.Role = "rendezvous"
@@ -232,8 +267,9 @@ func (s *Service) NetworkStats() NetworkStatsView {
 				pv.Name = name
 			}
 		}
-		pv.Transport, pv.Relayed = transportOf(addr), isRelayed(addr)
-		pv.Direction = directionOf(c)
+		pv.Conns = connViews(conns)
+		c := primaryConn(pv.Conns)
+		pv.Transport, pv.Relayed, pv.Direction = c.Transport, c.Relayed, c.Direction
 		pv.RTTms = s.cachedRTT(p)
 		v.PeerList = append(v.PeerList, pv)
 	}

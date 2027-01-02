@@ -439,6 +439,10 @@ func resetDataIn(dataDir string) error {
 	if err := os.RemoveAll(hostedBridgesDir(dataDir)); err != nil {
 		left = append(left, "bridges")
 	}
+	// The link journal: which devices this one was linked to, and when.
+	if err := removeLinkJournal(dataDir); err != nil {
+		left = append(left, linkLogName)
+	}
 	// The linked-device marker goes last, and only once everything else is
 	// gone. It is the certificate saying "the account key signed FOR this
 	// device key". The device key does not survive here — the next unlock

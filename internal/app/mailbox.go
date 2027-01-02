@@ -110,6 +110,7 @@ func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channe
 		if !ok {
 			continue // we don't know their mailbox key yet
 		}
+		s.noteDepositFor(cred) // link journal: counts only
 		target := mailbox.MailboxID(mailboxKeyOf(cred))
 		for _, node := range nodes {
 			s.mbxDeposit(node, target, env)
@@ -162,10 +163,11 @@ func (s *Service) UnregisterPush(token string) {
 func (s *Service) mbxDeposit(node peer.ID, target string, env []byte) {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	_, _ = mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{
+	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{
 		Op: "deposit", Target: target, Envelope: env,
 		TTLSeconds: int64((14 * 24 * time.Hour).Seconds()),
 	})
+	s.noteMailboxDeposit(resp, err) // link journal: counts only
 }
 
 // drainMailbox pulls our pending envelopes from a node, applies them through
@@ -175,6 +177,7 @@ func (s *Service) drainMailbox(node peer.ID) {
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	defer cancel()
 	resp, err := mailbox.RequestOn(ctx, s.host.Libp2p(), node, mailbox.Request{Op: "drain"})
+	s.noteMailboxDrain(resp, err) // link journal: counts only
 	if err != nil || len(resp.Envelopes) == 0 {
 		return
 	}

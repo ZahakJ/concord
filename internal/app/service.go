@@ -116,8 +116,12 @@ type Service struct {
 	// marker (revokedWithoutMarker).
 	markerGone bool
 
-	id    *identity.Identity
-	host  *cnet.Host
+	id   *identity.Identity
+	host *cnet.Host
+	// links is the link journal (linkjournal.go); linkQ feeds it the peers
+	// whose connections changed.
+	links *linkJournal
+	linkQ chan peer.ID
 	ps    *cnet.PubSub
 	mls   mls.Engine
 	store *store.Store
@@ -1989,6 +1993,8 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		}()
 	}
 
+	s.startLinkJournal()
+
 	host.OnPeerDisconnected(func(p peer.ID) {
 		// A fresh connection deserves a fresh introduction, in both directions.
 		s.greeted.release(p)
@@ -3386,6 +3392,7 @@ func (s *Service) closeNow() {
 	if s.host != nil {
 		_ = s.host.Close()
 	}
+	s.links.close()
 	if s.mls != nil {
 		_ = s.mls.Close()
 	}

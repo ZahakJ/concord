@@ -427,6 +427,9 @@ type LinkedDeviceView struct {
 	Relayed   bool   `json:"relayed,omitempty"`
 	Direction string `json:"direction,omitempty"` // inbound | outbound
 	RTTms     int64  `json:"rttMs,omitempty"`
+	// Conns is every connection open to the device, not only the one the
+	// fields above describe: a direct link beside a relayed one is two.
+	Conns []ConnView `json:"conns,omitempty"`
 	// AppVersion the device last reported. Empty for a device that has not said
 	// hello since this field existed — which is itself the diagnostic.
 	AppVersion string `json:"appVersion,omitempty"`
@@ -460,7 +463,7 @@ func (s *Service) LinkedDevices() []LinkedDeviceView {
 		} else if byPeer[id] {
 			v.Online = true
 			v.LastSeen = time.Now().Unix()
-			v.Transport, v.Relayed, v.Direction = s.connShape(id)
+			v.Transport, v.Relayed, v.Direction, v.Conns = s.connShape(id)
 			v.RTTms = s.cachedRTT(id)
 		}
 		out = append(out, v)
@@ -495,11 +498,14 @@ func (s *Service) LinkedDevices() []LinkedDeviceView {
 	return out
 }
 
-// connShape describes how a connected peer is currently reached.
-func (s *Service) connShape(p peer.ID) (transport string, relayed bool, direction string) {
-	conns := s.host.Libp2p().Network().ConnsToPeer(p)
-	if len(conns) == 0 {
-		return "", false, ""
+// connShape describes how a connected peer is currently reached: the
+// connection new streams prefer (a direct one over a relayed one), and every
+// connection open to it.
+func (s *Service) connShape(p peer.ID) (transport string, relayed bool, direction string, all []ConnView) {
+	all = connViews(s.host.Libp2p().Network().ConnsToPeer(p))
+	if len(all) == 0 {
+		return "", false, "", nil
 	}
-	return transportOf(conns[0].RemoteMultiaddr().String()), isRelayed(conns[0].RemoteMultiaddr().String()), directionOf(conns[0])
+	c := primaryConn(all)
+	return c.Transport, c.Relayed, c.Direction, all
 }

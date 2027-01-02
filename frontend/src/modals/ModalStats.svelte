@@ -25,6 +25,7 @@
   let gs = $state(null); // guild stats
   let ns = $state(null); // network stats
   let hist = $state(null); // history diagnostics (core histdiag.go)
+  let links = $state(null); // link journal (core linkjournal.go)
   // Guilds worth a line: the ones missing something, or holding an archive or
   // a mirror. A guild with nothing imported and nothing wrong says nothing.
   const histGuilds = $derived(
@@ -34,8 +35,11 @@
   );
   const histCounts = $derived(Object.entries(hist?.counts || {}).sort((a, b) => b[1] - a[1]));
   async function copyDiagnostics() {
+    // The journal's last lines, not only the few shown: a late message is
+    // usually asked about hours after it happened.
+    const linkLog = await api.linkDiagnostics(COPY_LINK_LINES).catch(() => links);
     const text = JSON.stringify(
-      { ua: navigator.userAgent, at: new Date().toISOString(), history: hist, display: displayDiagnostics() },
+      { ua: navigator.userAgent, at: new Date().toISOString(), history: hist, links: linkLog, display: displayDiagnostics() },
       null,
       1,
     );
@@ -64,6 +68,7 @@
       }
       ns = await api.networkStats();
       hist = await api.historyDiagnostics().catch(() => hist);
+      links = await api.linkDiagnostics(SHOWN_LINK_LINES).catch(() => links);
     } catch {
       /* transient — next tick retries */
     }
@@ -242,6 +247,56 @@
   }
   const transportLabel = { quic: "QUIC", tcp: "TCP", relay: "Relay", p2p: "P2P" };
 
+  // ---- links (the core's link journal) ----
+  const SHOWN_LINK_LINES = 40;
+  const COPY_LINK_LINES = 2000;
+  // A peer in the journal is its peer id; put the name the lists above know
+  // it by beside it. The name is looked up here and never copied.
+  function linkWho(e) {
+    if (!e.peer) return "";
+    if (e.role === "rendezvous") return "rendezvous";
+    const dev = ns?.deviceList?.find((d) => d.peerId === e.peer);
+    if (dev) return dev.name || "Linked device";
+    const p = ns?.peerList?.find((x) => x.id === e.peer);
+    if (p?.name) return p.name;
+    return `${e.peer.slice(0, 8)}…${e.peer.slice(-4)}`;
+  }
+  function linkClock(ms) {
+    return new Date(ms).toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  function linkLine(e) {
+    let t = e.event;
+    const who = linkWho(e);
+    if (who) t += ` · ${who}`;
+    if (e.event === "link changed") t += `: ${e.was} → ${e.kinds}`;
+    else if (e.event === "link down") t += e.was ? ` (was ${e.was})` : "";
+    else if (e.kinds) t += `: ${e.kinds}`;
+    if (e.reason) t += `: ${e.reason}`;
+    if (e.n > 1) t += ` ×${e.n}`;
+    return t;
+  }
+  const linkCounts = $derived(
+    Object.entries(links?.counts || {})
+      .filter(([k]) => k !== "core started")
+      .sort((a, b) => b[1] - a[1]),
+  );
+  const linkRecent = $derived((links?.recent || []).slice(-12).reverse());
+  // One pill per kind of connection, with a count where several share it:
+  // a direct link beside a relayed one is two pills, and the dozen a LAN
+  // peer can hold (one per address) are one.
+  function connTags(rows) {
+    const byKind = new Map();
+    for (const row of rows) {
+      for (const c of row.conns?.length ? row.conns : row.transport ? [row] : []) {
+        const key = `${c.transport}${c.limited ? "-limited" : ""}`;
+        const t = byKind.get(key) || { key, transport: c.transport, limited: !!c.limited, n: 0 };
+        t.n++;
+        byKind.set(key, t);
+      }
+    }
+    return [...byKind.values()];
+  }
+
   // The full peer ID is the one thing you open a diagnostics panel to read, and
   // it only ever existed in a title= tooltip — which a finger cannot produce.
   // Tap the chip to put it on the clipboard instead.
@@ -296,7 +351,6 @@
       const g = p.fingerprint && byAccount.get(p.fingerprint);
       if (g) {
         g.conns.push(p);
-        if (!g.transports.includes(p.transport)) g.transports.push(p.transport);
         // Show the best latency we have across their devices.
         if (p.rttMs > 0 && (g.rtt === 0 || p.rttMs < g.rtt)) g.rtt = p.rttMs;
         continue;
@@ -306,7 +360,6 @@
         name: p.name,
         role: p.role,
         rtt: p.rttMs > 0 ? p.rttMs : 0,
-        transports: [p.transport],
         conns: [p],
       };
       if (p.fingerprint) byAccount.set(p.fingerprint, entry);
@@ -516,7 +569,9 @@
               {d.online ? "online" : `last seen ${fmtAgo(d.lastSeen)}`}
             </span>
             {#if d.rttMs > 0}<span class="prtt muted">{d.rttMs} ms</span>{/if}
-            {#if d.transport}<span class="ptag">{transportLabel[d.transport] || d.transport}</span>{/if}
+            {#each connTags([d]) as c (c.key)}
+              <span class="ptag" class:limited={c.limited}>{transportLabel[c.transport] || c.transport}{c.n > 1 ? ` ×${c.n}` : ""}</span>
+            {/each}
             {#if d.direction}<span class="pdir muted">{d.direction}</span>{/if}
             {#if !d.thisOne}
               <button class="unlink" disabled={unlinking === d.key} onclick={() => (confirming = d)}>
@@ -604,8 +659,8 @@
               </button>
               {#if grp.role === "rendezvous"}<span class="prole">rendezvous</span>{/if}
               {#if grp.rtt > 0}<span class="prtt muted">{grp.rtt} ms</span>{/if}
-              {#each grp.transports as t (t)}
-                <span class="ptag">{transportLabel[t] || t}</span>
+              {#each connTags(grp.conns) as c (c.key)}
+                <span class="ptag" class:limited={c.limited}>{transportLabel[c.transport] || c.transport}{c.n > 1 ? ` ×${c.n}` : ""}</span>
               {/each}
               <span class="pdir muted">{grp.conns[0].direction}</span>
             </div>
@@ -656,6 +711,47 @@
 
   <hr />
   <section>
+    <strong class="label">Links</strong>
+    {#if links}
+      {#if links.links?.length}
+        <div class="pushlog">
+          {#each links.links as l (l.peer)}
+            <div class="pushrow muted">
+              <span class="pushage">{linkClock(l.since)}</span>
+              {linkWho(l)}: {l.kinds}
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#if linkCounts.length}
+        <div class="grid">
+          {#each linkCounts as [k, n] (k)}
+            <div class="stat">
+              <span class="k">{k}</span>
+              <span class="v">{n}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <div class="pushlog">
+        {#each linkRecent as e, i (i)}
+          <div class="pushrow muted">
+            <span class="pushage">{linkClock(e.at)}</span>
+            {linkLine(e)}
+          </div>
+        {/each}
+      </div>
+      <p class="muted tiny note">
+        Links to the rendezvous, your devices and people you know: when each came up, changed or dropped, and how
+        it travels (direct or through the relay). Kept on this device only, {links.held} lines, {fmtBytes(links.fileBytes)} on disk.
+      </p>
+    {:else}
+      <p class="muted tiny">Loading…</p>
+    {/if}
+  </section>
+
+  <hr />
+  <section>
     <strong class="label">History</strong>
     {#if hist}
       {#if histGuilds.length}
@@ -694,7 +790,7 @@
     {/if}
     <button class="ghost sm copydiag" onclick={copyDiagnostics}>Copy diagnostics</button>
     <p class="muted tiny note">
-      Copies the history and display numbers above, with no messages or names in them, to paste to whoever asked.
+      Copies the history, link and display numbers above, with no messages, names or addresses in them, to paste to whoever asked.
     </p>
   </section>
 
@@ -1237,6 +1333,15 @@
     color: var(--accent-hover);
     font-size: var(--fs-small);
     font-weight: 600;
+  }
+  /* Two connections to one peer (a direct link beside a relayed one) are two
+     pills side by side, not two pills pushed apart. */
+  .peer .ptag + .ptag {
+    margin-left: 4px;
+  }
+  .ptag.limited {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--accent-soft);
   }
   .pdir {
     font-size: var(--fs-small);

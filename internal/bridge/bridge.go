@@ -1642,6 +1642,16 @@ func (b *Bridge) HistoryDiagnostics() (appsvc.HistDiagnostics, error) {
 	return svc.HistoryDiagnostics(), nil
 }
 
+// LinkDiagnostics: the link journal (linkjournal.go), the last limit lines
+// of it (0: all it holds). Read-only.
+func (b *Bridge) LinkDiagnostics(limit int) (appsvc.LinkDiagnostics, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkDiagnostics{}, err
+	}
+	return svc.LinkDiagnostics(limit), nil
+}
+
 // LinkedDevices lists the devices signed in to THIS account (see
 // app.LinkedDeviceView). Separate from NetworkStats' peer list on purpose: your
 // own phone is not one of the strangers your rendezvous introduced you to.
@@ -6777,6 +6787,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.NetworkStats()
 	case "HistoryDiagnostics":
 		return b.HistoryDiagnostics()
+	case "LinkDiagnostics":
+		return b.LinkDiagnostics(argInt(args, 0))
 	case "LinkedDevices":
 		return b.LinkedDevices()
 	case "ContactDevices":
