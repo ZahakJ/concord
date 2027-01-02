@@ -2595,6 +2595,14 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 					next.Links = append(next.Links, links...)
 					carry = c
 				}
+			} else if cur.Chronicle != chronID {
+				// A former owner's table of an earlier archive. Its links
+				// are not this signer's to carry, but the ids are facts about
+				// the accounts, whoever signed them (4.2): each account keeps
+				// its pid and commitment, and so every consent bound to it.
+				if prev, held := s.chronicleByID(guildID, cur.Chronicle); held {
+					reuse = reuseIDs(cur, s.prevAuthorMap(guildID, cur.Chronicle), prev)
+				}
 			}
 		}
 	}
