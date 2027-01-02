@@ -791,6 +791,19 @@ type Service struct {
 	// mbxTick counts heal ticks so the mailbox sweep can run on a slower beat
 	// than the loop it rides (see sweepMailbox). Only touched from that loop.
 	mbxTick int
+	// mbxDrains holds a *sync.Mutex per mailbox node: one reader of it at a
+	// time (drainMailbox).
+	mbxDrains sync.Map
+	// mbxApplyMu: one node's messages are applied at a time (receiveMailboxBatch).
+	mbxApplyMu sync.Mutex
+	// mailTalkUntil (guarded by mailTalkMu) is how long the mailbox counts as
+	// in use, and mailTalkKick wakes the loop that then reads it (mailtalk.go).
+	mailTalkMu    sync.Mutex
+	mailTalkUntil time.Time
+	mailTalkKick  chan struct{}
+	// For the tests, and guarded likewise: another pace, and a phone.
+	mailTalkPace  time.Duration
+	mailTalkPhone bool
 	// bootstrap is read from several goroutines and can be REPLACED at runtime
 	// by SetBootstrapLive, so it is only ever touched through bootstrapPeers()
 	// and setBootstrapPeers() under this lock.
@@ -1694,6 +1707,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	ps.SetPublishTee(offgrid.Send)
 
 	s := &Service{
+		mailTalkKick:     make(chan struct{}, 1),
 		releaseProfile:   releaseProfile,
 		linkedDevice:     linked,
 		started:          time.Now(),
@@ -2162,6 +2176,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 
 	// Background recovery: periodically re-attempt re-add for any stranded guild.
 	go s.runHealLoop()
+	go s.runMailTalkLoop()
 	go s.runContactLoop()
 
 	// Channel-located calendar events: post the one in-channel "it's starting"
@@ -2370,10 +2385,13 @@ func (s *Service) Nudge() {
 				cancel()
 			}
 		}
-		// Drain the mailbox on every reachable rendezvous node.
+		// Drain the mailbox on every reachable rendezvous node, and do not wait
+		// for one that is slow.
 		for _, node := range s.mailboxNodes() {
-			s.registerMailbox(node)
-			s.drainMailbox(node)
+			go func() {
+				s.registerMailbox(node)
+				s.drainMailbox(node)
+			}()
 		}
 		// Our own devices, by name rather than by search — the OS just told us
 		// we were asleep, which is exactly when one of them has moved.
