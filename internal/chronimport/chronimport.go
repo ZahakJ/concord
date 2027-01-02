@@ -491,6 +491,17 @@ func (m Message) Skippable() bool {
 	return true
 }
 
+// LegacySkippable is what imports before 0.69.43 also skipped: the poll and
+// forward types they did not know. Locating the export of such an archive
+// skips them too (chronlink_locate.go).
+func (m Message) LegacySkippable() bool {
+	switch m.Type {
+	case "Poll", "PollResult", "46", "Forward":
+		return true
+	}
+	return false
+}
+
 // Header is what a file says about itself before its messages start.
 type Header struct {
 	Guild   Guild   `json:"guild"`

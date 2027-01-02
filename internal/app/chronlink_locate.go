@@ -115,14 +115,15 @@ var errLocateStopped = errors.New("app: stopped")
 // the channels are the manifest's, in its order (which is the scan's), and
 // each channel's span is its pages' first and last instants. A message
 // outside a channel's span was left out by the date range; one inside it was
-
-
+// not.
 //
 // stop, when not nil, is asked between messages; once it says true the
 // rebuild ends with errLocateStopped.
+//
 // legacy rebuilds the table of an archive imported before 0.69.43, which
-// dropped a message with nothing in it (legacyEmpty); later imports keep
-// every message, with a line saying what the export left out.
+// dropped a message with nothing in it (legacyEmpty) and every poll or
+// forward type (LegacySkippable); later imports keep them, with a line
+// saying what the export left out.
 func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func() bool, legacy bool) ([]chronicleAuthor, []authorMapEntry, string, error) {
 	stopped := func() bool { return stop != nil && stop() }
 	stats, err := s.ScanChatExport(dir)
@@ -178,14 +179,14 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest, stop func(
 					return nil
 				}
 				read[key] = true
-				if msg.Skippable() {
+				if msg.Skippable() || (legacy && msg.LegacySkippable()) {
 					return nil
 				}
 				nano, ok := msg.At()
 				if !ok || nano < sp.lo || nano > sp.hi {
 					return nil
 				}
-				if legacy && legacyEmpty(msg) {
+				if (legacy && legacyEmpty(msg)) || (!legacy && emptyStarter(msg)) {
 					return nil
 				}
 				before := len(acc.authors)

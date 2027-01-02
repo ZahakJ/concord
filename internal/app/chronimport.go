@@ -1205,6 +1205,10 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 		return
 	}
 
+	if emptyStarter(m) {
+		acc.skippedPolicy++
+		return
+	}
 	tokens, notes := s.importAttachments(acc, m)
 	shown := map[string]bool{}
 	for _, st := range m.StickerRefs() {
@@ -1263,6 +1267,14 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 	acc.byChannel[pc.source.ID] = append(acc.byChannel[pc.source.ID], cm)
 	acc.imported[m.ID] = true
 	acc.count++
+}
+
+// emptyStarter is a thread's starter notice with nothing in it: the export
+// tools write the thread's first message that way, and a row saying "message
+// not in the export" at the top of every thread would be noise, not news.
+func emptyStarter(m *chronimport.Message) bool {
+	return m.Type == "ThreadStarterMessage" && len(m.Attachments) == 0 && m.Unexported() == "" &&
+		importedBody(messageText(m, nil, chronimport.Refs{}), nil) == ""
 }
 
 // messageText is everything a message SAID, before sanitizing: its body, the
