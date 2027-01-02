@@ -20,11 +20,20 @@ assert.equal(datesLine({ started: sec(2026, 12, 13), ended: sec(2027, 1, 2) }), 
 assert.equal(datesLine({}), "");
 assert.equal(day(0), "");
 
-// A channel's span.
+// A channel's span. The last day carries its year unless it is this year's,
+// so the clock is pinned: in 2027 the same span reads "to 2 January".
 assert.equal(spanLine({ messages: 0 }), "none on this device");
 const ms = (y, m, d) => sec(y, m, d) * 1000;
-assert.equal(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2026, 12, 13) }), day(sec(2026, 12, 13)));
-assert.match(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2027, 1, 2) }), /^13 December 2026 to 2 January 2027$/);
+const realNow = Date.now;
+try {
+  Date.now = () => ms(2026, 12, 20);
+  assert.equal(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2026, 12, 13) }), "13 December");
+  assert.match(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2027, 1, 2) }), /^13 December 2026 to 2 January 2027$/);
+  Date.now = () => ms(2027, 1, 5);
+  assert.equal(spanLine({ messages: 3, first: ms(2026, 12, 13), last: ms(2027, 1, 2) }), "13 December 2026 to 2 January");
+} finally {
+  Date.now = realNow;
+}
 
 // Renames: a step after the link says so; the export's name has no date.
 const steps = renameSteps({ linked: 100, names: [{ name: "Alice" }, { name: "alice on discord", at: 50 }, { name: "Alice R.", at: 150 }] });

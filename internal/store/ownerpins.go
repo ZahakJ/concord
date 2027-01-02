@@ -10,7 +10,11 @@ import (
 // owner_pins holds every ownership handover (transfer_owner, claim_heir) a
 // device has folded, from the first time it saw it. A later op by the same
 // signer that would sort before a pinned one is a former owner rewriting the
-// past, and is refused; owner_conflicts remembers that it happened, so the
+// past, and is refused. Each pin also names the owner the handover dethroned
+// (for a transfer its signer, for a claim the owner who named the heir): that
+// account's authority ops dated before the pin are refused too, or a founder
+// could undo an heir's claim with a ban signed afterwards and dated before it.
+// owner_conflicts remembers that it happened, so the
 // guild can say so.
 //
 // declared_bots holds every account that has said it is a bot. A declaration
@@ -40,8 +44,18 @@ CREATE TABLE IF NOT EXISTS declared_bots (
 	if _, err := s.db.Exec(`ALTER TABLE owner_pins ADD COLUMN settled INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("store: migrate owner pins: %w", err)
 	}
+	// Dethroned: the owner the handover removed. "" on a pin stored before
+	// the column: the service fills it in from the log on first load
+	// (ownerpin.go, backfillDethronedLocked), DethronedUnknown when it cannot.
+	if _, err := s.db.Exec(`ALTER TABLE owner_pins ADD COLUMN dethroned TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return fmt.Errorf("store: migrate owner pins: %w", err)
+	}
 	return nil
 }
+
+// DethronedUnknown marks a pin from before the dethroned column whose
+// dethroned owner the log could not name, so it is not looked for again.
+const DethronedUnknown = "-"
 
 // OwnerPin is one pinned handover.
 type OwnerPin struct {
@@ -51,18 +65,28 @@ type OwnerPin struct {
 	// Settled: the user kept this owner after a conflict; a later rewrite
 	// against the pin is refused without asking again.
 	Settled bool
+	// Dethroned is the owner the handover removed ("" not known yet, on a pin
+	// stored before the column; DethronedUnknown when the log cannot say).
+	Dethroned string
 }
 
 // PinOwnerOp records a handover the first time it is folded.
 func (s *Store) PinOwnerOp(p OwnerPin) error {
-	_, err := s.db.Exec(`INSERT INTO owner_pins (guild_id, op_hash, signer, seq, t) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		p.GuildID, p.Hash, p.Signer, int64(p.Seq), p.Time)
+	_, err := s.db.Exec(`INSERT INTO owner_pins (guild_id, op_hash, signer, seq, t, dethroned) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		p.GuildID, p.Hash, p.Signer, int64(p.Seq), p.Time, p.Dethroned)
+	return err
+}
+
+// SetOwnerPinDethroned fills in the dethroned owner of a pin stored before
+// the column. A pin that already names one keeps it.
+func (s *Store) SetOwnerPinDethroned(guildID, hash, dethroned string) error {
+	_, err := s.db.Exec(`UPDATE owner_pins SET dethroned = ? WHERE guild_id = ? AND op_hash = ? AND dethroned = ''`, dethroned, guildID, hash)
 	return err
 }
 
 // OwnerPins lists every pin.
 func (s *Store) OwnerPins() ([]OwnerPin, error) {
-	rows, err := s.rd().Query(`SELECT guild_id, op_hash, signer, seq, t, settled FROM owner_pins`)
+	rows, err := s.rd().Query(`SELECT guild_id, op_hash, signer, seq, t, settled, dethroned FROM owner_pins`)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +96,7 @@ func (s *Store) OwnerPins() ([]OwnerPin, error) {
 		var p OwnerPin
 		var seq int64
 		var settled int
-		if err := rows.Scan(&p.GuildID, &p.Hash, &p.Signer, &seq, &p.Time, &settled); err != nil {
+		if err := rows.Scan(&p.GuildID, &p.Hash, &p.Signer, &seq, &p.Time, &settled, &p.Dethroned); err != nil {
 			return nil, err
 		}
 		p.Seq = uint64(seq)

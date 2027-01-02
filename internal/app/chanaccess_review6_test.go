@@ -56,7 +56,7 @@ func TestSecReview6DisputeRepeatAndReask(t *testing.T) {
 	// Settled survives a restart (from the store).
 	dev.mu.Lock()
 	dev.ownerPins = nil
-	refused, quiet := dev.rewritesPinLocked(guildID, signOp(owner.id, govOp{Seq: seq + 7, Type: "transfer_owner", Target: dF}))
+	refused, quiet := dev.rewritesPinLocked(guildID, signOp(owner.id, govOp{Seq: seq + 7, Type: "transfer_owner", Target: dF}), false)
 	dev.mu.Unlock()
 	if !refused || !quiet {
 		t.Fatal("the settled pin did not hold after a reload")

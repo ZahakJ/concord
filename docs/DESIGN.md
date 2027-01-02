@@ -1542,6 +1542,65 @@ handovers before it is caught up, such as a member joining from the former
 owner's own copy, still takes the earlier one; closing that needs ops that
 name the log head they were built on.
 
+A pin also names the owner its handover dethroned: for a transfer, its
+signer; for a claim, the owner who named the heir. The claim is signed by
+the heir, so a pin keyed on the signer alone did nothing against the founder
+it removed, who could sign a ban of the heir, a revocation of the heir or a
+transfer, date it before the claim (Seq and Time are his to pick), and have
+the fold void the claim, on the live path and by sync. Now, once a device
+has pinned a handover, the dethroned owner's ops dated before it are refused
+from any source, except the access ops, which the cut already holds for the
+new owner to review, and a member's marks on their own forum post. The
+refusal raises the same conflict as a rewritten handover. An outgoing owner's
+own ops of the burst that ended in his transfer, arriving live out of order
+just after it, are his to order and are taken.
+
+The dethroned owner is not the only one who can void a claim: a moderator
+who could ban at that point in the log can ban the heir, dated before it,
+just as well. So the pin is also held by its outcome: an op from anyone,
+dated before a pinned handover the device's fold applies, that would make the
+fold stop applying it is refused the same way.
+
+The other way round, a handover that arrives late can take away what the
+device already holds: a claim is valid whenever the heir uses it, so an heir
+the owner has since revoked or banned could date the claim before the
+revocation, and the fold takes it. A caught-up device refuses a new claim or
+transfer that, folded, would make a naming, revocation, ban, kick or handover
+it already held and applied stop applying. An honest claim that reaches a
+device only after the owner's later ops is refused there too: the same
+split. And the ownership ops now carry their guild's binding, as the
+membership ops do, so a naming signed for one guild does not name the heir
+in another; one from an older build carries none and is still accepted.
+
+The cost is the one transfer pins already had. A ban the owner really signed
+just before the claim, that reaches a device only after the device has pinned
+the claim, is refused there; a device that met the ban first folds it, the
+claim after it is void, and nothing is pinned. The two keep different owners,
+and neither changes its mind on a later sync: which side a device is on is
+fixed by what it had folded when the claim would have been pinned, and the
+refusing side shows the conflict. A device that is not caught up yet pins
+nothing and takes the ban. For a transfer the refusal is wider than the
+ownership ops: an honest role or ban op the outgoing owner signed before
+handing over, lost on the way and reaching a pinned device only by a later
+sync, is refused there too, raises the conflict, and that device never holds
+it. Older builds refuse nothing of this and keep
+serving such an op to everyone.
+
+A device that pinned a claim on an older build and then took such an op has
+its log repaired on the first fold after the upgrade: an op of the dethroned
+owner dated after his last naming of the heir and before the claim, that is a
+transfer, another `set_heir` or a ban of the heir, voids the claim wherever it
+folds, so it cannot have been held when the claim was pinned (short of a ban
+lifted again before the claim, whose dropping changes nothing but the heir's
+roles); those ops are dropped from the log, the heir owns the guild again, and
+the guild shows the conflict, since an older build may also have reached the
+old owner through an honest revocation that raced the claim. A claim voided by
+anything else, such as a ban dated before the naming, is not guessed at: the
+guild raises the conflict and keeps the owner it has. Other authority ops a
+former owner slipped in under an older build (a role, a ban of someone else)
+do not void the handover and cannot be told from honest ones after the fact;
+they stay.
+
 The owner's power is the owner's account key, and every device linked to that
 account holds it. A linked device the owner has lost but not unlinked can
 still sign access ops; unlinking it is what stops it.
