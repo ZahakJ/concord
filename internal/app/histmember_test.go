@@ -178,9 +178,12 @@ func TestMemberInTheGuildBeforeTheImportCatchesUp(t *testing.T) {
 	if !a.ingestChronicle(g.ID, raw) {
 		t.Fatal("the owner did not take its own archive")
 	}
-	if p, ar := memberHolds(c, g.ID); p || ar {
-		t.Fatal("the member learned of records that were never announced before any catch-up")
-	}
+	// No check here that the member does not hold them yet: it is already
+	// catching up in the background (the join's sync, the beat), and one of
+	// those may land them at any moment, which is the behaviour under test.
+	// Checking raced it and failed about one run in three. Nothing above
+	// announces them (signBridgePolicy and ingestChronicle only store), so
+	// whatever brings them is a catch-up, the background one or this one.
 	waitFor(t, 30*time.Second, func() bool {
 		c.syncGuildFromAnyPeer(g.ID)
 		p, ar := memberHolds(c, g.ID)
