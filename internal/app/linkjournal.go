@@ -65,6 +65,7 @@ const (
 	linkUp           = "link up"
 	linkDown         = "link down"
 	linkChanged      = "link changed"
+	linkFlapping     = "link flapping (further changes this minute counted, not written)"
 	linkDeposited    = "deposited in mailbox (not connected)"
 	linkDepositFail  = "mailbox deposit failed"
 	linkDrainFailed  = "mailbox drain failed"
@@ -133,11 +134,25 @@ type linkJournal struct {
 	started time.Time
 	dropped int64
 
+	// flaps counts each peer's link lines in the current minute (observe).
+	flaps map[string]*linkFlap
+
 	dir     string
 	f       *os.File
-	size    int64
-	fileCap int64
-	now     func() time.Time
+	size    int64 // of linkLogName, as written
+	oldSize int64 // of linkLogOld
+	// diskOff: the file is not a regular file, and the journal keeps to its
+	// ring. lastOpen: when opening the file was last tried.
+	diskOff  bool
+	lastOpen time.Time
+	fileCap  int64
+	now      func() time.Time
+}
+
+type linkFlap struct {
+	start time.Time
+	n     int
+	noted bool
 }
 
 // openLinkJournal opens the journal kept in dir, reading back what the files
@@ -146,12 +161,16 @@ type linkJournal struct {
 func openLinkJournal(dir string) *linkJournal {
 	j := &linkJournal{
 		counts: map[string]int64{}, bursts: map[string]*linkBurst{}, links: map[string]LinkNow{},
-		dir: dir, fileCap: linkFileCap, now: time.Now,
+		flaps: map[string]*linkFlap{},
+		dir:   dir, fileCap: linkFileCap, now: time.Now,
 	}
 	j.started = j.now()
 	if dir != "" {
 		for _, name := range []string{linkLogOld, linkLogName} {
 			j.readBack(filepath.Join(dir, name))
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, linkLogOld)); err == nil && fi.Mode().IsRegular() {
+			j.oldSize = fi.Size()
 		}
 		j.openFile()
 	}
@@ -159,15 +178,33 @@ func openLinkJournal(dir string) *linkJournal {
 	return j
 }
 
+// linkReadBack is how much of the end of each file is read back at start:
+// about as many lines as the ring holds, not the whole two files.
+const linkReadBack = 768 << 10
+
 func (j *linkJournal) readBack(path string) {
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(io.LimitReader(f, linkFileCap+4096))
+	partial := false
+	if fi, err := f.Stat(); err == nil && fi.Size() > linkReadBack {
+		if _, err := f.Seek(fi.Size()-linkReadBack, io.SeekStart); err != nil {
+			return
+		}
+		partial = true
+	}
+	sc := bufio.NewScanner(io.LimitReader(f, linkReadBack))
 	sc.Buffer(make([]byte, 4096), 64<<10)
 	for sc.Scan() {
+		if partial { // the first line read from the middle of the file is a piece of one
+			partial = false
+			continue
+		}
 		var e LinkEntry
 		if json.Unmarshal(sc.Bytes(), &e) == nil && e.At > 0 && e.Event != "" {
 			j.push(e)
@@ -176,8 +213,22 @@ func (j *linkJournal) readBack(path string) {
 }
 
 func (j *linkJournal) openFile() {
+	j.openFileFlags(os.O_APPEND)
+}
+
+// openFileFlags opens linkLogName for writing with flag (O_APPEND, or
+// O_TRUNC when a rotation could not move the full file aside). Anything at
+// the path that is not a regular file (a link, a directory) turns the file
+// off for the session: the journal keeps to its ring.
+func (j *linkJournal) openFileFlags(flag int) {
+	j.lastOpen = j.now()
 	path := filepath.Join(j.dir, linkLogName)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		j.diskOff = true
+		log.Printf("concord/app: link journal: %s is not a regular file; not kept on disk", linkLogName)
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, 0o600)
 	if err != nil {
 		log.Printf("concord/app: link journal: not kept on disk: %v", err)
 		return
@@ -246,7 +297,14 @@ func (j *linkJournal) addBurst(key string, e LinkEntry) {
 
 func (j *linkJournal) writeLocked(e LinkEntry) {
 	if j.f == nil {
-		return
+		// A file that could not be opened is tried again, once a minute.
+		if j.dir == "" || j.diskOff || j.now().Sub(j.lastOpen) < time.Minute {
+			return
+		}
+		j.openFile()
+		if j.f == nil {
+			return
+		}
 	}
 	line, err := json.Marshal(e)
 	if err != nil {
@@ -256,9 +314,16 @@ func (j *linkJournal) writeLocked(e LinkEntry) {
 	if j.size+int64(len(line)) > j.fileCap {
 		_ = j.f.Close()
 		j.f = nil
-		_ = os.Rename(filepath.Join(j.dir, linkLogName), filepath.Join(j.dir, linkLogOld))
+		flag := os.O_APPEND
+		if err := os.Rename(filepath.Join(j.dir, linkLogName), filepath.Join(j.dir, linkLogOld)); err != nil {
+			// The full file could not be moved aside: start it again rather
+			// than let it grow past the cap.
+			flag = os.O_TRUNC
+		} else {
+			j.oldSize = j.size
+		}
 		j.size = 0
-		j.openFile()
+		j.openFileFlags(flag)
 		if j.f == nil {
 			return
 		}
@@ -288,6 +353,7 @@ func (j *linkJournal) observe(p, account, role, kinds string, at time.Time) {
 		return
 	}
 	e := LinkEntry{At: at.UnixMilli(), Peer: p, Account: account, Role: role, Kinds: kinds, Was: prev.Kinds}
+	flapping := j.flapLocked(p)
 	switch {
 	case !had:
 		e.Event = linkUp
@@ -301,7 +367,37 @@ func (j *linkJournal) observe(p, account, role, kinds string, at time.Time) {
 	} else {
 		j.links[p] = LinkNow{Peer: p, Account: account, Role: role, Kinds: kinds, Since: e.At}
 	}
+	if flapping {
+		// Past linkFlapLimit lines a minute for one peer, the rest of the
+		// minute is one line: a link bouncing on a bad network must not push
+		// everything else out of the journal.
+		j.counts[e.Event]++
+		if f := j.flaps[p]; !f.noted {
+			f.noted = true
+			j.addLocked(LinkEntry{At: e.At, Event: linkFlapping, Peer: p, Account: account, Role: role, Kinds: kinds})
+		}
+		return
+	}
 	j.addLocked(e)
+}
+
+// linkFlapLimit is how many link lines one peer may write in a minute.
+const linkFlapLimit = 6
+
+// flapLocked counts a link line for p and reports whether p is past
+// linkFlapLimit this minute.
+func (j *linkJournal) flapLocked(p string) bool {
+	now := j.now()
+	f := j.flaps[p]
+	if f == nil || now.Sub(f.start) >= time.Minute {
+		if len(j.flaps) > linkPendingMax {
+			j.flaps = map[string]*linkFlap{}
+		}
+		f = &linkFlap{start: now}
+		j.flaps[p] = f
+	}
+	f.n++
+	return f.n > linkFlapLimit
 }
 
 func (j *linkJournal) tracked(p string) (LinkNow, bool) {
@@ -332,19 +428,17 @@ func (j *linkJournal) snapshot(limit int) LinkDiagnostics {
 		out.Links = append(out.Links, l)
 	}
 	sort.Slice(out.Links, func(a, b int) bool { return out.Links[a].Peer < out.Links[b].Peer })
-	ordered := make([]LinkEntry, 0, len(j.ring))
-	ordered = append(ordered, j.ring[j.head:]...)
-	ordered = append(ordered, j.ring[:j.head]...)
-	if limit <= 0 || limit > len(ordered) {
-		limit = len(ordered)
+	n := len(j.ring)
+	if limit <= 0 || limit > n {
+		limit = n
 	}
-	out.Recent = ordered[len(ordered)-limit:]
-	if j.dir != "" {
-		for _, name := range []string{linkLogName, linkLogOld} {
-			if fi, err := os.Stat(filepath.Join(j.dir, name)); err == nil {
-				out.FileBytes += fi.Size()
-			}
-		}
+	// The ring in order is ring[head:] then ring[:head]; the last limit lines.
+	out.Recent = make([]LinkEntry, 0, limit)
+	for i := n - limit; i < n; i++ {
+		out.Recent = append(out.Recent, j.ring[(j.head+i)%n])
+	}
+	if j.dir != "" && !j.diskOff {
+		out.FileBytes = j.size + j.oldSize
 	}
 	return out
 }
@@ -385,14 +479,19 @@ func (s *Service) startLinkJournal() {
 			s.links.drop()
 		}
 	})
+	// Reservation events arrive under AutoRelay's own lock, so they are
+	// handed to the worker rather than written there; and none is kept once
+	// the session is closing, when AutoRelay reports every reservation lost.
+	s.linkResQ = make(chan [2]string, 64)
 	s.host.OnRelayReservation(func(event, reason string) {
-		if event == cnet.ReservationGained || event == cnet.ReservationLost {
-			s.links.add(LinkEntry{Event: event})
+		if s.ctx.Err() != nil {
 			return
 		}
-		// AutoRelay retries a refusal on its own beat, and tries every
-		// candidate: one line a minute per reason says enough.
-		s.links.addBurst(event+"\x00"+reason, LinkEntry{Event: event, Reason: reason})
+		select {
+		case s.linkResQ <- [2]string{event, reason}:
+		default:
+			s.links.drop()
+		}
 	})
 	// Whatever connected before the journal was listening.
 	for _, p := range s.host.Peers() {
@@ -413,14 +512,41 @@ type linkPending struct {
 	tries int
 }
 
+// noteReservation writes one reservation event (from the worker).
+func (s *Service) noteReservation(event, reason string) {
+	if event == cnet.ReservationGained || event == cnet.ReservationLost {
+		s.links.add(LinkEntry{Event: event})
+		return
+	}
+	// AutoRelay retries a refusal on its own beat, and tries every
+	// candidate: one line a minute per reason says enough.
+	s.links.addBurst(event+"\x00"+reason, LinkEntry{Event: event, Reason: reason})
+}
+
+// linkReconcile is how often the worker looks again at every peer it
+// tracks, and at every connected peer when a change was dropped: a lost
+// notification must not leave a link shown up for good.
+const linkReconcile = time.Minute
+
 func (s *Service) linkWorker() {
 	pending := map[peer.ID]*linkPending{}
 	retry := make(chan peer.ID, linkQueue)
+	tick := time.NewTicker(linkReconcile)
+	defer tick.Stop()
+	var seenDropped int64
 	for {
 		var p peer.ID
 		select {
 		case <-s.ctx.Done():
 			return
+		case r := <-s.linkResQ:
+			if s.ctx.Err() == nil {
+				s.noteReservation(r[0], r[1])
+			}
+			continue
+		case <-tick.C:
+			s.linkRecheck(&seenDropped)
+			continue
 		case p = <-s.linkQ:
 		case p = <-retry:
 			if pending[p] == nil {
@@ -468,6 +594,35 @@ func (s *Service) linkWorker() {
 	}
 }
 
+// linkRecheck queues every tracked peer, and every connected one when
+// changes were dropped since the last look.
+func (s *Service) linkRecheck(seenDropped *int64) {
+	queue := func(p peer.ID) {
+		select {
+		case s.linkQ <- p:
+		default:
+		}
+	}
+	s.links.mu.Lock()
+	tracked := make([]string, 0, len(s.links.links))
+	for id := range s.links.links {
+		tracked = append(tracked, id)
+	}
+	dropped := s.links.dropped
+	s.links.mu.Unlock()
+	for _, id := range tracked {
+		if p, err := peer.Decode(id); err == nil {
+			queue(p)
+		}
+	}
+	if dropped != *seenDropped {
+		*seenDropped = dropped
+		for _, p := range s.host.Peers() {
+			queue(p)
+		}
+	}
+}
+
 // linkRole says whether the journal records links to p, and as what.
 func (s *Service) linkRole(p peer.ID) (role, account string) {
 	for _, b := range s.bootstrapPeers() {
@@ -505,17 +660,30 @@ func (s *Service) noteMailboxDrain(resp mailbox.Response, err error) {
 // noteDepositFor records that a message was deposited for the device behind
 // cred because this device held no usable connection to it. A hook in
 // depositForOfflineIn; it changes nothing there.
+//
+// A deposit for one of this account's devices, or for a device the journal
+// shows linked (a link that only a limited circuit carries, or one that
+// dropped a moment ago), is the one worth naming: a line a minute for that
+// device. Every other deposit is counted into one line a minute for all of
+// them, so a send to a large guild with many members offline neither floods
+// the journal nor writes down who was offline when.
 func (s *Service) noteDepositFor(cred []byte) {
 	if s.links == nil {
 		return
 	}
-	e := LinkEntry{Event: linkDeposited}
 	if id, ok := devicePeerID(mailboxKeyOf(cred)); ok {
-		e.Peer = id.String()
-		e.Account = accountFingerprintOf(cred)
-		e.Kinds = s.host.LinkKinds(id) // "" or, for a limited-only peer, why
+		account := accountFingerprintOf(cred)
+		l, linked := s.links.tracked(id.String())
+		if linked || account == s.id.Fingerprint() {
+			e := LinkEntry{Event: linkDeposited, Peer: id.String(), Account: account, Kinds: l.Kinds, Role: l.Role}
+			if !linked {
+				e.Role = "own device"
+			}
+			s.links.addBurst(linkDeposited+"\x00"+e.Peer, e)
+			return
+		}
 	}
-	s.links.addBurst(linkDeposited+"\x00"+e.Peer, e)
+	s.links.addBurst(linkDeposited, LinkEntry{Event: linkDeposited, Reason: "other devices, counted together"})
 }
 
 // noteMailboxDeposit records a deposit the rendezvous did not take. A hook in

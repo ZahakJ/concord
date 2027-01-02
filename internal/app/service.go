@@ -120,11 +120,12 @@ type Service struct {
 	host *cnet.Host
 	// links is the link journal (linkjournal.go); linkQ feeds it the peers
 	// whose connections changed.
-	links *linkJournal
-	linkQ chan peer.ID
-	ps    *cnet.PubSub
-	mls   mls.Engine
-	store *store.Store
+	links    *linkJournal
+	linkQ    chan peer.ID
+	linkResQ chan [2]string
+	ps       *cnet.PubSub
+	mls      mls.Engine
+	store    *store.Store
 	// peers remembers where we reached other peers, so the next launch can dial
 	// them directly instead of depending on the rendezvous being alive.
 	peers *PeerCache

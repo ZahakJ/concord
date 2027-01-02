@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mailbox"
 )
 
@@ -255,5 +256,103 @@ func TestLinkJournalIgnoresCountOnlyChanges(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A peer whose link bounces writes at most linkFlapLimit lines a minute,
+// then one "flapping" line; the state it shows stays current.
+func TestLinkJournalHoldsAFlappingPeerToALineAMinute(t *testing.T) {
+	j := openLinkJournal("")
+	now := time.Unix(1_800_000_000, 0)
+	j.now = func() time.Time { return now }
+	for i := 0; i < 50; i++ {
+		kinds := "relay tcp"
+		if i%2 == 1 {
+			kinds = ""
+		}
+		j.observe("p", "A", "member", kinds, now)
+	}
+	d := j.snapshot(0)
+	if got := len(d.Recent) - 1; got != linkFlapLimit+1 {
+		t.Fatalf("%d lines for 50 changes in a minute, want %d", got, linkFlapLimit+1)
+	}
+	if d.Recent[len(d.Recent)-1].Event != linkFlapping {
+		t.Fatalf("last line %+v", d.Recent[len(d.Recent)-1])
+	}
+	if len(d.Links) != 0 || d.Counts[linkUp]+d.Counts[linkDown] != 50 {
+		t.Fatalf("links %+v counts %v", d.Links, d.Counts)
+	}
+	now = now.Add(time.Minute)
+	j.observe("p", "A", "member", "relay tcp", now)
+	if last := j.snapshot(1).Recent[0]; last.Event != linkUp {
+		t.Fatalf("a minute later the line is %+v, want a plain link up", last)
+	}
+}
+
+// A rotation that cannot move the full file aside starts the file again
+// instead of letting it grow, and a path that is not a regular file keeps
+// the journal off the disk.
+func TestLinkJournalCapHoldsWhenRotationFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, linkLogOld), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, linkLogOld, "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := openLinkJournal(dir)
+	e := LinkEntry{Event: linkChanged, Peer: strings.Repeat("p", 52), Kinds: "direct-v4 quic + relay tcp", Was: "relay tcp"}
+	for i := 0; i < 12000; i++ {
+		j.add(e)
+	}
+	j.close()
+	fi, err := os.Stat(filepath.Join(dir, linkLogName))
+	if err != nil || fi.Size() > linkFileCap {
+		t.Fatalf("file %v, %v: over the cap after a failed rotation", fi.Size(), err)
+	}
+
+	other := t.TempDir()
+	target := filepath.Join(other, "elsewhere")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(other, linkLogName)); err != nil {
+		t.Skip("no symlinks here")
+	}
+	k := openLinkJournal(other)
+	k.add(e)
+	k.close()
+	if fi, _ := os.Stat(target); fi.Size() != 0 || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("the journal wrote through a link: %d bytes, mode %v", fi.Size(), fi.Mode().Perm())
+	}
+}
+
+// A deposit for a device of this account, or one the journal shows linked,
+// is a line naming it; deposits for anyone else are one line for all.
+func TestLinkJournalDepositsForStrangersAreCountedTogether(t *testing.T) {
+	me, _ := identity.Generate()
+	s := &Service{id: me, links: openLinkJournal("")}
+	linked, _ := identity.Generate()
+	lid, _ := devicePeerID([]byte(linked.PublicKey()))
+	s.links.observe(lid.String(), linked.Fingerprint(), "member", "relay tcp limited", time.Now())
+	for i := 0; i < 40; i++ {
+		other, _ := identity.Generate()
+		s.noteDepositFor([]byte(other.PublicKey()))
+	}
+	s.noteDepositFor([]byte(linked.PublicKey()))
+	s.noteDepositFor([]byte(me.PublicKey()))
+	var lines []string
+	for _, e := range s.LinkDiagnostics(0).Recent {
+		if e.Event == linkDeposited {
+			lines = append(lines, fmt.Sprintf("%s|%s|%s", e.Peer, e.Role, e.Kinds))
+		}
+	}
+	myID, _ := devicePeerID([]byte(me.PublicKey()))
+	want := []string{"||", lid.String() + "|member|relay tcp limited", myID.String() + "|own device|"}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("deposit lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	if n := s.LinkDiagnostics(0).Counts[linkDeposited]; n != 42 {
+		t.Fatalf("deposits counted %d, want 42", n)
 	}
 }

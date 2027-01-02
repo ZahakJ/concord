@@ -26,6 +26,9 @@
   let ns = $state(null); // network stats
   let hist = $state(null); // history diagnostics (core histdiag.go)
   let links = $state(null); // link journal (core linkjournal.go)
+  let linkCopy = null; // the longer stretch Copy diagnostics takes
+  let linksGone = $state(false); // a core without the journal
+  let polls = 0;
   // Guilds worth a line: the ones missing something, or holding an archive or
   // a mirror. A guild with nothing imported and nothing wrong says nothing.
   const histGuilds = $derived(
@@ -36,10 +39,11 @@
   const histCounts = $derived(Object.entries(hist?.counts || {}).sort((a, b) => b[1] - a[1]));
   async function copyDiagnostics() {
     // The journal's last lines, not only the few shown: a late message is
-    // usually asked about hours after it happened.
-    const linkLog = await api.linkDiagnostics(COPY_LINK_LINES).catch(() => links);
+    // usually asked about hours after it happened. Fetched ahead (refresh),
+    // so the clipboard write stays inside the click: WebKit refuses one that
+    // comes after an await.
     const text = JSON.stringify(
-      { ua: navigator.userAgent, at: new Date().toISOString(), history: hist, links: linkLog, display: displayDiagnostics() },
+      { ua: navigator.userAgent, at: new Date().toISOString(), history: hist, links: linkCopy || links, display: displayDiagnostics() },
       null,
       1,
     );
@@ -68,7 +72,12 @@
       }
       ns = await api.networkStats();
       hist = await api.historyDiagnostics().catch(() => hist);
-      links = await api.linkDiagnostics(SHOWN_LINK_LINES).catch(() => links);
+      try {
+        links = await api.linkDiagnostics(SHOWN_LINK_LINES);
+        if (polls++ % 15 === 0) linkCopy = await api.linkDiagnostics(COPY_LINK_LINES);
+      } catch {
+        linksGone = links === null;
+      }
     } catch {
       /* transient — next tick retries */
     }
@@ -268,7 +277,7 @@
     let t = e.event;
     const who = linkWho(e);
     if (who) t += ` · ${who}`;
-    if (e.event === "link changed") t += `: ${e.was} → ${e.kinds}`;
+    if (e.event === "link changed") t += `: ${e.kinds} (was ${e.was})`;
     else if (e.event === "link down") t += e.was ? ` (was ${e.was})` : "";
     else if (e.kinds) t += `: ${e.kinds}`;
     if (e.reason) t += `: ${e.reason}`;
@@ -734,7 +743,7 @@
         </div>
       {/if}
       <div class="pushlog">
-        {#each linkRecent as e, i (i)}
+        {#each linkRecent as e}
           <div class="pushrow muted">
             <span class="pushage">{linkClock(e.at)}</span>
             {linkLine(e)}
@@ -745,6 +754,8 @@
         Links to the rendezvous, your devices and people you know: when each came up, changed or dropped, and how
         it travels (direct or through the relay). Kept on this device only, {links.held} lines, {fmtBytes(links.fileBytes)} on disk.
       </p>
+    {:else if linksGone}
+      <p class="muted tiny note">This device's core keeps no link journal.</p>
     {:else}
       <p class="muted tiny">Loading…</p>
     {/if}
@@ -790,7 +801,8 @@
     {/if}
     <button class="ghost sm copydiag" onclick={copyDiagnostics}>Copy diagnostics</button>
     <p class="muted tiny note">
-      Copies the history, link and display numbers above, with no messages, names or addresses in them, to paste to whoever asked.
+      Copies the history, link and display numbers above to paste to whoever asked. No messages, names or addresses are
+      in it; the link lines do carry the ids of your devices and contacts, and when each was connected.
     </p>
   </section>
 
@@ -1337,7 +1349,7 @@
   /* Two connections to one peer (a direct link beside a relayed one) are two
      pills side by side, not two pills pushed apart. */
   .peer .ptag + .ptag {
-    margin-left: 4px;
+    margin-left: var(--sp-1);
   }
   .ptag.limited {
     background: transparent;

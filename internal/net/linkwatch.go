@@ -43,8 +43,8 @@ const (
 	ReservationGained  = "relay reservation gained"
 	ReservationLost    = "relay reservation lost"
 	ReservationRefused = "relay reservation refused"
-	// ReservationRenewRefused: a reservation held could not be renewed; a
-	// ReservationLost follows when AutoRelay drops it.
+	// ReservationRenewRefused: a reservation held could not be renewed.
+	// AutoRelay drops it first, so a ReservationLost comes just before.
 	ReservationRenewRefused = "relay reservation renewal refused"
 )
 
