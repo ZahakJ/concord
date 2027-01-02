@@ -385,7 +385,8 @@ func TestCardDoesNotRewriteTheWords(t *testing.T) {
 }
 
 // A preview that comes back after another is an edit of its own: the core
-// applies a send id once.
+// applies a send id once. A→B→A→B lost the second B when the id was named by
+// the two bodies alone.
 func TestPreviewComesBack(t *testing.T) {
 	w := newWorld(t)
 	stop, _ := mirrored(t, w, 0)
@@ -394,7 +395,7 @@ func TestPreviewComesBack(t *testing.T) {
 	w.net.post(link)
 	w.net.live(link)
 	eventually(t, "the message", func() bool { return w.cursor(t) == mid(1) })
-	for i, card := range []string{"> **A**", "> **B**", "> **A**"} {
+	for i, card := range []string{"> **A**", "> **B**", "> **A**", "> **B**"} {
 		e := withCard(link, card)
 		e.Kind = KindEdit
 		w.net.live(e)

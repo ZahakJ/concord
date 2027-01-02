@@ -1789,10 +1789,16 @@ func (r *Runner) applyPreview(rm *room, e Event, row store.MirrorSentRow) error 
 	if !ok || held == "" || unsigned(held) == unsigned(body) {
 		return nil
 	}
-	// There is no edit time to tell two previews apart by, so an edit is named by
-	// the body it replaces and the one it writes. By the new one alone, a card
-	// that came back after another would pass for a repeat.
-	sendID := keyed(r.kID, "concord-bridge-preview/v1", r.guild, r.net, string(rm.id), e.ID, unsigned(held), unsigned(body))
+	// There is no edit time to tell two previews apart by, and no pair of
+	// bodies does either: a card that flips A, B, A, B makes the edit A to B
+	// twice, and the core applies a send id once, so the second was lost. Each
+	// preview edit gets an id of its own. A repeat is still caught above: the
+	// body it would write is the one held, and it is not sent.
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	sendID := keyed(r.kID, "concord-bridge-preview/v2", r.guild, r.net, string(rm.id), e.ID, unsigned(held), unsigned(body), string(nonce[:]))
 	if err := r.core.EditMessage(rm.channel, target, body, "", sendID); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
 		return err
 	}
